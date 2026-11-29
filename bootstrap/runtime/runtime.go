@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"fmt"
-	"io"
 	"math/big"
 	"os"
 	"strconv"
@@ -86,23 +85,4 @@ func runEntry(run func()) {
 		}
 	}()
 	run()
-}
-
-func Main(entry func(String) String) {
-	runEntry(func() {
-		switch len(os.Args) {
-		case 1:
-			input, err := io.ReadAll(os.Stdin)
-			if err != nil {
-				Fail(err.Error())
-			}
-			if _, err := io.WriteString(os.Stdout, entry(string(input))); err != nil {
-				Fail(err.Error())
-			}
-		case 3:
-			save(os.Args[2], entry(load(os.Args[1])))
-		default:
-			Fail("usage: PROGRAM [INPUT OUTPUT]")
-		}
-	})
 }

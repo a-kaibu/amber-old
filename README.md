@@ -56,7 +56,21 @@ Node.js 26とpnpmを使います。サイトの仕様ページはリポジトリ
 ```sh
 cd web
 pnpm install --frozen-lockfile
+pnpm --dir playground install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm build` で静的サイトを生成し、`pnpm test` でリンクとAmberの構文ハイライトを検査します。
+`pnpm build` で静的サイトとPlayground用のWasmを生成し、`pnpm test` でリンクと構文ハイライトを検査します。`node playground/test-wasm.mjs` でビルド済みのブラウザ用ワーカーを検査できます。
+
+### Wasmにビルドする
+
+リポジトリのルートで実行します。契約付きのプログラムをビルドするにはZ3が必要です。
+
+```sh
+go run ./bootstrap -wasm build/amber.wasm
+go run ./bootstrap -wasm build/ledger.wasm -program examples/verified/ledger.amber
+```
+
+生成物はGoの `js/wasm` ターゲットを使います。同じGoツールチェーンの `lib/wasm/wasm_exec.js` で初期化すると、プログラムは `amberRun(input)` を公開します。上の台帳なら `await amberRun('{"function":"debit","args":[100,25]}')` が `75` を返します。
+
+Playgroundは `/amber/playground/` にあります。検証コアの純粋な式を評価し、契約違反や生成したGoコードを表示できます。コンパイラとSMTソルバーはWeb Worker内で動きます。
