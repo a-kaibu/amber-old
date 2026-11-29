@@ -3,35 +3,46 @@ fn is_pair(kind: String) -> Bool effects {} {
 }
 
 fn pair_type(left: String, right: String) -> String effects {} {
-    return three(pair("Pair$<", left), ",", pair(right, ">"));
+    return binary_type("Pair", left, right);
 }
 
-fn pair_separator(kind: String, at: Int, depth: Int) -> Int effects {} {
+fn binary_type(name: String, left: String, right: String) -> String effects {} {
+    return three(three(name, "$<", left), ",", pair(right, ">"));
+}
+
+fn binary_separator(kind: String, at: Int, depth: Int) -> Int effects {} {
     let byte = text.byte(kind, at);
     if byte == 44 && depth == 0 { return at; }
-    if byte == 60 { return pair_separator(kind, step(at), step(depth)); }
-    if byte == 62 { return pair_separator(kind, step(at), depth - 1); }
-    return pair_separator(kind, step(at), depth);
+    if byte == 60 { return binary_separator(kind, step(at), step(depth)); }
+    if byte == 62 { return binary_separator(kind, step(at), depth - 1); }
+    return binary_separator(kind, step(at), depth);
 }
 
 fn pair_left(kind: String) -> String effects {} {
-    return text.slice(kind, 6, pair_separator(kind, 6, 0));
+    return binary_left(kind, 6);
 }
 
 fn pair_right(kind: String) -> String effects {} {
-    let start = step(pair_separator(kind, 6, 0));
-    return text.slice(kind, start, text.length(kind) - 1);
+    return binary_right(kind, 6);
+}
+
+fn binary_left(kind: String, prefix: Int) -> String effects {} {
+    return text.slice(kind, prefix, binary_separator(kind, prefix, 0));
+}
+
+fn binary_right(kind: String, prefix: Int) -> String effects {} {
+    return text.slice(kind, step(binary_separator(kind, prefix, 0)), text.length(kind) - 1);
 }
 
 fn pair_fields(kind: String) -> String effects {} {
     return three(pair_left(kind), " ", pair(pair_right(kind), " "));
 }
 
-fn pair_type_arguments(ctx: Core, at: Token) -> Parsed effects {} {
+fn binary_type_arguments(ctx: Core, name: String, at: Token) -> Parsed effects {} {
     let source = ctx.source;
     let first = recognized_type(ctx, take(source, at, "<"));
     let second = recognized_type(ctx, take(source, first.next, ","));
-    return new Parsed(pair_type(first.code, second.code), take(source, second.next, ">"));
+    return new Parsed(binary_type(name, first.code, second.code), take(source, second.next, ">"));
 }
 
 fn pair_smt_sort(ctx: Core, kind: String) -> String effects {} {
@@ -50,12 +61,12 @@ fn pair_go_decoder(ctx: Core, kind: String) -> String effects {} {
 }
 
 fn builtin_enum_name(name: String) -> Bool effects {} {
-    return same(name, "Pair") || same(name, "Option");
+    return same(name, "Pair") || same(name, "Option") || same(name, "Result");
 }
 
 fn builtin_type_arguments(ctx: Core, name: String, at: Token) -> Parsed effects {} {
-    if same(name, "Pair") { return pair_type_arguments(ctx, at); }
-    return option_type_arguments(ctx, at);
+    if same(name, "Option") { return option_type_arguments(ctx, at); }
+    return binary_type_arguments(ctx, name, at);
 }
 
 fn explicit_builtin(ctx: Core, name: String, at: Token) -> Term effects {} {

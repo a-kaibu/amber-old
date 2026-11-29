@@ -81,6 +81,10 @@ fn symbol_in(source: String, module_name: String, name: String) -> String effect
 }
 
 fn format_type_name(source: String, key: String) -> String effects {} {
+    if is_result(key) {
+        let names = join_comma(format_type_name(source, binary_left(key, 8)), format_type_name(source, binary_right(key, 8)));
+        return three("Result<", names, ">");
+    }
     if is_option(key) { return three("Option<", format_type_name(source, option_item(key)), ">"); }
     if is_pair(key) {
         let names = join_comma(format_type_name(source, pair_left(key)), format_type_name(source, pair_right(key)));
@@ -210,6 +214,7 @@ fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effe
         let target = find_module(source, scan(source, 0), prefix_token.spelling);
         if target.name.kind != 0 {
             let key = symbol_in(source, target.name.spelling, member.spelling);
+            if double_colon(source, after) { return explicit_call(ctx, prefix_token, after, key); }
             if same(after.spelling, "(") && (declaration(ctx, ctx.declarations, "fn", key).kind != 0 || declaration(ctx, ctx.declarations, "simulation", key).kind != 0) {
                 return core_call(ctx, prefix_token, scan(source, after.end), key);
             }

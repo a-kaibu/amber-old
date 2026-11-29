@@ -1,0 +1,81 @@
+struct TypeParameters {
+    names: String,
+    sorts: String,
+    next: Token,
+}
+
+fn opaque_type(kind: String) -> Bool effects {} {
+    return text.length(kind) > 8 && same(text.slice(kind, 0, 8), "tparam$$");
+}
+
+fn type_parameter_kind(index: Int) -> String effects {} {
+    return pair("tparam$$", num.format(index));
+}
+
+fn type_parameters(source: String, at: Token) -> TypeParameters effects {} {
+    if !same(at.spelling, "<") { return new TypeParameters("", "", at); }
+    return type_parameter_list(source, scan(source, at.end), "", 0);
+}
+
+fn type_parameter_list(source: String, at: Token, seen: String, index: Int) -> TypeParameters effects {} {
+    let name = check_name(source, at);
+    let spelling = at.spelling;
+    if has_word(seen, spelling) || same(spelling, "Int") || same(spelling, "Bool") || same(spelling, "String") || same(spelling, "Index") || same(spelling, "Vector") || builtin_enum_name(spelling) {
+        let issue = error_at(at.start, pair("E_TYPE_PARAMETER: invalid or repeated type parameter ", spelling));
+    }
+    let sort = type_parameter_kind(index);
+    let declaration = three("(declare-sort ", sort, " 0)\n");
+    if same(name.next.spelling, ",") {
+        let more = type_parameter_list(source, scan(source, name.next.end), three(seen, spelling, " "), step(index));
+        return new TypeParameters(three(spelling, " ", more.names), pair(declaration, more.sorts), more.next);
+    }
+    return new TypeParameters(pair(spelling, " "), declaration, take(source, name.next, ">"));
+}
+
+fn parameter_types(names: String, actual: String, index: Int, abstract: Bool, at: Token) -> String effects {} {
+    if same(names, "") {
+        if !same(actual, "") { let issue = error_at(at.start, "E_TYPE_ARITY: too many type arguments"); }
+        return "";
+    }
+    if abstract {
+        let tail = parameter_types(other_words(names), "", step(index), true, at);
+        return pair_name(first_word(names), type_parameter_kind(index), "", tail);
+    }
+    if same(actual, "") { return error_at(at.start, "E_TYPE_ARITY: missing type arguments"); }
+    let tail = parameter_types(other_words(names), other_words(actual), step(index), false, at);
+    return pair_name(first_word(names), first_word(actual), "", tail);
+}
+
+fn type_context(ctx: Core, types: String, schema: String) -> Core effects {} {
+    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, ctx.state, schema, ctx.capabilities, ctx.call_path, ctx.old_state, types);
+}
+
+fn abstract_context(ctx: Core, formals: TypeParameters, at: Token) -> Core effects {} {
+    let bindings = parameter_types(formals.names, "", 0, true, at);
+    return type_context(ctx, bindings, pair(ctx.schema, formals.sorts));
+}
+
+fn double_colon(source: String, at: Token) -> Bool effects {} {
+    return same(at.spelling, ":") && same(scan(source, at.end).spelling, ":");
+}
+
+fn explicit_types(ctx: Core, at: Token) -> Parsed effects {} {
+    let second = take(ctx.source, at, ":");
+    let open = take(ctx.source, second, ":");
+    return call_type_arguments(ctx, take(ctx.source, open, "<"));
+}
+
+fn call_type_arguments(ctx: Core, at: Token) -> Parsed effects {} {
+    let item = recognized_type(ctx, at);
+    if same(item.next.spelling, ",") {
+        let tail = call_type_arguments(ctx, scan(ctx.source, item.next.end));
+        return new Parsed(three(item.code, " ", tail.code), tail.next);
+    }
+    return new Parsed(pair(item.code, " "), take(ctx.source, item.next, ">"));
+}
+
+fn explicit_call(ctx: Core, reference: Token, at: Token, key: String) -> Term effects {} {
+    let arguments = explicit_types(ctx, at);
+    let next = take(ctx.source, arguments.next, "(");
+    return core_call_types(ctx, reference, next, key, arguments.code);
+}

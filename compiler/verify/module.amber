@@ -11,6 +11,10 @@ fn verified_marker(source: String, token: Token) -> Bool effects {} {
     if same(token.spelling, "?") { return true; }
     if same(token.spelling, "parallel") { return true; }
     if test_definition(token.spelling) { return true; }
+    if same(token.spelling, "fn") {
+        let name = scan(source, token.end);
+        if same(scan(source, name.end).spelling, "<") { return true; }
+    }
     if builtin_enum_name(token.spelling) {
         let next = scan(source, token.end);
         if same(next.spelling, "<") { return true; }

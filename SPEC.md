@@ -13,7 +13,7 @@ test_file   = { test | property | fuzz | simulation | benchmark } ;
 refinement = "type" ID "=" "Int" "where" expr ";" ;
 enum       = "enum" ID "{" nonempty(variant) "}" ;
 variant    = ID [ "(" list(type_ref) ")" ] ;
-function   = [ "private" ] "fn" ID "(" parameters ")" "->" type_ref
+function   = [ "private" ] "fn" ID [ "<" nonempty(ID) ">" ] "(" parameters ")" "->" type_ref
              "effects" "{" list(effect) "}" { clause } body ;
 effect     = "Storage" | "Clock" | "Random" | "Schedule" | "Network" | "Process" ;
 property   = "property" ID "(" parameters ")" [ "effects" "{" "}" ]
@@ -32,7 +32,7 @@ simulation = "simulation" ID [ capabilities ]
 fault      = "write" | "delay" | "partition" | "crash" ;
 parameters = [ parameter { "," parameter } [ "," ] ] ;
 parameter  = ID ":" type_ref ;
-type_ref   = ID [ "." ID ] | "Pair" "<" type_ref "," type_ref ">" | "Option" "<" type_ref ">" ;
+type_ref   = ID [ "." ID ] | ("Pair" | "Result") "<" type_ref "," type_ref ">" | "Option" "<" type_ref ">" ;
 clause     = ("requires" | "ensures") expr ";" ;
 body       = "{" { "let" ID "=" expr ";" } "return" expr ";" "}" ;
 expr       = prefix { binary-op prefix } ;
@@ -44,7 +44,9 @@ prefix     = ID | INTEGER | "true" | "false" | "self" | "result"
            | "parallel" body "and" body
            | "Pair" "::" "<" type_ref "," type_ref ">" "." "Both" "(" expr "," expr ")"
            | "Option" "::" "<" type_ref ">" "." ( "None" | "Some" "(" expr ")" )
+           | "Result" "::" "<" type_ref "," type_ref ">" "." ("Ok" | "Err") "(" expr ")"
            | ID "(" list(expr) ")"
+           | ID [ "." ID ] "::" "<" nonempty(type_ref) ">" "(" list(expr) ")"
            | ID "." ID [ "." ID ] [ "(" list(expr) ")" ]
            | "sim" "." "load" "(" expr ")"
            | "sim" "." "save" "(" expr "," expr ")"
@@ -92,7 +94,9 @@ nonempty(X) = X { "," X } [ "," ] ;
 
 `match` は対象を一度だけ評価し、対応するタグの腕から値を得る。すべてのタグをちょうど一度記述する必要がある。腕のパターンはタグのペイロードと同数の識別子を持ち、その腕だけで使える。タグと全フィールドが等しい場合に、同じ列挙型の値同士は等しい。
 
-コンストラクタで篩型のフィールドに整数を渡すときは、篩型の述語を証明する。本体の `match` が対象のタグから取り出したフィールドは、その宣言型と篩型の条件を引き継ぐ。SMTには代数的データ型として表現し、タグに応じてペイロードの型制約を適用する。組み込み型 `Pair<L, R>` は唯一のタグ `Both` を持ち、型付きの2値を保持する。組み込み型 `Option<T>` は値のない `None` または値を一つ持つ `Some(T)` を表す。型引数を明示するコンストラクタは `Pair::<L, R>.Both(left, right)`、`Option::<T>.None`、`Option::<T>.Some(value)`。ユーザー定義の型パラメーターや線形列挙型は移植中である。
+コンストラクタで篩型のフィールドに整数を渡すときは、篩型の述語を証明する。本体の `match` が対象のタグから取り出したフィールドは、その宣言型と篩型の条件を引き継ぐ。SMTには代数的データ型として表現し、タグに応じてペイロードの型制約を適用する。組み込み型 `Pair<L, R>` は `Both(L, R)`、`Option<T>` は `None` または `Some(T)`、`Result<T, E>` は `Ok(T)` または `Err(E)` を持つ。型を明示する場合は `Result::<Int, Bool>.Ok(42)` のように書く。JSON 境界では `{"tag":"Ok","values":[42]}` のようにタグとペイロードを渡す。
+
+`fn identity<T>(value: T) -> T effects {} { return value; }` のように関数の型パラメーターを宣言し、`identity::<Int>(42)` のように型引数を指定する。宣言時にはパラメーターを未解釈ソートとして契約と本体を証明し、呼び出し時には実際の型や篩型条件を使って再検証する。実行用コードは呼び出し元に具体化される。CLI や生成 Go パッケージから呼び出す場合は、型を指定した通常の関数を入口にする。
 
 ## ストレージの状態
 

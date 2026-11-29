@@ -18,19 +18,28 @@ struct EnumSchema {
 }
 
 fn is_enum(ctx: Core, kind: String) -> Bool effects {} {
-    if is_pair(kind) || is_option(kind) { return true; }
+    if is_pair(kind) || is_option(kind) || is_result(kind) { return true; }
     if same(kind, "Int") || same(kind, "Bool") || same(kind, "") { return false; }
     return declaration(ctx, ctx.declarations, "enum", kind).kind != 0;
 }
 
 fn smt_sort(ctx: Core, kind: String) -> String effects {} {
+    if opaque_type(kind) { return kind; }
     if is_pair(kind) { return pair_smt_sort(ctx, kind); }
     if is_option(kind) { return three("(AmberOption ", smt_sort(ctx, option_item(kind)), ")"); }
+    if is_result(kind) {
+        let fields = three(smt_sort(ctx, binary_left(kind, 8)), " ", smt_sort(ctx, binary_right(kind, 8)));
+        return three("(AmberResult ", fields, ")");
+    }
     if is_enum(ctx, kind) { return pair("type$", kind); }
     return base(ctx, kind);
 }
 
 fn enum_symbol(kind: String, tag: String) -> String effects {} {
+    if is_result(kind) {
+        if same(tag, "Ok") { return "amber_ok"; }
+        return "amber_err";
+    }
     if is_pair(kind) { return "amber_both"; }
     if is_option(kind) {
         if same(tag, "Some") { return "amber_some"; }
@@ -40,6 +49,10 @@ fn enum_symbol(kind: String, tag: String) -> String effects {} {
 }
 
 fn enum_field_symbol(kind: String, tag: String, index: Int) -> String effects {} {
+    if is_result(kind) {
+        if same(tag, "Ok") { return "amber_ok_value"; }
+        return "amber_err_value";
+    }
     if is_option(kind) { return "amber_option_value"; }
     if is_pair(kind) {
         if index == 0 { return "amber_left"; }
@@ -48,8 +61,13 @@ fn enum_field_symbol(kind: String, tag: String, index: Int) -> String effects {}
     return three(pair("field$", kind), pair("$", tag), pair("$", num.format(index)));
 }
 
-fn enum_test(kind: String, tag: String, value: String) -> String effects {} {
+fn enum_test(ctx: Core, kind: String, tag: String, value: String) -> String effects {} {
     if is_pair(kind) { return "true"; }
+    if is_result(kind) || is_option(kind) {
+        let field = smt_unary(enum_field_symbol(kind, tag, 0), value);
+        let reconstructed = enum_construct_smt(ctx, kind, tag, pair(" ", field));
+        return smt_binary("=", value, reconstructed);
+    }
     return smt_unary(three("(_ is ", enum_symbol(kind, tag), ")"), value);
 }
 
@@ -113,6 +131,12 @@ fn find_variant(ctx: Core, at: Token, name: Token) -> VariantSpec effects {} {
 }
 
 fn find_typed_variant(ctx: Core, kind: String, name: Token) -> VariantSpec effects {} {
+    if is_result(kind) {
+        if !same(name.spelling, "Ok") && !same(name.spelling, "Err") {
+            let issue = error_at(name.start, pair("unknown Result variant ", name.spelling));
+        }
+        return new VariantSpec(name, result_fields(kind, name.spelling), name);
+    }
     if is_option(kind) {
         if !same(name.spelling, "None") && !same(name.spelling, "Some") {
             let issue = error_at(name.start, pair("unknown Option variant ", name.spelling));
@@ -129,6 +153,7 @@ fn find_typed_variant(ctx: Core, kind: String, name: Token) -> VariantSpec effec
 }
 
 fn enum_tags(ctx: Core, kind: String) -> String effects {} {
+    if is_result(kind) { return "Ok Err "; }
     if is_pair(kind) { return "Both "; }
     if is_option(kind) { return "None Some "; }
     return enum_nonempty(ctx, kind, enum_first(ctx, kind)).tags;
@@ -209,6 +234,11 @@ fn enum_layout(ctx: Core, id: Token) -> Parsed effects {} {
 fn enum_acyclic_fields(ctx: Core, fields: String, path: String, at: Token) -> String effects {} {
     if same(fields, "") { return ""; }
     let kind = first_word(fields);
+    if is_result(kind) {
+        let children = pair(result_fields(kind, "Ok"), result_fields(kind, "Err"));
+        let checked = enum_acyclic_fields(ctx, children, path, at);
+        return enum_acyclic_fields(ctx, other_words(fields), path, at);
+    }
     if is_pair(kind) {
         let checked = enum_acyclic_fields(ctx, pair_fields(kind), path, at);
         return enum_acyclic_fields(ctx, other_words(fields), path, at);
@@ -257,7 +287,8 @@ fn schema_preamble(ctx: Core) -> String effects {} {
     let schema = enum_schema(ctx, ctx.declarations);
     let pairs = "(declare-datatypes ((AmberPair 2)) ((par (L R) ((amber_both (amber_left L) (amber_right R))))))\n";
     let options = "(declare-datatypes ((AmberOption 1)) ((par (T) ((amber_none) (amber_some (amber_option_value T))))))\n";
-    let builtin = pair(pairs, options);
+    let results = "(declare-datatypes ((AmberResult 2)) ((par (T E) ((amber_ok (amber_ok_value T)) (amber_err (amber_err_value E))))))\n";
+    let builtin = three(pairs, options, results);
     if same(schema.sorts, "") { return builtin; }
     let nominal = three(three("(declare-datatypes (", schema.sorts, ") ("), schema.bodies, "))\n");
     return pair(builtin, nominal);
@@ -274,17 +305,17 @@ fn enum_payload_domain(ctx: Core, kind: String, spec: VariantSpec, value: String
 fn enum_domain_cases(ctx: Core, kind: String, at: Token, value: String) -> String effects {} {
     if same(at.spelling, "}") { return "true"; }
     let spec = variant_spec(ctx, at);
-    let matches = enum_test(kind, at.spelling, value);
+    let matches = enum_test(ctx, kind, at.spelling, value);
     let rule = guarded(matches, enum_payload_domain(ctx, kind, spec, value, spec.fields, 0));
     return both(rule, enum_domain_cases(ctx, kind, enum_next(ctx.source, spec.next), value));
 }
 
 fn enum_domain(ctx: Core, kind: String, value: String) -> String effects {} {
+    if is_result(kind) {
+        return both(builtin_arm_domain(ctx, kind, "Ok", value), builtin_arm_domain(ctx, kind, "Err", value));
+    }
     if is_option(kind) {
-        let tag = new Token(1, "Some", 0, 0);
-        let spec = find_typed_variant(ctx, kind, tag);
-        let rule = enum_payload_domain(ctx, kind, spec, value, spec.fields, 0);
-        return guarded(enum_test(kind, "Some", value), rule);
+        return builtin_arm_domain(ctx, kind, "Some", value);
     }
     if is_pair(kind) {
         let tag = new Token(1, "Both", 0, 0);
@@ -292,4 +323,11 @@ fn enum_domain(ctx: Core, kind: String, value: String) -> String effects {} {
         return enum_payload_domain(ctx, kind, spec, value, spec.fields, 0);
     }
     return enum_domain_cases(ctx, kind, enum_first(ctx, kind), value);
+}
+
+fn builtin_arm_domain(ctx: Core, kind: String, label: String, value: String) -> String effects {} {
+    let tag = new Token(1, label, 0, 0);
+    let spec = find_typed_variant(ctx, kind, tag);
+    let rule = enum_payload_domain(ctx, kind, spec, value, spec.fields, 0);
+    return guarded(enum_test(ctx, kind, label, value), rule);
 }

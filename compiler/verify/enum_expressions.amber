@@ -49,6 +49,10 @@ fn enum_construct_smt(ctx: Core, kind: String, tag: String, args: String) -> Str
     if is_option(kind) && same(tag, "None") {
         return three("(as amber_none ", smt_sort(ctx, kind), ")");
     }
+    if is_result(kind) {
+        let constructor = three(three("(as ", symbol, " "), smt_sort(ctx, kind), ")");
+        return three(pair("(", constructor), args, ")");
+    }
     if same(args, "") { return symbol; }
     return three(pair("(", symbol), args, ")");
 }
@@ -99,11 +103,11 @@ fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, tags: String,
     }
     let spec = find_typed_variant(ctx, subject.kind, token);
     let pattern = enum_pattern(ctx, subject, local, spec, scan(source, token.end));
-    let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state);
+    let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings);
     let value = core_expression_as(scope, take(source, pattern.next, "=>"), 1, expected);
     let next = enum_next(source, value.next);
     let covered = three(seen, tag, " ");
-    let smt_when = enum_test(subject.kind, tag, subject.smt);
+    let smt_when = enum_test(ctx, subject.kind, tag, subject.smt);
     let safe = guarded(smt_when, value.safe);
     let go_when = three(pair(local, ".Is("), three(text.quote(subject.kind), ", ", text.quote(tag)), ")");
     let line = three(three("if ", go_when, " {\n"), pattern.go_code, three("return ", value.go_code, "\n}\n"));

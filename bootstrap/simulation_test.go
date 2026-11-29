@@ -75,12 +75,7 @@ fn two_rolls() -> Pair effects {Random} { return Pair.Values(roll(), roll()); }
 		project := t.TempDir()
 		billing := filepath.Join(root, "examples", "billing")
 		writeFile(t, filepath.Join(project, "ledger.amber"), readFile(t, filepath.Join(billing, "ledger.amber")))
-		checkout := readFile(t, filepath.Join(billing, "checkout.amber"))
-		checkout, _, found := strings.Cut(checkout, "fn authorize(")
-		if !found {
-			t.Fatal("expected the billing checkout to include its generic examples")
-		}
-		writeFile(t, filepath.Join(project, "checkout.amber"), checkout)
+		writeFile(t, filepath.Join(project, "checkout.amber"), readFile(t, filepath.Join(billing, "checkout.amber")))
 		policy := filepath.Join(project, "policy.json")
 		const allowed = `{"layers":{"domain":{"depends_on":[],"effects":[]},"application":{"depends_on":["domain"],"effects":["Clock","Random"]}}}`
 		writeFile(t, policy, allowed)
@@ -91,6 +86,23 @@ fn two_rolls() -> Pair effects {Random} { return Pair.Values(roll(), roll()); }
 		if err != nil || strings.TrimSpace(string(result)) != want {
 			t.Fatalf("billing checkout returned %v\n%s\nexpected %s", err, result, want)
 		}
+		for _, example := range []struct{ function, args, result string }{
+			{"authorize", `[{"tag":"Declined","values":[25]}]`, `{"tag":"Err","values":[25]}`},
+			{"successful_receipt", `[{"tag":"Err","values":[25]}]`, `"None"`},
+			{"successful_receipt", `[{"tag":"Ok","values":[{"tag":"Issued","values":[75,1700000000,98]}]}]`,
+				`{"tag":"Some","values":[{"tag":"Issued","values":[75,1700000000,98]}]}`},
+		} {
+			command := exec.Command(compiler, "run", project, "checkout."+example.function, "--args", example.args)
+			command.Dir = root
+			output, err := command.CombinedOutput()
+			expected := `{"result":` + example.result + `,"seed":1,"trace":[]}`
+			if err != nil || strings.TrimSpace(string(output)) != expected {
+				t.Fatalf("%s returned %v\n%s\nexpected %s", example.function, err, output, expected)
+			}
+		}
+		invoke(t, "argument violates refinement", "run", project, "checkout.successful_receipt", "--args", `[{"tag":"Err","values":[-1]}]`)
+		invoke(t, "", "spec-check", project)
+		invoke(t, "", "compare", project, project)
 		writeFile(t, policy, strings.Replace(allowed, `,"Random"`, "", 1))
 		invoke(t, "layer application does not allow Random", "check", project)
 	})

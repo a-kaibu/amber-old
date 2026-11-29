@@ -46,9 +46,19 @@ assert.equal((await execute(outcome, 'credited(issue(42))')).output?.trim(), '42
 assert.match((await execute(ledger, '', 'compile')).output ?? '', /func a_debit\(/);
 assert.match((await execute(concurrency, '', 'compile')).output ?? '', /amber_sim\.Parallel\(/);
 assert.match((await execute(replication, '', 'compile')).output ?? '', /amber_sim\.Receive\(/);
+const genericResult = `
+module generic layer application;
+fn unwrap<T>(input: Result<T, T>) -> T effects {} {
+  return match input { Ok(value) => value, Err(value) => value };
+}
+fn verified() -> Int effects {} ensures result == 42; {
+  return unwrap::<Int>(Result::<Int, Int>.Err(42));
+}
+`;
+assert.equal((await execute(genericResult, 'verified()')).output?.trim(), '42');
 const manyDeclarations = [
   'module many layer application;',
   ...Array.from({ length: 320 }, (_, index) => `fn f${index}() -> Int effects {} { return ${index}; }`),
 ].join('\n');
 assert.match((await execute(manyDeclarations, '', 'compile')).output ?? '', /func a_f319\(/);
-console.log('Wasm: evaluation, contracts, enums, parallel and node operations passed.');
+console.log('Wasm: evaluation, contracts, enums, generics, parallel and node operations passed.');

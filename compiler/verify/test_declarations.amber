@@ -39,7 +39,7 @@ fn verified_test(ctx: Core, id: Token, keyword: String, selected: Bool) -> Verif
     let at = take(ctx.source, effects_decl.next, "{");
     let storage = has_word(effects_decl.code, "Storage");
     let state = initial_storage(storage);
-    let scope = new Core(ctx.source, ctx.declarations, "", 0, true, state, ctx.schema, effects_decl.code, "", state);
+    let scope = new Core(ctx.source, ctx.declarations, "", 0, true, state, ctx.schema, effects_decl.code, "", state, "");
     let value = assertion_list(scope, at);
     let decls = pair(store_smt(storage), simulation_smt(effects_decl.code));
     let label = public_symbol(ctx.source, id);

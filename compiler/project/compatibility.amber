@@ -49,19 +49,25 @@ fn comparison_symbol(index: Int) -> String effects {} {
 
 fn comparison_view(ctx: Core, id: Token) -> ContractView effects {} {
     let source = ctx.source;
-    let args = comparison_parameters(ctx, take(source, scan(source, id.end), "("), 0);
+    let formals = type_parameters(source, scan(source, id.end));
+    let args = comparison_parameters(ctx, take(source, formals.next, "("), 0);
     let output = recognized_type(ctx, take(source, args.next, "->"));
     let capability = function_effects(source, output.next);
     let storage = has_word(capability.code, "Storage");
-    let pre_scope = pure_context(source, ctx.declarations, args.bindings, false, initial_storage(storage), ctx.schema);
+    let pre_scope = comparison_scope(ctx, args.bindings, initial_storage(storage));
     let pre = clauses(pre_scope, capability.next, "requires");
     let post = contract_guarantee(ctx, args, output.code, capability.next, "compat_result", comparison_final_state(storage));
     return new ContractView(args, output.code, storage, capability.code, pre.pre, post, capability.next);
 }
 
+fn comparison_scope(ctx: Core, bindings: String, state: String) -> Core effects {} {
+    let pure = pure_context(ctx.source, ctx.declarations, bindings, false, state, ctx.schema);
+    return type_context(pure, ctx.type_bindings, ctx.schema);
+}
+
 fn contract_guarantee(ctx: Core, args: ContractInputs, kind: String, at: Token, output_symbol: String, final_state: String) -> String effects {} {
     let outputs = pair_name("result", kind, output_symbol, args.bindings);
-    let old = pure_context(ctx.source, ctx.declarations, outputs, false, initial_storage(!same(final_state, "")), ctx.schema);
+    let old = comparison_scope(ctx, outputs, initial_storage(!same(final_state, "")));
     let scope = state_context(old, final_state);
     return clauses(scope, at, "ensures").post;
 }
@@ -148,12 +154,15 @@ fn compare_function(previous: Core, current: Core, id: Token, revised: Token) ->
     if revised.kind == 0 || private_function_at(current.source, current.declarations, revised) {
         return new FunctionCompatibility(false, pair(key, "{\"compatible\":false,\"diagnostics\":[{\"code\":\"E_REMOVED_FUNCTION\"}]}"));
     }
-    let old = comparison_view(previous, id);
-    let new_view = comparison_view(current, revised);
-    if !same(old.args.kinds, new_view.args.kinds) || !same(old.result_kind, new_view.result_kind) {
+    let old_params = type_parameters(previous.source, scan(previous.source, id.end));
+    let new_params = type_parameters(current.source, scan(current.source, revised.end));
+    let old = comparison_view(abstract_context(previous, old_params, id), id);
+    let typed = abstract_context(current, new_params, revised);
+    let new_view = comparison_view(typed, revised);
+    if !same(old_params.sorts, new_params.sorts) || !same(old.args.kinds, new_view.args.kinds) || !same(old.result_kind, new_view.result_kind) {
         return new FunctionCompatibility(false, pair(key, "{\"compatible\":false,\"diagnostics\":[{\"code\":\"E_CHANGED_SIGNATURE\"}]}"));
     }
-    let diagnostics = compare_contracts(current, revised, old, new_view);
+    let diagnostics = compare_contracts(typed, revised, old, new_view);
     let compatible = same(diagnostics, "");
     let status = three("{\"compatible\":", bool_json(compatible), ",\"parameters\":[");
     let details = three(pair(names_json(old.args.names), "],\"diagnostics\":["), diagnostics, "]}");

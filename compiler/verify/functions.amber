@@ -42,23 +42,28 @@ fn decoder(ctx: Core, kind: String) -> String effects {} {
     if same(kind, "Bool") { return "amber.ReadBool"; }
     if is_pair(kind) { return pair_go_decoder(ctx, kind); }
     if is_option(kind) { return option_go_decoder(ctx, kind); }
+    if is_result(kind) { return result_go_decoder(ctx, kind); }
     if is_enum(ctx, kind) { return pair("decode_", kind); }
     return "amber.ReadInt";
 }
 
 fn parameters(ctx: Core, formal: Token, actual: Token, bind_actual: Bool, index: Int) -> Parameters effects {} {
+    return typed_parameters(ctx, ctx, formal, actual, bind_actual, index);
+}
+
+fn typed_parameters(ctx: Core, shape: Core, formal: Token, actual: Token, bind_actual: Bool, index: Int) -> Parameters effects {} {
     let source = ctx.source;
     if same(formal.spelling, ")") {
         return parameters_end(ctx, scan(source, formal.end), actual, bind_actual, index);
     }
     let id = check_name(source, formal);
-    let label = recognized_type(ctx, take(source, id.next, ":"));
+    let label = recognized_type(shape, take(source, id.next, ":"));
     let kind = label.code;
     let next = after_comma(source, label.next);
     let value = param_value(ctx, kind, formal, actual, bind_actual);
     let convert = coerce(ctx, value, kind);
     let arg_next = advance_argument(source, value.next, bind_actual, next);
-    let tail = parameters(after_term(ctx, value), next, arg_next, bind_actual, step(index));
+    let tail = typed_parameters(after_term(ctx, value), shape, next, arg_next, bind_actual, step(index));
     let dupe = binding(tail.bindings, formal.spelling, 0, formal);
     if !same(dupe.kind, "") {
         let issue = error_at(formal.start, "duplicate parameter");
@@ -130,7 +135,7 @@ fn body_expression(ctx: Core, token: Token, expected: String) -> CheckedBody eff
 
 fn continue_body(ctx: Core, id: Token, value: Term, expected: String) -> CheckedBody effects {} {
     let scope = pair_name(id.spelling, value.kind, value.smt, ctx.bindings);
-    let inner = new Core(ctx.source, ctx.declarations, scope, ctx.call_depth, ctx.calls, state_after(ctx, value), ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state);
+    let inner = new Core(ctx.source, ctx.declarations, scope, ctx.call_depth, ctx.calls, state_after(ctx, value), ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings);
     let tail = body_expression(inner, take(ctx.source, value.next, ";"), expected);
     let final = tail.value;
     let all = plain_term(final.go_code, final.smt, final.kind, both(value.safe, final.safe), final.next);
@@ -160,6 +165,10 @@ fn effects_end(source: String, token: Token) -> Token effects {} {
 }
 
 fn core_call(ctx: Core, token: Token, actual: Token, key: String) -> Term effects {} {
+    return core_call_types(ctx, token, actual, key, "");
+}
+
+fn core_call_types(ctx: Core, token: Token, actual: Token, key: String, arguments_types: String) -> Term effects {} {
     if !ctx.calls || ctx.call_depth >= 16 {
         return plain_term(error_at(token.start, "calls in contracts and recursive or deeply nested calls are unsupported"), "", "", "", token);
     }
@@ -167,28 +176,42 @@ fn core_call(ctx: Core, token: Token, actual: Token, key: String) -> Term effect
     let id = declaration(ctx, ctx.declarations, "fn", key);
     if id.kind == 0 {
         let scenario = declaration(ctx, ctx.declarations, "simulation", key);
-        if scenario.kind != 0 { return core_scenario_call(ctx, token, actual, scenario, key); }
+        if scenario.kind != 0 {
+            if !same(arguments_types, "") { let issue = error_at(token.start, "E_TYPE_ARITY: a simulation has no type arguments"); }
+            return core_scenario_call(ctx, token, actual, scenario, key);
+        }
         return plain_term(error_at(token.start, pair("unknown function ", token.spelling)), "", "", "", token);
     }
     let visibility = check_function_visibility(source, token, id);
-    let params = parameters(ctx, take(source, scan(source, id.end), "("), actual, true, 0);
-    let output = recognized_type(ctx, take(source, params.next, "->"));
+    let formals = type_parameters(source, scan(source, id.end));
+    let substitutions = parameter_types(formals.names, arguments_types, 0, false, token);
+    let typed = type_context(ctx, substitutions, ctx.schema);
+    let params = typed_parameters(ctx, typed, take(source, formals.next, "("), actual, true, 0);
+    let output = recognized_type(typed, take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     let allowed = check_call_effects(ctx, token, effects_decl.code);
     let storage = has_word(effects_decl.code, "Storage");
     let initial = callee_storage(storage, params.state_after);
-    let pure = pure_context(source, ctx.declarations, params.bindings, false, initial, ctx.schema);
+    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, initial, ctx.schema, effects_decl.code, effect_site(ctx, token), initial, substitutions);
+    let pure = contract_context(callee, params.bindings, initial);
     let pre = clauses(pure, effects_decl.next, "requires");
-    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, initial, ctx.schema, effects_decl.code, effect_site(ctx, token), initial);
     let implementation = body_expression(callee, take(source, pre.next, "{"), output.code);
     let value = implementation.value;
     let output_ok = coerce(ctx, value, output.code);
     let guarantee = call_postcondition(callee, effects_decl.next, output.code, implementation, storage);
     let safe = both(params.domain, both(pre.pre, both(value.safe, both(domain(ctx, output.code, value), guarantee))));
-    let arguments = callable_arguments(effects_decl.code, params.go_args);
-    let call = three(pair("a_", key), "(", pair(arguments, ")"));
+    let call = go_call(callee, key, formals, params, output.code, implementation);
     let resulting_state = call_state(storage, implementation.final_state, params.state_after);
     return new Term(call, value.smt, output.code, safe, params.argument_next, resulting_state);
+}
+
+fn go_call(ctx: Core, key: String, formals: TypeParameters, params: Parameters, kind: String, body: CheckedBody) -> String effects {} {
+    if same(formals.names, "") {
+        let arguments = callable_arguments(ctx.capabilities, params.go_args);
+        return three(pair("a_", key), "(", pair(arguments, ")"));
+    }
+    let signature = three(pair("(func(", params.go_code), ") amber.", pair(base(ctx, kind), " {\n"));
+    return three(signature, body.go_code, three("})(", params.go_args, ")"));
 }
 
 fn callee_storage(storage: Bool, state: String) -> String effects {} {
@@ -213,5 +236,5 @@ fn call_postcondition(ctx: Core, at: Token, kind: String, body: CheckedBody, sto
 }
 
 fn contract_context(ctx: Core, bindings: String, state: String) -> Core effects {} {
-    return new Core(ctx.source, ctx.declarations, bindings, 0, false, state, ctx.schema, "", "", ctx.old_state);
+    return new Core(ctx.source, ctx.declarations, bindings, 0, false, state, ctx.schema, "", "", ctx.old_state, ctx.type_bindings);
 }

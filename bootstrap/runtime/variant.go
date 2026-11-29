@@ -111,3 +111,20 @@ func OptionDecoder[T any](kind string, payload func(Arguments, int) T) func(Argu
 		})
 	}
 }
+
+func ResultDecoder[T, E any](kind string, ok func(Arguments, int) T, failed func(Arguments, int) E) func(Arguments, int) Variant {
+	return func(values Arguments, index int) Variant {
+		return ReadVariant(values, index, kind, func(tag string, items Arguments) Variant {
+			CheckArity(items, 1)
+			switch tag {
+			case "Ok":
+				return NewVariant(kind, "Ok", ok(items, 0))
+			case "Err":
+				return NewVariant(kind, "Err", failed(items, 0))
+			default:
+				Fail(fmt.Sprintf("unknown variant for %s: %s", kind, tag))
+				return Variant{}
+			}
+		})
+	}
+}

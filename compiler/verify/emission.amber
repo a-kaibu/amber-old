@@ -34,15 +34,22 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
     let name = check_name(source, id);
     let unique = unique_declaration(ctx, "fn", id);
     let distinct = no_other_callable(ctx, "simulation", id);
-    let params = parameters(ctx, take(source, name.next, "("), id, false, 0);
+    let formals = type_parameters(source, name.next);
+    let typed = abstract_context(ctx, formals, id);
+    return verified_function_body(typed, id, formals);
+}
+
+fn verified_function_body(ctx: Core, id: Token, formals: TypeParameters) -> VerifiedFunction effects {} {
+    let source = ctx.source;
+    let params = parameters(ctx, take(source, formals.next, "("), id, false, 0);
     let output = recognized_type(ctx, take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     let storage = has_word(effects_decl.code, "Storage");
     let uses_sim = simulation_effects(effects_decl.code);
     let initial_state = initial_storage(storage);
-    let pre_context = pure_context(source, ctx.declarations, params.bindings, false, initial_state, ctx.schema);
+    let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema, effects_decl.code, "", initial_state, ctx.type_bindings);
+    let pre_context = contract_context(body_context, params.bindings, initial_state);
     let pre = clauses(pre_context, effects_decl.next, "requires");
-    let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema, effects_decl.code, "", initial_state);
     let implementation = body_expression(body_context, take(source, pre.next, "{"), output.code);
     let value = implementation.value;
     let return_ok = coerce(ctx, value, output.code);
@@ -55,6 +62,7 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
     let possible = establish(ctx, id.start, scope, assumptions, "sat", pair("impossible precondition for ", display));
     let invalid = both(assumptions, violation);
     let checked = establish(ctx, id.start, scope, invalid, "unsat", pair("contract or call obligation failed for ", display));
+    if !same(formals.names, "") { return new VerifiedFunction("", "", "", "", pre.next, value.next); }
     let fault_safe = storage_fault_safe(ctx, effects_decl.code, params.smt_declarations, invalid);
     let go_params = parameter_prefix(uses_sim, "amber_sim *amber.Simulation", parameter_prefix(storage, "amber_storage *amber.StorageState", params.go_code));
     let go_values = parameter_prefix(uses_sim, "amber_sim", parameter_prefix(storage, "amber_storage", params.go_args));

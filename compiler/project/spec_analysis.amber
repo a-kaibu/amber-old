@@ -70,7 +70,8 @@ fn spec_array_declaration(symbol: String) -> String effects {} {
 }
 
 fn spec_entry(ctx: Core, id: Token, label: String) -> String effects {} {
-    return three(text.quote(label), ":", spec_function(ctx, id));
+    let formals = type_parameters(ctx.source, scan(ctx.source, id.end));
+    return three(text.quote(label), ":", spec_function(abstract_context(ctx, formals, id), id));
 }
 
 fn spec_entries(ctx: Core, at: Token, requested: String) -> String effects {} {

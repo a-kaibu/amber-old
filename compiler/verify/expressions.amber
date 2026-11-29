@@ -13,8 +13,9 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
     }
     if same(token.spelling, "match") { return enum_match(ctx, token, after, expected); }
     if same(token.spelling, "parallel") { return parallel_expression(ctx, token, expected); }
-    if builtin_enum_name(token.spelling) && same(after.spelling, ":") && same(scan(source, after.end).spelling, ":") {
-        return explicit_builtin(ctx, token.spelling, after);
+    if token.kind == 1 && double_colon(source, after) {
+        if builtin_enum_name(token.spelling) { return explicit_builtin(ctx, token.spelling, after); }
+        return explicit_call(ctx, token, after, local_symbol(source, token));
     }
     if same(token.spelling, "if") {
         let condition = core_expression_as(ctx, after, 1, "Bool");

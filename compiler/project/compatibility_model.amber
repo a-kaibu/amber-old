@@ -55,6 +55,11 @@ fn model_enum_fields(ctx: Core, source: String, at: Int, kinds: String) -> Model
 fn model_enum(ctx: Core, source: String, at: Int, kind: String) -> ModelValue effects {} {
     let parenthesized = text.byte(source, at) == 40;
     let atom = constructor_atom(source, at, parenthesized);
+    if is_result(kind) {
+        let tag = result_model_tag(atom.json);
+        let fields = model_enum_fields(ctx, source, atom.next_offset, result_fields(kind, tag));
+        return new ModelValue(three(three("{\"tag\":", text.quote(tag), ",\"values\":["), fields.json, "]}"), fields.next_offset);
+    }
     if is_option(kind) {
         if same(atom.json, "amber_none") { return new ModelValue("\"None\"", atom.next_offset); }
         if same(atom.json, "as") && parenthesized {
@@ -86,6 +91,12 @@ fn model_enum(ctx: Core, source: String, at: Int, kind: String) -> ModelValue ef
     return new ModelValue(json, values.next_offset);
 }
 
+fn result_model_tag(constructor: String) -> String effects {} {
+    if same(constructor, "amber_ok") { return "Ok"; }
+    let checked = model_assert(constructor, "amber_err");
+    return "Err";
+}
+
 fn model_list_end(source: String, at: Int, depth: Int) -> Int effects {} {
     let byte = text.byte(source, at);
     if byte < 0 { let issue = text.fail("unterminated list in solver model"); }
@@ -102,6 +113,10 @@ fn constructor_atom(source: String, at: Int, parenthesized: Bool) -> ModelValue 
 
 fn read_model_value(ctx: Core, source: String, at: Int, kind: String) -> ModelValue effects {} {
     let start = skip(source, at);
+    if opaque_type(kind) {
+        let atom = model_atom(source, start);
+        return new ModelValue(text.quote(atom.json), atom.next_offset);
+    }
     if same(kind, "Bool") {
         let atom = model_atom(source, start);
         if !same(atom.json, "true") && !same(atom.json, "false") {

@@ -1,0 +1,20 @@
+fn is_result(kind: String) -> Bool effects {} {
+    return text.length(kind) > 8 && same(text.slice(kind, 0, 8), "Result$<");
+}
+
+fn result_fields(kind: String, tag: String) -> String effects {} {
+    if same(tag, "Ok") { return pair(binary_left(kind, 8), " "); }
+    return pair(binary_right(kind, 8), " ");
+}
+
+fn result_go_validator(ctx: Core, kind: String, name: String) -> String effects {} {
+    let prefix = pair("value.Is(", text.quote(kind));
+    let ok = go_and(pair(prefix, ", \"Ok\") && value.Arity() == 1"), enum_valid_fields(ctx, result_fields(kind, "Ok"), 0));
+    let bad = go_and(pair(prefix, ", \"Err\") && value.Arity() == 1"), enum_valid_fields(ctx, result_fields(kind, "Err"), 0));
+    return three("func(value amber.Variant) bool { return ", three(ok, " || ", bad), three(" }(", name, ")"));
+}
+
+fn result_go_decoder(ctx: Core, kind: String) -> String effects {} {
+    let parts = three(decoder(ctx, binary_left(kind, 8)), ", ", decoder(ctx, binary_right(kind, 8)));
+    return three(pair("amber.ResultDecoder(", text.quote(kind)), ", ", pair(parts, ")"));
+}
