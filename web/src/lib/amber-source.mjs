@@ -66,3 +66,12 @@ export const sourceTree = buildTree(sourceFiles);
 export function readSource(path) {
   return readFile(resolve(repository, path), 'utf8');
 }
+
+export function sourceSymbols(code) {
+  const declaration = /^(?:private\s+)?(?:linear\s+)?(fn|type|enum|struct|property|simulation|protocol)\s+([A-Za-z_]\w*)\b/;
+  const external = /^(?:private\s+)?extern\s+go\s+(?:checked|trusted)\s+"(?:[^"\\]|\\.)*"\s+[\w.]+\s+(fn)\s+([A-Za-z_]\w*)\b/;
+  return code.split(/\r\n?|\n/).flatMap((line, index) => {
+    const match = declaration.exec(line.trimStart()) ?? external.exec(line.trimStart());
+    return match ? [{ kind: match[1], name: match[2], line: index + 1 }] : [];
+  });
+}

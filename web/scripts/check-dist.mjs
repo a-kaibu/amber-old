@@ -46,9 +46,24 @@ for (const path of pagesWithAmber) {
   assert(block, `${path}: no Amber code block`);
   assert(new Set(block.match(/--0:#[\da-f]{6}/gi)).size > 1, `${path}: Amber syntax was not highlighted`);
   if (path.startsWith('source/')) {
-    assert(/class="ln"[^>]*>1</.test(block), `${path}: missing code line numbers`);
+    assert(/class="ln"[^>]*href="#L1"[^>]*>1</.test(block), `${path}: missing line number link`);
     assert(html.includes('aria-label="ファイルツリー"'), `${path}: missing file tree`);
     assert(html.includes('https://github.dev/a-kaibu/amber/blob/main/'), `${path}: missing VS Code for the Web link`);
+    const rows = Array.from(block.matchAll(/id="L(\d+)"/g), ([, line]) => Number(line));
+    assert(rows.length > 0 && rows.every((line, index) => line === index + 1), `${path}: invalid line anchors`);
+    for (const [, line] of html.matchAll(/href="#L(\d+)"/g)) {
+      assert(rows.includes(Number(line)), `${path}: line link #L${line} has no target`);
+    }
   }
+}
+
+for (const [path, symbol] of [
+  ['compiler/core/enum_layout', 'VariantSpec'],
+  ['examples/billing/adapter', 'count_flags'],
+  ['examples/indexed/series', 'nth'],
+  ['examples/linear/transaction', 'Payment'],
+]) {
+  const html = await readFile(htmlPath(`source/${path}/`), 'utf8');
+  assert(html.includes(`class="source-symbol-name">${symbol}</span>`), `${path}: missing outline entry ${symbol}`);
 }
 console.log(`Verified deployment links and Amber syntax highlighting on ${pagesWithAmber.length} pages.`);

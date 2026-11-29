@@ -1,7 +1,7 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 import { Code } from '@astrojs/starlight/components';
-import { sourceHref, sourceTree } from '../../lib/amber-source.mjs';
+import { sourceHref, sourceSymbols, sourceTree } from '../../lib/amber-source.mjs';
 import './workspace.css';
 import SourceTree from './SourceTree.astro';
 
@@ -10,6 +10,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const parts = file?.split('/') ?? [];
 const name = parts.at(-1);
 const lines = code?.trimEnd().split(/\r?\n/).length;
+const symbols = code ? sourceSymbols(code) : [];
 const repo = 'a-kaibu/amber';
 const github = 'https://github.com/' + repo + (file ? '/blob/main/' + parts.map(encodeURIComponent).join('/') : '');
 const vscode = github.replace('https://github.com/', 'https://github.dev/');
@@ -61,10 +62,30 @@ const examples = [
           <nav class="source-tabs" aria-label="最近開いたファイル" data-file-tabs>
             <a href={sourceHref(base, file)} aria-current="page"><span class="file-icon" aria-hidden="true"></span>{name}</a>
           </nav>
-          <div class="source-code-panel" tabindex="0" role="region" aria-label={`${name} のコード`} data-code-panel>
-            <Code lang="amber" code={code} frame="none" showLineNumbers />
+          <div class="source-reading-area">
+            {symbols.length > 0 && (
+              <details class="source-outline" data-outline open>
+                <summary><span class="chevron" aria-hidden="true"></span>アウトライン</summary>
+                <nav aria-label="ファイル内の宣言">
+                  <ul role="list">
+                    {symbols.map(({ kind, name, line }) => (
+                      <li><a href={`#L${line}`} title={`${name} · ${line} 行目`}>
+                        <span class="source-symbol-name">{name}</span>
+                        <span class="source-symbol-kind">{kind}</span>
+                      </a></li>
+                    ))}
+                  </ul>
+                </nav>
+              </details>
+            )}
+            <div class="source-code-panel" tabindex="0" role="region" aria-label={`${name} のコード`} data-code-panel>
+              <Code lang="amber" code={code} frame="none" showLineNumbers meta="sourceLinks wrap" />
+            </div>
           </div>
-          <div class="source-status"><span>Amber</span><span>{lines} 行</span></div>
+          <div class="source-status">
+            <button type="button" class="source-wrap" aria-pressed="true" data-wrap-toggle>折り返し</button>
+            <span>Amber</span><span>{lines} 行</span>
+          </div>
         </>
       ) : (
         <div class="source-start">
@@ -89,7 +110,25 @@ const examples = [
       const files = this.querySelectorAll<HTMLAnchorElement>('[data-source-file]');
       const directories = Array.from(this.querySelectorAll<HTMLDetailsElement>('[data-directory]'));
       const noFiles = this.querySelector<HTMLElement>('[data-no-files]');
+      const outline = this.querySelector<HTMLDetailsElement>('[data-outline]');
       const openBeforeSearch = new Map<HTMLDetailsElement, boolean>();
+
+      if (outline && matchMedia('(max-width: 62rem)').matches) outline.open = false;
+
+      const wrapToggle = this.querySelector<HTMLButtonElement>('[data-wrap-toggle]');
+      const panel = this.querySelector<HTMLElement>('[data-code-panel]');
+      const pre = panel?.querySelector('pre');
+      if (wrapToggle && panel && pre) {
+        wrapToggle.addEventListener('click', () => {
+          const top = panel.getBoundingClientRect().top;
+          const firstVisible = Array.from(pre.querySelectorAll('.ec-line')).find((line) =>
+            line.getBoundingClientRect().bottom > top);
+          const wrapped = pre.classList.toggle('wrap');
+          wrapToggle.setAttribute('aria-pressed', String(wrapped));
+          if (wrapped) panel.scrollLeft = 0;
+          if (firstVisible) panel.scrollTop += firstVisible.getBoundingClientRect().top - top;
+        });
+      }
 
       toggle?.addEventListener('click', () => {
         const open = this.dataset.open !== 'true';
