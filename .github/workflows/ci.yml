@@ -368,8 +368,10 @@ jobs:
             PATH= "$amber" run "$source" workload --args '[18446744073709551616]' --seed "$seed" > build/isolated-native.json
             PATH= build/wasmtime run --dir . "$wasm" run "$source" workload --args '[18446744073709551616]' --seed "$seed" > build/isolated-wasi.json
             PATH= "$amber" run "$source" workload --args '[18446744073709551616]' --replay build/isolated-wasi.json > build/isolated-replay.json
+            PATH= build/wasmtime run --dir . "$wasm" run "$source" workload --args '[18446744073709551616]' --replay build/isolated-native.json > build/isolated-wasi-replay.json
             cmp build/isolated-native.json build/isolated-wasi.json
             cmp build/isolated-replay.json build/isolated-wasi.json
+            cmp build/isolated-wasi-replay.json build/isolated-native.json
             grep -Fq '"result":true' build/isolated-native.json
           done
       - name: Prove Go equivalence for indexed and nested vector operations

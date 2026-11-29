@@ -112,13 +112,10 @@ impl Executable {
             });
         }
         let cache = cache.map(cache::Cache::new).transpose()?;
-        let results = targets
-            .into_iter()
-            .map(|target| match &cache {
-                Some(cache) if target.kind != "benchmark" => cache.run(self, target, iterations),
-                _ => self.run_test(target, iterations),
-            })
-            .collect::<Answer<Vec<_>>>()?;
+        let results = ordered_results(&targets, |target| match &cache {
+            Some(cache) if target.kind != "benchmark" => cache.run(self, target, iterations),
+            _ => self.run_test(target, iterations),
+        })?;
         Ok(TestReport {
             ok: results.iter().all(|result| result.ok),
             results,
@@ -218,6 +215,44 @@ impl Executable {
             start.map(|start| start.elapsed().as_nanos().min(u64::MAX.into()) as u64);
         Ok(outcome)
     }
+}
+
+fn ordered_results(
+    targets: &[&Target],
+    run: impl Fn(&Target) -> Answer<Outcome> + Sync,
+) -> Answer<Vec<Outcome>> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4)
+            .min(targets.len());
+        if workers > 1 && targets.iter().all(|target| target.kind != "benchmark") {
+            let threaded = std::thread::scope(|scope| {
+                let mut tasks = Vec::with_capacity(workers);
+                for batch in targets.chunks(targets.len().div_ceil(workers)) {
+                    let run = &run;
+                    tasks.push(std::thread::Builder::new().spawn_scoped(scope, move || {
+                        batch
+                            .iter()
+                            .map(|target| run(target))
+                            .collect::<Answer<Vec<_>>>()
+                    })?);
+                }
+                Ok::<_, std::io::Error>(tasks.into_iter().try_fold(
+                    Vec::new(),
+                    |mut results, task| {
+                        results.extend(task.join().map_err(|_| "test worker panicked")??);
+                        Ok(results)
+                    },
+                ))
+            });
+            if let Ok(results) = threaded {
+                return results;
+            }
+        }
+    }
+    targets.iter().map(|target| run(target)).collect()
 }
 
 impl Outcome {

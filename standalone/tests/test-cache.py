@@ -74,3 +74,12 @@ assert test(wasi, "--kind", "fuzz", "--record", failure, passes=False) == failed
 assert failure.read_bytes() == first
 replayed = json.loads(test(wasi, "--replay", failure, passes=False))
 assert replayed["results"][0]["arguments"] == ["123"]
+
+with tests.open("a", encoding="utf-8") as stream:
+    stream.write(
+        "test ordering_z effects {} { assert false; }\n"
+        "test ordering_a effects {} { assert false; }\n"
+    )
+report = json.loads(test(native, "--filter", "ordering_", "--kind", "test", "--record", failure, passes=False))
+assert [row["name"] for row in report["results"]] == ["ordering_a", "ordering_z"]
+assert json.loads(failure.read_bytes())["name"] == "ordering_a"
