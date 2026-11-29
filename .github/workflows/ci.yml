@@ -868,6 +868,25 @@ jobs:
           PATH= build/amber-standalone self-compile build/compiler.amber build/static-native.ir
           cmp build/native.ir build/static-native.ir
           tar -czf build/amber-standalone-x86_64-linux.tar.gz -C build amber-standalone
+      - name: Build dedicated application runtimes for Linux and Preview 3
+        run: |
+          set -eu
+          cargo build --manifest-path standalone/Cargo.toml --release --locked --features application-runtime --target-dir build/app-runtime --target x86_64-unknown-linux-musl
+          cargo +1.100.0 build --manifest-path standalone/Cargo.toml --release --locked --features application-runtime --target-dir build/app-runtime --target wasm32-wasip3
+          mkdir -p build/app-bundle
+          install build/app-runtime/x86_64-unknown-linux-musl/release/amber-standalone build/app-bundle/x86_64-linux
+          cp build/app-runtime/wasm32-wasip3/release/amber-standalone.wasm build/app-bundle/wasm32-wasip3.wasm
+          test "$(stat -c %s build/app-bundle/x86_64-linux)" -lt "$(stat -c %s build/amber-standalone)"
+          test "$(stat -c %s build/app-bundle/wasm32-wasip3.wasm)" -lt "$(stat -c %s standalone/target/wasm32-wasip3/release/amber-standalone.wasm)"
+          if PATH= build/amber-standalone link-compiler build/compiler.amber build/app-bundle/x86_64-linux build/invalid-compiler 2>build/runtime-error; then
+            exit 1
+          fi
+          grep -q E_RUNTIME_TEMPLATE build/runtime-error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-application-runtime-bootstrap
+          path: build/app-bundle/
+          if-no-files-found: error
       - name: Rebuild and run in an environment without language toolchains
         run: |
           set -eu
@@ -878,7 +897,7 @@ jobs:
           install standalone/target/x86_64-unknown-linux-musl/release/amber-standalone "$work/amber"
           install build/wasmtime "$work/wasmtime"
           cp standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$work/amber.wasm"
-          cp "$work/amber.wasm" "$work/amber-runtimes/wasm32-wasip3.wasm"
+          cp build/app-bundle/* "$work/amber-runtimes/"
           docker pull ubuntu:24.04
           docker run --rm -i --network none --user "$(id -u):$(id -g)" \
             --env HOME=/workspace --env XDG_CACHE_HOME=/workspace/.cache \
@@ -899,6 +918,8 @@ jobs:
           PATH= ./amber-next build billing --target wasm32-wasi -o billing-from-native.wasm
           PATH= ./wasmtime run --dir . amber-next.wasm build billing -o billing.wasm
           cmp billing-from-native.wasm billing.wasm
+          test "$(stat -c %s billing-native)" -eq "$(stat -c %s amber-runtimes/x86_64-linux)"
+          test "$(stat -c %s billing.wasm)" -eq "$(stat -c %s amber-runtimes/wasm32-wasip3.wasm)"
           request='{"function":"adapter.count_flags","args":[18446744073709551615],"trace":true}'
           printf '%s' "$request" | PATH= ./billing-native > billing-native.json
           printf '%s' "$request" | PATH= ./wasmtime run billing.wasm > billing-wasi.json
@@ -996,6 +1017,13 @@ jobs:
       - run: cargo build --manifest-path standalone/Cargo.toml --release --locked
       - run: node web/playground/build-assets.mjs
       - run: node web/playground/test-wasm.mjs ../public/amber-playground-worker.mjs
+      - name: Build the dedicated browser application runtime
+        run: |
+          set -eu
+          cargo build --manifest-path standalone/Cargo.toml --release --locked --features application-runtime,browser --target-dir build/app-runtime --target wasm32-unknown-unknown
+          mkdir -p build/app-bundle
+          cp build/app-runtime/wasm32-unknown-unknown/release/amber-standalone.wasm build/app-bundle/wasm32-browser.wasm
+          test "$(stat -c %s build/app-bundle/wasm32-browser.wasm)" -lt "$(stat -c %s web/public/playground-runtime/amber.wasm)"
       - name: Self-compile from a linked browser module without tools on PATH
         run: |
           set -eu
@@ -1007,13 +1035,18 @@ jobs:
           PATH= "$amber" self-compile build/browser-test/compiler.amber build/browser-test/native.ir
           PATH= "$amber" link-compiler build/browser-test/compiler.amber "$browser" build/browser-test/linked.wasm
           PATH= "$host" standalone/tests/browser.mjs build/browser-test/linked.wasm build/browser-test/compiler.amber build/browser-test/native.ir
-          PATH= "$amber" build examples/bootstrap/receipt.amber --target wasm32-browser --runtime-template "$browser" -o build/browser-test/receipt.wasm
+          PATH= "$amber" build examples/bootstrap/receipt.amber --target wasm32-browser --runtime-template build/app-bundle/wasm32-browser.wasm -o build/browser-test/receipt.wasm
           PATH= "$host" --input-type=module -e '
             import {readFileSync} from "node:fs";
             import {createBrowserCompiler} from "./standalone/browser.mjs";
             const run = await createBrowserCompiler(readFileSync("build/browser-test/receipt.wasm"));
             if (await run("application", "balance=") !== "balance=75") process.exit(1);
           '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-application-runtime-browser
+          path: build/app-bundle/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: amber-standalone-browser
@@ -1036,11 +1069,19 @@ jobs:
           PATH= "$amber" link-compiler build/compiler.amber "$amber" build/amber-next
           codesign --verify --strict build/amber-next
           PATH= build/amber-next check examples/certified
-          PATH= build/amber-next build examples/bootstrap/receipt.amber -o build/receipt
+          cargo build --manifest-path standalone/Cargo.toml --release --locked --features application-runtime --target-dir build/app-runtime
+          mkdir -p build/app-bundle
+          cp build/app-runtime/release/amber-standalone build/app-bundle/aarch64-macos
+          PATH= build/amber-next build examples/bootstrap/receipt.amber --runtime-template build/app-bundle/aarch64-macos -o build/receipt
           codesign --verify --strict build/receipt
           test "$(printf 'balance=' | PATH= build/receipt)" = balance=75
           cp build/amber-next build/amber-standalone
           tar -czf build/amber-standalone-aarch64-macos.tar.gz -C build amber-standalone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-application-runtime-macos
+          path: build/app-bundle/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: amber-standalone-aarch64-macos
@@ -1055,6 +1096,7 @@ jobs:
           persist-credentials: false
       - run: rustup target add aarch64-unknown-linux-musl
       - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --target aarch64-unknown-linux-musl
+      - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --features application-runtime --target-dir build/app-runtime --target aarch64-unknown-linux-musl
       - name: Run and package the static ARM64 compiler
         run: |
           set -eu
@@ -1067,7 +1109,16 @@ jobs:
           PATH= "$amber" assemble compiler build/compiler.amber
           PATH= "$amber" link-compiler build/compiler.amber "$amber" build/amber-standalone
           PATH= build/amber-standalone run examples/indexed series.final_sample | grep -q '"result":30'
+          mkdir -p build/app-bundle
+          install build/app-runtime/aarch64-unknown-linux-musl/release/amber-standalone build/app-bundle/aarch64-linux
+          PATH= build/amber-standalone build examples/bootstrap/receipt.amber --runtime-template build/app-bundle/aarch64-linux -o build/receipt
+          test "$(printf 'balance=' | PATH= build/receipt)" = balance=75
           tar -czf build/amber-standalone-aarch64-linux.tar.gz -C build amber-standalone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-application-runtime-linux-arm
+          path: build/app-bundle/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: amber-standalone-aarch64-linux
@@ -1082,9 +1133,11 @@ jobs:
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             artifact: amber-standalone-x86_64-windows
+            runtime: x86_64-windows.exe
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             artifact: amber-standalone-aarch64-windows
+            runtime: aarch64-windows.exe
     runs-on: ${{ matrix.runner }}
     env:
       RUSTFLAGS: -C target-feature=+crt-static
@@ -1094,6 +1147,7 @@ jobs:
           persist-credentials: false
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --target ${{ matrix.target }}
+      - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --features application-runtime --target-dir build/app-runtime --target ${{ matrix.target }}
       - name: Link the next Windows compiler and build an application without tools on PATH
         shell: pwsh
         run: |
@@ -1102,11 +1156,19 @@ jobs:
           $amber = (Resolve-Path 'standalone/target/${{ matrix.target }}/release/amber-standalone.exe').Path
           $env:Path = ''
           New-Item -ItemType Directory -Force build | Out-Null
+          New-Item -ItemType Directory -Force build/app-bundle | Out-Null
+          $runtime = 'build/app-bundle/${{ matrix.runtime }}'
+          Copy-Item 'build/app-runtime/${{ matrix.target }}/release/amber-standalone.exe' $runtime
           & $amber assemble compiler build/compiler.amber
           & $amber link-compiler build/compiler.amber $amber build/amber-standalone.exe
-          & ./build/amber-standalone.exe build examples/certified -o build/ledger.exe
+          & ./build/amber-standalone.exe build examples/certified --runtime-template $runtime -o build/ledger.exe
           $result = '{"function":"ledger.debit","args":[100,25]}' | & ./build/ledger.exe
           if (($result | ConvertFrom-Json) -ne 75) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-application-runtime-${{ matrix.runtime }}
+          path: build/app-bundle/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
@@ -1119,22 +1181,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: amber-standalone-*
-          path: inputs
+          pattern: amber-application-runtime-*
+          merge-multiple: true
+          path: amber-runtimes
       - name: Package the seven application runtime targets
         run: |
           set -eu
-          mkdir -p amber-runtimes
-          for target in x86_64-linux aarch64-linux aarch64-macos; do
-            archive="inputs/amber-standalone-$target/amber-standalone-$target.tar.gz"
-            tar -xOf "$archive" amber-standalone > "amber-runtimes/$target"
-            chmod +x "amber-runtimes/$target"
+          for target in x86_64-linux aarch64-linux aarch64-macos x86_64-windows.exe aarch64-windows.exe wasm32-wasip3.wasm wasm32-browser.wasm; do
+            test -s "amber-runtimes/$target"
           done
-          for target in x86_64-windows aarch64-windows; do
-            install -m 755 "inputs/amber-standalone-$target/amber-standalone.exe" "amber-runtimes/$target.exe"
-          done
-          cp inputs/amber-standalone-wasip3/amber-standalone.wasm amber-runtimes/wasm32-wasip3.wasm
-          cp inputs/amber-standalone-browser/amber.wasm amber-runtimes/wasm32-browser.wasm
+          chmod +x amber-runtimes/x86_64-linux amber-runtimes/aarch64-linux amber-runtimes/aarch64-macos
           tar -czf amber-runtimes.tar.gz amber-runtimes
       - uses: actions/upload-artifact@v4
         with:

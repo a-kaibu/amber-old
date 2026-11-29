@@ -4,24 +4,36 @@ use std::hint::black_box;
 pub(crate) mod codesign;
 mod target;
 
-const PREFIX: &[u8] = b"\0amber-compiler-image:v1\x1e\r\n";
+const COMPILER_PREFIX: &[u8] = b"\0amber-compiler-image:v1\x1e\r\n";
+const APPLICATION_PREFIX: &[u8] = b"\0amber-application-slot:v1\x1e\r\n";
 const SUFFIX: &[u8] = b"\r\n\x1fend-amber-compiler-image\0";
 const CAPACITY: usize = 4 * 1024 * 1024;
-const PAYLOAD: usize = PREFIX.len() + 4;
-const BLOCK: usize = PAYLOAD + CAPACITY + SUFFIX.len();
+const SLOT_PREFIX: &[u8] = if cfg!(feature = "application-runtime") {
+    APPLICATION_PREFIX
+} else {
+    COMPILER_PREFIX
+};
+const SLOT_SIZE: usize = slot_size(SLOT_PREFIX);
+#[cfg(not(feature = "application-runtime"))]
 const SEED: &[u8] = include_bytes!("../seed/compiler.ir");
+#[cfg(feature = "application-runtime")]
+const SEED: &[u8] = b"amber-unlinked-application\n";
 
 #[used]
-static LINKED_COMPILER: [u8; BLOCK] = initial_template();
+static LINKED_IMAGE: [u8; SLOT_SIZE] = initial_template();
 
-const fn initial_template() -> [u8; BLOCK] {
+const fn slot_size(prefix: &[u8]) -> usize {
+    prefix.len() + 4 + CAPACITY + SUFFIX.len()
+}
+
+const fn initial_template() -> [u8; SLOT_SIZE] {
     assert!(SEED.len() <= CAPACITY);
-    let mut block = [0xff; BLOCK];
-    let (prefix, rest) = block.split_at_mut(PREFIX.len());
+    let mut block = [0xff; SLOT_SIZE];
+    let (prefix, rest) = block.split_at_mut(SLOT_PREFIX.len());
     let (size, rest) = rest.split_at_mut(4);
     let (payload, suffix) = rest.split_at_mut(CAPACITY);
     let (seed, _) = payload.split_at_mut(SEED.len());
-    prefix.copy_from_slice(PREFIX);
+    prefix.copy_from_slice(SLOT_PREFIX);
     size.copy_from_slice(&(SEED.len() as u32).to_le_bytes());
     seed.copy_from_slice(SEED);
     suffix.copy_from_slice(SUFFIX);
@@ -34,35 +46,42 @@ pub fn compiler() -> Answer<Program> {
 
 pub fn embedded() -> Answer<&'static [u8]> {
     // The linker can replace the image after the runtime has been built.
-    let block = black_box(&LINKED_COMPILER);
-    image(block)
+    image(black_box(&LINKED_IMAGE), SLOT_PREFIX.len())
 }
 
-pub fn link(mut executable: Vec<u8>, compiled: &[u8]) -> Answer<Vec<u8>> {
+pub fn link(executable: Vec<u8>, compiled: &[u8]) -> Answer<Vec<u8>> {
+    install(executable, compiled, &[COMPILER_PREFIX])
+}
+
+fn install(mut executable: Vec<u8>, compiled: &[u8], prefixes: &[&[u8]]) -> Answer<Vec<u8>> {
     if compiled.len() > CAPACITY {
-        return Err("compiler IR exceeds the runtime template capacity".into());
+        return Err("Amber IR exceeds the runtime template capacity".into());
     }
-    let mut blocks = executable
-        .windows(PREFIX.len())
-        .enumerate()
-        .filter_map(|(offset, marker)| {
-            if marker != PREFIX {
-                return None;
-            }
-            let block = executable.get(offset..offset + BLOCK)?;
-            block.ends_with(SUFFIX).then_some(offset)
-        });
-    let offset = blocks
+    let mut blocks = prefixes.iter().flat_map(|&prefix| {
+        executable
+            .windows(prefix.len())
+            .enumerate()
+            .filter_map(move |(offset, marker)| (marker == prefix).then_some(offset))
+            .filter_map(|offset| {
+                let end = offset.checked_add(slot_size(prefix))?;
+                let block = executable.get(offset..end)?;
+                block
+                    .ends_with(SUFFIX)
+                    .then_some((offset..end, prefix.len()))
+            })
+    });
+    let (range, prefix_size) = blocks
         .next()
-        .ok_or("runtime template has no compiler image")?;
+        .ok_or("E_RUNTIME_TEMPLATE: template has no compatible Amber image slot")?;
     if blocks.next().is_some() {
-        return Err("runtime template has multiple compiler images".into());
+        return Err("E_RUNTIME_TEMPLATE: template has multiple Amber image slots".into());
     }
-    let record = &mut executable[offset..offset + BLOCK];
-    image(record)?;
-    record[PREFIX.len()..PAYLOAD].copy_from_slice(&(compiled.len() as u32).to_le_bytes());
-    record[PAYLOAD..PAYLOAD + CAPACITY].fill(0xff);
-    record[PAYLOAD..PAYLOAD + compiled.len()].copy_from_slice(compiled);
+    let record = &mut executable[range];
+    image(record, prefix_size)?;
+    let payload = prefix_size + 4;
+    record[prefix_size..payload].copy_from_slice(&(compiled.len() as u32).to_le_bytes());
+    record[payload..payload + CAPACITY].fill(0xff);
+    record[payload..payload + compiled.len()].copy_from_slice(compiled);
     if target::macho(&executable) {
         codesign::refresh(&mut executable)?;
     }
@@ -75,13 +94,14 @@ pub fn link_application(template: Vec<u8>, image: &[u8], target: &str) -> Answer
             "E_RUNTIME_TEMPLATE: executable template does not match {target}"
         ));
     }
-    link(template, image)
+    install(template, image, &[APPLICATION_PREFIX, COMPILER_PREFIX])
 }
 
-fn image(block: &[u8]) -> Answer<&[u8]> {
-    let len = u32::from_le_bytes(block[PREFIX.len()..PAYLOAD].try_into().unwrap()) as usize;
+fn image(block: &[u8], prefix_size: usize) -> Answer<&[u8]> {
+    let payload = prefix_size + 4;
+    let len = u32::from_le_bytes(block[prefix_size..payload].try_into().unwrap()) as usize;
     if len == 0 || len > CAPACITY {
-        return Err("invalid length in the linked compiler image".into());
+        return Err("invalid length in the linked Amber image".into());
     }
-    Ok(&block[PAYLOAD..PAYLOAD + len])
+    Ok(&block[payload..payload + len])
 }

@@ -151,11 +151,6 @@ fn discover_template(target: &str, host: &str) -> Answer<Vec<u8>> {
         .ok()
         .or_else(|| std::env::args_os().next().map(PathBuf::from));
     if let Some(executable) = executable {
-        if target == host
-            && let Ok(template) = fs::read(&executable)
-        {
-            return Ok(template);
-        }
         let installed = containing_directory(&executable)
             .join("amber-runtimes")
             .join(&name);
@@ -168,6 +163,11 @@ fn discover_template(target: &str, host: &str) -> Answer<Vec<u8>> {
                     installed.display()
                 ));
             }
+        }
+        if target == host
+            && let Ok(template) = fs::read(&executable)
+        {
+            return Ok(template);
         }
     }
     Err(format!(

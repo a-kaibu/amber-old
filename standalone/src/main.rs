@@ -35,6 +35,8 @@ fn main() -> ExitCode {
     let outcome = seed::embedded().and_then(|bytes| {
         if application::is_application(bytes) {
             application::installed(bytes)
+        } else if cfg!(feature = "application-runtime") {
+            Err("E_RUNTIME_TEMPLATE: no Amber application is linked".into())
         } else {
             let args: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
             command(&args)

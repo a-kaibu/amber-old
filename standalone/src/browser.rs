@@ -31,6 +31,9 @@ impl Browser {
                 .map_err(|_| "Amber application output is not UTF-8")?;
             return Ok(json!({ "output": output }));
         }
+        if cfg!(feature = "application-runtime") {
+            return Err("this Amber runtime only runs linked applications".into());
+        }
         let source = checked_source(source)?;
         let expression = checked_source(expression)?;
         let inputs = [source, expression];
@@ -52,6 +55,9 @@ impl Browser {
     }
 
     fn resume(&mut self, answer: &[u8]) -> Answer<Value> {
+        if cfg!(feature = "application-runtime") {
+            return Err("no Amber solver query is pending".into());
+        }
         std::str::from_utf8(answer).map_err(|_| "SMT response is not UTF-8")?;
         let Pending { invocation, query } = self
             .pending
