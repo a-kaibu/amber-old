@@ -22,6 +22,24 @@ pub(super) struct Snapshot {
     pub tests: bool,
 }
 
+#[derive(Default)]
+pub(super) struct SymbolCache {
+    last: Option<(Vec<u8>, Option<Api>)>,
+}
+
+impl SymbolCache {
+    pub fn get(&mut self, compiler: &Program, source: &[u8]) -> Option<&Api> {
+        if self.last.as_ref().is_none_or(|(bytes, _)| bytes != source) {
+            let report = compiler
+                .text_entry("a_semantic_api", &[source, b""], &mut solver::solve)
+                .ok()
+                .and_then(|report| serde_json::from_slice(&report).ok());
+            self.last = Some((source.to_vec(), report));
+        }
+        self.last.as_ref()?.1.as_ref()
+    }
+}
+
 pub(super) fn context(path: &Path) -> PathBuf {
     let parent = containing_directory(path);
     if parent.join("policy.json").is_file() {
@@ -77,28 +95,71 @@ impl Snapshot {
         str::from_utf8(&self.source[file.range.clone()]).expect("checked UTF-8")
     }
 
+    fn module_files<'a>(
+        &'a self,
+        api: &'a Api,
+    ) -> impl Iterator<Item = (&'a Module, &'a SourceFile)> {
+        api.modules.iter().zip(
+            self.files
+                .iter()
+                .filter(|file| !project::is_test(&file.path)),
+        )
+    }
+
+    fn declaration<'a>(&'a self, api: &'a Api, symbol: &Symbol) -> Option<&'a SourceFile> {
+        self.module_files(api)
+            .find(|(module, _)| module.name == symbol.module)
+            .map(|(_, file)| file)
+    }
+
+    fn location(&self, symbol: &Symbol, file: &SourceFile) -> Option<Json> {
+        let [start, end] = symbol.name_bytes;
+        let text = self.text(file);
+        if start > end || end > text.len() {
+            // Declarations in test sources are outside the owning implementation.
+            return None;
+        }
+        Some(json!({
+            "uri": uri(&file.path)?,
+            "range": text_range(text, start..end, file.bom_bytes),
+        }))
+    }
+
+    pub fn outline(&self, api: &Api, document: &Document) -> Json {
+        let Some((owner, file)) = self
+            .module_files(api)
+            .find(|(_, file)| file.path == document.path)
+        else {
+            return json!([]);
+        };
+        let symbols = api
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.module == owner.name)
+            .filter_map(|symbol| {
+                Some(json!({
+                    "name": symbol.name.rsplit('.').next()?,
+                    "kind": symbol.lsp_kind()?,
+                    "location": self.location(symbol, file)?,
+                }))
+            })
+            .collect::<Vec<_>>();
+        json!(symbols)
+    }
+
     pub fn symbol(
         &self,
-        compiler: &Program,
+        api: &Api,
         document: &Document,
         position: Position,
         definition: bool,
     ) -> Option<Json> {
         let offset = byte_at(&document.text, position)?;
         let (selection, word) = token_at(&document.text, offset)?;
-        let report = compiler
-            .text_entry("a_semantic_api", &[&self.source, b""], &mut solver::solve)
-            .ok()?;
-        let api: Api = serde_json::from_slice(&report).ok()?;
-        let modules = api.modules.iter().zip(
-            self.files
-                .iter()
-                .filter(|file| !project::is_test(&file.path)),
-        );
         let owner = project::test_owner(&document.path);
         let current = owner.as_deref().unwrap_or(&document.path);
-        let module = modules
-            .clone()
+        let module = self
+            .module_files(api)
             .find(|(_, file)| file.path == current)
             .map(|(module, _)| module.name.as_str());
         let name = if word.contains('.') || !self.source.starts_with(&[30]) {
@@ -110,11 +171,8 @@ impl Snapshot {
         if symbol.public == Some(false) && module != Some(symbol.module.as_str()) {
             return None;
         }
-        let declaration = modules
-            .into_iter()
-            .find(|(module, _)| module.name == symbol.module)
-            .map(|(_, file)| file);
-        let [start, end] = symbol.name_bytes;
+        let declaration = self.declaration(api, symbol);
+        let [start, _] = symbol.name_bytes;
         let is_declaration = declaration.is_some_and(|file| {
             file.path == document.path && selection.start == start + file.bom_bytes
         });
@@ -127,11 +185,7 @@ impl Snapshot {
             return None;
         }
         if definition {
-            let declaration = declaration?;
-            return Some(json!({
-                "uri": uri(&declaration.path)?,
-                "range": text_range(self.text(declaration), start..end, declaration.bom_bytes),
-            }));
+            return self.location(symbol, declaration?);
         }
         Some(json!({
             "contents": {"kind": "plaintext", "value": symbol.hover()},
@@ -141,7 +195,7 @@ impl Snapshot {
 }
 
 #[derive(Deserialize)]
-struct Api {
+pub(super) struct Api {
     modules: Vec<Module>,
     symbols: Vec<Symbol>,
 }
@@ -176,6 +230,16 @@ struct Parameter {
 }
 
 impl Symbol {
+    fn lsp_kind(&self) -> Option<u8> {
+        match self.kind.as_str() {
+            "function" | "extern_go" => Some(12),
+            "enum" | "linear_enum" => Some(10),
+            "protocol" => Some(11),
+            "refinement" => Some(23),
+            _ => None,
+        }
+    }
+
     fn hover(&self) -> String {
         if let Some(definition) = &self.definition {
             return definition.trim_end().to_owned();

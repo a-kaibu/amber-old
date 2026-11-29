@@ -61,6 +61,7 @@ call_at = application.splitlines()[2].index("lib.twice") + 4
 at(2, call_at, "textDocument/hover", 2)
 at(2, call_at, "textDocument/definition", 3)
 at(1, 16, "textDocument/hover", 4)
+send("textDocument/documentSymbol", {"textDocument": {"uri": math_uri}}, 7)
 change(math_uri, 2, source.replace("return x + x", "return ?finish"))
 change(math_uri, 3, source)
 change(math_uri, 2, source.replace("return x + x", "return 1"))
@@ -75,7 +76,12 @@ scratch_text = (
 opened(scratch_uri, scratch_text)
 send("textDocument/formatting", {"textDocument": {"uri": scratch_uri}, "options": {"tabSize": 4, "insertSpaces": True}}, 6)
 send("textDocument/didClose", {"textDocument": {"uri": scratch_uri}})
+change(math_uri, 6, source + "enum Flag { On, Off }\r\n")
+send("textDocument/documentSymbol", {"textDocument": {"uri": math_uri}}, 8)
 send("textDocument/didClose", {"textDocument": {"uri": math_uri}})
+single_uri = (root / "build" / "solo.amber").as_uri()
+opened(single_uri, "module solo layer app;\r\nfn answer() -> Int effects {} ensures result == 42; { return 42; }\r\n")
+send("textDocument/documentSymbol", {"textDocument": {"uri": single_uri}}, 9)
 send("shutdown", message_id=5)
 send("exit")
 
@@ -92,6 +98,7 @@ while remaining:
 
 responses = {frame["id"]: frame.get("result") for frame in frames if "id" in frame}
 assert responses[1]["capabilities"]["positionEncoding"] == "utf-16"
+assert responses[1]["capabilities"]["documentSymbolProvider"] is True
 assert "fn lib.twice(x: Int) -> Int effects {}" in responses[2]["contents"]["value"], frames
 assert "ensures" in responses[2]["contents"]["value"]
 assert responses[3] == {
@@ -104,6 +111,17 @@ assert responses[6] == [{
     "range": {"start": {"line": 0, "character": 0}, "end": {"line": 4, "character": 0}},
     "newText": scratch_text.replace("\treturn ?later;  ", "    return ?later;").replace(" }", "}"),
 }]
+assert responses[7] == [{"name": "twice", "kind": 12, "location": responses[3]}], frames
+assert responses[8] == responses[7] + [{
+    "name": "Flag",
+    "kind": 10,
+    "location": {"uri": math_uri, "range": {"start": {"line": 2, "character": 5}, "end": {"line": 2, "character": 9}}},
+}], frames
+assert responses[9] == [{
+    "name": "answer",
+    "kind": 12,
+    "location": {"uri": single_uri, "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 9}}},
+}], frames
 diagnostics = [frame["params"] for frame in frames if frame.get("method") == "textDocument/publishDiagnostics"]
 math_reports = [report for report in diagnostics if report["uri"] == math_uri]
 failed, = [report for report in math_reports if report.get("version") == 2]

@@ -2,7 +2,7 @@ mod document;
 
 use crate::ir::{Answer, Program};
 use crate::{analysis, format, proof, seed};
-use document::{Document, Documents, Position, Snapshot, TextRange};
+use document::{Document, Documents, Position, Snapshot, SymbolCache, TextRange};
 use serde_json::{Value as Json, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -16,6 +16,7 @@ pub fn run() -> Answer<bool> {
     let mut server = Server {
         compiler: seed::compiler()?,
         documents: Documents::new(),
+        symbols: SymbolCache::default(),
         initialized: false,
         shutdown: false,
     };
@@ -35,6 +36,7 @@ pub fn run() -> Answer<bool> {
 struct Server {
     compiler: Program,
     documents: Documents,
+    symbols: SymbolCache,
     initialized: bool,
     shutdown: bool,
 }
@@ -61,6 +63,7 @@ impl Server {
                             "hoverProvider": true,
                             "definitionProvider": true,
                             "documentFormattingProvider": true,
+                            "documentSymbolProvider": true,
                         },
                         "serverInfo": {"name": "Amber"},
                     })
@@ -98,6 +101,13 @@ impl Server {
                             return Ok(None);
                         }
                     }
+                }
+                "textDocument/documentSymbol" => {
+                    let Some(uri) = uri(params) else {
+                        send_error(output, id, -32602, "Expected a document")?;
+                        return Ok(None);
+                    };
+                    self.outline(uri).unwrap_or(Json::Null)
                 }
                 _ => {
                     send_error(output, id, -32601, "Method not found")?;
@@ -178,10 +188,18 @@ impl Server {
         self.diagnose(uri, output)
     }
 
-    fn symbol(&self, uri: &str, position: Position, definition: bool) -> Option<Json> {
+    fn symbol(&mut self, uri: &str, position: Position, definition: bool) -> Option<Json> {
         let document = self.documents.get(uri)?;
         let snapshot = Snapshot::read(document, &self.documents).ok()?;
-        snapshot.symbol(&self.compiler, document, position, definition)
+        let api = self.symbols.get(&self.compiler, &snapshot.source)?;
+        snapshot.symbol(api, document, position, definition)
+    }
+
+    fn outline(&mut self, uri: &str) -> Option<Json> {
+        let document = self.documents.get(uri)?;
+        let snapshot = Snapshot::read(document, &self.documents).ok()?;
+        let api = self.symbols.get(&self.compiler, &snapshot.source)?;
+        Some(snapshot.outline(api, document))
     }
 
     fn format(&self, uri: &str) -> Answer<Json> {
