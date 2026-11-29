@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::marker::PhantomData;
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,14 +92,63 @@ pub fn with_tests(path: &Path) -> Answer<Vec<u8>> {
 }
 
 pub fn pack(path: &Path, tests: bool, read: &impl Fn(&Path) -> Answer<Vec<u8>>) -> Answer<Vec<u8>> {
-    let kind = fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if !kind.is_dir() {
+    pack_sources(path, tests, &[], read, &mut |_, _, _| {})
+}
+
+pub struct SourceFile {
+    pub path: PathBuf,
+    pub range: Range<usize>,
+    pub bom_bytes: usize,
+}
+
+pub fn pack_mapped(
+    path: &Path,
+    tests: bool,
+    virtual_files: &[PathBuf],
+    read: &impl Fn(&Path) -> Answer<Vec<u8>>,
+) -> Answer<(Vec<u8>, Vec<SourceFile>)> {
+    let mut files = Vec::new();
+    let source = pack_sources(
+        path,
+        tests,
+        virtual_files,
+        read,
+        &mut |path, range, bom_bytes| {
+            files.push(SourceFile {
+                path: path.to_owned(),
+                range,
+                bom_bytes,
+            });
+        },
+    )?;
+    Ok((source, files))
+}
+
+fn pack_sources(
+    path: &Path,
+    tests: bool,
+    virtual_files: &[PathBuf],
+    read: &impl Fn(&Path) -> Answer<Vec<u8>>,
+    on_file: &mut impl FnMut(&Path, Range<usize>, usize),
+) -> Answer<Vec<u8>> {
+    let directory = match fs::metadata(path) {
+        Ok(kind) => kind.is_dir(),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && virtual_files.iter().any(|file| file == path) =>
+        {
+            false
+        }
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    if !directory {
         if is_test(path) {
             return Err("E_TEST_FILE: select the owning implementation file or directory".into());
         }
-        let mut source = checked_source(&read(path)?)?.to_vec();
+        let mut source = Vec::new();
+        append_file(&mut source, path, read, on_file)?;
         if tests {
-            append_tests(&mut source, path, read)?;
+            append_tests(&mut source, path, virtual_files, read, on_file)?;
         }
         return Ok(source);
     }
@@ -124,8 +174,8 @@ pub fn pack(path: &Path, tests: bool, read: &impl Fn(&Path) -> Answer<Vec<u8>>) 
         if is_test(&module) {
             if tests {
                 let owner = test_owner(&module).ok_or("E_TEST_FILE: expected a UTF-8 file name")?;
-                let is_regular =
-                    fs::symlink_metadata(&owner).is_ok_and(|metadata| metadata.is_file());
+                let is_regular = virtual_files.contains(&owner)
+                    || fs::symlink_metadata(&owner).is_ok_and(|metadata| metadata.is_file());
                 if !is_regular {
                     return Err(format!(
                         "E_TEST_FILE: {} has no implementation file {}",
@@ -145,18 +195,25 @@ pub fn pack(path: &Path, tests: bool, read: &impl Fn(&Path) -> Answer<Vec<u8>>) 
         }
         modules.push(module);
     }
+    modules.extend(
+        virtual_files
+            .iter()
+            .filter(|file| file.parent() == Some(path) && !is_test(file))
+            .cloned(),
+    );
     if modules.is_empty() {
         return Err("project has no Amber modules".into());
     }
     modules.sort();
+    modules.dedup();
     for (position, module) in modules.iter().enumerate() {
         if position != 0 {
             source.push(29);
         }
-        source.extend(checked_source(&read(module)?)?);
+        append_file(&mut source, module, read, on_file)?;
         source.push(b'\n');
         if tests {
-            append_tests(&mut source, module, read)?;
+            append_tests(&mut source, module, virtual_files, read, on_file)?;
         }
     }
     Ok(source)
@@ -168,7 +225,7 @@ pub fn is_test(path: &Path) -> bool {
         .is_some_and(|name| name.ends_with("_test.amber"))
 }
 
-fn test_owner(path: &Path) -> Option<std::path::PathBuf> {
+pub fn test_owner(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let stem = name
         .strip_suffix("_sim_test.amber")
@@ -179,7 +236,9 @@ fn test_owner(path: &Path) -> Option<std::path::PathBuf> {
 fn append_tests(
     source: &mut Vec<u8>,
     owner: &Path,
+    virtual_files: &[PathBuf],
     read: &impl Fn(&Path) -> Answer<Vec<u8>>,
+    on_file: &mut impl FnMut(&Path, Range<usize>, usize),
 ) -> Answer<()> {
     let stem = owner
         .file_name()
@@ -193,6 +252,9 @@ fn append_tests(
         }
         match fs::symlink_metadata(&path) {
             Ok(info) if info.is_file() => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && virtual_files.contains(&path) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Ok(_) => {
                 return Err(format!(
@@ -203,9 +265,23 @@ fn append_tests(
             Err(error) => return Err(format!("{}: {error}", path.display())),
         }
         source.extend([b'\n', 28]);
-        source.extend(checked_source(&read(&path)?)?);
+        append_file(source, &path, read, on_file)?;
         source.push(b'\n');
     }
+    Ok(())
+}
+
+fn append_file(
+    source: &mut Vec<u8>,
+    path: &Path,
+    read: &impl Fn(&Path) -> Answer<Vec<u8>>,
+    on_file: &mut impl FnMut(&Path, Range<usize>, usize),
+) -> Answer<()> {
+    let raw = read(path)?;
+    let checked = checked_source(&raw)?;
+    let start = source.len();
+    source.extend(checked);
+    on_file(path, start..source.len(), raw.len() - checked.len());
     Ok(())
 }
 

@@ -152,6 +152,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `fmt PATH` は指定ファイル、またはディレクトリ直下の `.amber` ファイルのインデントと行末の空白を整えます。行の区切り、文字列リテラル、コメント内の記号を保持します。`fmt PATH --check` は整形が必要なファイル名を出力して終了ステータス 1 を返します。
 
+`amber lsp` は標準入出力で Language Server Protocol 3.17 を使います。エディターの言語サーバー設定に実行器のパスと引数 `["lsp"]` を指定します。保存前の変更と新規ファイルを含めてプロジェクトを検証し、開いているファイルへ診断を返します。検証済みの関数の呼び出しと宣言ではホバー表示と定義への移動を利用できます。 [LSP 3.17 の仕様](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
+
 ```sh
 "$amber" api examples/billing checkout.attempt
 "$amber" api examples/linear transaction.Payment

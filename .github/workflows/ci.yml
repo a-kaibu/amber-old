@@ -211,6 +211,11 @@ jobs:
           PATH= "$amber" fmt build/fmt.amber --check
           PATH= "$amber" emit-ir build/fmt.amber build/fmt-after.ir
           cmp build/fmt-before.ir build/fmt-after.ir
+      - name: Diagnose and navigate unsaved Amber files over LSP
+        run: |
+          set -eu
+          python3 standalone/tests/lsp.py standalone/target/release/amber-standalone
+          python3 standalone/tests/lsp.py build/wasmtime run --dir "$PWD" standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu

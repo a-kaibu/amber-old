@@ -1,0 +1,107 @@
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+root = pathlib.Path.cwd()
+project = root / "build" / "editor test"
+project.mkdir(parents=True, exist_ok=True)
+math = project / "lib.amber"
+use = project / "app.amber"
+source = (
+    "module lib layer domain;\r\n"
+    "fn twice(x: Int) -> Int effects {} ensures result == x + x; { return x + x; }\r\n"
+)
+application = (
+    "module use layer app;\r\n"
+    "// ドメイン 😀 lib.twice()\r\n"
+    "fn call(x: Int) -> Int effects {} ensures result == x + x; { return lib.twice(x); }\r\n"
+)
+math.write_bytes(source.encode())
+use.write_bytes(application.encode())
+(project / "policy.json").write_text(
+    '{"layers":{"app":{"depends_on":["domain"],"effects":[]},"domain":{"depends_on":[],"effects":[]}}}',
+    encoding="utf-8",
+)
+scratch = project / "scratch.amber"
+scratch_uri = scratch.as_uri()
+math_uri = math.as_uri()
+use_uri = use.as_uri()
+messages = []
+
+
+def send(method, params=None, message_id=None):
+    request = {"jsonrpc": "2.0", "method": method}
+    if params is not None:
+        request["params"] = params
+    if message_id is not None:
+        request["id"] = message_id
+    body = json.dumps(request, ensure_ascii=False).encode()
+    messages.append(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+
+
+def opened(uri, text):
+    send("textDocument/didOpen", {"textDocument": {"languageId": "amber", "uri": uri, "version": 1, "text": text}})
+
+
+def change(uri, version, text):
+    send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]})
+
+
+def at(line, character, method, message_id):
+    send(method, {"textDocument": {"uri": use_uri}, "position": {"line": line, "character": character}}, message_id)
+
+
+send("initialize", {"capabilities": {}}, 1)
+send("initialized", {})
+opened(math_uri, source)
+opened(use_uri, application)
+call_at = application.splitlines()[2].index("lib.twice") + 4
+at(2, call_at, "textDocument/hover", 2)
+at(2, call_at, "textDocument/definition", 3)
+at(1, 16, "textDocument/hover", 4)
+change(math_uri, 2, source.replace("return x + x", "return ?finish"))
+change(math_uri, 3, source)
+change(math_uri, 2, source.replace("return x + x", "return 1"))
+opened(scratch_uri, "module scratch layer app; fn draft() -> Int effects {} ensures result == 0; { return ?later; }")
+send("textDocument/didClose", {"textDocument": {"uri": scratch_uri}})
+send("textDocument/didClose", {"textDocument": {"uri": math_uri}})
+send("shutdown", message_id=5)
+send("exit")
+
+result = subprocess.run(sys.argv[1:] + ["lsp"], input=b"".join(messages), capture_output=True, env={**os.environ, "PATH": ""}, timeout=60)
+if result.returncode != 0:
+    raise AssertionError(result.stderr.decode())
+frames = []
+remaining = result.stdout
+while remaining:
+    header, remaining = remaining.split(b"\r\n\r\n", 1)
+    size = int(header.removeprefix(b"Content-Length: "))
+    frames.append(json.loads(remaining[:size]))
+    remaining = remaining[size:]
+
+responses = {frame["id"]: frame.get("result") for frame in frames if "id" in frame}
+assert responses[1]["capabilities"]["positionEncoding"] == "utf-16"
+assert "fn lib.twice(x: Int) -> Int effects {}" in responses[2]["contents"]["value"], frames
+assert "ensures" in responses[2]["contents"]["value"]
+assert responses[3] == {
+    "uri": math_uri,
+    "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 8}},
+}, frames
+assert responses[4] is None
+assert responses[5] is None
+diagnostics = [frame["params"] for frame in frames if frame.get("method") == "textDocument/publishDiagnostics"]
+math_reports = [report for report in diagnostics if report["uri"] == math_uri]
+failed, = [report for report in math_reports if report.get("version") == 2]
+error, = failed["diagnostics"]
+assert error["code"] == "E_HOLE" and "expected type: Int" in error["message"], failed
+assert error["range"]["start"] == {"line": 1, "character": source.splitlines()[1].index("x + x; }")}
+assert not [report for report in math_reports if report.get("version") == 3 and report["diagnostics"]]
+assert math_reports[-1] == {"uri": math_uri, "diagnostics": []}
+assert math.read_bytes() == source.encode()
+assert not scratch.exists()
+scratch_reports = [report for report in diagnostics if report["uri"] == scratch_uri]
+assert scratch_reports[0]["diagnostics"][0].get("code") == "E_HOLE", scratch_reports
+assert scratch_reports[-1]["diagnostics"] == []
+print("Amber LSP passed")

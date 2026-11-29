@@ -11,12 +11,12 @@ struct Compatibility {
 }
 
 #[derive(Serialize)]
-struct Diagnostic<'a> {
+pub struct Diagnostic<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    byte: Option<usize>,
+    pub byte: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<&'a str>,
-    message: &'a str,
+    pub code: Option<&'a str>,
+    pub message: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     hole: Option<Hole<'a>>,
 }
@@ -66,14 +66,18 @@ pub fn check(source: &Path, options: &[PathBuf], mut json_output: bool) -> Answe
 fn verify(source: &Path, cache: Option<&Path>) -> Answer<()> {
     let compiler = seed::compiler()?;
     let input = project::verification_source(source)?;
-    if project::is_verified(&compiler, &input)? {
-        proof::verify(&compiler, &input, cache)
+    verify_source(&compiler, &input, cache)
+}
+
+pub fn verify_source(compiler: &Program, input: &[u8], cache: Option<&Path>) -> Answer<()> {
+    if project::is_verified(compiler, input)? {
+        proof::verify(compiler, input, cache)
     } else {
-        Program::read(&compile(&compiler, &input)?).map(|_| ())
+        Program::read(&compile(compiler, input)?).map(|_| ())
     }
 }
 
-fn diagnostic(message: &str) -> Diagnostic<'_> {
+pub fn diagnostic(message: &str) -> Diagnostic<'_> {
     let location = message
         .strip_prefix("byte ")
         .and_then(|message| message.split_once(": "))
