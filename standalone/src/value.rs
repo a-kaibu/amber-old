@@ -4,6 +4,8 @@ use std::rc::Rc;
 
 use crate::text;
 
+pub type Solver<'a> = dyn FnMut(&[u8]) -> Result<Vec<u8>, String> + 'a;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
     Bool,
@@ -153,11 +155,7 @@ impl Builtin {
         (inputs == expected).then_some(output)
     }
 
-    pub fn run(
-        self,
-        args: &[Value],
-        solve: &mut dyn FnMut(&[u8]) -> Result<Vec<u8>, String>,
-    ) -> Result<Value, String> {
+    pub fn run(self, args: &[Value], solve: &mut Solver<'_>) -> Result<Value, String> {
         use Builtin::*;
         let value = match self {
             Byte => Value::integer(

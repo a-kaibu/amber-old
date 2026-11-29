@@ -18,4 +18,22 @@ cmp build/native.ir build/wasi.ir
 
 各 `self-compile` は同梱のシードから三世代の IR を生成し、第2世代と第3世代が一致した場合に出力を保存します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
 
-この実行器の対象は構造体、関数、任意精度整数、真偽値、バイト列です。契約付きアプリケーションの通常ビルド、製品版のネイティブ AOT、WASI Component、ブラウザ用モジュールは移植中です。
+実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な真偽値の関数を対象に、Linux x86-64 ELF とブラウザ用 Wasm を生成します。ELF は Linux の終了システムコールを使い、`true` で終了コード 0 を返します。Wasm はインポートを持たず、`main()` から `true` を `1` として返します。
+
+```sh
+"$amber" build --target x86_64-linux standalone/tests/truth.amber -o build/truth
+"$amber" build --target wasm32-browser standalone/tests/truth.amber -o build/truth.wasm
+```
+
+契約付きアプリケーションの通常ビルド、全ての型とエフェクトの AOT、WASI Component、残りのネイティブ形式は移植中です。
+
+## 証明書
+
+`certify` はプロジェクトの検証義務を再生成し、線形整数算術と真偽値の範囲で証明書を作ります。`audit` は同じ検証義務に証明書を照合し、充足例と線形不等式の矛盾を独立して検査します。両コマンドは外部ソルバーを起動しません。`--cache` から読み出した証拠も再検査してから使います。
+
+```sh
+"$amber" certify examples/certified build/ledger.proof.json --cache build/proof-cache
+"$amber" audit examples/certified build/ledger.proof.json
+```
+
+現在の証明書形式は単一ファイルまたは実装モジュールを含むプロジェクトに対応します。非線形算術やストレージの配列を含む未対応の証明義務があれば、コマンドは失敗します。

@@ -52,3 +52,45 @@ jobs:
           wasm_result="$(printf 'balance=' | PATH= "$host" standalone/run-wasi.mjs "$wasm" run-ir build/receipt.ir)"
           test "$native_result" = balance=75
           test "$wasm_result" = "$native_result"
+      - name: Generate ELF and browser Wasm directly
+        run: |
+          set -eu
+          host="$(command -v node)"
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          source=standalone/tests/truth.amber
+          PATH= "$amber" build --target x86_64-linux "$source" -o build/truth
+          PATH= "$amber" build --target wasm32-browser "$source" -o build/truth.wasm
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" build --target x86_64-linux "$source" -o build/truth-wasi
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" build --target wasm32-browser "$source" -o build/truth-wasi.wasm
+          cmp build/truth build/truth-wasi
+          cmp build/truth.wasm build/truth-wasi.wasm
+          PATH= build/truth
+          PATH= "$host" --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            const {instance} = await WebAssembly.instantiate(readFileSync("build/truth.wasm"));
+            if (instance.exports.main() !== 1) process.exit(1);
+          '
+      - name: Audit proofs and recheck cached evidence without a solver
+        run: |
+          set -eu
+          host="$(command -v node)"
+          amber=standalone/target/release/amber-standalone
+          project=examples/certified
+          first="$(PATH= "$amber" certify "$project" build/ledger.proof.json --cache build/proof-cache)"
+          second="$(PATH= "$amber" certify "$project" build/ledger.cached.json --cache build/proof-cache)"
+          test "$first" = '{"proved":6,"reused":0}'
+          test "$second" = '{"proved":0,"reused":6}'
+          cmp build/ledger.proof.json build/ledger.cached.json
+          PATH= "$amber" audit "$project" build/ledger.proof.json
+          PATH= "$host" --input-type=module -e '
+            import {readFileSync, writeFileSync} from "node:fs";
+            const certificate = JSON.parse(readFileSync("build/ledger.proof.json"));
+            const witness = certificate.obligations[0].evidence.witness;
+            witness.a_self = "-1";
+            writeFileSync("build/ledger.forged.json", JSON.stringify(certificate));
+          '
+          if PATH= "$amber" audit "$project" build/ledger.forged.json 2>build/proof-error; then
+            exit 1
+          fi
+          grep -q E_CERTIFICATE: build/proof-error

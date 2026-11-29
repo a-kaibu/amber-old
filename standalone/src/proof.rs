@@ -1,0 +1,242 @@
+mod query;
+mod search;
+
+use crate::ir::{Answer, Program};
+use num_bigint::BigInt;
+use num_traits::{One, Signed, Zero};
+use query::{Query, Row, Sort};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
+const FORMAT: &str = "amber-proof-ir-v1";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Certificate {
+    format: String,
+    subject: String,
+    obligations: Vec<Obligation>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Obligation {
+    query_hash: String,
+    evidence: Evidence,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "answer", rename_all = "lowercase", deny_unknown_fields)]
+enum Evidence {
+    Sat {
+        witness: BTreeMap<String, String>,
+    },
+    Unsat {
+        contradictions: Vec<Vec<(usize, String)>>,
+    },
+}
+
+pub struct Result {
+    pub certificate: Vec<u8>,
+    pub proved: usize,
+    pub reused: usize,
+}
+
+pub fn certify(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer<Result> {
+    let mut certificate = Certificate {
+        format: FORMAT.into(),
+        subject: digest(source),
+        obligations: Vec::new(),
+    };
+    let mut proved = 0;
+    let mut reused = 0;
+    let mut pending = BTreeMap::new();
+    verify_source(program, source, &mut |input| {
+        let query = query::read(input)?;
+        let hash = digest(input);
+        let cached = cache.and_then(|dir| read_cache(dir, &hash));
+        let (answer, evidence) = match cached.and_then(|evidence| {
+            check(&query, &evidence)
+                .ok()
+                .map(|answer| (answer, evidence))
+        }) {
+            Some(value) => {
+                reused += 1;
+                value
+            }
+            None => {
+                let evidence = search::prove(&query)?;
+                let answer = check(&query, &evidence)?;
+                if cache.is_some() {
+                    pending.insert(hash.clone(), evidence.clone());
+                }
+                proved += 1;
+                (answer, evidence)
+            }
+        };
+        certificate.obligations.push(Obligation {
+            query_hash: hash,
+            evidence,
+        });
+        Ok(answer)
+    })?;
+    if let Some(dir) = cache {
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        for (hash, evidence) in pending {
+            write_cache(dir, &hash, &evidence)?;
+        }
+    }
+    let certificate = serde_json::to_vec_pretty(&certificate).map_err(|error| error.to_string())?;
+    Ok(Result {
+        certificate,
+        proved,
+        reused,
+    })
+}
+
+fn read_cache(dir: &Path, query: &str) -> Option<Evidence> {
+    let bytes = fs::read(dir.join(format!("{FORMAT}-{query}.json"))).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_cache(dir: &Path, query: &str, evidence: &Evidence) -> Answer<()> {
+    let data = serde_json::to_vec(evidence).map_err(|error| error.to_string())?;
+    let target = dir.join(format!("{FORMAT}-{query}.json"));
+    for attempt in 0..32 {
+        let temporary = dir.join(format!(".{query}-{attempt}.tmp"));
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("{}: {error}", temporary.display())),
+        };
+        let result = file.write_all(&data);
+        drop(file);
+        let result = result.and_then(|_| fs::rename(&temporary, &target));
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!("{}: {error}", target.display()));
+        }
+        return Ok(());
+    }
+    Err(format!(
+        "could not reserve a temporary file in {}",
+        dir.display()
+    ))
+}
+
+pub fn audit(program: &Program, source: &[u8], bytes: &[u8]) -> Answer<usize> {
+    let certificate: Certificate = serde_json::from_slice(bytes)
+        .map_err(|error| format!("invalid proof certificate: {error}"))?;
+    if certificate.format != FORMAT || certificate.subject != digest(source) {
+        return Err("E_CERTIFICATE_BINDING: certificate does not match the Amber source".into());
+    }
+    let mut remaining = certificate.obligations.iter();
+    verify_source(program, source, &mut |input| {
+        let item = remaining
+            .next()
+            .ok_or("E_CERTIFICATE_BINDING: missing proof obligation")?;
+        if item.query_hash != digest(input) {
+            return Err("E_CERTIFICATE_BINDING: proof obligation has changed".into());
+        }
+        check(&query::read(input)?, &item.evidence)
+    })?;
+    if remaining.next().is_some() {
+        return Err("E_CERTIFICATE_BINDING: unused proof obligations".into());
+    }
+    Ok(certificate.obligations.len())
+}
+
+fn verify_source(
+    program: &Program,
+    source: &[u8],
+    solver: &mut crate::value::Solver<'_>,
+) -> Answer<()> {
+    program.text_entry("a_snapshot", &[source], solver)?;
+    Ok(())
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn check(query: &Query, evidence: &Evidence) -> Answer<Vec<u8>> {
+    match evidence {
+        Evidence::Sat { witness } if check_witness(query, witness) => Ok(b"sat\n".to_vec()),
+        Evidence::Unsat { contradictions } if check_contradictions(query, contradictions) => {
+            Ok(b"unsat\n".to_vec())
+        }
+        _ => Err("E_CERTIFICATE: independent proof checker rejected the evidence".into()),
+    }
+}
+
+fn check_witness(query: &Query, proof: &BTreeMap<String, String>) -> bool {
+    if proof.len() != query.variables.len() {
+        return false;
+    }
+    let mut witness = BTreeMap::new();
+    for (name, sort) in &query.variables {
+        let Some(value) = proof.get(name).and_then(|value| parse_decimal(value)) else {
+            return false;
+        };
+        if *sort == Sort::Bool && !value.is_zero() && !value.is_one() {
+            return false;
+        }
+        witness.insert(name.clone(), value);
+    }
+    query.branches.iter().any(|branch| {
+        branch.iter().all(|row| {
+            let value = row
+                .coefficients
+                .iter()
+                .map(|(name, factor)| &witness[name] * factor)
+                .sum::<BigInt>();
+            value <= row.bound
+        })
+    })
+}
+
+fn check_contradictions(query: &Query, proofs: &[Vec<(usize, String)>]) -> bool {
+    if proofs.len() != query.branches.len() {
+        return false;
+    }
+    for (branch, combination) in query.branches.iter().zip(proofs) {
+        let mut total = Row::default();
+        let mut previous = None;
+        if combination.is_empty() || combination.len() > branch.len() {
+            return false;
+        }
+        for (index, weight) in combination {
+            let Some(row) = branch.get(*index) else {
+                return false;
+            };
+            let Some(weight) = parse_decimal(weight).filter(BigInt::is_positive) else {
+                return false;
+            };
+            if previous.is_some_and(|prior| prior >= *index) {
+                return false;
+            }
+            previous = Some(*index);
+            total = total.add(row, &weight);
+        }
+        if !total.coefficients.is_empty() || !total.bound.is_negative() {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_decimal(value: &str) -> Option<BigInt> {
+    if value.len() > 100_000 {
+        return None;
+    }
+    let value_as_int = value.parse::<BigInt>().ok()?;
+    (value_as_int.to_string() == value).then_some(value_as_int)
+}

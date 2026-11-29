@@ -1,9 +1,10 @@
-use crate::value::{Builtin, Kind, Value};
+use crate::value::{Builtin, Kind, Solver, Value};
 use serde_json::Value as Json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+mod aot;
 
 pub type Answer<T> = Result<T, String>;
-type Solver<'a> = dyn FnMut(&[u8]) -> Answer<Vec<u8>> + 'a;
 
 struct Binding {
     name: String,
@@ -30,7 +31,7 @@ pub struct Program {
 
 struct Function {
     code: Vec<Op>,
-    locals: usize,
+    locals: Vec<Kind>,
 }
 
 enum Op {
@@ -42,7 +43,11 @@ enum Op {
     Builtin(Builtin, usize),
     Call(usize, usize),
     Jump(usize),
-    Branch(bool, usize),
+    Branch {
+        when: bool,
+        to: usize,
+        yields_bool: bool,
+    },
     Return,
 }
 
@@ -153,7 +158,7 @@ impl Program {
     }
 
     fn frame(&self, function: usize, mut locals: Vec<Value>) -> Frame {
-        locals.resize(self.functions[function].locals, Value::Bool(false));
+        locals.resize(self.functions[function].locals.len(), Value::Bool(false));
         Frame {
             function,
             locals,
@@ -193,7 +198,7 @@ impl Program {
                     frames.push(self.frame(*index, values));
                 }
                 Op::Jump(to) => frame.instruction = *to,
-                Op::Branch(when, to) => {
+                Op::Branch { when, to, .. } => {
                     if pop(&mut stack).boolean() == *when {
                         frame.instruction = *to;
                     }
@@ -206,6 +211,56 @@ impl Program {
                 }
             }
         }
+    }
+
+    pub fn emit_aot(&self, target: &str) -> Answer<Vec<u8>> {
+        let entry = self.symbols.lookup_function("a_main")?;
+        if !self.symbols.signatures[entry].inputs.is_empty() {
+            return Err("the AOT entry must be main() -> Bool".into());
+        }
+        let reachable = self.aot_functions(entry)?;
+        match target {
+            "x86_64-linux" => aot::elf(self, entry, &reachable),
+            "wasm32-browser" => aot::wasm(self, entry, &reachable),
+            _ => Err(format!("unsupported AOT target {target}")),
+        }
+    }
+
+    fn aot_functions(&self, entry: usize) -> Answer<BTreeSet<usize>> {
+        let mut reachable = BTreeSet::new();
+        let mut work = vec![entry];
+        while let Some(index) = work.pop() {
+            if !reachable.insert(index) {
+                continue;
+            }
+            let signature = &self.symbols.signatures[index];
+            let function = &self.functions[index];
+            let excluded = || {
+                format!(
+                    "AOT currently supports Bool values only (in {})",
+                    signature.name
+                )
+            };
+            if signature.output != Kind::Bool
+                || function.locals.iter().any(|&kind| kind != Kind::Bool)
+            {
+                return Err(excluded());
+            }
+            for op in &function.code {
+                match op {
+                    Op::Call(callee, _) => work.push(*callee),
+                    Op::Constant(Value::Bool(_))
+                    | Op::Local(_)
+                    | Op::Bind(_)
+                    | Op::Jump(_)
+                    | Op::Branch { .. }
+                    | Op::Return
+                    | Op::Builtin(Builtin::Not | Builtin::Equal | Builtin::Different, _) => {}
+                    _ => return Err(excluded()),
+                }
+            }
+        }
+        Ok(reachable)
     }
 }
 
@@ -282,6 +337,7 @@ impl Symbols {
 #[derive(Default)]
 struct Scope {
     names: HashMap<String, (usize, Kind)>,
+    declared: HashSet<String>,
 }
 
 struct Lowering<'a> {
@@ -303,14 +359,15 @@ impl Lowering<'_> {
             compiler,
             function: Function {
                 code: Vec::new(),
-                locals: 0,
+                locals: Vec::new(),
             },
             result: signature.output,
         };
         let mut scope = Scope::default();
         for input in &signature.inputs {
-            let local = lowering.local();
+            let local = lowering.local(input.kind);
             scope.names.insert(input.name.clone(), (local, input.kind));
+            scope.declared.insert(input.name.clone());
         }
         if !lowering.block(body, scope)? {
             return Err("a function must return on every path".into());
@@ -324,32 +381,31 @@ impl Lowering<'_> {
         offset
     }
 
-    fn local(&mut self) -> usize {
-        let index = self.function.locals;
-        self.function.locals += 1;
+    fn local(&mut self, kind: Kind) -> usize {
+        let index = self.function.locals.len();
+        self.function.locals.push(kind);
         index
     }
 
     fn fix_jump(&mut self, offset: usize) {
         let target = self.function.code.len();
         match &mut self.function.code[offset] {
-            Op::Branch(_, to) | Op::Jump(to) => *to = target,
+            Op::Branch { to, .. } | Op::Jump(to) => *to = target,
             _ => unreachable!("backpatch only applies to branches"),
         }
     }
 
     fn block(&mut self, body: &Json, mut scope: Scope) -> Answer<bool> {
-        let mut declared = HashSet::new();
         let mut returns = false;
         for statement in array(body)? {
             match array(statement)? {
                 [tag, name, input] if string(tag)? == "let" => {
                     let name = string(name)?;
-                    if !declared.insert(name) {
+                    if !scope.declared.insert(name.to_owned()) {
                         return Err(format!("duplicate local {name}"));
                     }
                     let kind = self.expression(input, &scope)?;
-                    let local = self.local();
+                    let local = self.local(kind);
                     scope.names.insert(name.to_owned(), (local, kind));
                     self.emit(Op::Bind(local));
                 }
@@ -360,11 +416,16 @@ impl Lowering<'_> {
                 }
                 [tag, condition, yes, no] if string(tag)? == "if" => {
                     require(self.expression(condition, &scope)?, Kind::Bool)?;
-                    let branch = self.emit(Op::Branch(false, 0));
+                    let branch = self.emit(Op::Branch {
+                        when: false,
+                        to: 0,
+                        yields_bool: false,
+                    });
                     let yes_returns = self.block(
                         yes,
                         Scope {
                             names: scope.names.clone(),
+                            ..Scope::default()
                         },
                     )?;
                     let jump = self.emit(Op::Jump(0));
@@ -373,6 +434,7 @@ impl Lowering<'_> {
                         no,
                         Scope {
                             names: scope.names.clone(),
+                            ..Scope::default()
                         },
                     )?;
                     self.fix_jump(jump);
@@ -441,7 +503,11 @@ impl Lowering<'_> {
             ("&&" | "||", [left, right]) => {
                 let when = tag == "||";
                 require(self.expression(left, scope)?, Kind::Bool)?;
-                let branch = self.emit(Op::Branch(when, 0));
+                let branch = self.emit(Op::Branch {
+                    when,
+                    to: 0,
+                    yields_bool: true,
+                });
                 require(self.expression(right, scope)?, Kind::Bool)?;
                 let jump = self.emit(Op::Jump(0));
                 self.fix_jump(branch);

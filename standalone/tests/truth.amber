@@ -1,0 +1,19 @@
+module truth layer app;
+
+fn never_returns() -> Bool effects {} {
+    return never_returns();
+}
+
+fn implies(premise: Bool, conclusion: Bool) -> Bool effects {} {
+    if premise {
+        return conclusion;
+    } else {
+        return true;
+    }
+}
+
+fn main() -> Bool effects {} {
+    let first = implies(false, false) && implies(true, true);
+    let second = !implies(true, false) && (true || never_returns());
+    return first == second && second != (false && never_returns());
+}

@@ -1,0 +1,448 @@
+use crate::ir::Answer;
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::{One, Zero};
+use std::collections::{BTreeMap, BTreeSet};
+
+const BRANCH_LIMIT: usize = 128;
+const ROW_LIMIT: usize = 256;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Row {
+    pub coefficients: BTreeMap<String, BigInt>,
+    pub bound: BigInt,
+}
+
+impl Row {
+    pub fn scaled(&self, weight: &BigInt) -> Self {
+        Self {
+            coefficients: self
+                .coefficients
+                .iter()
+                .map(|(name, value)| (name.clone(), value * weight))
+                .collect(),
+            bound: &self.bound * weight,
+        }
+    }
+
+    pub fn add(&self, other: &Self, weight: &BigInt) -> Self {
+        let mut result = self.clone();
+        result.bound += &other.bound * weight;
+        for (name, coefficient) in &other.coefficients {
+            *result.coefficients.entry(name.clone()).or_default() += coefficient * weight;
+        }
+        result.coefficients.retain(|_, value| !value.is_zero());
+        result
+    }
+
+    fn tighten(mut self) -> Self {
+        let divisor = self
+            .coefficients
+            .values()
+            .fold(BigInt::zero(), |factor, coefficient| {
+                factor.gcd(coefficient)
+            });
+        if divisor > BigInt::one() {
+            self.bound = self.bound.div_floor(&divisor);
+            for coefficient in self.coefficients.values_mut() {
+                *coefficient /= &divisor;
+            }
+        }
+        self
+    }
+}
+
+type Branch = Vec<Row>;
+type Choices = Vec<Branch>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    Int,
+    Bool,
+}
+
+pub struct Query {
+    pub variables: BTreeMap<String, Sort>,
+    pub branches: Choices,
+}
+
+#[derive(Debug)]
+enum Expr<'a> {
+    Atom(&'a str),
+    List(Vec<Expr<'a>>),
+}
+
+impl<'a> Expr<'a> {
+    fn name(&self) -> Answer<&'a str> {
+        match self {
+            Self::Atom(name) => Ok(name),
+            _ => Err("expected an SMT atom".into()),
+        }
+    }
+
+    fn prefix(&self) -> Answer<(&'a str, &[Expr<'a>])> {
+        match self {
+            Self::List(items) => {
+                let (head, tail) = items.split_first().ok_or("expected a nonempty SMT list")?;
+                Ok((head.name()?, tail))
+            }
+            _ => Err("expected an SMT application".into()),
+        }
+    }
+}
+
+pub fn read(input: &[u8]) -> Answer<Query> {
+    let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
+    let tokens = Tokens { remainder: text };
+    let mut variables = BTreeMap::new();
+    let mut assertions = Vec::new();
+    let mut checked = false;
+    let mut parser = tokens.peekable();
+    while parser.peek().is_some() {
+        if checked {
+            return Err("extra command after SMT check-sat".into());
+        }
+        let form = expression(&mut parser, 0)?;
+        match form.prefix()? {
+            ("set-option", [_, _]) | ("declare-datatypes", [_, _]) | ("declare-fun", [_, _, _]) => {
+            }
+            ("declare-const", [name, kind]) => {
+                let name = name.name()?;
+                let kind = match kind.name()? {
+                    "Int" => Sort::Int,
+                    "Bool" => Sort::Bool,
+                    _ => return Err("certificate kernel supports Int and Bool declarations".into()),
+                };
+                if matches!(name, "true" | "false")
+                    || !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                    || !name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                    || variables.insert(name.to_owned(), kind).is_some()
+                {
+                    return Err(format!("invalid or duplicate proof variable {name}"));
+                }
+            }
+            ("assert", _) => {
+                let Expr::List(mut items) = form else {
+                    unreachable!()
+                };
+                if items.len() != 2 {
+                    return Err("expected one assertion".into());
+                }
+                assertions.push(items.pop().unwrap());
+            }
+            ("check-sat", []) => checked = true,
+            (command, _) => return Err(format!("unsupported proof command {command}")),
+        }
+    }
+    if !checked || assertions.is_empty() {
+        return Err("expected an SMT assertion and check-sat".into());
+    }
+    check_limit(variables.len(), ROW_LIMIT, "too many proof variables")?;
+    let mut branches = vec![initial_bounds(&variables)];
+    for statement in &assertions {
+        branches = meet(&branches, &boolean(statement, &variables, true)?)?;
+    }
+    Ok(Query {
+        variables,
+        branches,
+    })
+}
+
+fn initial_bounds(variables: &BTreeMap<String, Sort>) -> Branch {
+    variables
+        .iter()
+        .filter(|(_, sort)| **sort == Sort::Bool)
+        .flat_map(|(name, _)| [row(name, -1, 0), row(name, 1, 1)])
+        .collect()
+}
+
+fn row(name: &str, coefficient: i32, bound: i32) -> Row {
+    Row {
+        coefficients: BTreeMap::from([(name.to_owned(), coefficient.into())]),
+        bound: bound.into(),
+    }
+}
+
+fn truth(value: bool) -> Choices {
+    if value { vec![vec![]] } else { vec![] }
+}
+
+fn check_limit<T>(length: usize, limit: usize, error: T) -> Result<(), T> {
+    if length > limit { Err(error) } else { Ok(()) }
+}
+
+fn meet(left: &[Branch], right: &[Branch]) -> Answer<Choices> {
+    let mut combos = BTreeSet::new();
+    for first in left {
+        for second in right {
+            let mut row_limits = BTreeMap::new();
+            for row in first.iter().chain(second) {
+                row_limits
+                    .entry(row.coefficients.clone())
+                    .and_modify(|limit: &mut BigInt| {
+                        if row.bound < *limit {
+                            *limit = row.bound.clone();
+                        }
+                    })
+                    .or_insert_with(|| row.bound.clone());
+            }
+            check_limit(row_limits.len(), ROW_LIMIT, "too many proof inequalities")?;
+            combos.insert(
+                row_limits
+                    .into_iter()
+                    .map(|(coefficients, bound)| Row {
+                        coefficients,
+                        bound,
+                    })
+                    .collect(),
+            );
+            check_limit(
+                combos.len(),
+                BRANCH_LIMIT,
+                "too many Boolean proof branches",
+            )?;
+        }
+    }
+    Ok(combos.into_iter().collect())
+}
+
+fn either(left: Choices, right: Choices) -> Answer<Choices> {
+    let combined: BTreeSet<_> = left.into_iter().chain(right).collect();
+    check_limit(
+        combined.len(),
+        BRANCH_LIMIT,
+        "too many Boolean proof branches",
+    )?;
+    Ok(combined.into_iter().collect())
+}
+
+fn boolean(
+    value: &Expr<'_>,
+    variables: &BTreeMap<String, Sort>,
+    positive: bool,
+) -> Answer<Choices> {
+    if let Expr::Atom(symbol) = value {
+        return match *symbol {
+            "true" => Ok(truth(positive)),
+            "false" => Ok(truth(!positive)),
+            name if variables.get(name) == Some(&Sort::Bool) => Ok(vec![vec![if positive {
+                row(name, -1, -1)
+            } else {
+                row(name, 1, 0)
+            }]]),
+            _ => Err(format!("unsupported Boolean proof term {symbol}")),
+        };
+    }
+    let (operator, args) = value.prefix()?;
+    match (operator, args) {
+        ("and" | "or", terms) => {
+            let conjunct = (operator == "and") == positive;
+            let mut result = truth(conjunct);
+            for term in terms {
+                let next = boolean(term, variables, positive)?;
+                result = if conjunct {
+                    meet(&result, &next)?
+                } else {
+                    either(result, next)?
+                };
+            }
+            Ok(result)
+        }
+        ("not", [operand]) => boolean(operand, variables, !positive),
+        ("=>", [left, right]) => {
+            let left = boolean(left, variables, !positive)?;
+            let right = boolean(right, variables, positive)?;
+            if positive {
+                either(left, right)
+            } else {
+                meet(&left, &right)
+            }
+        }
+        ("ite", [condition, yes, no]) => either(
+            meet(
+                &boolean(condition, variables, true)?,
+                &boolean(yes, variables, positive)?,
+            )?,
+            meet(
+                &boolean(condition, variables, false)?,
+                &boolean(no, variables, positive)?,
+            )?,
+        ),
+        ("=" | "distinct", [left, right]) => {
+            let equality = (operator == "=") == positive;
+            if sort(left, variables)? == Sort::Bool && sort(right, variables)? == Sort::Bool {
+                return either(
+                    meet(
+                        &boolean(left, variables, true)?,
+                        &boolean(right, variables, equality)?,
+                    )?,
+                    meet(
+                        &boolean(left, variables, false)?,
+                        &boolean(right, variables, !equality)?,
+                    )?,
+                );
+            }
+            let less = compare(left, right, !equality, variables)?;
+            let greater = compare(right, left, !equality, variables)?;
+            if equality {
+                meet(&less, &greater)
+            } else {
+                either(less, greater)
+            }
+        }
+        ("<=" | "<" | ">=" | ">", [left, right]) => {
+            let order = matches!(operator, "<=" | "<") == positive;
+            let strict = matches!(operator, "<" | ">") == positive;
+            let (left, right) = if order { (left, right) } else { (right, left) };
+            compare(left, right, strict, variables)
+        }
+        _ => Err(format!("unsupported Boolean proof operator {operator}")),
+    }
+}
+
+fn sort(value: &Expr<'_>, variables: &BTreeMap<String, Sort>) -> Answer<Sort> {
+    if let Expr::Atom(name) = value {
+        return Ok(
+            if matches!(*name, "true" | "false") || variables.get(*name) == Some(&Sort::Bool) {
+                Sort::Bool
+            } else {
+                Sort::Int
+            },
+        );
+    }
+    Ok(match value.prefix()? {
+        ("ite", [_, yes, _]) => sort(yes, variables)?,
+        ("and" | "or" | "not" | "=>" | "=" | "distinct" | "<" | "<=" | ">" | ">=", _) => Sort::Bool,
+        _ => Sort::Int,
+    })
+}
+
+fn compare(
+    left: &Expr<'_>,
+    right: &Expr<'_>,
+    strict: bool,
+    variables: &BTreeMap<String, Sort>,
+) -> Answer<Choices> {
+    let mut result = Vec::new();
+    for (left_guard, left) in integer(left, variables)? {
+        for (right_guard, right) in integer(right, variables)? {
+            let mut difference = left.add(&right, &(-BigInt::one()));
+            difference.bound = -difference.bound - i32::from(strict);
+            let guard = meet(std::slice::from_ref(&left_guard), &[right_guard])?;
+            result = either(result, meet(&guard, &[vec![difference.tighten()]])?)?;
+        }
+    }
+    Ok(result)
+}
+
+// An affine term reuses Row with the constant (instead of the bound) on the right.
+type Pieces = Vec<(Branch, Row)>;
+
+fn integer(value: &Expr<'_>, variables: &BTreeMap<String, Sort>) -> Answer<Pieces> {
+    if let Expr::Atom(name) = value {
+        let affine = if variables.get(*name) == Some(&Sort::Int) {
+            row(name, 1, 0)
+        } else if name.bytes().all(|byte| byte.is_ascii_digit()) {
+            Row {
+                bound: name.parse().map_err(|_| "invalid SMT integer")?,
+                ..Row::default()
+            }
+        } else {
+            return Err(format!("unsupported integer proof term {name}"));
+        };
+        return Ok(vec![(vec![], affine)]);
+    }
+    match value.prefix()? {
+        ("-", [operand]) => Ok(integer(operand, variables)?
+            .into_iter()
+            .map(|(guard, term)| (guard, term.scaled(&(-BigInt::one()))))
+            .collect()),
+        (operator @ ("+" | "-" | "*"), [left, right]) => {
+            let left = integer(left, variables)?;
+            let right = integer(right, variables)?;
+            let mut result = Vec::new();
+            for (left_guard, left) in &left {
+                for (right_guard, right) in &right {
+                    let term = match operator {
+                        "+" => left.add(right, &BigInt::one()),
+                        "-" => left.add(right, &(-BigInt::one())),
+                        "*" if left.coefficients.is_empty() => right.scaled(&left.bound),
+                        "*" if right.coefficients.is_empty() => left.scaled(&right.bound),
+                        _ => return Err("nonlinear integers need a different proof theory".into()),
+                    };
+                    for guard in meet(
+                        std::slice::from_ref(left_guard),
+                        std::slice::from_ref(right_guard),
+                    )? {
+                        result.push((guard, term.clone()));
+                        check_limit(
+                            result.len(),
+                            BRANCH_LIMIT,
+                            "too many piecewise integer terms",
+                        )?;
+                    }
+                }
+            }
+            Ok(result)
+        }
+        ("ite", [condition, yes, no]) => {
+            let mut terms = Vec::new();
+            for (positive, arm) in [(true, yes), (false, no)] {
+                let guard = boolean(condition, variables, positive)?;
+                for (other, term) in integer(arm, variables)? {
+                    for piece in meet(&guard, &[other])? {
+                        terms.push((piece, term.clone()));
+                        check_limit(
+                            terms.len(),
+                            BRANCH_LIMIT,
+                            "too many piecewise integer terms",
+                        )?;
+                    }
+                }
+            }
+            Ok(terms)
+        }
+        (operator, _) => Err(format!("unsupported integer proof operator {operator}")),
+    }
+}
+
+struct Tokens<'a> {
+    remainder: &'a str,
+}
+
+impl<'a> Iterator for Tokens<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.remainder = self.remainder.trim_start_matches(char::is_whitespace);
+        let first = self.remainder.as_bytes().first()?;
+        let end = if matches!(first, b'(' | b')') {
+            1
+        } else {
+            self.remainder
+                .find(|character: char| character.is_whitespace() || matches!(character, '(' | ')'))
+                .unwrap_or(self.remainder.len())
+        };
+        let token = &self.remainder[..end];
+        self.remainder = &self.remainder[end..];
+        Some(token)
+    }
+}
+
+fn expression<'a>(tokens: &mut std::iter::Peekable<Tokens<'a>>, depth: usize) -> Answer<Expr<'a>> {
+    check_limit(depth, 256, "SMT expression is too deeply nested")?;
+    match tokens.next().ok_or("incomplete SMT expression")? {
+        "(" => {
+            let mut items = Vec::new();
+            while tokens.peek() != Some(&")") {
+                items.push(expression(tokens, depth + 1)?);
+            }
+            tokens.next();
+            Ok(Expr::List(items))
+        }
+        ")" => Err("unexpected SMT right parenthesis".into()),
+        token => Ok(Expr::Atom(token)),
+    }
+}
