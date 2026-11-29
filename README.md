@@ -67,6 +67,17 @@ go build -o build/ledger.exe build/ledger.go
 
 ## 変更を検査する
 
+実装の隣に `*_test.amber` または `*_sim_test.amber` を置くと、所有する実装モジュールのテストとして読み込まれます。テストファイルにはモジュールヘッダーを書かず、`test`、`property`、`fuzz`、`simulation`、`benchmark` の中で `assert` を使います。名前に特別な接頭辞は不要です。 [在庫テストの例](examples/verified/inventory/inventory_test.amber)
+
+```powershell
+.\build\amber.exe build examples/verified/inventory
+.\build\amber.exe test examples/verified/inventory --filter reserve
+.\build\amber.exe test examples/verified/inventory --kind simulation
+.\build\amber.exe bench examples/verified/inventory --iterations 100
+```
+
+本番成果物にはテストファイルを含めません。`snapshot` と `gate` はテストファイルも読み込み、承認済みの宣言と比較します。
+
 ```powershell
 .\build\amber.exe snapshot examples/verified/ledger.amber build/ledger.approved
 .\build\amber.exe gate examples/verified/ledger.amber build/ledger.approved build/ledger.go

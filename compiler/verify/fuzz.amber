@@ -1,0 +1,80 @@
+struct FuzzRow {
+    arguments: String,
+    same_values: String,
+    next_offset: Int,
+}
+
+fn verified_fuzz(ctx: Core, id: Token, selected: Bool) -> VerifiedTest effects {} {
+    let source = ctx.source;
+    let name = check_name(source, id);
+    let unique = unique_declaration(ctx, "fuzz", id);
+    let formal = take(source, name.next, "(");
+    let params = parameters(ctx, formal, id, false, 0);
+    let effects_decl = test_capabilities(ctx, params.next);
+    let storage = has_word(effects_decl.code, "Storage");
+    let initial = initial_storage(storage);
+    let pre_ctx = pure_context(source, ctx.declarations, params.bindings, false, initial, ctx.schema);
+    let pre = clauses(pre_ctx, effects_decl.next, "property");
+    let body_at = take(source, pre.next, "{");
+    let limit = fuzz_limit(source, body_at);
+    let test_ctx = new Core(source, ctx.declarations, params.bindings, 0, true, initial, ctx.schema, effects_decl.code, "", initial);
+    let assertions = assertion_list(test_ctx, limit.next);
+    if !selected { return new VerifiedTest("", assertions.next); }
+    let label = public_symbol(source, id);
+    let scope = three(store_smt(storage), simulation_smt(effects_decl.code), params.smt_declarations);
+    let admissible = both(params.domain, pre.pre);
+    let safe = establish(ctx, id.start, scope, both(admissible, smt_unary("not", assertions.safe)), "unsat", pair("fuzz assertion cannot be evaluated safely for ", label));
+    let args = comparison_parameters(ctx, formal, 0);
+    let empty_store = fuzz_initial_storage(storage);
+    let input_ctx = pure_context(source, ctx.declarations, args.bindings, false, empty_store, ctx.schema);
+    let input_pre = clauses(input_ctx, effects_decl.next, "property");
+    let rows = fuzz_inputs(ctx, id, args, both(args.domain, input_pre.pre), amber_number(limit.code), "");
+    let callable = three(three(", Inputs: ", text.quote(three("[", rows, "]")), ", Run: func(values amber.Arguments, amber_sim *amber.Simulation) any {\n"), params.go_decode, three(store_setup(storage), pair("return ", assertions.go_code), "\n}"));
+    return new VerifiedTest(test_row(label, "fuzz", callable, ""), assertions.next);
+}
+
+fn fuzz_limit(source: String, at: Token) -> Parsed effects {} {
+    if !same(at.spelling, "cases") { return new Parsed("16", at); }
+    let count = scan(source, at.end);
+    if count.kind != 2 { let issue = error_at(count.start, "E_FUZZ: expected a case count"); }
+    let value = amber_number(count.spelling);
+    if value < 1 || value > 256 { let issue = error_at(count.start, "E_FUZZ: cases must be between 1 and 256"); }
+    return new Parsed(num.format(value), take(source, scan(source, count.end), ";"));
+}
+
+fn fuzz_initial_storage(storage: Bool) -> String effects {} {
+    if storage { return "((as const (Array Int Int)) 0)"; }
+    return "";
+}
+
+fn fuzz_inputs(ctx: Core, id: Token, args: ContractInputs, allowed: String, left: Int, chosen: String) -> String effects {} {
+    if left == 0 { return chosen; }
+    let query = solver_preamble(pair(ctx.schema, args.declarations), allowed);
+    let answer = text.solve(query);
+    if solved(answer, "unsat") && !same(chosen, "") { return chosen; }
+    if !solved(answer, "sat") { return error_at(id.start, pair("E_FUZZ: could not generate input for ", id.spelling)); }
+    if same(args.kinds, "") { return "[]"; }
+    let values = solver_model(query, model_symbols(args.kinds, 0, ""));
+    let row = fuzz_model_row(ctx, values, first_model_value(values), args.kinds, 0);
+    let updated = append_json(chosen, three("[", row.arguments, "]"));
+    return fuzz_inputs(ctx, id, args, both(allowed, smt_unary("not", row.same_values)), left - 1, updated);
+}
+
+fn fuzz_model_row(ctx: Core, source: String, at: Int, kinds: String, index: Int) -> FuzzRow effects {} {
+    if same(kinds, "") { return new FuzzRow("", "true", at); }
+    let symbol = model_atom(source, model_delimiter(source, at, 40));
+    let checked = model_assert(symbol.json, comparison_symbol(index));
+    let start = skip(source, symbol.next_offset);
+    let kind = first_word(kinds);
+    let value = read_model_value(ctx, source, start, kind);
+    let next = model_delimiter(source, value.next_offset, 41);
+    let rest = fuzz_model_row(ctx, source, next, other_words(kinds), step(index));
+    let raw = fuzz_model_sort(ctx, kind, text.slice(source, start, value.next_offset));
+    let same_value = smt_binary("=", symbol.json, raw);
+    return new FuzzRow(append_json(value.json, rest.arguments), both(same_value, rest.same_values), rest.next_offset);
+}
+
+fn fuzz_model_sort(ctx: Core, kind: String, raw: String) -> String effects {} {
+    if is_option(kind) && same(raw, "amber_none") { return three("(as amber_none ", smt_sort(ctx, kind), ")"); }
+    return raw;
+}

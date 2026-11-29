@@ -124,11 +124,14 @@ func parseFaultPlan(raw string) *faultPlan {
 }
 
 func executeSimulationProgram(compile func(String) String, path string, invocation simulationInvocation) []byte {
+	return executeCompiledSimulation(compile(load(path)), invocation)
+}
+
+func executeCompiledSimulation(code string, invocation simulationInvocation) []byte {
 	input, err := json.Marshal(invocation)
 	if err != nil {
 		Fail(err.Error())
 	}
-	code := compile(load(path))
 	dir, err := os.MkdirTemp("", "amber-run-")
 	if err != nil {
 		Fail(err.Error())

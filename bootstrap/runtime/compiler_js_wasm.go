@@ -51,8 +51,9 @@ func expose(name string, count int, run func([]js.Value) String) {
 	}))
 }
 
-func HandleSimulation(_ func(String) String) bool   { return false }
-func standaloneSimulation(_ simulationProgram) bool { return false }
+func HandleSimulation(_ func(String) String) bool                           { return false }
+func HandleTests(_ func(String) String, _ func(String, String) String) bool { return false }
+func standaloneSimulation(_ simulationProgram) bool                         { return false }
 
 type solverResponse struct {
 	text string

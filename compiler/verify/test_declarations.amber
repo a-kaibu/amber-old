@@ -1,0 +1,49 @@
+struct VerifiedTest {
+    metadata: String,
+    next: Token,
+}
+
+fn test_capabilities(ctx: Core, at: Token) -> Parsed effects {} {
+    if same(at.spelling, "effects") { return function_effects(ctx.source, at); }
+    if !source_is_project(ctx.source) { return new Parsed("Clock Random Storage Network Process Schedule ", at); }
+    let owner = source_owner(ctx.source, at.start);
+    let policy = layer_rule(ctx.source, 1, owner.layer_token.spelling);
+    return new Parsed(policy.allowed_effects, at);
+}
+
+fn assertion_list(ctx: Core, at: Token) -> Term effects {} {
+    let start = take(ctx.source, at, "assert");
+    let head = core_expression_as(ctx, start, 1, "Bool");
+    let typed = require_kind(head, "Bool");
+    let next = take(ctx.source, head.next, ";");
+    if same(next.spelling, "}") {
+        return new Term(head.go_code, head.smt, "Bool", head.safe, scan(ctx.source, next.end), head.state_after);
+    }
+    let after = after_term(ctx, head);
+    let tail = assertion_list(after, next);
+    let safe = both(head.safe, guarded(head.smt, tail.safe));
+    let final = smt_choose(head.smt, state_after(after, tail), after.state);
+    return new Term(go_and(head.go_code, tail.go_code), both(head.smt, tail.smt), "Bool", safe, tail.next, final);
+}
+
+fn test_row(label: String, kind: String, entry: String, cases_code: String) -> String effects {} {
+    let row = three(": {Name: ", text.quote(label), pair(", Kind: ", text.quote(kind)));
+    return three(text.quote(three(kind, ":", label)), pair(row, entry), pair(cases_code, "},\n"));
+}
+
+fn verified_test(ctx: Core, id: Token, keyword: String, selected: Bool) -> VerifiedTest effects {} {
+    if same(keyword, "fuzz") { return verified_fuzz(ctx, id, selected); }
+    let name = check_name(ctx.source, id);
+    let unique = unique_declaration(ctx, keyword, id);
+    let effects_decl = test_capabilities(ctx, name.next);
+    let at = take(ctx.source, effects_decl.next, "{");
+    let storage = has_word(effects_decl.code, "Storage");
+    let state = initial_storage(storage);
+    let scope = new Core(ctx.source, ctx.declarations, "", 0, true, state, ctx.schema, effects_decl.code, "", state);
+    let value = assertion_list(scope, at);
+    let decls = pair(store_smt(storage), simulation_smt(effects_decl.code));
+    let label = public_symbol(ctx.source, id);
+    let checked = establish(ctx, id.start, decls, smt_unary("not", value.safe), "unsat", pair("test assertion cannot be evaluated safely for ", label));
+    let callable = three(", Run: func(_ amber.Arguments, amber_sim *amber.Simulation) any {\n", store_setup(storage), three("return ", value.go_code, "\n}"));
+    return new VerifiedTest(test_row(label, keyword, callable, ""), value.next);
+}

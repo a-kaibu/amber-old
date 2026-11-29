@@ -61,7 +61,23 @@ nonempty(X) = X { "," X } [ "," ] ;
 
 `policy.json` の `layers` に各レイヤーの `depends_on` と `effects` を配列で指定する。同じレイヤー間の参照は許可される。異なるレイヤーの関数・型・列挙コンストラクタへの参照には、参照元の `depends_on` に参照先を直接指定する必要がある。宣言するエフェクトはモジュールのレイヤーで許可されている必要がある。レイヤー名とポリシーはベースラインに含まれる。
 
-コンパイル、`check`、`snapshot`、`gate`、`package` にディレクトリを指定できる。プロジェクトから生成した実行ファイルでは、呼び出す関数を `orders.fulfill` のような修飾名で指定する。
+コンパイル、`build`、`check`、`test`、`bench`、`snapshot`、`gate`、`package` にディレクトリを指定できる。プロジェクトから生成した実行ファイルでは、呼び出す関数を `orders.fulfill` のような修飾名で指定する。
+
+## テストファイルとアサーション
+
+`inventory.amber` のテストは同じディレクトリの `inventory_test.amber` と `inventory_sim_test.amber` に置く。どちらも同じ実装モジュールに所属するので、モジュールヘッダーを省き、実装の非公開関数も参照できる。ファイル名は配置を、宣言キーワードは検査方法を決める。`build` はテストファイルを入力から除き、実装からテスト宣言への参照を拒否する。既存の単一ファイル用コマンドは0.18の `invariant` 形式も扱える。
+
+| 宣言 | `assert` の検査 |
+|---|---|
+| `test NAME { assert expr; }` | 具体値で一度実行する |
+| `property NAME(args) requires cond; { assert expr; }` | 型と事前条件を満たすすべての入力について証明する |
+| `fuzz NAME(args) requires cond; { cases N; assert expr; }` | SMTから型と事前条件を満たす入力を生成し、実行する。既定は16件で、1〜256件を指定できる |
+| `simulation NAME { seeds N; faults { … } assert expr; }` | シードと障害計画を変数として実行する |
+| `benchmark NAME { assert expr; }` | 指定回数実行して経過ナノ秒を測る |
+
+複数の `assert` は記述順に評価する。実行する宣言は、`effects` で明示的に制限することもできる。省略した場合は所属するレイヤーで許可されるエフェクトを使う。形式証明の `property` は純粋である。テストファイルには上の5種の宣言を書ける。実装の `fn`、`requires`、`ensures` は実装ファイルに残す。実装側の既存の `property` も通常ビルドで証明する。
+
+`amber test . --filter reserve` は修飾名の部分一致で選ぶ。`--kind` には `test`、`property`、`simulation`、`fuzz` を指定できる。`amber bench . --iterations 100` はベンチマークを選ぶ。失敗時は終了コード1を返し、実行したテストはJSONに結果を記録する。`snapshot` と `gate` は選択フィルターを使わず、全テスト宣言を比較する。
 
 ## 列挙型とパターンマッチ
 

@@ -13,6 +13,7 @@ type simulationProgram struct {
 	targets    map[string]uint64
 	plans      map[string]*faultPlan
 	faultAware bool
+	tests      map[string]TestTarget
 }
 
 type seedRange struct {

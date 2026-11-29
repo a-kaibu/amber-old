@@ -1,0 +1,5 @@
+simulation checkout_with_storage_failure {
+    seeds 1000;
+    faults { write(2); }
+    assert checkout();
+}

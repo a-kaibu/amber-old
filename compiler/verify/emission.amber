@@ -14,6 +14,7 @@ struct VerifiedModule {
     api: String,
     boolean_entries: String,
     fault_entries: String,
+    tests: String,
 }
 
 fn verified_refinement(ctx: Core, id: Token) -> Parsed effects {} {
@@ -106,7 +107,7 @@ fn parameter_prefix(present: Bool, prefix_value: String, rest: String) -> String
 }
 
 fn store_setup(present: Bool) -> String effects {} {
-    if present { return "amber_storage := amber_sim.NewStorage()\n"; }
+    if present { return "amber_storage := amber_sim.NewStorage()\n_ = amber_storage\n"; }
     return "";
 }
 
@@ -128,26 +129,41 @@ fn simulation_guard(present: Bool, pre: String) -> String effects {} {
     return pre;
 }
 
-fn verified_property(ctx: Core, id: Token) -> Token effects {} {
+fn verified_property(ctx: Core, id: Token, selected: Bool) -> Token effects {} {
     let source = ctx.source;
     let name = check_name(source, id);
     let unique = unique_declaration(ctx, "property", id);
     let params = parameters(ctx, take(source, name.next, "("), id, false, 0);
-    let from = effects_end(source, params.next);
+    let from = optional_pure_effects(source, params.next);
     let pre_context = pure_context(source, ctx.declarations, params.bindings, false, "", ctx.schema);
     let pre = clauses(pre_context, from, "property");
-    let case_count = take(source, take(source, pre.next, "{"), "cases");
+    let start = take(source, pre.next, "{");
+    let body_context = pure_context(source, ctx.declarations, params.bindings, true, "", ctx.schema);
+    let predicate = property_predicate(body_context, start);
+    if !selected { return predicate.next; }
+    let assumptions = both(params.domain, pre.pre);
+    let witness = establish(ctx, id.start, params.smt_declarations, assumptions, "sat", pair("impossible property precondition for ", id.spelling));
+    let checked = establish(ctx, id.start, params.smt_declarations, both(assumptions, smt_unary("not", both(predicate.safe, predicate.smt))), "unsat", pair("property failed: ", id.spelling));
+    return predicate.next;
+}
+
+fn optional_pure_effects(source: String, at: Token) -> Token effects {} {
+    if same(at.spelling, "effects") { return effects_end(source, at); }
+    return at;
+}
+
+fn property_predicate(ctx: Core, start: Token) -> Term effects {} {
+    let source = ctx.source;
+    if same(start.spelling, "assert") { return assertion_list(ctx, start); }
+    let case_count = take(source, start, "cases");
     if case_count.kind != 2 || num.equal(amber_number(case_count.spelling), 0) {
         let issue = error_at(case_count.start, "expected positive case count");
     }
     let at = take(source, take(source, scan(source, case_count.end), ";"), "expect");
-    let body_context = pure_context(source, ctx.declarations, params.bindings, true, "", ctx.schema);
-    let predicate = core_expression_as(body_context, at, 1, "Bool");
+    let predicate = core_expression_as(ctx, at, 1, "Bool");
     let checked_kind = require_kind(predicate, "Bool");
-    let assumptions = both(params.domain, pre.pre);
-    let witness = establish(ctx, id.start, params.smt_declarations, assumptions, "sat", pair("impossible property precondition for ", id.spelling));
-    let checked = establish(ctx, id.start, params.smt_declarations, both(assumptions, smt_unary("not", both(predicate.safe, predicate.smt))), "unsat", pair("property failed: ", id.spelling));
-    return take(source, take(source, predicate.next, ";"), "}");
+    let next = take(source, take(source, predicate.next, ";"), "}");
+    return plain_term(predicate.go_code, predicate.smt, "Bool", predicate.safe, next);
 }
 
 fn unique_declaration(ctx: Core, keyword: String, name: Token) -> String effects {} {

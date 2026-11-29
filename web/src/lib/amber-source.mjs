@@ -72,7 +72,7 @@ export function readSource(path) {
 }
 
 export function sourceSymbols(code) {
-  const declaration = /^(?:private\s+)?(?:linear\s+)?(fn|type|enum|struct|property|simulation|protocol)\s+([A-Za-z_]\w*)\b/;
+  const declaration = /^(?:private\s+)?(?:linear\s+)?(fn|type|enum|struct|test|property|fuzz|simulation|benchmark|protocol)\s+([A-Za-z_]\w*)\b/;
   const external = /^(?:private\s+)?extern\s+go\s+(?:checked|trusted)\s+"(?:[^"\\]|\\.)*"\s+[\w.]+\s+(fn)\s+([A-Za-z_]\w*)\b/;
   return code.split(/\r\n?|\n/).flatMap((line, index) => {
     const match = declaration.exec(line.trimStart()) ?? external.exec(line.trimStart());

@@ -39,11 +39,16 @@ func CompilerMain(compile, snapshot func(String) String, gate, emitPackage func(
 		})
 	case len(os.Args) == 4 && os.Args[1] == "snapshot":
 		runEntry(func() {
-			save(os.Args[3], snapshot(load(os.Args[2])))
+			save(os.Args[3], snapshot(loadWithTests(os.Args[2])))
 		})
 	case (len(os.Args) == 4 || len(os.Args) == 5) && os.Args[1] == "gate":
 		runEntry(func() {
-			code := gate(load(os.Args[2]), load(os.Args[3]))
+			testSource := loadWithTests(os.Args[2])
+			code := gate(testSource, load(os.Args[3]))
+			prod := load(os.Args[2])
+			if strings.ContainsRune(testSource, 28) {
+				code = compile(prod)
+			}
 			validateGenerated(code)
 			if len(os.Args) == 5 {
 				save(os.Args[4], code)
@@ -61,6 +66,14 @@ func CompilerMain(compile, snapshot func(String) String, gate, emitPackage func(
 	default:
 		Main(compile)
 	}
+}
+
+func loadWithTests(path string) string {
+	input, err := readProjectInput(path, true)
+	if err != nil {
+		return Fail(err.Error())
+	}
+	return string(input)
 }
 
 func Main(entry func(String) String) {

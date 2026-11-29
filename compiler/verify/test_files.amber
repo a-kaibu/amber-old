@@ -1,0 +1,54 @@
+fn test_boundary(token: Token) -> Bool effects {} {
+    return same(token.spelling, "<test boundary>");
+}
+
+fn in_test_source(source: String, offset: Int) -> Bool effects {} {
+    let boundary = nearest_test_boundary(source, offset, 256);
+    if boundary < 0 { return false; }
+    let byte = text.byte(source, boundary);
+    if byte == 28 { return true; }
+    if byte == 29 { return false; }
+    return in_test_source(source, boundary);
+}
+
+fn nearest_test_boundary(source: String, offset: Int, budget: Int) -> Int effects {} {
+    if offset < 0 || budget == 0 { return offset; }
+    let byte = text.byte(source, offset);
+    if byte == 28 || byte == 29 { return offset; }
+    return nearest_test_boundary(source, offset - 1, budget - 1);
+}
+
+fn test_definition(keyword: String) -> Bool effects {} {
+    return same(keyword, "test") || same(keyword, "fuzz") || same(keyword, "benchmark");
+}
+
+fn selected_test(kind: String, label: String, selection: String) -> Bool effects {} {
+    if same(selection, "") { return true; }
+    let end = until_byte(selection, 0, 10);
+    let wanted = text.slice(selection, 0, end);
+    if same(wanted, "") && same(kind, "benchmark") { return false; }
+    if !same(wanted, "") && !same(wanted, kind) { return false; }
+    let filter = text.slice(selection, step(end), text.length(selection));
+    return name_contains(label, filter, 0);
+}
+
+fn name_contains(label: String, filter: String, offset: Int) -> Bool effects {} {
+    let end = offset + text.length(filter);
+    if end > text.length(label) { return false; }
+    if same(text.slice(label, offset, end), filter) { return true; }
+    return name_contains(label, filter, step(offset));
+}
+
+fn production_test_batch(source: String, at: Token, budget: Int) -> Token effects {} {
+    if at.kind == 0 || budget == 0 { return at; }
+    if same(at.spelling, "simulation") || test_definition(at.spelling) {
+        let issue = error_at(at.start, "E_TEST_FILE: declaration requires a _test.amber file");
+    }
+    return production_test_batch(source, scan(source, at.end), budget - 1);
+}
+
+fn production_test_layout(source: String, at: Token) -> String effects {} {
+    let next = production_test_batch(source, at, 256);
+    if next.kind == 0 { return ""; }
+    return production_test_layout(source, next);
+}

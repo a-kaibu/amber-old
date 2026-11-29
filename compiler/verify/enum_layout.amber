@@ -274,8 +274,8 @@ fn enum_payload_domain(ctx: Core, kind: String, spec: VariantSpec, value: String
 fn enum_domain_cases(ctx: Core, kind: String, at: Token, value: String) -> String effects {} {
     if same(at.spelling, "}") { return "true"; }
     let spec = variant_spec(ctx, at);
-    let test = enum_test(kind, at.spelling, value);
-    let rule = guarded(test, enum_payload_domain(ctx, kind, spec, value, spec.fields, 0));
+    let matches = enum_test(kind, at.spelling, value);
+    let rule = guarded(matches, enum_payload_domain(ctx, kind, spec, value, spec.fields, 0));
     return both(rule, enum_domain_cases(ctx, kind, enum_next(ctx.source, spec.next), value));
 }
 

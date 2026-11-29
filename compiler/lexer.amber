@@ -100,6 +100,9 @@ fn scan(source: String, from: Int) -> Token effects {} {
     }
     let at = skip(source, from);
     let c = text.byte(source, at);
+    if c == 28 {
+        return new Token(4, "<test boundary>", at, step(at));
+    }
     if c == 29 && source_is_project(source) {
         return new Token(4, "<module boundary>", at, step(at));
     }
@@ -144,6 +147,7 @@ fn take(source: String, token: Token, expected: String) -> Token effects {} {
 }
 
 fn reserved(name: String) -> Bool effects {} {
+    if test_definition(name) || same(name, "assert") { return true; }
     if same(name, "parallel") || same(name, "and") { return true; }
     if same(name, "simulation") { return true; }
     return same(name, "module") || same(name, "layer") || same(name, "struct") || same(name, "fn") || same(name, "effects") || same(name, "let") || same(name, "return") || same(name, "if") || same(name, "else") || same(name, "new") || same(name, "true") || same(name, "false") || same(name, "requires") || same(name, "ensures") || same(name, "type") || same(name, "enum") || same(name, "extern") || same(name, "match") || same(name, "self") || same(name, "result") || same(name, "text") || same(name, "num");

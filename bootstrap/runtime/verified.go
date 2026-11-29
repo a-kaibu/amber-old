@@ -177,6 +177,10 @@ func SimulationMainWithPlans(entries map[string]SimulationEntry, targets map[str
 }
 
 func SimulationMainWithFaultPlans(entries map[string]SimulationEntry, targets map[string]uint64, defaults map[string]string) {
+	SimulationMainWithTests(entries, targets, defaults, nil)
+}
+
+func SimulationMainWithTests(entries map[string]SimulationEntry, targets map[string]uint64, defaults map[string]string, tests map[string]TestTarget) {
 	plans := make(map[string]*faultPlan, len(defaults))
 	for name, raw := range defaults {
 		plan := new(faultPlan)
@@ -185,7 +189,7 @@ func SimulationMainWithFaultPlans(entries map[string]SimulationEntry, targets ma
 		}
 		plans[name] = plan
 	}
-	runSimulationMain(simulationProgram{entries: entries, targets: targets, plans: plans, faultAware: true})
+	runSimulationMain(simulationProgram{entries: entries, targets: targets, plans: plans, faultAware: true, tests: tests})
 }
 
 func runSimulationMain(program simulationProgram) {
@@ -216,6 +220,9 @@ func simulationJSON(result any) string {
 }
 
 func (program simulationProgram) invoke(invocation simulationInvocation) any {
+	if invocation.Tests != nil {
+		return program.runTests(*invocation.Tests)
+	}
 	if invocation.Faults.nonempty() && !program.faultAware {
 		return Fail("E_FAULT_CONTRACT: recompile this program for storage fault injection")
 	}

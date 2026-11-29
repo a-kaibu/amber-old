@@ -6,9 +6,9 @@ fn smt_binary(op: String, left: String, right: String) -> String effects {} {
     return three(pair("(", op), three(pair(" ", left), " ", right), ")");
 }
 
-fn smt_choose(test: String, yes: String, no: String) -> String effects {} {
+fn smt_choose(condition: String, yes: String, no: String) -> String effects {} {
     if same(yes, no) { return yes; }
-    return three(three("(ite ", test, " "), three(yes, " ", no), ")");
+    return three(three("(ite ", condition, " "), three(yes, " ", no), ")");
 }
 
 fn both(left: String, right: String) -> String effects {} {

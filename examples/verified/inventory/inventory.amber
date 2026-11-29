@@ -1,0 +1,14 @@
+module inventory layer application;
+
+type Stock = Int where self >= 0;
+type Quantity = Int where self > 0;
+
+fn reserve(stock: Stock, quantity: Quantity) -> Stock effects {}
+    ensures result <= stock;
+{
+    return if stock >= quantity { stock - quantity } else { stock };
+}
+
+private fn checkout() -> Bool effects {Storage} {
+    return sim.save(1, 7) && (sim.save(2, 5) || sim.save(2, 5));
+}

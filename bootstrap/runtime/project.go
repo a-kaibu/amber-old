@@ -24,12 +24,34 @@ type layerPolicy struct {
 var layerIdentifier = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
 
 func readCompilerInput(path string) ([]byte, error) {
+	return readProjectInput(path, false)
+}
+
+func readProjectInput(path string, includeTests bool) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !info.IsDir() {
-		return os.ReadFile(path)
+		if isTestSource(filepath.Base(path)) {
+			return nil, fmt.Errorf("E_TEST_FILE: select the owning implementation file or directory")
+		}
+		if !includeTests {
+			if filepath.Ext(path) == ".amber" {
+				return readProjectSource(path)
+			}
+			return os.ReadFile(path)
+		}
+		var packed bytes.Buffer
+		source, err := readProjectSource(path)
+		if err != nil {
+			return nil, err
+		}
+		packed.Write(source)
+		if err := appendTestSources(&packed, path); err != nil {
+			return nil, err
+		}
+		return packed.Bytes(), nil
 	}
 
 	policy, err := readProjectPolicy(filepath.Join(path, "policy.json"))
@@ -45,23 +67,27 @@ func readCompilerInput(path string) ([]byte, error) {
 	packed.WriteString(policy)
 	packed.WriteByte(31)
 	count := 0
+	if includeTests {
+		for _, entry := range entries {
+			if isTestSource(entry.Name()) {
+				owner := filepath.Join(path, testOwner(entry.Name()))
+				if info, err := os.Lstat(owner); err != nil || !info.Mode().IsRegular() {
+					return nil, fmt.Errorf("E_TEST_FILE: %s has no implementation file %s", entry.Name(), filepath.Base(owner))
+				}
+			}
+		}
+	}
 	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) != ".amber" {
+		if filepath.Ext(entry.Name()) != ".amber" || isTestSource(entry.Name()) {
 			continue
 		}
 		if !entry.Type().IsRegular() {
 			return nil, fmt.Errorf("E_MODULE: %s must be a regular file", entry.Name())
 		}
-		source, err := os.ReadFile(filepath.Join(path, entry.Name()))
+		sourcePath := filepath.Join(path, entry.Name())
+		source, err := readProjectSource(sourcePath)
 		if err != nil {
 			return nil, err
-		}
-		source = bytes.TrimPrefix(source, []byte("\xef\xbb\xbf"))
-		if !utf8.Valid(source) {
-			return nil, fmt.Errorf("E_MODULE: %s is not UTF-8", entry.Name())
-		}
-		if bytes.ContainsAny(source, "\x1d\x1e\x1f") {
-			return nil, fmt.Errorf("E_MODULE: %s contains reserved control bytes", entry.Name())
 		}
 		if count > 0 {
 			packed.WriteByte(29)
@@ -69,11 +95,71 @@ func readCompilerInput(path string) ([]byte, error) {
 		count++
 		packed.Write(source)
 		packed.WriteByte('\n')
+		if includeTests {
+			if err := appendTestSources(&packed, sourcePath); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if count == 0 {
 		return nil, fmt.Errorf("E_MODULE: project has no .amber files")
 	}
 	return packed.Bytes(), nil
+}
+
+func isTestSource(name string) bool {
+	return strings.HasSuffix(name, "_test.amber")
+}
+
+func testOwner(name string) string {
+	if stem, ok := strings.CutSuffix(name, "_sim_test.amber"); ok {
+		return stem + ".amber"
+	}
+	return strings.TrimSuffix(name, "_test.amber") + ".amber"
+}
+
+func readProjectSource(path string) ([]byte, error) {
+	source, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	source = bytes.TrimPrefix(source, []byte("\xef\xbb\xbf"))
+	if !utf8.Valid(source) {
+		return nil, fmt.Errorf("E_MODULE: %s is not UTF-8", filepath.Base(path))
+	}
+	if bytes.ContainsAny(source, "\x1c\x1d\x1e\x1f") {
+		return nil, fmt.Errorf("E_MODULE: %s contains reserved control bytes", filepath.Base(path))
+	}
+	return source, nil
+}
+
+func appendTestSources(packed *bytes.Buffer, implementation string) error {
+	stem := strings.TrimSuffix(implementation, ".amber")
+	for _, suffix := range []string{"_test.amber", "_sim_test.amber"} {
+		path := stem + suffix
+		if testOwner(filepath.Base(path)) != filepath.Base(implementation) {
+			continue
+		}
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("E_TEST_FILE: %s must be a regular file", filepath.Base(path))
+		}
+		source, err := readProjectSource(path)
+		if err != nil {
+			return err
+		}
+		packed.WriteByte('\n')
+		packed.WriteByte(28)
+		packed.Write(source)
+		packed.WriteByte('\n')
+	}
+	return nil
 }
 
 func readProjectPolicy(path string) (string, error) {

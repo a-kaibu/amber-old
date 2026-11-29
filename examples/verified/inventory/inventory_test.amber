@@ -1,0 +1,26 @@
+test reserve_success {
+    assert reserve(10, 3) == 7;
+}
+
+test reserve_insufficient {
+    assert reserve(2, 3) == 2;
+}
+
+test reserve_exact_stock {
+    assert reserve(3, 3) == 0;
+}
+
+property stock_conservation(stock: Stock, qty: Quantity)
+    requires stock >= qty;
+{
+    assert reserve(stock, qty) + qty == stock;
+}
+
+fuzz stock_never_increases(stock: Stock, qty: Quantity) {
+    cases 12;
+    assert reserve(stock, qty) <= stock;
+}
+
+benchmark reserve_cost {
+    assert reserve(1000, 3) == 997;
+}

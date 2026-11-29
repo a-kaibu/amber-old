@@ -43,7 +43,12 @@ func checkSimulations(compile func(String) String, mode string, args []string) b
 		parseSimulationFlags(flags, options)
 		request.Simulate = true
 	}
-	output := executeSimulationProgram(compile, args[0], request)
+	var output []byte
+	if request.Simulate {
+		output = executeCompiledSimulation(compile(loadWithTests(args[0])), request)
+	} else {
+		output = executeSimulationProgram(compile, args[0], request)
+	}
 	var report struct {
 		OK           bool            `json:"ok"`
 		Failed       string          `json:"failed"`

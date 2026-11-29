@@ -32,13 +32,14 @@ type SimulationEvent struct {
 }
 
 type simulationInvocation struct {
-	Function string     `json:"function"`
-	Args     Arguments  `json:"args"`
-	Seed     *uint32    `json:"seed"`
-	Trace    bool       `json:"trace"`
-	Sweep    *seedRange `json:"sweep,omitempty"`
-	Simulate bool       `json:"simulate,omitempty"`
-	Faults   *faultPlan `json:"faults,omitempty"`
+	Function string         `json:"function"`
+	Args     Arguments      `json:"args"`
+	Seed     *uint32        `json:"seed"`
+	Trace    bool           `json:"trace"`
+	Sweep    *seedRange     `json:"sweep,omitempty"`
+	Simulate bool           `json:"simulate,omitempty"`
+	Faults   *faultPlan     `json:"faults,omitempty"`
+	Tests    *testSelection `json:"tests,omitempty"`
 }
 
 type simulationRecordingValue struct {

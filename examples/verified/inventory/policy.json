@@ -1,0 +1,8 @@
+{
+  "layers": {
+    "application": {
+      "depends_on": [],
+      "effects": ["Storage"]
+    }
+  }
+}
