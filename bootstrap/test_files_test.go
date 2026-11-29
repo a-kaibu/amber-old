@@ -67,6 +67,53 @@ func testFileWorkflow(t *testing.T, root, compiler string, invoke func(*testing.
 		if strings.Contains(readFile(t, generated), "reserve_success") {
 			t.Fatal("gate output included test declarations")
 		}
+		production := filepath.Join(project, "inventory.amber")
+		source := readFile(t, production)
+		bodyHash := func() string {
+			t.Helper()
+			var report struct {
+				Hash string `json:"body_hash"`
+			}
+			if err := json.Unmarshal([]byte(run(0, "patch", project, "--body-hash", "inventory.checkout")), &report); err != nil || len(report.Hash) != 64 {
+				t.Fatalf("invalid patch body hash: %v, %q", err, report.Hash)
+			}
+			return report.Hash
+		}
+		originalHash := bodyHash()
+		candidate := filepath.Join(out, "patch.json")
+		writeCandidate := func(hash, body string) {
+			t.Helper()
+			value, err := json.Marshal(map[string]string{"function": "inventory.checkout", "expected_body_hash": hash, "body": body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, candidate, string(value))
+		}
+		writeCandidate(originalHash, "{ return false; }")
+		invoke(t, "E_GATE_TEST", "patch", project, candidate, "--baseline", baseline, "--write")
+		if readFile(t, production) != source {
+			t.Fatal("rejected patch modified production source")
+		}
+		writeFile(t, production, strings.Replace(source, "return sim.save(1, 7) && (sim.save(2, 5) || sim.save(2, 5));", "return false;", 1))
+		untouched := filepath.Join(out, "untouched.go")
+		writeFile(t, untouched, "keep this output")
+		invoke(t, "E_GATE_TEST", "gate", project, baseline, untouched)
+		if readFile(t, untouched) != "keep this output" {
+			t.Fatal("failed gate replaced an existing artifact")
+		}
+		writeFile(t, production, source)
+		writeCandidate(originalHash, "{\n    let first = sim.save(1, 7);\n    return first && (sim.save(2, 5) || sim.save(2, 5));\n}")
+		run(0, "patch", project, candidate, "--baseline", baseline)
+		if readFile(t, production) != source {
+			t.Fatal("patch dry run modified production source")
+		}
+		run(0, "patch", project, candidate, "--baseline", baseline, "--write")
+		if bodyHash() == originalHash {
+			t.Fatal("verified patch did not update the body")
+		}
+		invoke(t, "E_STALE_PATCH", "patch", project, candidate, "--baseline", baseline, "--write")
+		writeFile(t, production, source)
+
 		sidecar := filepath.Join(project, "inventory_test.amber")
 		approved := readFile(t, sidecar)
 		writeFile(t, sidecar, strings.Replace(approved, "== 7", "== 8", 1))
@@ -83,7 +130,8 @@ fuzz never_positive(stock: Stock) requires stock > 0; {
 `)
 		run(0, "test", project, "--filter", "reserve_success")
 		invoke(t, "property failed: incorrect", "test", project, "--kind", "property")
-		fuzz := run(1, "test", project, "--filter", "never_positive", "--kind", "fuzz")
+		recording := filepath.Join(out, "recordings", "never_positive.json")
+		fuzz := run(1, "test", project, "--filter", "never_positive", "--kind", "fuzz", "--record", recording)
 		var report struct {
 			Results []struct {
 				Arguments []int `json:"arguments"`
@@ -94,13 +142,18 @@ fuzz never_positive(stock: Stock) requires stock > 0; {
 			len(report.Results[0].Arguments) != 1 || report.Results[0].Arguments[0] <= 0 {
 			t.Fatalf("fuzz report did not preserve its first admissible counterexample: %s (%v)", fuzz, err)
 		}
+		if replayed := run(1, "test", project, "--replay", recording); replayed != fuzz {
+			t.Fatalf("replaying the recorded input changed the failure: %s", replayed)
+		}
+		writeFile(t, sidecar, strings.ReplaceAll(readFile(t, sidecar), "assert stock == 0;", "assert stock > 0;"))
+		if repaired := run(0, "test", project, "--replay", recording); repaired != `{"ok":true,"results":[{"name":"inventory.never_positive","kind":"fuzz","ok":true,"tested":1}]}` {
+			t.Fatalf("replaying the fix should run exactly the recorded case: %s", repaired)
+		}
 		if err := os.Remove(sidecar); err != nil {
 			t.Fatal(err)
 		}
 		invoke(t, "baseline mismatch", "gate", project, baseline)
 
-		production := filepath.Join(project, "inventory.amber")
-		source := readFile(t, production)
 		writeFile(t, production, source+"\ntest misplaced { assert true; }\n")
 		invoke(t, "E_TEST_FILE", "build", project, "-o", artifact)
 		writeFile(t, production, source+"\nsimulation misplaced effects {} { seeds 1; invariant true; }\n")

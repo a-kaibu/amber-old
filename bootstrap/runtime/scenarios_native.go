@@ -79,20 +79,7 @@ func writeSimulationRecord(path string, data []byte) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		Fail(err.Error())
 	}
-	file, err := os.CreateTemp(dir, ".amber-replay-")
-	if err != nil {
-		Fail(err.Error())
-	}
-	defer os.Remove(file.Name())
-	_, writeErr := file.Write(append(data, '\n'))
-	closeErr := file.Close()
-	if writeErr != nil {
-		Fail(writeErr.Error())
-	}
-	if closeErr != nil {
-		Fail(closeErr.Error())
-	}
-	if err := os.Rename(file.Name(), path); err != nil {
+	if err := atomicWrite(path, append(data, '\n'), 0o600); err != nil {
 		Fail(err.Error())
 	}
 }

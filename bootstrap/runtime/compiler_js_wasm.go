@@ -16,7 +16,7 @@ func CompilerMain(compile, snapshot func(String) String, gate, emitPackage func(
 	expose("amberCompile", 1, func(args []js.Value) String {
 		return compile(args[0].String())
 	})
-	if len(evaluate) == 1 {
+	if len(evaluate) > 0 {
 		expose("amberEvaluate", 2, func(args []js.Value) String {
 			return evaluate[0](args[0].String(), args[1].String())
 		})

@@ -1,0 +1,210 @@
+use num_bigint::BigInt;
+use num_traits::ToPrimitive;
+use std::rc::Rc;
+
+use crate::text;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    Bool,
+    Int,
+    Text,
+    Record(usize),
+}
+
+#[derive(Clone)]
+pub enum Value {
+    Bool(bool),
+    Int(Rc<BigInt>),
+    Text(Rc<[u8]>),
+    Record(Rc<[Value]>),
+}
+
+impl Value {
+    pub fn integer(value: impl Into<BigInt>) -> Self {
+        Self::Int(Rc::new(value.into()))
+    }
+
+    pub fn text(value: impl AsRef<[u8]>) -> Self {
+        Self::Text(Rc::from(value.as_ref()))
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(value) => value,
+            _ => unreachable!("verified text operand"),
+        }
+    }
+
+    fn int(&self) -> &BigInt {
+        match self {
+            Self::Int(value) => value,
+            _ => unreachable!("verified integer operand"),
+        }
+    }
+
+    pub fn boolean(&self) -> bool {
+        match self {
+            Self::Bool(value) => *value,
+            _ => unreachable!("verified boolean operand"),
+        }
+    }
+
+    fn equal(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(left), Self::Int(right)) => left == right,
+            (Self::Text(left), Self::Text(right)) => left == right,
+            (Self::Bool(left), Self::Bool(right)) => left == right,
+            _ => unreachable!("verified scalar operands"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Builtin {
+    Byte,
+    Concat,
+    TextEqual,
+    Fail,
+    Length,
+    Literal,
+    Quote,
+    Slice,
+    Solve,
+    Add,
+    Sub,
+    Mul,
+    Less,
+    IntEqual,
+    Format,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    Different,
+    Neg,
+    Not,
+}
+
+impl Builtin {
+    pub fn named(name: &str) -> Option<Self> {
+        use Builtin::*;
+        Some(match name {
+            "Byte" => Byte,
+            "Concat" => Concat,
+            "TextEqual" => TextEqual,
+            "Fail" => Fail,
+            "Length" => Length,
+            "Literal" => Literal,
+            "Quote" => Quote,
+            "Slice" => Slice,
+            "Solve" => Solve,
+            "Add" => Add,
+            "Sub" => Sub,
+            "Mul" => Mul,
+            "Less" => Less,
+            "IntEqual" => IntEqual,
+            "Format" => Format,
+            _ => return None,
+        })
+    }
+
+    pub fn operator(name: &str, arity: usize) -> Option<Self> {
+        use Builtin::*;
+        Some(match (name, arity) {
+            ("+", 2) => Add,
+            ("-", 2) => Sub,
+            ("*", 2) => Mul,
+            ("-", 1) => Neg,
+            ("!", 1) => Not,
+            ("<", 2) => Less,
+            ("<=", 2) => LessEqual,
+            (">", 2) => Greater,
+            (">=", 2) => GreaterEqual,
+            ("==", 2) => Equal,
+            ("!=", 2) => Different,
+            _ => return None,
+        })
+    }
+
+    pub fn output(self, inputs: &[Kind]) -> Option<Kind> {
+        use Builtin::*;
+        use Kind::{Bool, Int, Text};
+        let (expected, output): (&[Kind], Kind) = match self {
+            Byte => (&[Text, Int], Int),
+            Concat => (&[Text, Text], Text),
+            TextEqual => (&[Text, Text], Bool),
+            Fail | Quote | Solve => (&[Text], Text),
+            Length => (&[Text], Int),
+            Literal => (&[Text, Int], Text),
+            Slice => (&[Text, Int, Int], Text),
+            Add | Sub | Mul => (&[Int, Int], Int),
+            Neg => (&[Int], Int),
+            Not => (&[Bool], Bool),
+            Less | LessEqual | Greater | GreaterEqual | IntEqual => (&[Int, Int], Bool),
+            Format => (&[Int], Text),
+            Equal | Different => {
+                return match inputs {
+                    [left @ (Int | Bool | Text), right] if left == right => Some(Bool),
+                    _ => None,
+                };
+            }
+        };
+        (inputs == expected).then_some(output)
+    }
+
+    pub fn run(
+        self,
+        args: &[Value],
+        solve: &mut dyn FnMut(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<Value, String> {
+        use Builtin::*;
+        let value = match self {
+            Byte => Value::integer(
+                args[1]
+                    .int()
+                    .to_usize()
+                    .and_then(|offset| args[0].bytes().get(offset))
+                    .map_or(-1, |&byte| i32::from(byte)),
+            ),
+            Concat => {
+                let left = args[0].bytes();
+                let right = args[1].bytes();
+                let mut bytes = Vec::with_capacity(left.len() + right.len());
+                bytes.extend_from_slice(left);
+                bytes.extend_from_slice(right);
+                Value::Text(bytes.into())
+            }
+            TextEqual | IntEqual | Equal => Value::Bool(args[0].equal(&args[1])),
+            Different => Value::Bool(!args[0].equal(&args[1])),
+            Fail => return Err(String::from_utf8_lossy(args[0].bytes()).into_owned()),
+            Length => Value::integer(args[0].bytes().len()),
+            Literal => {
+                let bytes = text::unquote(args[0].bytes())
+                    .ok_or_else(|| format!("byte {}: invalid string literal", args[1].int()))?;
+                Value::text(text::quote(&bytes, true))
+            }
+            Quote => Value::text(text::quote(args[0].bytes(), false)),
+            Slice => {
+                let begin = args[1].int().to_usize();
+                let end = args[2].int().to_usize();
+                let bytes = begin
+                    .zip(end)
+                    .and_then(|(begin, end)| args[0].bytes().get(begin..end));
+                Value::text(bytes.ok_or("string index out of bounds")?)
+            }
+            Solve => Value::Text(solve(args[0].bytes())?.into()),
+            Add => Value::integer(args[0].int() + args[1].int()),
+            Sub => Value::integer(args[0].int() - args[1].int()),
+            Mul => Value::integer(args[0].int() * args[1].int()),
+            Neg => Value::integer(-args[0].int()),
+            Not => Value::Bool(!args[0].boolean()),
+            Less => Value::Bool(args[0].int() < args[1].int()),
+            LessEqual => Value::Bool(args[0].int() <= args[1].int()),
+            Greater => Value::Bool(args[0].int() > args[1].int()),
+            GreaterEqual => Value::Bool(args[0].int() >= args[1].int()),
+            Format => Value::text(args[0].int().to_string()),
+        };
+        Ok(value)
+    }
+}

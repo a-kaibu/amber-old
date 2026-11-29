@@ -23,3 +23,32 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y z3
       - run: go vet ./...
       - run: go test -count=1 ./...
+
+  standalone-bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - run: rustup target add wasm32-wasip1
+      - run: cargo build --manifest-path standalone/Cargo.toml --release --locked
+      - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --target wasm32-wasip1
+      - name: Compare self-compilation with no toolchain on PATH
+        run: |
+          set -eu
+          host="$(command -v node)"
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          mkdir -p build
+          PATH= "$amber" assemble compiler build/compiler.amber
+          PATH= "$amber" self-compile build/compiler.amber build/native.ir
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" self-compile build/compiler.amber build/wasi.ir
+          cmp build/native.ir build/wasi.ir
+          PATH= "$amber" emit-ir examples/bootstrap/receipt.amber build/receipt.ir
+          native_result="$(printf 'balance=' | PATH= "$amber" run-ir build/receipt.ir)"
+          wasm_result="$(printf 'balance=' | PATH= "$host" standalone/run-wasi.mjs "$wasm" run-ir build/receipt.ir)"
+          test "$native_result" = balance=75
+          test "$wasm_result" = "$native_result"

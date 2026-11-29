@@ -3,8 +3,10 @@
 package runtime
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -37,6 +39,7 @@ func runTestCommand(compile func(String, String) String, mode string, args []str
 	flags := simulationFlags(mode)
 	filter := flags.String("filter", "", "match a test name")
 	selection := testSelection{}
+	var record, replay string
 	if mode == "bench" {
 		selection.Kind = "benchmark"
 		iterations := flags.Uint64("iterations", 100, "number of benchmark iterations")
@@ -47,6 +50,8 @@ func runTestCommand(compile func(String, String) String, mode string, args []str
 		selection.Iterations = uint32(*iterations)
 	} else {
 		kind := flags.String("kind", "", "test, property, simulation or fuzz")
+		flags.StringVar(&record, "record", "", "save the first failing test input")
+		flags.StringVar(&replay, "replay", "", "run one recorded test input")
 		parseSimulationFlags(flags, args[1:])
 		switch *kind {
 		case "", "test", "property", "simulation", "fuzz":
@@ -56,14 +61,68 @@ func runTestCommand(compile func(String, String) String, mode string, args []str
 		}
 	}
 	selection.Filter = *filter
-	code := compile(loadWithTests(args[0]), selection.Kind+"\n"+selection.Filter)
+	selector := selection.Kind + "\n" + selection.Filter
+	if replay != "" {
+		if record != "" || selection.Kind != "" || selection.Filter != "" {
+			Fail("E_TEST_REPLAY: --replay cannot be combined with --record, --kind or --filter")
+		}
+		selection.Replay = readTestRecording(replay)
+		selector = selection.Replay.Kind + "\n" + selection.Replay.Name + "\n"
+	}
+	code := compile(loadWithTests(args[0]), selector)
+	report, output := executeTests(code, selection)
+	if record != "" && !report.OK {
+		for _, result := range report.Results {
+			if result.Failure != nil {
+				writeTestRecording(record, result)
+				break
+			}
+		}
+	}
+	fmt.Print(string(output))
+	return report.OK
+}
+
+func executeTests(code string, selection testSelection) (testReport, []byte) {
 	output := executeCompiledSimulation(code, simulationInvocation{Tests: &selection})
 	var report testReport
 	if err := json.Unmarshal(output, &report); err != nil {
 		Fail(fmt.Sprintf("could not decode test report: %v", err))
 	}
-	fmt.Print(string(output))
-	return report.OK
+	return report, output
+}
+
+func readTestRecording(path string) *testRecording {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		Fail(err.Error())
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var record testRecording
+	var extra any
+	if decoder.Decode(&record) != nil || decoder.Decode(&extra) != io.EOF {
+		Fail("E_TEST_REPLAY: expected an amber-test-v1 recording")
+	}
+	record.validate()
+	return &record
+}
+
+func writeTestRecording(path string, result testOutcome) {
+	args := result.Inputs
+	if args == nil {
+		args = Arguments{}
+	}
+	value := testRecording{
+		Schema: "amber-test-v1", Name: result.Name, Kind: result.Kind, Arguments: args,
+		Seed: &result.Failure.Seed, Faults: result.Failure.Faults,
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		Fail(err.Error())
+	}
+	if err := atomicWrite(path, []byte(simulationJSON(value)), 0o600); err != nil {
+		Fail(err.Error())
+	}
 }
 
 func buildCommand(compile func(String) String, args []string) {

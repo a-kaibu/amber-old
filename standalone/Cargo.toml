@@ -1,0 +1,14 @@
+[package]
+name = "amber-standalone"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+num-bigint = "0.4"
+num-traits = "0.2"
+serde_json = "1"
+unicode-general-category = "1"
+
+[profile.release]
+lto = true
+strip = true

@@ -1,11 +1,14 @@
-fn type_name(source: String, token: Token) -> Parsed effects {} {
+fn type_name(source: String, token: Token, portable: Bool) -> Parsed effects {} {
     if same(token.spelling, "String") || same(token.spelling, "Int") || same(token.spelling, "Bool") {
+        if portable { return new Parsed(text.quote(token.spelling), scan(source, token.end)); }
         return new Parsed(pair("amber.", token.spelling), scan(source, token.end));
     }
-    return identifier(source, token);
+    let name = identifier(source, token);
+    if portable { return new Parsed(text.quote(name.code), name.next); }
+    return name;
 }
 
-fn primitive(source: String, token: Token) -> Parsed effects {} {
+fn primitive(source: String, token: Token, portable: Bool) -> Parsed effects {} {
     let name = take(source, scan(source, token.end), ".");
     let op = name.spelling;
     if same(token.spelling, "text") && same(op, "solve") {
@@ -16,6 +19,7 @@ fn primitive(source: String, token: Token) -> Parsed effects {} {
     }
     let helper = if_primitive(token.spelling, op);
     if !same(helper, "") {
+        if portable { return new Parsed(ir_node("builtin", text.quote(helper)), scan(source, name.end)); }
         return new Parsed(pair("amber.", helper), scan(source, name.end));
     }
     return new Parsed(error_at(name.start, pair("unknown primitive ", op)), name);
@@ -43,13 +47,13 @@ fn if_primitive(namespace: String, op: String) -> String effects {} {
     return "";
 }
 
-fn args(source: String, token: Token) -> Parsed effects {} {
+fn args(source: String, token: Token, portable: Bool) -> Parsed effects {} {
     if same(token.spelling, ")") {
         return new Parsed("", scan(source, token.end));
     }
-    let value = expression(source, token, 1);
+    let value = expression(source, token, 1, portable);
     if same(value.next.spelling, ",") {
-        let rest = args(source, scan(source, value.next.end));
+        let rest = args(source, scan(source, value.next.end), portable);
         if same(rest.code, "") {
             return new Parsed(value.code, rest.next);
         }
@@ -58,49 +62,60 @@ fn args(source: String, token: Token) -> Parsed effects {} {
     return new Parsed(value.code, take(source, value.next, ")"));
 }
 
-fn primary(source: String, token: Token) -> Parsed effects {} {
+fn primary(source: String, token: Token, portable: Bool) -> Parsed effects {} {
     if num.equal(token.kind, 2) {
+        if portable { return new Parsed(ir_node("int", text.quote(token.spelling)), scan(source, token.end)); }
         return new Parsed(three("amber.Integer(", text.quote(token.spelling), ")"), scan(source, token.end));
+    }
+    if portable && num.equal(token.kind, 3) {
+        return new Parsed(ir_node("str", text.quote(token.spelling)), scan(source, token.end));
     }
     if num.equal(token.kind, 3) || same(token.spelling, "true") || same(token.spelling, "false") {
         return new Parsed(token.spelling, scan(source, token.end));
     }
     if same(token.spelling, "(") {
-        let nested = expression(source, scan(source, token.end), 1);
+        let nested = expression(source, scan(source, token.end), 1, portable);
+        if portable { return new Parsed(nested.code, take(source, nested.next, ")")); }
         return new Parsed(three("(", nested.code, ")"), take(source, nested.next, ")"));
     }
     if same(token.spelling, "new") {
         let kind = identifier(source, scan(source, token.end));
-        let values = args(source, take(source, kind.next, "("));
+        let values = args(source, take(source, kind.next, "("), portable);
+        if portable { return new Parsed(ir_node("new", join_comma(text.quote(kind.code), values.code)), values.next); }
         return new Parsed(three(pair("ctor_", kind.code), "(", pair(values.code, ")")), values.next);
     }
     if same(token.spelling, "text") || same(token.spelling, "num") {
-        return primitive(source, token);
+        return primitive(source, token, portable);
     }
-    return identifier(source, token);
+    let name = identifier(source, token);
+    if portable { return new Parsed(ir_node("get", text.quote(name.code)), name.next); }
+    return name;
 }
 
-fn postfix(source: String, value: Parsed) -> Parsed effects {} {
+fn postfix(source: String, value: Parsed, portable: Bool) -> Parsed effects {} {
     if same(value.next.spelling, "(") {
-        let values = args(source, scan(source, value.next.end));
-        return postfix(source, new Parsed(three(value.code, "(", pair(values.code, ")")), values.next));
+        let values = args(source, scan(source, value.next.end), portable);
+        if portable { return postfix(source, new Parsed(ir_node("call", join_comma(value.code, values.code)), values.next), portable); }
+        return postfix(source, new Parsed(three(value.code, "(", pair(values.code, ")")), values.next), portable);
     }
     if same(value.next.spelling, ".") {
         let field = identifier(source, scan(source, value.next.end));
-        return postfix(source, new Parsed(three(value.code, ".", field.code), field.next));
+        if portable { return postfix(source, new Parsed(ir_node("field", join_comma(value.code, text.quote(field.code))), field.next), portable); }
+        return postfix(source, new Parsed(three(value.code, ".", field.code), field.next), portable);
     }
     return value;
 }
 
-fn prefix(source: String, token: Token) -> Parsed effects {} {
+fn prefix(source: String, token: Token, portable: Bool) -> Parsed effects {} {
     if same(token.spelling, "!") || same(token.spelling, "-") {
-        let value = prefix(source, scan(source, token.end));
+        let value = prefix(source, scan(source, token.end), portable);
+        if portable { return new Parsed(ir_node(token.spelling, value.code), value.next); }
         if same(token.spelling, "!") {
             return new Parsed(three("(!", value.code, ")"), value.next);
         }
         return new Parsed(three("amber.Neg(", value.code, ")"), value.next);
     }
-    return postfix(source, primary(source, token));
+    return postfix(source, primary(source, token, portable), portable);
 }
 
 fn precedence(op: String) -> Int effects {} {
@@ -135,16 +150,20 @@ fn binary(op: String, left: String, right: String) -> String effects {} {
     return call;
 }
 
-fn infix(source: String, left: Parsed, minimum: Int) -> Parsed effects {} {
+fn infix(source: String, left: Parsed, minimum: Int, portable: Bool) -> Parsed effects {} {
     let priority = precedence(left.next.spelling);
     if num.less(priority, minimum) {
         return left;
     }
-    let right = expression(source, scan(source, left.next.end), step(priority));
+    let right = expression(source, scan(source, left.next.end), step(priority), portable);
+    if portable {
+        let value = ir_node(left.next.spelling, join_comma(left.code, right.code));
+        return infix(source, new Parsed(value, right.next), minimum, portable);
+    }
     let value = binary(left.next.spelling, left.code, right.code);
-    return infix(source, new Parsed(value, right.next), minimum);
+    return infix(source, new Parsed(value, right.next), minimum, portable);
 }
 
-fn expression(source: String, token: Token, minimum: Int) -> Parsed effects {} {
-    return infix(source, prefix(source, token), minimum);
+fn expression(source: String, token: Token, minimum: Int, portable: Bool) -> Parsed effects {} {
+    return infix(source, prefix(source, token, portable), minimum, portable);
 }

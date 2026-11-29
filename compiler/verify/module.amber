@@ -77,7 +77,7 @@ fn selected_declarations(ctx: Core, token: Token, selection: String) -> Verified
     if test_decl {
         let id = scan(source, token.end);
         let selected = selected_test(token.spelling, public_symbol(source, id), selection);
-        let decl = verified_test(ctx, id, token.spelling, selected);
+        let decl = verified_test(ctx, id, token.spelling, selected, replay_test_selection(selection));
         let rest = selected_declarations(ctx, decl.next, selection);
         let api = canonical(source, token, decl.next.start);
         return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, pair(decl.metadata, rest.tests));

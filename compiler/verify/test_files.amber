@@ -28,8 +28,15 @@ fn selected_test(kind: String, label: String, selection: String) -> Bool effects
     let wanted = text.slice(selection, 0, end);
     if same(wanted, "") && same(kind, "benchmark") { return false; }
     if !same(wanted, "") && !same(wanted, kind) { return false; }
-    let filter = text.slice(selection, step(end), text.length(selection));
+    let filter_end = until_byte(selection, step(end), 10);
+    let filter = text.slice(selection, step(end), filter_end);
+    if filter_end < text.length(selection) { return same(label, filter); }
     return name_contains(label, filter, 0);
+}
+
+fn replay_test_selection(selection: String) -> Bool effects {} {
+    let first = until_byte(selection, 0, 10);
+    return first < text.length(selection) && until_byte(selection, step(first), 10) < text.length(selection);
 }
 
 fn name_contains(label: String, filter: String, offset: Int) -> Bool effects {} {

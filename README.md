@@ -83,7 +83,21 @@ go build -o build/ledger.exe build/ledger.go
 .\build\amber.exe gate examples/verified/ledger.amber build/ledger.approved build/ledger.go
 ```
 
-`snapshot` は検証済みの公開シグネチャと契約、篩型、プロパティを記録します。`gate` は承認済みベースラインとの一致に加え、候補の契約とプロパティの成立、生成Goのビルドを要求します。プロパティの失敗時は反例を表示します。対象の変更から独立した場所に承認済みベースラインを保管してください。公開契約を維持したまま `private fn` に実装を抽出できます。
+`snapshot` は検証済みの公開シグネチャと契約、篩型、プロパティ、テスト宣言を記録します。`gate` はベースラインとの一致、契約・プロパティの成立、承認済みテストの成功、成果物のビルドをすべて確認してから出力を書きます。プロパティの失敗時は反例を、実行テストの失敗時はテスト結果を表示します。対象の変更から独立した場所に承認済みベースラインを保管してください。
+
+`test --record FILE` は最初に失敗した単体テスト、fuzz、シミュレーションの入力・シード・障害計画を保存します。`test --replay FILE` は現在の実装に対して記録した1ケースを実行します。
+
+```powershell
+.\build\amber.exe test examples/verified/inventory --record build/failure.json
+.\build\amber.exe test examples/verified/inventory --replay build/failure.json
+```
+
+`patch` は指定した関数の本体だけを置換し、候補に対して `gate` と同じ検査を実行します。`--body-hash` で現在の本体のハッシュを取得し、候補 JSON の `expected_body_hash` に指定します。ほかのキーは `function` と `body` です。`--write` を指定すると、すべての検査に成功した候補を保存します。
+
+```powershell
+.\build\amber.exe patch examples/verified/inventory --body-hash inventory.reserve
+.\build\amber.exe patch examples/verified/inventory candidate.json --baseline build/inventory.approved
+```
 
 ## Goから呼ぶ
 

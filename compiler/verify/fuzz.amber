@@ -4,7 +4,7 @@ struct FuzzRow {
     next_offset: Int,
 }
 
-fn verified_fuzz(ctx: Core, id: Token, selected: Bool) -> VerifiedTest effects {} {
+fn verified_fuzz(ctx: Core, id: Token, selected: Bool, replay: Bool) -> VerifiedTest effects {} {
     let source = ctx.source;
     let name = check_name(source, id);
     let unique = unique_declaration(ctx, "fuzz", id);
@@ -24,13 +24,21 @@ fn verified_fuzz(ctx: Core, id: Token, selected: Bool) -> VerifiedTest effects {
     let scope = three(store_smt(storage), simulation_smt(effects_decl.code), params.smt_declarations);
     let admissible = both(params.domain, pre.pre);
     let safe = establish(ctx, id.start, scope, both(admissible, smt_unary("not", assertions.safe)), "unsat", pair("fuzz assertion cannot be evaluated safely for ", label));
+    let rows = fuzz_test_rows(ctx, id, formal, effects_decl, storage, amber_number(limit.code), replay);
+    let guards = three("if !( ", go_and(params.go_check, pre.go_pre), " ) { amber.Fail(\"E_TEST_REPLAY: input is outside the fuzz domain\") }\n");
+    let decode = three(three("amber.CheckArity(values, ", num.format(params.count), ")\n"), params.go_decode, store_setup(storage));
+    let inputs = three(", Inputs: ", text.quote(three("[", rows, "]")), ", Run: func(values amber.Arguments, amber_sim *amber.Simulation) any {\n");
+    let callable = three(inputs, pair(decode, guards), three("return ", assertions.go_code, "\n}"));
+    return new VerifiedTest(test_row(label, "fuzz", callable, ""), assertions.next);
+}
+
+fn fuzz_test_rows(ctx: Core, id: Token, formal: Token, effects_decl: Parsed, storage: Bool, count: Int, replay: Bool) -> String effects {} {
+    if replay { return ""; }
     let args = comparison_parameters(ctx, formal, 0);
     let empty_store = fuzz_initial_storage(storage);
-    let input_ctx = pure_context(source, ctx.declarations, args.bindings, false, empty_store, ctx.schema);
+    let input_ctx = pure_context(ctx.source, ctx.declarations, args.bindings, false, empty_store, ctx.schema);
     let input_pre = clauses(input_ctx, effects_decl.next, "property");
-    let rows = fuzz_inputs(ctx, id, args, both(args.domain, input_pre.pre), amber_number(limit.code), "");
-    let callable = three(three(", Inputs: ", text.quote(three("[", rows, "]")), ", Run: func(values amber.Arguments, amber_sim *amber.Simulation) any {\n"), params.go_decode, three(store_setup(storage), pair("return ", assertions.go_code), "\n}"));
-    return new VerifiedTest(test_row(label, "fuzz", callable, ""), assertions.next);
+    return fuzz_inputs(ctx, id, args, both(args.domain, input_pre.pre), count, "");
 }
 
 fn fuzz_limit(source: String, at: Token) -> Parsed effects {} {

@@ -1,0 +1,23 @@
+fn ir_list(contents: String) -> String effects {} {
+    return three("[", contents, "]");
+}
+
+fn ir_node(tag: String, fields: String) -> String effects {} {
+    return ir_list(join_comma(text.quote(tag), fields));
+}
+
+fn compile_portable(source: String) -> String effects {} {
+    let initial = scan(source, 0);
+    let header = read_module_header(source, initial);
+    let compiler_module = same(header.name.spelling, "compiler") && same(header.layer_token.spelling, "bootstrap");
+    if text.length(source) > 262144 || (!compiler_module && text.length(source) > 65536) {
+        return text.fail("source exceeds the compiler size limit");
+    }
+    let identity = join_comma(text.quote(header.name.spelling), text.quote(header.layer_token.spelling));
+    let declarations = ir_list(basic_declarations(source, header.body, true));
+    return pair(ir_node("amber-ir-v1", join_comma(identity, declarations)), "\n");
+}
+
+fn emit_portable(source: String, unused: String) -> String effects {} {
+    return compile_portable(source);
+}

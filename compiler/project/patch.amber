@@ -1,0 +1,62 @@
+fn patch_body(source: String, target: String) -> String effects {} {
+    if same(target, "") {
+        let start = scan(source, 0);
+        let end = patch_block_end(source, start);
+        if scan(source, end.end).kind != 0 { return text.fail("E_PATCH: expected one replacement body"); }
+        return patch_body_span(source, start, end);
+    }
+    let header = read_module_header(source, scan(source, 0));
+    let qualifier = until_byte(target, 0, 46);
+    if qualifier < text.length(target) {
+        if !same(header.name.spelling, text.slice(target, 0, qualifier)) { return ""; }
+        return patch_function(source, header.body, text.slice(target, step(qualifier), text.length(target)), false);
+    }
+    return patch_function(source, header.body, target, false);
+}
+
+fn patch_function(source: String, at: Token, name: String, external: Bool) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    let next = scan(source, at.end);
+    if same(at.spelling, "extern") { return patch_function(source, next, name, true); }
+    if same(at.spelling, "fn") {
+        if !external && same(next.spelling, name) {
+            let effects_at = patch_effects(source, scan(source, next.end));
+            let effects_end = patch_block_end(source, take(source, effects_at, "effects"));
+            let start = patch_after_contracts(source, scan(source, effects_end.end));
+            return patch_body_span(source, start, patch_block_end(source, start));
+        }
+        return patch_function(source, next, name, false);
+    }
+    return patch_function(source, next, name, external);
+}
+
+fn patch_effects(source: String, at: Token) -> Token effects {} {
+    if at.kind == 0 || same(at.spelling, "effects") { return at; }
+    return patch_effects(source, scan(source, at.end));
+}
+
+fn patch_after_contracts(source: String, at: Token) -> Token effects {} {
+    if same(at.spelling, "requires") || same(at.spelling, "ensures") {
+        return patch_after_contracts(source, after_semicolon(source, scan(source, at.end)));
+    }
+    return at;
+}
+
+fn patch_block_end(source: String, start: Token) -> Token effects {} {
+    return patch_balanced_end(source, take(source, start, "{"), 1);
+}
+
+fn patch_balanced_end(source: String, at: Token, depth: Int) -> Token effects {} {
+    if at.kind == 0 { let issue = error_at(at.start, "E_PATCH: unclosed body"); }
+    if same(at.spelling, "}") {
+        if depth == 1 { return at; }
+        return patch_balanced_end(source, scan(source, at.end), depth - 1);
+    }
+    if same(at.spelling, "{") { return patch_balanced_end(source, scan(source, at.end), step(depth)); }
+    return patch_balanced_end(source, scan(source, at.end), depth);
+}
+
+fn patch_body_span(source: String, start: Token, end: Token) -> String effects {} {
+    let positions = three(num.format(start.start), "\n", num.format(end.end));
+    return three(positions, "\n", canonical(source, start, end.end));
+}

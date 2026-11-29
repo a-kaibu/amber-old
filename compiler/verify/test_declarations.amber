@@ -31,8 +31,8 @@ fn test_row(label: String, kind: String, entry: String, cases_code: String) -> S
     return three(text.quote(three(kind, ":", label)), pair(row, entry), pair(cases_code, "},\n"));
 }
 
-fn verified_test(ctx: Core, id: Token, keyword: String, selected: Bool) -> VerifiedTest effects {} {
-    if same(keyword, "fuzz") { return verified_fuzz(ctx, id, selected); }
+fn verified_test(ctx: Core, id: Token, keyword: String, selected: Bool, replay: Bool) -> VerifiedTest effects {} {
+    if same(keyword, "fuzz") { return verified_fuzz(ctx, id, selected, replay); }
     let name = check_name(ctx.source, id);
     let unique = unique_declaration(ctx, keyword, id);
     let effects_decl = test_capabilities(ctx, name.next);

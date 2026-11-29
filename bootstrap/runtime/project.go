@@ -23,11 +23,20 @@ type layerPolicy struct {
 
 var layerIdentifier = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
 
+func validQualifiedName(name string) bool {
+	module, member, qualified := strings.Cut(name, ".")
+	return layerIdentifier.MatchString(module) && (!qualified || layerIdentifier.MatchString(member))
+}
+
 func readCompilerInput(path string) ([]byte, error) {
 	return readProjectInput(path, false)
 }
 
 func readProjectInput(path string, includeTests bool) ([]byte, error) {
+	return packProjectInput(path, includeTests, os.ReadFile)
+}
+
+func packProjectInput(path string, includeTests bool, read func(string) ([]byte, error)) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -38,23 +47,23 @@ func readProjectInput(path string, includeTests bool) ([]byte, error) {
 		}
 		if !includeTests {
 			if filepath.Ext(path) == ".amber" {
-				return readProjectSource(path)
+				return readProjectSource(path, read)
 			}
-			return os.ReadFile(path)
+			return read(path)
 		}
 		var packed bytes.Buffer
-		source, err := readProjectSource(path)
+		source, err := readProjectSource(path, read)
 		if err != nil {
 			return nil, err
 		}
 		packed.Write(source)
-		if err := appendTestSources(&packed, path); err != nil {
+		if err := appendTestSources(&packed, path, read); err != nil {
 			return nil, err
 		}
 		return packed.Bytes(), nil
 	}
 
-	policy, err := readProjectPolicy(filepath.Join(path, "policy.json"))
+	policy, err := readProjectPolicy(filepath.Join(path, "policy.json"), read)
 	if err != nil {
 		return nil, fmt.Errorf("E_POLICY: %w", err)
 	}
@@ -85,7 +94,7 @@ func readProjectInput(path string, includeTests bool) ([]byte, error) {
 			return nil, fmt.Errorf("E_MODULE: %s must be a regular file", entry.Name())
 		}
 		sourcePath := filepath.Join(path, entry.Name())
-		source, err := readProjectSource(sourcePath)
+		source, err := readProjectSource(sourcePath, read)
 		if err != nil {
 			return nil, err
 		}
@@ -96,7 +105,7 @@ func readProjectInput(path string, includeTests bool) ([]byte, error) {
 		packed.Write(source)
 		packed.WriteByte('\n')
 		if includeTests {
-			if err := appendTestSources(&packed, sourcePath); err != nil {
+			if err := appendTestSources(&packed, sourcePath, read); err != nil {
 				return nil, err
 			}
 		}
@@ -118,8 +127,8 @@ func testOwner(name string) string {
 	return strings.TrimSuffix(name, "_test.amber") + ".amber"
 }
 
-func readProjectSource(path string) ([]byte, error) {
-	source, err := os.ReadFile(path)
+func readProjectSource(path string, read func(string) ([]byte, error)) ([]byte, error) {
+	source, err := read(path)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +142,7 @@ func readProjectSource(path string) ([]byte, error) {
 	return source, nil
 }
 
-func appendTestSources(packed *bytes.Buffer, implementation string) error {
+func appendTestSources(packed *bytes.Buffer, implementation string, read func(string) ([]byte, error)) error {
 	stem := strings.TrimSuffix(implementation, ".amber")
 	for _, suffix := range []string{"_test.amber", "_sim_test.amber"} {
 		path := stem + suffix
@@ -150,7 +159,7 @@ func appendTestSources(packed *bytes.Buffer, implementation string) error {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("E_TEST_FILE: %s must be a regular file", filepath.Base(path))
 		}
-		source, err := readProjectSource(path)
+		source, err := readProjectSource(path, read)
 		if err != nil {
 			return err
 		}
@@ -162,8 +171,8 @@ func appendTestSources(packed *bytes.Buffer, implementation string) error {
 	return nil
 }
 
-func readProjectPolicy(path string) (string, error) {
-	data, err := os.ReadFile(path)
+func readProjectPolicy(path string, read func(string) ([]byte, error)) (string, error) {
+	data, err := read(path)
 	if err != nil {
 		return "", err
 	}

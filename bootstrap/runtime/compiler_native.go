@@ -30,7 +30,7 @@ func Solve(query String) String {
 
 // CompilerMain handles process I/O for the Amber compiler. Amber owns the
 // baseline format, the comparison, compilation, and package generation.
-func CompilerMain(compile, snapshot func(String) String, gate, emitPackage func(String, String) String, evaluate ...func(String, String) String) {
+func CompilerMain(compile, snapshot func(String) String, gate, emitPackage func(String, String) String, extensions ...func(String, String) String) {
 	switch {
 	case len(os.Args) == 3 && os.Args[1] == "check":
 		runEntry(func() {
@@ -43,13 +43,7 @@ func CompilerMain(compile, snapshot func(String) String, gate, emitPackage func(
 		})
 	case (len(os.Args) == 4 || len(os.Args) == 5) && os.Args[1] == "gate":
 		runEntry(func() {
-			testSource := loadWithTests(os.Args[2])
-			code := gate(testSource, load(os.Args[3]))
-			prod := load(os.Args[2])
-			if strings.ContainsRune(testSource, 28) {
-				code = compile(prod)
-			}
-			validateGenerated(code)
+			code := validateGate(compile, gate, loadWithTests(os.Args[2]), load(os.Args[3]))
 			if len(os.Args) == 5 {
 				save(os.Args[4], code)
 			}
@@ -61,11 +55,32 @@ func CompilerMain(compile, snapshot func(String) String, gate, emitPackage func(
 			validateGenerated(code)
 			save(os.Args[4], code)
 		})
-	case len(os.Args) == 4 && os.Args[1] == "eval" && len(evaluate) == 1:
-		runEntry(func() { fmt.Print(evaluate[0](load(os.Args[2]), os.Args[3])) })
+	case len(os.Args) == 4 && os.Args[1] == "eval" && len(extensions) > 0:
+		runEntry(func() { fmt.Print(extensions[0](load(os.Args[2]), os.Args[3])) })
+	case len(os.Args) >= 2 && os.Args[1] == "patch" && len(extensions) > 1:
+		runEntry(func() { patchCommand(compile, gate, extensions[1], os.Args[2:]) })
+	case len(os.Args) == 4 && os.Args[1] == "emit-ir" && len(extensions) > 2:
+		runEntry(func() { save(os.Args[3], extensions[2](load(os.Args[2]), "")) })
 	default:
 		Main(compile)
 	}
+}
+
+func validateGate(compile func(String) String, gate func(String, String) String, testSource, approved string) string {
+	code := gate(testSource, approved)
+	if strings.ContainsRune(testSource, 28) {
+		report, output := executeTests(code, testSelection{})
+		if !report.OK {
+			Fail("E_GATE_TEST: approved tests failed\n" + strings.TrimSpace(string(output)))
+		}
+		modules := strings.Split(testSource, "\x1d")
+		for i, module := range modules {
+			modules[i], _, _ = strings.Cut(module, "\x1c")
+		}
+		code = compile(strings.Join(modules, "\x1d"))
+	}
+	validateGenerated(code)
+	return code
 }
 
 func loadWithTests(path string) string {

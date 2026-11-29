@@ -1,0 +1,541 @@
+use crate::value::{Builtin, Kind, Value};
+use serde_json::Value as Json;
+use std::collections::{HashMap, HashSet};
+
+pub type Answer<T> = Result<T, String>;
+type Solver<'a> = dyn FnMut(&[u8]) -> Answer<Vec<u8>> + 'a;
+
+struct Binding {
+    name: String,
+    kind: Kind,
+}
+
+struct Signature {
+    name: String,
+    inputs: Vec<Binding>,
+    output: Kind,
+}
+
+struct Symbols {
+    records: HashMap<String, usize>,
+    fields: Vec<Vec<Binding>>,
+    functions: HashMap<String, usize>,
+    signatures: Vec<Signature>,
+}
+
+pub struct Program {
+    symbols: Symbols,
+    functions: Vec<Function>,
+}
+
+struct Function {
+    code: Vec<Op>,
+    locals: usize,
+}
+
+enum Op {
+    Constant(Value),
+    Local(usize),
+    Bind(usize),
+    Field(usize),
+    Record(usize),
+    Builtin(Builtin, usize),
+    Call(usize, usize),
+    Jump(usize),
+    Branch(bool, usize),
+    Return,
+}
+
+struct Frame {
+    function: usize,
+    instruction: usize,
+    locals: Vec<Value>,
+}
+
+impl Layout {
+    fn parse(input: &[u8]) -> Answer<Self> {
+        let value: Json =
+            serde_json::from_slice(input).map_err(|error| format!("invalid Amber IR: {error}"))?;
+        let [version, module, layer, declarations] = array(&value)? else {
+            return Err("expected an Amber IR module".into());
+        };
+        if string(version)? != "amber-ir-v1" {
+            return Err("unsupported Amber IR version".into());
+        }
+        Ok(Self {
+            compiler: string(module)? == "compiler" && string(layer)? == "bootstrap",
+            declarations: array(declarations)?.to_vec(),
+        })
+    }
+}
+
+struct Layout {
+    compiler: bool,
+    declarations: Vec<Json>,
+}
+
+impl Program {
+    pub fn read(input: &[u8]) -> Answer<Self> {
+        let layout = Layout::parse(input)?;
+        let mut symbols = Symbols {
+            records: HashMap::new(),
+            fields: Vec::new(),
+            functions: HashMap::new(),
+            signatures: Vec::new(),
+        };
+        for declaration in &layout.declarations {
+            if let [tag, name, _] = array(declaration)?
+                && string(tag)? == "struct"
+            {
+                declare(&mut symbols.records, string(name)?)?;
+            }
+        }
+        let mut bodies = Vec::new();
+        for declaration in &layout.declarations {
+            match array(declaration)? {
+                [tag, _, fields] if string(tag)? == "struct" => {
+                    symbols.fields.push(symbols.bindings(fields)?)
+                }
+                [tag, name, parameters, result, body] if string(tag)? == "fn" => {
+                    let name = string(name)?;
+                    declare(&mut symbols.functions, name)?;
+                    symbols.signatures.push(Signature {
+                        name: name.to_owned(),
+                        inputs: symbols.bindings(parameters)?,
+                        output: symbols.kind(result)?,
+                    });
+                    bodies.push(body);
+                }
+                _ => return Err("expected a function or record in Amber IR".into()),
+            }
+        }
+        symbols.check_records()?;
+        let functions = symbols
+            .signatures
+            .iter()
+            .zip(bodies)
+            .map(|(signature, body)| {
+                Lowering::function(&symbols, layout.compiler, signature, body)
+                    .map_err(|error| format!("{}: {error}", signature.name))
+            })
+            .collect::<Answer<_>>()?;
+        Ok(Self { symbols, functions })
+    }
+
+    pub fn text_entry(
+        &self,
+        name: &str,
+        arguments: &[&[u8]],
+        solve: &mut Solver<'_>,
+    ) -> Answer<Vec<u8>> {
+        let index = self.symbols.lookup_function(name)?;
+        self.check_text_entry(name, arguments.len())?;
+        let arguments = arguments.iter().map(Value::text).collect();
+        self.run(index, arguments, solve)
+            .map(|value| value.bytes().to_vec())
+    }
+
+    pub fn check_text_entry(&self, name: &str, arity: usize) -> Answer<()> {
+        let index = self.symbols.lookup_function(name)?;
+        let signature = &self.symbols.signatures[index];
+        if signature.inputs.len() != arity
+            || signature
+                .inputs
+                .iter()
+                .any(|input| input.kind != Kind::Text)
+            || signature.output != Kind::Text
+        {
+            return Err(format!(
+                "{name} must accept {arity} String arguments and return String"
+            ));
+        }
+        Ok(())
+    }
+
+    fn frame(&self, function: usize, mut locals: Vec<Value>) -> Frame {
+        locals.resize(self.functions[function].locals, Value::Bool(false));
+        Frame {
+            function,
+            locals,
+            instruction: 0,
+        }
+    }
+
+    fn run(&self, function: usize, input: Vec<Value>, solve: &mut Solver<'_>) -> Answer<Value> {
+        let mut stack = Vec::new();
+        let mut frames = vec![self.frame(function, input)];
+        loop {
+            let frame = frames.last_mut().expect("active call frame");
+            let instruction = &self.functions[frame.function].code[frame.instruction];
+            frame.instruction += 1;
+            match instruction {
+                Op::Constant(value) => stack.push(value.clone()),
+                Op::Local(index) => stack.push(frame.locals[*index].clone()),
+                Op::Bind(index) => frame.locals[*index] = pop(&mut stack),
+                Op::Field(index) => {
+                    let Value::Record(values) = pop(&mut stack) else {
+                        unreachable!("verified field access")
+                    };
+                    stack.push(values[*index].clone());
+                }
+                Op::Record(arity) => {
+                    let values = stack.split_off(stack.len() - arity);
+                    stack.push(Value::Record(values.into()));
+                }
+                Op::Builtin(builtin, arity) => {
+                    let base = stack.len() - arity;
+                    let value = builtin.run(&stack[base..], solve)?;
+                    stack.truncate(base);
+                    stack.push(value);
+                }
+                Op::Call(index, arity) => {
+                    let values = stack.split_off(stack.len() - arity);
+                    frames.push(self.frame(*index, values));
+                }
+                Op::Jump(to) => frame.instruction = *to,
+                Op::Branch(when, to) => {
+                    if pop(&mut stack).boolean() == *when {
+                        frame.instruction = *to;
+                    }
+                }
+                Op::Return => {
+                    frames.pop();
+                    if frames.is_empty() {
+                        return Ok(pop(&mut stack));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn pop(stack: &mut Vec<Value>) -> Value {
+    stack.pop().expect("verified operand stack")
+}
+
+impl Symbols {
+    fn kind(&self, value: &Json) -> Answer<Kind> {
+        let name = string(value)?;
+        Ok(match name {
+            "Bool" => Kind::Bool,
+            "Int" => Kind::Int,
+            "String" => Kind::Text,
+            _ => Kind::Record(
+                self.records
+                    .get(name)
+                    .copied()
+                    .ok_or_else(|| format!("unknown type {name}"))?,
+            ),
+        })
+    }
+
+    fn bindings(&self, value: &Json) -> Answer<Vec<Binding>> {
+        let mut names = HashSet::new();
+        array(value)?
+            .iter()
+            .map(|field| {
+                let [name, kind] = array(field)? else {
+                    return Err("expected a name and type".into());
+                };
+                let name = string(name)?;
+                if !names.insert(name) {
+                    return Err(format!("duplicate name {name}"));
+                }
+                Ok(Binding {
+                    name: name.to_owned(),
+                    kind: self.kind(kind)?,
+                })
+            })
+            .collect()
+    }
+
+    fn check_records(&self) -> Answer<()> {
+        fn visit(records: &[Vec<Binding>], state: &mut [u8], record: usize) -> Answer<()> {
+            match state[record] {
+                1 => return Err("recursive record type".into()),
+                2 => return Ok(()),
+                _ => state[record] = 1,
+            }
+            for field in &records[record] {
+                if let Kind::Record(other) = field.kind {
+                    visit(records, state, other)?;
+                }
+            }
+            state[record] = 2;
+            Ok(())
+        }
+        let mut state = vec![0; self.fields.len()];
+        for record in 0..state.len() {
+            visit(&self.fields, &mut state, record)?;
+        }
+        Ok(())
+    }
+
+    fn lookup_function(&self, name: &str) -> Answer<usize> {
+        self.functions
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("unknown function {name}"))
+    }
+}
+
+#[derive(Default)]
+struct Scope {
+    names: HashMap<String, (usize, Kind)>,
+}
+
+struct Lowering<'a> {
+    symbols: &'a Symbols,
+    compiler: bool,
+    function: Function,
+    result: Kind,
+}
+
+impl Lowering<'_> {
+    fn function(
+        symbols: &Symbols,
+        compiler: bool,
+        signature: &Signature,
+        body: &Json,
+    ) -> Answer<Function> {
+        let mut lowering = Lowering {
+            symbols,
+            compiler,
+            function: Function {
+                code: Vec::new(),
+                locals: 0,
+            },
+            result: signature.output,
+        };
+        let mut scope = Scope::default();
+        for input in &signature.inputs {
+            let local = lowering.local();
+            scope.names.insert(input.name.clone(), (local, input.kind));
+        }
+        if !lowering.block(body, scope)? {
+            return Err("a function must return on every path".into());
+        }
+        Ok(lowering.function)
+    }
+
+    fn emit(&mut self, operation: Op) -> usize {
+        let offset = self.function.code.len();
+        self.function.code.push(operation);
+        offset
+    }
+
+    fn local(&mut self) -> usize {
+        let index = self.function.locals;
+        self.function.locals += 1;
+        index
+    }
+
+    fn fix_jump(&mut self, offset: usize) {
+        let target = self.function.code.len();
+        match &mut self.function.code[offset] {
+            Op::Branch(_, to) | Op::Jump(to) => *to = target,
+            _ => unreachable!("backpatch only applies to branches"),
+        }
+    }
+
+    fn block(&mut self, body: &Json, mut scope: Scope) -> Answer<bool> {
+        let mut declared = HashSet::new();
+        let mut returns = false;
+        for statement in array(body)? {
+            match array(statement)? {
+                [tag, name, input] if string(tag)? == "let" => {
+                    let name = string(name)?;
+                    if !declared.insert(name) {
+                        return Err(format!("duplicate local {name}"));
+                    }
+                    let kind = self.expression(input, &scope)?;
+                    let local = self.local();
+                    scope.names.insert(name.to_owned(), (local, kind));
+                    self.emit(Op::Bind(local));
+                }
+                [tag, expression] if string(tag)? == "return" => {
+                    require(self.expression(expression, &scope)?, self.result)?;
+                    self.emit(Op::Return);
+                    returns = true;
+                }
+                [tag, condition, yes, no] if string(tag)? == "if" => {
+                    require(self.expression(condition, &scope)?, Kind::Bool)?;
+                    let branch = self.emit(Op::Branch(false, 0));
+                    let yes_returns = self.block(
+                        yes,
+                        Scope {
+                            names: scope.names.clone(),
+                        },
+                    )?;
+                    let jump = self.emit(Op::Jump(0));
+                    self.fix_jump(branch);
+                    let no_returns = self.block(
+                        no,
+                        Scope {
+                            names: scope.names.clone(),
+                        },
+                    )?;
+                    self.fix_jump(jump);
+                    returns |= yes_returns && no_returns;
+                }
+                _ => return Err("invalid Amber IR statement".into()),
+            }
+        }
+        Ok(returns)
+    }
+
+    fn expression(&mut self, input: &Json, scope: &Scope) -> Answer<Kind> {
+        if let Json::Bool(value) = input {
+            self.emit(Op::Constant(Value::Bool(*value)));
+            return Ok(Kind::Bool);
+        }
+        let [tag, rest @ ..] = array(input)? else {
+            return Err("invalid Amber IR expression".into());
+        };
+        let tag = string(tag)?;
+        match (tag, rest) {
+            ("get", [name]) => {
+                let name = string(name)?;
+                let &(local, kind) = scope
+                    .names
+                    .get(name)
+                    .ok_or_else(|| format!("unknown local {name}"))?;
+                self.emit(Op::Local(local));
+                Ok(kind)
+            }
+            ("int", [digits]) => {
+                let value = string(digits)?
+                    .parse::<num_bigint::BigInt>()
+                    .map_err(|_| "invalid integer in Amber IR")?;
+                self.emit(Op::Constant(Value::integer(value)));
+                Ok(Kind::Int)
+            }
+            ("str", [text]) => {
+                let value = crate::text::unquote(string(text)?.as_bytes())
+                    .ok_or("invalid string in Amber IR")?;
+                self.emit(Op::Constant(Value::text(value)));
+                Ok(Kind::Text)
+            }
+            ("call", [callee, args @ ..]) => self.call(callee, args, scope),
+            ("new", [kind, args @ ..]) => {
+                let Kind::Record(record) = self.symbols.kind(kind)? else {
+                    return Err("expected a record type".into());
+                };
+                self.arguments(args, scope, &self.symbols.fields[record])?;
+                self.emit(Op::Record(args.len()));
+                Ok(Kind::Record(record))
+            }
+            ("field", [base, name]) => {
+                let Kind::Record(record) = self.expression(base, scope)? else {
+                    return Err("field access requires a record".into());
+                };
+                let name = string(name)?;
+                let (index, field) = self.symbols.fields[record]
+                    .iter()
+                    .enumerate()
+                    .find(|(_, field)| field.name == name)
+                    .ok_or_else(|| format!("unknown field {name}"))?;
+                self.emit(Op::Field(index));
+                Ok(field.kind)
+            }
+            ("&&" | "||", [left, right]) => {
+                let when = tag == "||";
+                require(self.expression(left, scope)?, Kind::Bool)?;
+                let branch = self.emit(Op::Branch(when, 0));
+                require(self.expression(right, scope)?, Kind::Bool)?;
+                let jump = self.emit(Op::Jump(0));
+                self.fix_jump(branch);
+                self.emit(Op::Constant(Value::Bool(when)));
+                self.fix_jump(jump);
+                Ok(Kind::Bool)
+            }
+            _ => {
+                let operation = Builtin::operator(tag, rest.len())
+                    .ok_or_else(|| format!("invalid expression {tag}"))?;
+                self.builtin(operation, rest, scope)
+            }
+        }
+    }
+
+    fn call(&mut self, callee: &Json, args: &[Json], scope: &Scope) -> Answer<Kind> {
+        let [tag, name] = array(callee)? else {
+            return Err("expected the name of a function".into());
+        };
+        let name = string(name)?;
+        match string(tag)? {
+            "get" => {
+                if scope.names.contains_key(name) {
+                    return Err(format!("local {name} is not callable"));
+                }
+                let index = self.symbols.lookup_function(name)?;
+                let signature = &self.symbols.signatures[index];
+                self.arguments(args, scope, &signature.inputs)?;
+                self.emit(Op::Call(index, args.len()));
+                Ok(signature.output)
+            }
+            "builtin" => {
+                let operation =
+                    Builtin::named(name).ok_or_else(|| format!("unknown builtin {name}"))?;
+                if matches!(operation, Builtin::Solve) && !self.compiler {
+                    return Err("solver access is reserved for the compiler module".into());
+                }
+                self.builtin(operation, args, scope)
+            }
+            _ => Err("expected the name of a function".into()),
+        }
+    }
+
+    fn arguments(&mut self, arguments: &[Json], scope: &Scope, inputs: &[Binding]) -> Answer<()> {
+        if arguments.len() != inputs.len() {
+            return Err(format!(
+                "expected {} arguments, got {}",
+                inputs.len(),
+                arguments.len()
+            ));
+        }
+        for (argument, input) in arguments.iter().zip(inputs) {
+            require(self.expression(argument, scope)?, input.kind)?;
+        }
+        Ok(())
+    }
+
+    fn builtin(&mut self, operation: Builtin, args: &[Json], scope: &Scope) -> Answer<Kind> {
+        let kinds = args
+            .iter()
+            .map(|arg| self.expression(arg, scope))
+            .collect::<Answer<Vec<_>>>()?;
+        let output = operation
+            .output(&kinds)
+            .ok_or_else(|| format!("invalid operands for {operation:?}: {kinds:?}"))?;
+        self.emit(Op::Builtin(operation, args.len()));
+        Ok(output)
+    }
+}
+
+fn declare(symbols: &mut HashMap<String, usize>, name: &str) -> Answer<()> {
+    let offset = symbols.len();
+    if symbols.insert(name.to_owned(), offset).is_some() {
+        return Err(format!("duplicate declaration {name}"));
+    }
+    Ok(())
+}
+
+fn require(actual: Kind, expected: Kind) -> Answer<()> {
+    if actual != expected {
+        return Err(format!("expected {expected:?}, got {actual:?}"));
+    }
+    Ok(())
+}
+
+fn array(value: &Json) -> Answer<&[Json]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| "expected an array in Amber IR".into())
+}
+
+fn string(value: &Json) -> Answer<&str> {
+    value
+        .as_str()
+        .ok_or_else(|| "expected a string in Amber IR".into())
+}

@@ -17,9 +17,34 @@ type TestTarget struct {
 }
 
 type testSelection struct {
-	Kind       string `json:"kind"`
-	Filter     string `json:"filter"`
-	Iterations uint32 `json:"iterations"`
+	Kind       string         `json:"kind"`
+	Filter     string         `json:"filter"`
+	Iterations uint32         `json:"iterations"`
+	Replay     *testRecording `json:"replay,omitempty"`
+}
+
+type testRecording struct {
+	Schema    string     `json:"schema"`
+	Name      string     `json:"name"`
+	Kind      string     `json:"kind"`
+	Arguments Arguments  `json:"arguments"`
+	Seed      *uint32    `json:"seed"`
+	Faults    *faultPlan `json:"faults,omitempty"`
+}
+
+func (record testRecording) validate() {
+	if record.Schema != "amber-test-v1" || !validQualifiedName(record.Name) || record.Seed == nil || record.Arguments == nil {
+		Fail("E_TEST_REPLAY: expected an amber-test-v1 recording")
+	}
+	switch record.Kind {
+	case "test", "simulation":
+		if len(record.Arguments) != 0 {
+			Fail("E_TEST_REPLAY: unexpected test arguments")
+		}
+	case "fuzz":
+	default:
+		Fail("E_TEST_REPLAY: unknown test kind " + record.Kind)
+	}
 }
 
 type testOutcome struct {
@@ -38,6 +63,10 @@ type testReport struct {
 }
 
 func (program simulationProgram) runTests(selection testSelection) testReport {
+	if selection.Replay != nil {
+		result := program.replayTest(*selection.Replay)
+		return testReport{OK: result.OK, Results: []testOutcome{result}}
+	}
 	keys := slices.SortedFunc(maps.Keys(program.tests), func(a, b string) int {
 		left, right := program.tests[a], program.tests[b]
 		if order := strings.Compare(left.Name, right.Name); order != 0 {
@@ -58,6 +87,30 @@ func (program simulationProgram) runTests(selection testSelection) testReport {
 		report.OK = report.OK && result.OK
 	}
 	return report
+}
+
+func (program simulationProgram) replayTest(record testRecording) testOutcome {
+	record.validate()
+	target, found := program.tests[record.Kind+":"+record.Name]
+	if !found {
+		Fail("E_TEST_REPLAY: unknown test " + record.Name)
+	}
+	entry := target.Run
+	if target.Kind == "simulation" {
+		entry = program.entries[target.Name]
+	}
+	if entry == nil {
+		Fail("E_TEST_REPLAY: test has no runtime entry " + record.Name)
+	}
+	result := testOutcome{Name: target.Name, Kind: target.Kind, Tested: 1}
+	value, sim := executeSimulation(entry, record.Arguments, *record.Seed, record.Faults)
+	result.OK = value == true
+	if !result.OK {
+		result.Inputs = record.Arguments
+		failure := makeRecording(value, *record.Seed, sim)
+		result.Failure = &failure
+	}
+	return result
 }
 
 func (program simulationProgram) runTest(target TestTarget, iterations uint32) testOutcome {
