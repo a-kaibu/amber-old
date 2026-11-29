@@ -19,6 +19,9 @@ unicode-general-category = "1"
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 getrandom = "0.4.3"
 
+[build-dependencies]
+sha2 = "0.10"
+
 [profile.release]
 lto = true
 strip = true

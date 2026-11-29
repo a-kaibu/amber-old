@@ -1,7 +1,10 @@
+use crate::application::Image;
+use crate::artifact_cache::{Build, Cache};
 use crate::filesystem::{atomic_write, containing_directory};
 use crate::ir::{Answer, Program};
 use crate::proof::Executable;
 use crate::{application, compile, mark_executable, project, read, seed};
+use sha2::{Digest, Sha256};
 use std::env::consts::{ARCH, OS};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +15,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     let mut target = None;
     let mut template = None;
     let mut cache = None;
+    let mut artifact_cache = None;
     let mut aot_only = false;
     let mut options = options.iter();
     while let Some(option) = options.next() {
@@ -38,6 +42,13 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
                     .ok_or("missing proof cache directory")?
                     .as_path(),
             );
+        } else if option == Path::new("--artifact-cache") && artifact_cache.is_none() {
+            artifact_cache = Some(
+                options
+                    .next()
+                    .ok_or("missing artifact cache directory")?
+                    .as_path(),
+            );
         } else if option == Path::new("--aot") {
             aot_only = true;
         } else if !option.to_string_lossy().starts_with('-') && source.is_none() {
@@ -46,7 +57,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
             return Err(format!("unexpected build argument {}", option.display()));
         }
     }
-    let source = source.ok_or("usage: amber-standalone build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIRECTORY] [--aot | --runtime-template FILE]")?;
+    let source = source.ok_or("usage: amber-standalone build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIRECTORY] [--artifact-cache DIRECTORY] [--aot | --runtime-template FILE]")?;
     let default_target = if ARCH == "wasm32" {
         "wasm32-wasip3".to_owned()
     } else {
@@ -68,39 +79,50 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     let compiler = seed::compiler()?;
     let source = project::verification_source(source)?;
     let verified = project::is_verified(&compiler, &source)?;
-    let (artifact, program) = if verified {
+    let (image, program) = if verified {
         let manifest = Executable::emit(&compiler, &source, cache)?;
         let executable = Executable::read(&manifest)?;
-        let artifact = if template.is_none() {
-            executable
-                .direct_program()
-                .and_then(|program| program.emit_aot(target, &compiler))
-        } else {
-            Err("an application runtime template was requested".into())
-        };
-        (artifact, manifest)
+        (Image::Verified(executable), manifest)
     } else {
         let image = compile(&compiler, &source)?;
         let executable = Program::read(&image)?;
         executable.application_entry()?;
-        let artifact = if template.is_none() {
-            executable.emit_aot(target, &compiler)
-        } else {
-            Err("an application runtime template was requested".into())
-        };
-        (artifact, image)
+        (Image::Basic(executable), image)
+    };
+    let artifacts = artifact_cache
+        .map(|directory| Cache::new(directory, target, &program))
+        .transpose()?;
+    let direct = || match &image {
+        Image::Basic(executable) => executable.emit_aot(target, &compiler),
+        Image::Verified(executable) => executable.direct_program()?.emit_aot(target, &compiler),
+    };
+    let artifact = match (&artifacts, template) {
+        (_, Some(_)) => Build::Unsupported("an application runtime template was requested".into()),
+        (Some(cache), None) => cache.build(None, direct)?,
+        (None, None) => Build::from(direct()),
     };
     let artifact = match artifact {
-        Ok(artifact) => artifact,
-        Err(error) if aot_only => return Err(error),
-        Err(error) => {
+        Build::Ready(artifact) => artifact,
+        Build::Unsupported(error) if aot_only => return Err(error),
+        Build::Unsupported(error) => {
             let template = match template {
                 Some(path) => read(path)?,
                 None => discover_template(target, &default_target)
                     .map_err(|diagnostic| format!("{error}\n{diagnostic}"))?,
             };
             let image = application::encode(verified, &program);
-            seed::link_application(template, &image, target)?
+            if let Some(cache) = &artifacts {
+                let identity = Sha256::digest(&template).into();
+                let artifact = cache.build(Some(identity), || {
+                    seed::link_application(template, &image, target)
+                })?;
+                match artifact {
+                    Build::Ready(bytes) => bytes,
+                    Build::Unsupported(error) => return Err(error),
+                }
+            } else {
+                seed::link_application(template, &image, target)?
+            }
         }
     };
     let parent = containing_directory(output);

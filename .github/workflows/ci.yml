@@ -489,6 +489,25 @@ jobs:
           PATH= build/wasmtime run --dir . "$wasm" build "$project" --target wasm32-wasip3 --runtime-template "$wasm" --cache "$cache" -o build/ledger-cached.wasm
           printf '%s' '{"function":"ledger.debit","args":[100000000000000000025,25]}' | PATH= build/wasmtime run build/ledger-cached.wasm > build/ledger-wasi-result.json
           grep -qx '100000000000000000000' build/ledger-wasi-result.json
+      - name: Reuse cached executable artifacts across compiler hosts
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=standalone/tests/ssa_reuse.amber
+          cache=build/artifact-cache
+          PATH= "$amber" build "$source" --aot --target x86_64-linux --artifact-cache "$cache" -o build/artifact-native
+          entry="$(find "$cache" -type f -name '*.artifact')"
+          touch -t 200101010000 "$entry"
+          stamp="$(stat -c %Y "$entry")"
+          PATH= build/wasmtime run --dir . "$wasm" build "$source" --aot --target x86_64-linux --artifact-cache "$cache" -o build/artifact-wasi
+          test "$(stat -c %Y "$entry")" = "$stamp"
+          test "$(find "$cache" -type f -name '*.artifact' | wc -l)" = 1
+          cmp build/artifact-native build/artifact-wasi
+          printf 'damaged' > "$entry"
+          PATH= "$amber" build "$source" --aot --target x86_64-linux --artifact-cache "$cache" -o build/artifact-repaired
+          cmp build/artifact-native build/artifact-repaired
+          PATH= build/artifact-repaired
       - name: Independently check storage and random-number proofs
         run: |
           set -eu
