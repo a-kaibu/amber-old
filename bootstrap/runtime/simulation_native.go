@@ -85,12 +85,12 @@ func runSimulation(compile func(String) String, args []string) string {
 			if err != nil {
 				return Fail(err.Error())
 			}
-			invocation.Faults = parseStorageFaults(string(raw))
+			invocation.Faults = parseFaultPlan(string(raw))
 		}
 	}
 	options.Visit(func(option *flag.Flag) {
 		if option.Name == "faults" {
-			invocation.Faults = parseStorageFaults(*faults)
+			invocation.Faults = parseFaultPlan(*faults)
 		}
 		if option.Name != "seed" {
 			return
@@ -112,12 +112,12 @@ func runSimulation(compile func(String) String, args []string) string {
 	return string(output)
 }
 
-func parseStorageFaults(raw string) *storageFaultPlan {
-	var plan storageFaultPlan
+func parseFaultPlan(raw string) *faultPlan {
+	var plan faultPlan
 	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
 		Fail(err.Error())
 	}
-	if !plan.hasWrites() {
+	if !plan.nonempty() {
 		return nil
 	}
 	return &plan

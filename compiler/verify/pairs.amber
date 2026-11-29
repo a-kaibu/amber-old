@@ -49,10 +49,19 @@ fn pair_go_decoder(ctx: Core, kind: String) -> String effects {} {
     return three(pair("amber.PairDecoder(", text.quote(kind)), ", ", pair(parts, ")"));
 }
 
-fn explicit_pair(ctx: Core, at: Token) -> Term effects {} {
+fn builtin_enum_name(name: String) -> Bool effects {} {
+    return same(name, "Pair") || same(name, "Option");
+}
+
+fn builtin_type_arguments(ctx: Core, name: String, at: Token) -> Parsed effects {} {
+    if same(name, "Pair") { return pair_type_arguments(ctx, at); }
+    return option_type_arguments(ctx, at);
+}
+
+fn explicit_builtin(ctx: Core, name: String, at: Token) -> Term effects {} {
     let source = ctx.source;
     let colon = take(source, at, ":");
-    let kind = pair_type_arguments(ctx, take(source, colon, ":"));
+    let kind = builtin_type_arguments(ctx, name, take(source, colon, ":"));
     let tag = take(source, kind.next, ".");
     return enum_constructor(ctx, kind.code, tag);
 }

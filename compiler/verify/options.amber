@@ -1,0 +1,34 @@
+fn is_option(kind: String) -> Bool effects {} {
+    return text.length(kind) > 8 && same(text.slice(kind, 0, 8), "Option$<");
+}
+
+fn option_type(item: String) -> String effects {} {
+    return three("Option$<", item, ">");
+}
+
+fn option_item(kind: String) -> String effects {} {
+    return text.slice(kind, 8, text.length(kind) - 1);
+}
+
+fn option_type_arguments(ctx: Core, at: Token) -> Parsed effects {} {
+    let item = recognized_type(ctx, take(ctx.source, at, "<"));
+    return new Parsed(option_type(item.code), take(ctx.source, item.next, ">"));
+}
+
+fn option_fields(kind: String, tag: String) -> String effects {} {
+    if same(tag, "Some") { return pair(option_item(kind), " "); }
+    return "";
+}
+
+fn option_go_validator(ctx: Core, kind: String, name: String) -> String effects {} {
+    let tag = pair("value.Is(", text.quote(kind));
+    let empty = pair(tag, ", \"None\") && value.Arity() == 0");
+    let some = pair(tag, ", \"Some\") && value.Arity() == 1");
+    let fields = enum_valid_fields(ctx, option_fields(kind, "Some"), 0);
+    let check = three(pair("(", empty), ") || ", go_and(some, fields));
+    return three("func(value amber.Variant) bool { return ", check, three(" }(", name, ")"));
+}
+
+fn option_go_decoder(ctx: Core, kind: String) -> String effects {} {
+    return three(pair("amber.OptionDecoder(", text.quote(kind)), ", ", pair(decoder(ctx, option_item(kind)), ")"));
+}

@@ -93,3 +93,21 @@ func PairDecoder[L, R any](kind string, left func(Arguments, int) L, right func(
 		})
 	}
 }
+
+func OptionDecoder[T any](kind string, payload func(Arguments, int) T) func(Arguments, int) Variant {
+	return func(values Arguments, index int) Variant {
+		return ReadVariant(values, index, kind, func(tag string, items Arguments) Variant {
+			switch tag {
+			case "None":
+				CheckArity(items, 0)
+				return NewVariant(kind, "None")
+			case "Some":
+				CheckArity(items, 1)
+				return NewVariant(kind, "Some", payload(items, 0))
+			default:
+				Fail(fmt.Sprintf("unknown variant for %s: %s", kind, tag))
+				return Variant{}
+			}
+		})
+	}
+}

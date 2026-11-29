@@ -35,17 +35,20 @@ fn enum_constructor(ctx: Core, kind: String, tag: Token) -> Term effects {} {
     let args_at = scan(ctx.source, tag.end);
     if same(args_at.spelling, "(") {
         let args = enum_arguments(ctx, spec.fields, scan(ctx.source, args_at.end));
-        let smt = enum_construct_smt(kind, tag.spelling, args.smt);
+        let smt = enum_construct_smt(ctx, kind, tag.spelling, args.smt);
         return new Term(enum_go_construct(kind, tag.spelling, args.go_code), smt, kind, args.safe, args.next, args.state_after);
     }
     if !same(spec.fields, "") {
         let issue = error_at(args_at.start, "variant requires a payload");
     }
-    return plain_term(enum_go_construct(kind, tag.spelling, ""), enum_symbol(kind, tag.spelling), kind, "true", args_at);
+    return plain_term(enum_go_construct(kind, tag.spelling, ""), enum_construct_smt(ctx, kind, tag.spelling, ""), kind, "true", args_at);
 }
 
-fn enum_construct_smt(kind: String, tag: String, args: String) -> String effects {} {
+fn enum_construct_smt(ctx: Core, kind: String, tag: String, args: String) -> String effects {} {
     let symbol = enum_symbol(kind, tag);
+    if is_option(kind) && same(tag, "None") {
+        return three("(as amber_none ", smt_sort(ctx, kind), ")");
+    }
     if same(args, "") { return symbol; }
     return three(pair("(", symbol), args, ")");
 }

@@ -11,7 +11,7 @@ import (
 type simulationProgram struct {
 	entries    map[string]SimulationEntry
 	targets    map[string]uint64
-	plans      map[string]*storageFaultPlan
+	plans      map[string]*faultPlan
 	faultAware bool
 }
 
@@ -37,7 +37,7 @@ type scenarioResults struct {
 	Scenarios map[string]sweepResult `json:"scenarios"`
 }
 
-func (program simulationProgram) sweep(name string, args Arguments, span seedRange, faults *storageFaultPlan) sweepResult {
+func (program simulationProgram) sweep(name string, args Arguments, span seedRange, faults *faultPlan) sweepResult {
 	if !span.valid() {
 		Fail("E_INPUT: sweep seed range must be nonempty and stay within unsigned 32-bit values")
 	}

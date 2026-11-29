@@ -10,7 +10,7 @@ struct VerificationScan {
 fn verified_marker(source: String, token: Token) -> Bool effects {} {
     if same(token.spelling, "?") { return true; }
     if same(token.spelling, "parallel") { return true; }
-    if same(token.spelling, "Pair") {
+    if builtin_enum_name(token.spelling) {
         let next = scan(source, token.end);
         if same(next.spelling, "<") { return true; }
         if same(next.spelling, ":") && same(scan(source, next.end).spelling, ":") { return true; }
@@ -113,7 +113,7 @@ fn verification_context(source: String, start: Token) -> Core effects {} {
 }
 
 fn verified_executable(program: VerifiedModule) -> String effects {} {
-    let targets = three("}, map[string]uint64{\n", program.boolean_entries, "}, map[string][]uint32{\n");
-    let dispatch = three("func main() { amber.SimulationMainWithPlans(map[string]amber.SimulationEntry{\n", program.entries, three(targets, program.fault_entries, "}) }\n"));
+    let targets = three("}, map[string]uint64{\n", program.boolean_entries, "}, map[string]string{\n");
+    let dispatch = three("func main() { amber.SimulationMainWithFaultPlans(map[string]amber.SimulationEntry{\n", program.entries, three(targets, program.fault_entries, "}) }\n"));
     return three(header(), program.code, dispatch);
 }

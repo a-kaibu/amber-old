@@ -20,8 +20,9 @@ type Simulation struct {
 	schedule uint32
 	groups   uint64
 	trace    []SimulationEvent
-	faults   *storageFaultPlan
+	faults   *faultPlan
 	writes   uint64
+	nodes    nodeWorld
 }
 
 type SimulationEvent struct {
@@ -31,25 +32,25 @@ type SimulationEvent struct {
 }
 
 type simulationInvocation struct {
-	Function string            `json:"function"`
-	Args     Arguments         `json:"args"`
-	Seed     *uint32           `json:"seed"`
-	Trace    bool              `json:"trace"`
-	Sweep    *seedRange        `json:"sweep,omitempty"`
-	Simulate bool              `json:"simulate,omitempty"`
-	Faults   *storageFaultPlan `json:"faults,omitempty"`
+	Function string     `json:"function"`
+	Args     Arguments  `json:"args"`
+	Seed     *uint32    `json:"seed"`
+	Trace    bool       `json:"trace"`
+	Sweep    *seedRange `json:"sweep,omitempty"`
+	Simulate bool       `json:"simulate,omitempty"`
+	Faults   *faultPlan `json:"faults,omitempty"`
 }
 
 type simulationRecordingValue struct {
 	Result any               `json:"result"`
 	Seed   uint32            `json:"seed"`
 	Trace  []SimulationEvent `json:"trace"`
-	Faults *storageFaultPlan `json:"faults,omitempty"`
+	Faults *faultPlan        `json:"faults,omitempty"`
 }
 
-func executeSimulation(fn SimulationEntry, args Arguments, seed uint32, faults *storageFaultPlan) (any, *Simulation) {
+func executeSimulation(fn SimulationEntry, args Arguments, seed uint32, faults *faultPlan) (any, *Simulation) {
 	sim := NewSimulation(seed)
-	if faults.hasWrites() {
+	if faults.nonempty() {
 		sim.faults = faults
 	}
 	return fn(args, sim), sim
@@ -109,21 +110,36 @@ func (s *Simulation) recordWrite(key, value Int) bool {
 		_, failed := slices.BinarySearch(s.faults.Write, uint32(s.writes))
 		wrote = !failed
 	}
-	s.trace = append(s.trace, storageEvent("sim.save", wrote, key, value))
+	s.trace = append(s.trace, simulationEvent("sim.save", wrote, key, value))
 	return wrote
 }
 
 func (s *Simulation) recordStorage(call string, value any, arguments ...Int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.trace = append(s.trace, storageEvent(call, value, arguments...))
+	s.trace = append(s.trace, simulationEvent(call, value, arguments...))
 }
 
-func storageEvent(call string, value any, arguments ...Int) SimulationEvent {
+func simulationEvent(call string, value any, arguments ...Int) SimulationEvent {
 	for index, arg := range arguments {
 		arguments[index] = new(big.Int).Set(arg)
 	}
-	return SimulationEvent{Call: call, Arguments: arguments, Value: value}
+	return SimulationEvent{Call: call, Arguments: arguments, Value: cloneEventValue(value)}
+}
+
+func cloneEventValue(value any) any {
+	switch typed := value.(type) {
+	case Int:
+		return new(big.Int).Set(typed)
+	case Variant:
+		fields := make([]any, len(typed.fields))
+		for index, field := range typed.fields {
+			fields[index] = cloneEventValue(field)
+		}
+		return NewVariant(typed.kind, typed.tag, fields...)
+	default:
+		return value
+	}
 }
 
 func (s *Simulation) Trace() []SimulationEvent {
@@ -132,9 +148,7 @@ func (s *Simulation) Trace() []SimulationEvent {
 	trace := make([]SimulationEvent, len(s.trace))
 	for index, event := range s.trace {
 		trace[index] = event
-		if value, ok := event.Value.(Int); ok {
-			trace[index].Value = new(big.Int).Set(value)
-		}
+		trace[index].Value = cloneEventValue(event.Value)
 		if event.Arguments != nil {
 			trace[index].Arguments = make([]Int, len(event.Arguments))
 			for argIndex, argument := range event.Arguments {

@@ -55,6 +55,18 @@ fn model_enum_fields(ctx: Core, source: String, at: Int, kinds: String) -> Model
 fn model_enum(ctx: Core, source: String, at: Int, kind: String) -> ModelValue effects {} {
     let parenthesized = text.byte(source, at) == 40;
     let atom = constructor_atom(source, at, parenthesized);
+    if is_option(kind) {
+        if same(atom.json, "amber_none") { return new ModelValue("\"None\"", atom.next_offset); }
+        if same(atom.json, "as") && parenthesized {
+            let tag = model_atom(source, atom.next_offset);
+            let checked = model_assert(tag.json, "amber_none");
+            let end = model_list_end(source, tag.next_offset, 1);
+            return new ModelValue("\"None\"", end);
+        }
+        let checked = model_assert(atom.json, "amber_some");
+        let fields = model_enum_fields(ctx, source, atom.next_offset, option_fields(kind, "Some"));
+        return new ModelValue(three("{\"tag\":\"Some\",\"values\":[", fields.json, "]}"), fields.next_offset);
+    }
     if is_pair(kind) {
         let checked = model_assert(atom.json, "amber_both");
         let fields = model_enum_fields(ctx, source, atom.next_offset, pair_fields(kind));
@@ -72,6 +84,15 @@ fn model_enum(ctx: Core, source: String, at: Int, kind: String) -> ModelValue ef
     let values = model_enum_fields(ctx, source, atom.next_offset, variant.fields);
     let json = three(three("{\"tag\":", text.quote(tag), ",\"values\":["), values.json, "]}");
     return new ModelValue(json, values.next_offset);
+}
+
+fn model_list_end(source: String, at: Int, depth: Int) -> Int effects {} {
+    let byte = text.byte(source, at);
+    if byte < 0 { let issue = text.fail("unterminated list in solver model"); }
+    if byte == 41 && depth == 1 { return step(at); }
+    if byte == 41 { return model_list_end(source, step(at), depth - 1); }
+    if byte == 40 { return model_list_end(source, step(at), step(depth)); }
+    return model_list_end(source, step(at), depth);
 }
 
 fn constructor_atom(source: String, at: Int, parenthesized: Bool) -> ModelValue effects {} {

@@ -1,16 +1,85 @@
-fn add_write_fault(at: Token, seen: String) -> String effects {} {
-    if at.kind != 2 {
-        return error_at(at.start, "E_FAULT_PLAN: expected a write call number");
+fn fault_number(at: Token) -> String effects {} {
+    if at.kind != 2 { return error_at(at.start, "E_FAULT_PLAN: expected an unsigned 32-bit fault argument"); }
+    let value = amber_number(at.spelling);
+    if value > 4294967295 { return error_at(at.start, "E_FAULT_PLAN: fault arguments must fit in 32 bits"); }
+    return num.format(value);
+}
+
+fn add_fault(seen: String, tag: Token, values: String) -> String effects {} {
+    let kind = tag.spelling;
+    let first = amber_number(first_word(values));
+    let next = other_words(values);
+    if same(kind, "write") || same(kind, "delay") {
+        if first == 0 { return error_at(tag.start, "E_FAULT_PLAN: call numbers start at one"); }
     }
-    let call = amber_number(at.spelling);
-    if call < 1 || call > 4294967295 {
-        return error_at(at.start, "E_FAULT_PLAN: write call numbers must be between 1 and 4294967295");
+    if same(kind, "crash") { let checked = check_fault_interval(tag, next); }
+    if same(kind, "partition") { let checked = check_fault_interval(tag, other_words(next)); }
+    let canonical = normalized_fault(tag, kind, values, first, next);
+    let entry = three(kind, ":", effect_csv(canonical));
+    if has_word(seen, entry) || (same(kind, "delay") && has_delay(seen, first_word(canonical))) {
+        return error_at(tag.start, three("E_FAULT_PLAN: duplicate ", kind, " fault entry"));
     }
-    let number = num.format(call);
-    if has_word(seen, number) {
-        return error_at(at.start, "E_FAULT_PLAN: duplicate write fault entry");
+    return three(seen, entry, " ");
+}
+
+fn check_fault_interval(tag: Token, values: String) -> String effects {} {
+    let start = amber_number(first_word(values));
+    let end = amber_number(first_word(other_words(values)));
+    if start == 0 || start >= end { return error_at(tag.start, "E_FAULT_PLAN: fault intervals require 1 <= start < end"); }
+    return "";
+}
+
+fn normalized_fault(tag: Token, kind: String, values: String, first: Int, next: String) -> String effects {} {
+    if !same(kind, "partition") { return values; }
+    let second = amber_number(first_word(next));
+    if first == second { return error_at(tag.start, "E_FAULT_PLAN: partition endpoints must differ"); }
+    if first < second { return values; }
+    return three(pair(first_word(next), " "), pair(first_word(values), " "), other_words(next));
+}
+
+fn effect_csv(values: String) -> String effects {} {
+    if same(values, "") { return ""; }
+    let rest = effect_csv(other_words(values));
+    if same(rest, "") { return first_word(values); }
+    return three(first_word(values), ",", rest);
+}
+
+fn fault_kind(row: String) -> String effects {} {
+    return text.slice(row, 0, until_byte(row, 0, 58));
+}
+
+fn fault_payload(row: String) -> String effects {} {
+    return text.slice(row, step(until_byte(row, 0, 58)), text.length(row));
+}
+
+fn has_delay(seen: String, call: String) -> Bool effects {} {
+    if same(seen, "") { return false; }
+    let row = first_word(seen);
+    if same(fault_kind(row), "delay") {
+        let values = fault_payload(row);
+        if same(text.slice(values, 0, until_byte(values, 0, 44)), call) { return true; }
     }
-    return three(seen, number, " ");
+    return has_delay(other_words(seen), call);
+}
+
+fn fault_width(kind: Token) -> Int effects {} {
+    if same(kind.spelling, "write") { return 1; }
+    if same(kind.spelling, "delay") { return 2; }
+    if same(kind.spelling, "crash") { return 3; }
+    if same(kind.spelling, "partition") { return 4; }
+    let issue = error_at(kind.start, pair("E_FAULT_PLAN: unsupported fault kind ", kind.spelling));
+    return 0;
+}
+
+fn fault_arguments(source: String, at: Token, remaining: Int) -> Parsed effects {} {
+    let number = fault_number(at);
+    let next = scan(source, at.end);
+    if remaining == 1 {
+        let after = after_comma(source, next);
+        return new Parsed(pair(number, " "), take(source, after, ")"));
+    }
+    let rest = fault_arguments(source, take(source, next, ","), remaining - 1);
+    return new Parsed(three(number, " ", rest.code), rest.next);
 }
 
 fn optional_write_faults(source: String, at: Token) -> Parsed effects {} {
@@ -20,7 +89,8 @@ fn optional_write_faults(source: String, at: Token) -> Parsed effects {} {
 
 fn write_fault_list(source: String, at: Token, seen: String) -> Parsed effects {} {
     if same(at.spelling, "}") { return new Parsed(seen, scan(source, at.end)); }
-    let collected = add_write_fault(at, seen);
+    let tag = new Token(1, "write", at.start, at.end);
+    let collected = add_fault(seen, tag, pair(fault_number(at), " "));
     let next = scan(source, at.end);
     if same(next.spelling, ",") { return write_fault_list(source, scan(source, next.end), collected); }
     return new Parsed(collected, take(source, next, "}"));
@@ -33,17 +103,34 @@ fn optional_fault_plan(source: String, at: Token, seen: String) -> Parsed effect
 
 fn fault_plan_entries(source: String, at: Token, seen: String) -> Parsed effects {} {
     if same(at.spelling, "}") { return new Parsed(seen, scan(source, at.end)); }
-    if !same(at.spelling, "write") {
-        let issue = error_at(at.start, pair("E_FAULT_PLAN: unsupported fault kind ", at.spelling));
-    }
-    let call = take(source, scan(source, at.end), "(");
-    let collected = add_write_fault(call, seen);
-    let close = after_comma(source, scan(source, call.end));
-    let next = take(source, take(source, close, ")"), ";");
-    return fault_plan_entries(source, next, collected);
+    let width = fault_width(at);
+    let args = fault_arguments(source, take(source, scan(source, at.end), "("), width);
+    let collected = add_fault(seen, at, args.code);
+    return fault_plan_entries(source, take(source, args.next, ";"), collected);
 }
 
-fn scenario_fault_entry(label: String, writes: String) -> String effects {} {
-    if same(writes, "") { return ""; }
-    return three(text.quote(label), ": {", pair(effect_names(writes), "},\n"));
+fn fault_json_rows(kind: String, entries: String) -> String effects {} {
+    if same(entries, "") { return ""; }
+    let row = first_word(entries);
+    let rest = fault_json_rows(kind, other_words(entries));
+    if !same(fault_kind(row), kind) { return rest; }
+    let payload = fault_payload(row);
+    if same(kind, "write") { return append_json(payload, rest); }
+    return append_json(three("[", payload, "]"), rest);
+}
+
+fn fault_json_field(kind: String, entries: String) -> String effects {} {
+    let rows = fault_json_rows(kind, entries);
+    if same(rows, "") { return ""; }
+    return three(text.quote(kind), ":[", pair(rows, "]"));
+}
+
+fn scenario_fault_entry(label: String, entries: String) -> String effects {} {
+    if same(entries, "") { return ""; }
+    let write = fault_json_field("write", entries);
+    let delay = fault_json_field("delay", entries);
+    let partition = fault_json_field("partition", entries);
+    let crash = fault_json_field("crash", entries);
+    let plan = three("{", append_json(append_json(write, delay), append_json(partition, crash)), "}");
+    return three(text.quote(label), ": ", pair(text.quote(plan), ",\n"));
 }

@@ -61,7 +61,7 @@ type StorageState struct {
 func (s *StorageState) Load(key Int) Int {
 	value := s.Read(key)
 	if s.simulation != nil {
-		s.simulation.recordStorage("sim.load", new(big.Int).Set(value), key)
+		s.simulation.recordStorage("sim.load", value, key)
 	}
 	return value
 }
@@ -167,16 +167,31 @@ func SimulationMain(entries map[string]SimulationEntry, booleanTargets ...map[st
 }
 
 func SimulationMainWithPlans(entries map[string]SimulationEntry, targets map[string]uint64, defaults map[string][]uint32) {
-	plans := make(map[string]*storageFaultPlan, len(defaults))
+	plans := make(map[string]*faultPlan, len(defaults))
 	for name, writes := range defaults {
-		plan := &storageFaultPlan{Write: slices.Clone(writes)}
+		plan := &faultPlan{Write: slices.Clone(writes)}
 		slices.Sort(plan.Write)
 		plans[name] = plan
 	}
 	runSimulationMain(simulationProgram{entries: entries, targets: targets, plans: plans, faultAware: true})
 }
 
+func SimulationMainWithFaultPlans(entries map[string]SimulationEntry, targets map[string]uint64, defaults map[string]string) {
+	plans := make(map[string]*faultPlan, len(defaults))
+	for name, raw := range defaults {
+		plan := new(faultPlan)
+		if err := json.Unmarshal([]byte(raw), plan); err != nil {
+			runEntry(func() { Fail(err.Error()) })
+		}
+		plans[name] = plan
+	}
+	runSimulationMain(simulationProgram{entries: entries, targets: targets, plans: plans, faultAware: true})
+}
+
 func runSimulationMain(program simulationProgram) {
+	if standaloneSimulation(program) {
+		return
+	}
 	Main(func(input String) String {
 		var invocation simulationInvocation
 		decoder := json.NewDecoder(strings.NewReader(input))
@@ -188,17 +203,20 @@ func runSimulationMain(program simulationProgram) {
 		if err := decoder.Decode(&trailing); err != io.EOF {
 			return Fail("expected exactly one JSON invocation")
 		}
-		result := program.invoke(invocation)
-		value, err := json.Marshal(result)
-		if err != nil {
-			return Fail(fmt.Sprintf("could not encode result: %v", err))
-		}
-		return string(value) + "\n"
+		return simulationJSON(program.invoke(invocation))
 	})
 }
 
+func simulationJSON(result any) string {
+	value, err := json.Marshal(result)
+	if err != nil {
+		return Fail(fmt.Sprintf("could not encode result: %v", err))
+	}
+	return string(value) + "\n"
+}
+
 func (program simulationProgram) invoke(invocation simulationInvocation) any {
-	if invocation.Faults.hasWrites() && !program.faultAware {
+	if invocation.Faults.nonempty() && !program.faultAware {
 		return Fail("E_FAULT_CONTRACT: recompile this program for storage fault injection")
 	}
 	if invocation.Simulate {

@@ -13,7 +13,11 @@ async function listAmber(directory) {
   return paths.flat().sort();
 }
 
-const verifiedBilling = ['examples/billing/ledger.amber', 'examples/billing/concurrency.amber'];
+const verifiedBilling = [
+  'examples/billing/ledger.amber',
+  'examples/billing/concurrency.amber',
+  'examples/billing/replication.amber',
+];
 
 export const sourceGroups = [
   { title: 'コンパイラ', files: await listAmber('compiler') },

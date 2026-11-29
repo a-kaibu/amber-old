@@ -59,6 +59,12 @@ go build -o build/ledger.exe build/ledger.go
 .\build\amber.exe simulate examples/billing/concurrency.amber receipt_write_retry
 ```
 
+[レプリケーションの例](examples/billing/replication.amber)は、送信遅延、分断、ノードの停止と復旧を組み合わせて検査します。
+
+```powershell
+.\build\amber.exe simulate examples/billing/replication.amber recover_replica
+```
+
 ## 変更を検査する
 
 ```powershell
@@ -78,7 +84,7 @@ go test ./build/ledgerpkg
 
 生成するパッケージは公開関数を `Amber_debit` のような名前で公開します。事前条件と篩型をGoとの境界で検査し、違反をGoの `error` として返します。外部のGoモジュールでは、ランタイムを依存関係に追加します。
 
-[現行の言語仕様](SPEC.md)に、受理する文法、状態の意味、検証の信頼範囲を記載しています。0.18 の設計例では、台帳と協調スケジューリングのサンプルを実行できます。汎用ジェネリクス、依存型、線形型、分散ノードは移植中です。
+[現行の言語仕様](SPEC.md)に、受理する文法、状態の意味、検証の信頼範囲を記載しています。0.18 の設計例では、台帳、協調スケジューリング、レプリケーションのサンプルを実行できます。汎用ジェネリクス、依存型、線形型は移植中です。
 
 ## ドキュメントサイト
 

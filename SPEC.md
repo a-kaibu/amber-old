@@ -14,17 +14,18 @@ enum       = "enum" ID "{" nonempty(variant) "}" ;
 variant    = ID [ "(" list(type_ref) ")" ] ;
 function   = [ "private" ] "fn" ID "(" parameters ")" "->" type_ref
              "effects" "{" list(effect) "}" { clause } body ;
-effect     = "Storage" | "Clock" | "Random" | "Schedule" ;
+effect     = "Storage" | "Clock" | "Random" | "Schedule" | "Network" | "Process" ;
 property   = "property" ID "(" parameters ")" "effects" "{" "}"
              { "requires" expr ";" }
              "{" "cases" INTEGER ";" "expect" expr ";" "}" ;
 simulation = "simulation" ID "effects" "{" list(effect) "}"
              "{" "seeds" INTEGER ";" [ "fail_writes" "{" list(INTEGER) "}" ]
-             [ "faults" "{" { "write" "(" INTEGER [ "," ] ")" ";" } "}" ]
+             [ "faults" "{" { fault "(" list(INTEGER) ")" ";" } "}" ]
              "invariant" expr ";" "}" ;
+fault      = "write" | "delay" | "partition" | "crash" ;
 parameters = [ parameter { "," parameter } [ "," ] ] ;
 parameter  = ID ":" type_ref ;
-type_ref   = ID [ "." ID ] | "Pair" "<" type_ref "," type_ref ">" ;
+type_ref   = ID [ "." ID ] | "Pair" "<" type_ref "," type_ref ">" | "Option" "<" type_ref ">" ;
 clause     = ("requires" | "ensures") expr ";" ;
 body       = "{" { "let" ID "=" expr ";" } "return" expr ";" "}" ;
 expr       = prefix { binary-op prefix } ;
@@ -35,6 +36,7 @@ prefix     = ID | INTEGER | "true" | "false" | "self" | "result"
            | "match" expr "{" nonempty(arm) "}"
            | "parallel" body "and" body
            | "Pair" "::" "<" type_ref "," type_ref ">" "." "Both" "(" expr "," expr ")"
+           | "Option" "::" "<" type_ref ">" "." ( "None" | "Some" "(" expr ")" )
            | ID "(" list(expr) ")"
            | ID "." ID [ "." ID ] [ "(" list(expr) ")" ]
            | "sim" "." "load" "(" expr ")"
@@ -67,7 +69,7 @@ nonempty(X) = X { "," X } [ "," ] ;
 
 `match` は対象を一度だけ評価し、対応するタグの腕から値を得る。すべてのタグをちょうど一度記述する必要がある。腕のパターンはタグのペイロードと同数の識別子を持ち、その腕だけで使える。タグと全フィールドが等しい場合に、同じ列挙型の値同士は等しい。
 
-コンストラクタで篩型のフィールドに整数を渡すときは、篩型の述語を証明する。本体の `match` が対象のタグから取り出したフィールドは、その宣言型と篩型の条件を引き継ぐ。SMTには代数的データ型として表現し、タグに応じてペイロードの型制約を適用する。組み込み型 `Pair<L, R>` は唯一のタグ `Both` を持ち、型付きの2値を保持する。型引数を明示するコンストラクタは `Pair::<L, R>.Both(left, right)`。ユーザー定義の型パラメーターや線形列挙型は移植中である。
+コンストラクタで篩型のフィールドに整数を渡すときは、篩型の述語を証明する。本体の `match` が対象のタグから取り出したフィールドは、その宣言型と篩型の条件を引き継ぐ。SMTには代数的データ型として表現し、タグに応じてペイロードの型制約を適用する。組み込み型 `Pair<L, R>` は唯一のタグ `Both` を持ち、型付きの2値を保持する。組み込み型 `Option<T>` は値のない `None` または値を一つ持つ `Some(T)` を表す。型引数を明示するコンストラクタは `Pair::<L, R>.Both(left, right)`、`Option::<T>.None`、`Option::<T>.Some(value)`。ユーザー定義の型パラメーターや線形列挙型は移植中である。
 
 ## ストレージの状態
 
@@ -87,7 +89,7 @@ nonempty(X) = X { "," X } [ "," ] ;
 
 契約検証では、時計の各読み出しに `1700000000` 以上の任意の整数、乱数の各読み出しに `0` 以上 `100` 未満の任意の整数を割り当てる。検証は特定のシード、二つの読み出しの順序や値の差などに依存する保証を証明しない。
 
-`amber run PROJECT FUNCTION --args '[1,true]' --seed 7` は検証済みの関数を実行し、`result`、`seed`、`trace` をJSONで返す。トレースに時計、乱数、ストレージ操作、スケジュールの結果と、あれば引数を評価順に記録する。保存した出力を `--replay FILE` に指定すると、記録のシードを既定値に使い、結果とトレースを照合する。生成済み実行ファイルのJSON入力では `"seed":7` と `"trace":true` を指定できる。Goパッケージでは `Clock`、`Random`、`Schedule` のいずれかを宣言する関数の先頭に、ランタイムの `NewSimulation(seed)` で作った `*Simulation` を渡す。
+`amber run PROJECT FUNCTION --args '[1,true]' --seed 7` は検証済みの関数を実行し、`result`、`seed`、`trace` をJSONで返す。トレースに時計、乱数、ストレージ、スケジュール、ノード操作の結果と、あれば引数を評価順に記録する。保存した出力を `--replay FILE` に指定すると、記録のシードを既定値に使い、結果とトレースを照合する。生成済み実行ファイルのJSON入力では `"seed":7` と `"trace":true` を指定できる。Goパッケージでは `Clock`、`Random`、`Schedule`、`Network`、`Process` のいずれかを宣言する関数の先頭に、ランタイムの `NewSimulation(seed)` で作った `*Simulation` を渡す。
 
 ## シード範囲のテスト
 
@@ -101,7 +103,25 @@ nonempty(X) = X { "," X } [ "," ] ;
 
 スケジューラの乱数状態は `seed XOR 0x9e3779b9` から始まり、`sim.roll` と同じ漸化式で各単位の実行前に更新する。状態の上位16ビットを実行可能な本体の数で割った余りで、左から並べた実行可能な本体を選ぶ。`sim.schedule` はグループ番号と本体内の単位番号を引数に、選択した本体を左0、右1で記録する。グループ番号は最初のグループを0として、入れ子も実行が始まる順に数える。
 
-契約検証では、ストレージを書き換えうるグループの各単位の開始状態と合流後の状態を任意とする。書き換えがないグループでは、開始時の状態を各本体に引き継ぐ。読み出しから書き込みまでの順序に依存する性質は、シードを指定したシミュレーションで検査できる。分散ノードと通信の障害計画は移植中である。
+契約検証では、ストレージを書き換えうるグループの各単位の開始状態と合流後の状態を任意とする。書き換えがないグループでは、開始時の状態を各本体に引き継ぐ。読み出しから書き込みまでの順序に依存する性質は、シードを指定したシミュレーションで検査できる。
+
+## ノードと通信のシミュレーション
+
+`Network` と `Process` の操作は、実行開始時に0の論理時刻を一つ進めてから処理する。時計、ストレージ、スケジューラは別の状態を使う。ノードID、キー、メッセージは `Int`。
+
+| 操作 | エフェクト | 戻り値 |
+|---|---|---|
+| `sim.send(from, to, value)` | `Network` | 両端が稼働し、リンクが接続中なら `true` |
+| `sim.receive(node)` | `Network` | 配信可能な最初のメッセージを `Some` で返し、他の場合は `None` |
+| `sim.alive(node)` | `Process` | 稼働中なら `true` |
+| `sim.get_local(node, key)` | `Process` | 稼働中で値があれば `Some`、他の場合は `None` |
+| `sim.put_local(node, key, value)` | `Process` | 稼働中なら揮発状態に保存して `true` |
+
+配信可能なメッセージは登録順に取り出す。分断したリンクの待機メッセージは再接続まで待ち、宛先が停止すると揮発状態とともに失われる。停止したノードが以前に別のノードへ送信したメッセージと、`Storage` の値は保持される。停止・復旧は通常の操作より前に記録し、同じ時刻では停止、復旧の順で、それぞれノードID順に `sim.crash`、`sim.restart` を記録する。
+
+`simulation` では `faults { delay(call, ticks); partition(a, b, start, end); crash(node, start, end); }` と宣言できる。`run` と `sweep` は `--faults '{"delay":[[1,2]],"partition":[[1,2,3,5]],"crash":[[2,7,9]]}'` を受け取る。生成したネイティブ実行ファイルも `PROGRAM -seed 7 -faults JSON FUNCTION` で実行できる。番号と期間は32ビット符号なし整数で、送信番号と開始時刻は1以上。送信番号は失敗した送信も数える。分断と停止の期間は `[start, end)` で、重複する停止期間中は停止が続く。
+
+契約検証は通信状態の代わりに各操作の戻り値型を使う。配信順や復旧後の揮発状態は実行時のシミュレーションで検査する。
 
 ## 受理と信頼範囲
 

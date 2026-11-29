@@ -18,23 +18,29 @@ struct EnumSchema {
 }
 
 fn is_enum(ctx: Core, kind: String) -> Bool effects {} {
-    if is_pair(kind) { return true; }
+    if is_pair(kind) || is_option(kind) { return true; }
     if same(kind, "Int") || same(kind, "Bool") || same(kind, "") { return false; }
     return declaration(ctx, ctx.declarations, "enum", kind).kind != 0;
 }
 
 fn smt_sort(ctx: Core, kind: String) -> String effects {} {
     if is_pair(kind) { return pair_smt_sort(ctx, kind); }
+    if is_option(kind) { return three("(AmberOption ", smt_sort(ctx, option_item(kind)), ")"); }
     if is_enum(ctx, kind) { return pair("type$", kind); }
     return base(ctx, kind);
 }
 
 fn enum_symbol(kind: String, tag: String) -> String effects {} {
     if is_pair(kind) { return "amber_both"; }
+    if is_option(kind) {
+        if same(tag, "Some") { return "amber_some"; }
+        return "amber_none";
+    }
     return three(pair("variant$", kind), "$", tag);
 }
 
 fn enum_field_symbol(kind: String, tag: String, index: Int) -> String effects {} {
+    if is_option(kind) { return "amber_option_value"; }
     if is_pair(kind) {
         if index == 0 { return "amber_left"; }
         return "amber_right";
@@ -107,6 +113,12 @@ fn find_variant(ctx: Core, at: Token, name: Token) -> VariantSpec effects {} {
 }
 
 fn find_typed_variant(ctx: Core, kind: String, name: Token) -> VariantSpec effects {} {
+    if is_option(kind) {
+        if !same(name.spelling, "None") && !same(name.spelling, "Some") {
+            let issue = error_at(name.start, pair("unknown Option variant ", name.spelling));
+        }
+        return new VariantSpec(name, option_fields(kind, name.spelling), name);
+    }
     if is_pair(kind) {
         if !same(name.spelling, "Both") {
             let issue = error_at(name.start, pair("unknown Pair variant ", name.spelling));
@@ -118,6 +130,7 @@ fn find_typed_variant(ctx: Core, kind: String, name: Token) -> VariantSpec effec
 
 fn enum_tags(ctx: Core, kind: String) -> String effects {} {
     if is_pair(kind) { return "Both "; }
+    if is_option(kind) { return "None Some "; }
     return enum_nonempty(ctx, kind, enum_first(ctx, kind)).tags;
 }
 
@@ -200,6 +213,10 @@ fn enum_acyclic_fields(ctx: Core, fields: String, path: String, at: Token) -> St
         let checked = enum_acyclic_fields(ctx, pair_fields(kind), path, at);
         return enum_acyclic_fields(ctx, other_words(fields), path, at);
     }
+    if is_option(kind) {
+        let checked = enum_acyclic_fields(ctx, option_fields(kind, "Some"), path, at);
+        return enum_acyclic_fields(ctx, other_words(fields), path, at);
+    }
     if is_enum(ctx, kind) {
         if has_word(path, kind) {
             let issue = error_at(at.start, pair("recursive enum payload type ", kind));
@@ -238,7 +255,9 @@ fn enum_schema(ctx: Core, at: Token) -> EnumSchema effects {} {
 
 fn schema_preamble(ctx: Core) -> String effects {} {
     let schema = enum_schema(ctx, ctx.declarations);
-    let builtin = "(declare-datatypes ((AmberPair 2)) ((par (L R) ((amber_both (amber_left L) (amber_right R))))))\n";
+    let pairs = "(declare-datatypes ((AmberPair 2)) ((par (L R) ((amber_both (amber_left L) (amber_right R))))))\n";
+    let options = "(declare-datatypes ((AmberOption 1)) ((par (T) ((amber_none) (amber_some (amber_option_value T))))))\n";
+    let builtin = pair(pairs, options);
     if same(schema.sorts, "") { return builtin; }
     let nominal = three(three("(declare-datatypes (", schema.sorts, ") ("), schema.bodies, "))\n");
     return pair(builtin, nominal);
@@ -261,6 +280,12 @@ fn enum_domain_cases(ctx: Core, kind: String, at: Token, value: String) -> Strin
 }
 
 fn enum_domain(ctx: Core, kind: String, value: String) -> String effects {} {
+    if is_option(kind) {
+        let tag = new Token(1, "Some", 0, 0);
+        let spec = find_typed_variant(ctx, kind, tag);
+        let rule = enum_payload_domain(ctx, kind, spec, value, spec.fields, 0);
+        return guarded(enum_test(kind, "Some", value), rule);
+    }
     if is_pair(kind) {
         let tag = new Token(1, "Both", 0, 0);
         let spec = find_typed_variant(ctx, kind, tag);

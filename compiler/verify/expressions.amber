@@ -13,7 +13,9 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
     }
     if same(token.spelling, "match") { return enum_match(ctx, token, after, expected); }
     if same(token.spelling, "parallel") { return parallel_expression(ctx, token, expected); }
-    if same(token.spelling, "Pair") && same(after.spelling, ":") && same(scan(source, after.end).spelling, ":") { return explicit_pair(ctx, after); }
+    if builtin_enum_name(token.spelling) && same(after.spelling, ":") && same(scan(source, after.end).spelling, ":") {
+        return explicit_builtin(ctx, token.spelling, after);
+    }
     if same(token.spelling, "if") {
         let condition = core_expression_as(ctx, after, 1, "Bool");
         let cond_check = require_kind(condition, "Bool");
@@ -50,6 +52,8 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         let name = scan(source, after.end);
         if same(name.spelling, "now") || same(name.spelling, "roll") { return simulation_read(ctx, name); }
         if same(name.spelling, "save") { return storage_save(ctx, name); }
+        let op = distributed_operation(name.spelling);
+        if !same(op.capability, "") { return distributed_expression(ctx, name, op); }
         let key = take(source, take(source, name, "load"), "(");
         if !ctx.calls {
             let issue = error_at(token.start, "use state(key) in a storage contract");

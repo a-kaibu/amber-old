@@ -1,5 +1,9 @@
 fn effect_supported(name: String) -> Bool effects {} {
-    return same(name, "Storage") || same(name, "Clock") || same(name, "Random") || same(name, "Schedule");
+    return same(name, "Storage") || simulation_effect(name);
+}
+
+fn simulation_effect(name: String) -> Bool effects {} {
+    return same(name, "Clock") || same(name, "Random") || same(name, "Schedule") || same(name, "Network") || same(name, "Process");
 }
 
 fn function_effects(source: String, token: Token) -> Parsed effects {} {
@@ -22,7 +26,8 @@ fn effect_list(source: String, at: Token, names: String) -> Parsed effects {} {
 }
 
 fn simulation_effects(names: String) -> Bool effects {} {
-    return has_word(names, "Clock") || has_word(names, "Random") || has_word(names, "Schedule");
+    if same(names, "") { return false; }
+    return simulation_effect(first_word(names)) || simulation_effects(other_words(names));
 }
 
 fn effect_names(names: String) -> String effects {} {
@@ -67,5 +72,7 @@ fn simulation_read(ctx: Core, name: Token) -> Term effects {} {
 
 fn simulation_smt(names: String) -> String effects {} {
     if !simulation_effects(names) { return ""; }
-    return "(declare-fun amber_clock (String) Int)\n(declare-fun amber_roll (String) Int)\n(declare-fun amber_schedule_state (String) (Array Int Int))\n";
+    let scheduling = "(declare-fun amber_schedule_state (String) (Array Int Int))\n";
+    let nodes = "(declare-fun amber_node_bool (String) Bool)\n(declare-fun amber_node_option (String) (AmberOption Int))\n";
+    return three("(declare-fun amber_clock (String) Int)\n(declare-fun amber_roll (String) Int)\n", scheduling, nodes);
 }

@@ -1,0 +1,32 @@
+struct DistributedOperation {
+    capability: String,
+    method: String,
+    arguments: String,
+    output: String,
+}
+
+fn distributed_operation(name: String) -> DistributedOperation effects {} {
+    if same(name, "send") { return new DistributedOperation("Network", "Send", "Int Int Int ", "Bool"); }
+    if same(name, "receive") { return new DistributedOperation("Network", "Receive", "Int ", option_type("Int")); }
+    if same(name, "alive") { return new DistributedOperation("Process", "Alive", "Int ", "Bool"); }
+    if same(name, "get_local") { return new DistributedOperation("Process", "GetLocal", "Int Int ", option_type("Int")); }
+    if same(name, "put_local") { return new DistributedOperation("Process", "PutLocal", "Int Int Int ", "Bool"); }
+    return new DistributedOperation("", "", "", "");
+}
+
+fn distributed_expression(ctx: Core, name: Token, op: DistributedOperation) -> Term effects {} {
+    let allowed = require_effect(ctx, name, op.capability);
+    let source = ctx.source;
+    let at = take(source, scan(source, name.end), "(");
+    let args = enum_arguments(ctx, op.arguments, at);
+    let values = text.slice(args.go_code, 2, text.length(args.go_code));
+    let code = three(three("amber_sim.", op.method, "("), values, ")");
+    let solver_op = distributed_solver_operation(op.output);
+    let formula = smt_unary(solver_op, text.quote(effect_site(ctx, name)));
+    return new Term(code, formula, op.output, args.safe, args.next, args.state_after);
+}
+
+fn distributed_solver_operation(kind: String) -> String effects {} {
+    if same(kind, "Bool") { return "amber_node_bool"; }
+    return "amber_node_option";
+}

@@ -30,7 +30,7 @@ func checkSimulations(compile func(String) String, mode string, args []string) b
 		request.Function = args[1]
 		request.Args = decodeSimulationArguments(*raw)
 		request.Sweep = &span
-		request.Faults = parseStorageFaults(*faults)
+		request.Faults = parseFaultPlan(*faults)
 	} else {
 		if len(args) == 0 {
 			Fail("usage: amber simulate PROJECT [NAME] [--record FILE]")

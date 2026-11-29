@@ -1,7 +1,7 @@
 struct ScenarioHeader {
     count: String,
     capabilities: String,
-    writes: String,
+    fault_plan: String,
     next: Token,
 }
 
@@ -48,7 +48,7 @@ fn verified_scenario(ctx: Core, id: Token) -> VerifiedScenario effects {} {
     let invalid = smt_unary("not", value.safe);
     let safe = establish(ctx, id.start, proof, invalid, "unsat", pair("simulation invariant cannot be evaluated safely for ", display));
     let fault_safe = storage_fault_safe(ctx, decl.capabilities, "", invalid);
-    if !fault_safe && !same(decl.writes, "") {
+    if !fault_safe && !same(fault_json_rows("write", decl.fault_plan), "") {
         let issue = error_at(id.start, pair("E_FAULT_CONTRACT: storage write failures could violate an invariant call contract for ", display));
     }
     let go_name = pair("a_", local_symbol(source, id));
@@ -59,7 +59,7 @@ fn verified_scenario(ctx: Core, id: Token) -> VerifiedScenario effects {} {
     let entry_head = three(text.quote(display), ": func(values amber.Arguments, amber_sim *amber.Simulation) any {\n", storage_fault_guard(fault_safe));
     let entry_body = three("amber.CheckArity(values, 0)\n", store_setup(storage), three(pair("return ", go_name), three("(", args, ")"), "\n},\n"));
     let target = three(text.quote(display), ": ", pair(decl.count, ",\n"));
-    return new VerifiedScenario(code, pair(entry_head, entry_body), target, scenario_fault_entry(display, decl.writes), next);
+    return new VerifiedScenario(code, pair(entry_head, entry_body), target, scenario_fault_entry(display, decl.fault_plan), next);
 }
 
 fn core_scenario_call(ctx: Core, ref: Token, actual: Token, id: Token, key: String) -> Term effects {} {
