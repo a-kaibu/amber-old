@@ -1,7 +1,7 @@
 use crate::ir::Answer;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn atomic_write(path: &Path, data: &[u8], permissions: Option<Permissions>) -> Answer<()> {
     let parent = containing_directory(path);
@@ -50,4 +50,26 @@ pub fn containing_directory(path: &Path) -> &Path {
     path.parent()
         .filter(|part| !part.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
+}
+
+pub struct ProjectLock(PathBuf);
+
+impl ProjectLock {
+    pub fn acquire(directory: &Path) -> Answer<Self> {
+        let path = directory.join(".amber-patch.lock");
+        match new_file().open(&path) {
+            Ok(_) => Ok(Self(path)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(format!(
+                "E_CONCURRENT: project write lock already exists at {}",
+                path.display()
+            )),
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        }
+    }
+}
+
+impl Drop for ProjectLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }

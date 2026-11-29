@@ -195,6 +195,17 @@ jobs:
           cmp build/hole-native.json build/hole-wasi.json
           grep -q '"code":"E_HOLE"' build/hole-native.json
           grep -q '"hole":{"allowed_effects":\["Clock"\],"expected_type":"Int","name":"finish","scope":{"flag":"Bool","values":"Vector<Int, 2>"}}' build/hole-native.json
+          printf 'module sample layer app;\r\nfn main() -> String effects {} {\r\n\treturn "{ // }";  // )\t\r\n }\r\n' > build/fmt.amber
+          printf 'module sample layer app;\r\nfn main() -> String effects {} {\r\n    return "{ // }";  // )\r\n}\r\n' > build/fmt-expected.amber
+          PATH= "$amber" emit-ir build/fmt.amber build/fmt-before.ir
+          status=0
+          PATH= "$amber" fmt build/fmt.amber --check || status=$?
+          test "$status" = 1
+          PATH= build/wasmtime run --dir . "$wasm" fmt build/fmt.amber
+          cmp build/fmt.amber build/fmt-expected.amber
+          PATH= "$amber" fmt build/fmt.amber --check
+          PATH= "$amber" emit-ir build/fmt.amber build/fmt-after.ir
+          cmp build/fmt-before.ir build/fmt-after.ir
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu

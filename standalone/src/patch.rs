@@ -1,4 +1,4 @@
-use crate::filesystem::{atomic_write, containing_directory, new_file};
+use crate::filesystem::{ProjectLock, atomic_write, containing_directory};
 use crate::ir::{Answer, Program};
 use crate::{checked_source, gate, no_solver, project, read, seed};
 use serde::Deserialize;
@@ -6,7 +6,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -67,7 +66,7 @@ pub fn run(project: &Path, options: &[PathBuf]) -> Answer<()> {
     {
         return Err("E_PATCH: expected function, expected_body_hash and body".into());
     }
-    let _lock = write.then(|| Lock::acquire(project)).transpose()?;
+    let _lock = write.then(|| lock_project(project)).transpose()?;
     let approved = read(baseline)?;
     let inputs = capture(project)?;
     let (target, body) = locate(&compiler, &inputs, &candidate.function)?;
@@ -177,35 +176,15 @@ fn span(reply: &[u8], source: &[u8]) -> Answer<Span> {
     })
 }
 
-struct Lock(PathBuf);
-
-impl Lock {
-    fn acquire(project: &Path) -> Answer<Self> {
-        let metadata = fs::symlink_metadata(project)
-            .map_err(|error| format!("{}: {error}", project.display()))?;
-        let parent = if metadata.is_dir() {
-            project
-        } else if metadata.is_file() {
-            containing_directory(project)
-        } else {
-            return Err(
-                "E_PATCH: expected a regular implementation file or project directory".into(),
-            );
-        };
-        let path = parent.join(".amber-patch.lock");
-        match new_file().open(&path) {
-            Ok(_) => Ok(Self(path)),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(format!(
-                "E_CONCURRENT: patch lock already exists at {}",
-                path.display()
-            )),
-            Err(error) => Err(format!("{}: {error}", path.display())),
-        }
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
+fn lock_project(project: &Path) -> Answer<ProjectLock> {
+    let metadata =
+        fs::symlink_metadata(project).map_err(|error| format!("{}: {error}", project.display()))?;
+    let directory = if metadata.is_dir() {
+        project
+    } else if metadata.is_file() {
+        containing_directory(project)
+    } else {
+        return Err("E_PATCH: expected a regular implementation file or project directory".into());
+    };
+    ProjectLock::acquire(directory)
 }

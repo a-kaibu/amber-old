@@ -142,6 +142,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `lint PROJECT --json` と `check PROJECT --json` は同じ検査を行い、成否と診断を標準出力に返します。型付きホールの診断には名前、期待する型、スコープ内の束縛、利用できるエフェクトが含まれます。検査に失敗した場合の終了ステータスは 1 です。
 
+`fmt PATH` は指定ファイル、またはディレクトリ直下の `.amber` ファイルのインデントと行末の空白を整えます。行の区切り、文字列リテラル、コメント内の記号を保持します。`fmt PATH --check` は整形が必要なファイル名を出力して終了ステータス 1 を返します。
+
 ```sh
 "$amber" api examples/billing checkout.attempt
 "$amber" api examples/linear transaction.Payment
