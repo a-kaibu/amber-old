@@ -25,7 +25,7 @@ pub(crate) fn euclidean_division(
     Ok((quotient, remainder))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Kind {
     Bool,
     Int,
@@ -33,7 +33,7 @@ pub enum Kind {
     Record(usize),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Value {
     Bool(bool),
     Int(Rc<BigInt>),

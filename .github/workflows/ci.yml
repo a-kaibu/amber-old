@@ -856,6 +856,33 @@ jobs:
           fi
           test ! -e build/missing-module.wasm
           grep -q 'contract or call obligation failed for empty.broken' build/module-error
+      - name: Fold identical functions in all direct target formats
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          cat > build/repeated-function.amber <<'EOF'
+          module repeated layer app;
+          fn original(flag: Bool, value: Int) -> Int effects {} {
+              if flag { return value + 1; }
+              return value - 2;
+          }
+          fn duplicate(condition: Bool, number: Int) -> Int effects {} {
+              if condition { return number + 1; }
+              return number - 2;
+          }
+          fn main() -> Bool effects {} {
+              return original(true, 41) == 42 && duplicate(false, 2) == 0;
+          }
+          EOF
+          sed '/^fn duplicate(/,/^}/d; s/duplicate(false/original(false/' build/repeated-function.amber > build/single-function.amber
+          targets=(--target x86_64-linux --target aarch64-linux --target x86_64-windows --target aarch64-windows
+                   --target aarch64-macos --target wasm32-wasip3 --target wasm32-browser)
+          PATH= "$amber" build build/repeated-function.amber --aot "${targets[@]}" --out-dir build/folded-functions
+          PATH= build/wasmtime run --dir . "$wasm" build build/single-function.amber --aot "${targets[@]}" --out-dir build/single-functions
+          diff -rq build/folded-functions build/single-functions
+          PATH= build/folded-functions/x86_64-linux
+          PATH= build/wasmtime run build/folded-functions/wasm32-wasip3.wasm
       - name: Match parallel and serial links with hundreds of native relocations
         run: |
           set -eu

@@ -31,10 +31,39 @@ impl Module {
             function.body.callees(&mut pending);
             functions.insert(index, function);
         }
-        Ok(Self { entry, functions })
+        let mut module = Self { entry, functions };
+        module.fold_identical();
+        Ok(module)
+    }
+
+    fn fold_identical(&mut self) {
+        let mut equivalents = BTreeMap::new();
+        let mut aliases = BTreeMap::new();
+        // AOT has no observable function addresses. Keep the first function in
+        // source order when the ABI, definitions, calls and branches agree.
+        for (&index, function) in &self.functions {
+            let canonical = *equivalents.entry(function).or_insert(index);
+            if canonical != index {
+                aliases.insert(index, canonical);
+            }
+        }
+        if aliases.is_empty() {
+            return;
+        }
+        if let Some(canonical) = aliases.get(&self.entry) {
+            self.entry = *canonical;
+        }
+        self.functions.retain(|index, function| {
+            if aliases.contains_key(index) {
+                return false;
+            }
+            function.body.retarget(&aliases);
+            true
+        });
     }
 }
 
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct Function {
     pub(super) parameters: usize,
     pub(super) returns: Vec<Kind>,
@@ -42,7 +71,7 @@ pub(super) struct Function {
     pub(super) body: Block,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct Operand {
     kind: Kind,
     pub(super) ids: Vec<Id>,
@@ -88,11 +117,13 @@ impl Records {
     }
 }
 
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct Definition {
     pub(super) kind: Kind,
     pub(super) constant: Option<Value>,
 }
 
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct Block {
     pub(super) code: Vec<Instruction>,
     pub(super) exit: Exit,
@@ -113,8 +144,26 @@ impl Block {
             }
         }
     }
+
+    fn retarget(&mut self, aliases: &BTreeMap<usize, usize>) {
+        for instruction in &mut self.code {
+            match instruction {
+                Instruction::Call(_, index, _) => {
+                    if let Some(original) = aliases.get(index) {
+                        *index = *original;
+                    }
+                }
+                Instruction::If { yes, no, .. } => {
+                    yes.retarget(aliases);
+                    no.retarget(aliases);
+                }
+                Instruction::Primitive(..) => {}
+            }
+        }
+    }
 }
 
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum Instruction {
     Primitive(Id, Builtin, Vec<Id>),
     Call(Vec<Id>, usize, Vec<Id>),
@@ -126,6 +175,7 @@ pub(super) enum Instruction {
     },
 }
 
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum Exit {
     Continue,
     Yield(Operand),
