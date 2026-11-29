@@ -41,9 +41,6 @@ fn check_call_effects(ctx: Core, at: Token, names: String) -> String effects {} 
     if same(names, "") { return ""; }
     let name = first_word(names);
     let declared = require_effect(ctx, at, name);
-    if same(name, "Storage") {
-        return error_at(at.start, "calls to functions declaring Storage are unsupported");
-    }
     return check_call_effects(ctx, at, other_words(names));
 }
 
@@ -61,11 +58,11 @@ fn simulation_read(ctx: Core, name: Token) -> Term effects {} {
         let raw = smt_unary("amber_clock", key);
         let below_epoch = smt_binary("<", raw, "1700000000");
         let time = three(pair("(ite ", below_epoch), " 1700000000 ", pair(raw, ")"));
-        return new Term("amber_sim.Now()", time, "Int", "true", next);
+        return plain_term("amber_sim.Now()", time, "Int", "true", next);
     }
     let allowed = require_effect(ctx, name, "Random");
     let value = smt_binary("mod", smt_unary("amber_roll", key), "100");
-    return new Term("amber_sim.Roll()", value, "Int", "true", next);
+    return plain_term("amber_sim.Roll()", value, "Int", "true", next);
 }
 
 fn simulation_smt(names: String) -> String effects {} {

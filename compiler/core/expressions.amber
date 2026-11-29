@@ -6,45 +6,48 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
     }
     if token.kind == 2 {
         let json_int = three("amber.Integer(", text.quote(token.spelling), ")");
-        return new Term(json_int, num.format(amber_number(token.spelling)), "Int", "true", after);
+        return plain_term(json_int, num.format(amber_number(token.spelling)), "Int", "true", after);
     }
     if same(token.spelling, "true") || same(token.spelling, "false") {
-        return new Term(token.spelling, token.spelling, "Bool", "true", after);
+        return plain_term(token.spelling, token.spelling, "Bool", "true", after);
     }
     if same(token.spelling, "match") { return enum_match(ctx, token, after, expected); }
     if same(token.spelling, "if") {
         let condition = core_expression_as(ctx, after, 1, "Bool");
         let cond_check = require_kind(condition, "Bool");
-        let yes = core_expression_as(ctx, take(source, condition.next, "{"), 1, expected);
+        let branch = after_term(ctx, condition);
+        let yes = core_expression_as(branch, take(source, condition.next, "{"), 1, expected);
         let opposite = take(source, take(source, yes.next, "}"), "else");
-        let no = core_expression_as(ctx, take(source, opposite, "{"), 1, expected_or(expected, yes.kind));
+        let no = core_expression_as(branch, take(source, opposite, "{"), 1, expected_or(expected, yes.kind));
         let same_type = coerce(ctx, yes, no.kind);
         let selected_type = join_kind(yes.kind, no.kind);
         let go_yes = three(pair(" { return ", yes.go_code), " }; return ", no.go_code);
         let go_code = three(three("func() amber.", base(ctx, selected_type), " { if "), condition.go_code, pair(go_yes, " }()"));
-        let smt = three(three("(ite ", condition.smt, " "), three(yes.smt, " ", no.smt), ")");
+        let smt = smt_choose(condition.smt, yes.smt, no.smt);
         let safety = both(condition.safe, both(guarded(condition.smt, yes.safe), guarded(smt_unary("not", condition.smt), no.safe)));
-        return new Term(go_code, smt, selected_type, safety, take(source, no.next, "}"));
+        let merged = smt_choose(condition.smt, state_after(branch, yes), state_after(branch, no));
+        return new Term(go_code, smt, selected_type, safety, take(source, no.next, "}"), merged);
     }
     if same(token.spelling, "(") {
         let close = skip_parentheses(source, after, 1);
         let hint = prefix_expected(close.spelling, minimum, expected);
         let term = core_expression_as(ctx, after, 1, hint);
-        return new Term(term.go_code, term.smt, term.kind, term.safe, take(source, term.next, ")"));
+        return new Term(term.go_code, term.smt, term.kind, term.safe, take(source, term.next, ")"), term.state_after);
     }
     if same(token.spelling, "!") || same(token.spelling, "-") {
         if same(token.spelling, "!") {
             let operand = core_primary(ctx, after, 7, "Bool");
             let bool_check = require_kind(operand, "Bool");
-            return new Term(three("(!", operand.go_code, ")"), smt_unary("not", operand.smt), "Bool", operand.safe, operand.next);
+            return new Term(three("(!", operand.go_code, ")"), smt_unary("not", operand.smt), "Bool", operand.safe, operand.next, operand.state_after);
         }
         let operand = core_primary(ctx, after, 7, "Int");
         let int_check = coerce(ctx, operand, "Int");
-        return new Term(three("amber.Neg(", operand.go_code, ")"), smt_unary("-", operand.smt), "Int", operand.safe, operand.next);
+        return new Term(three("amber.Neg(", operand.go_code, ")"), smt_unary("-", operand.smt), "Int", operand.safe, operand.next, operand.state_after);
     }
     if same(token.spelling, "sim") && same(after.spelling, ".") {
         let name = scan(source, after.end);
         if same(name.spelling, "now") || same(name.spelling, "roll") { return simulation_read(ctx, name); }
+        if same(name.spelling, "save") { return storage_save(ctx, name); }
         let key = take(source, take(source, name, "load"), "(");
         if !ctx.calls {
             let issue = error_at(token.start, "use state(key) in a storage contract");
@@ -57,7 +60,7 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         }
         let key = take(source, after, "(");
         if same(token.spelling, "old_state") {
-            return storage_read(ctx, key, "amber_store_initial");
+            return storage_read(ctx, key, ctx.old_state);
         }
         return storage_read(ctx, key, ctx.state);
     }
@@ -81,8 +84,9 @@ fn storage_read(ctx: Core, at: Token, current: String) -> Term effects {} {
     let key = core_expression_as(ctx, at, 1, "Int");
     let checked = coerce(ctx, key, "Int");
     let code = three(storage_accessor(ctx.calls), key.go_code, ")");
-    let smt = smt_binary("select", current, key.smt);
-    return new Term(code, smt, "Int", key.safe, take(ctx.source, key.next, ")"));
+    let after_key = state_after(state_context(ctx, current), key);
+    let smt = smt_binary("select", after_key, key.smt);
+    return new Term(code, smt, "Int", key.safe, take(ctx.source, key.next, ")"), key.state_after);
 }
 
 fn storage_accessor(in_body: Bool) -> String effects {} {
@@ -130,10 +134,18 @@ fn core_infix(ctx: Core, left: Term, minimum: Int) -> Term effects {} {
     let priority = precedence(op);
     if priority < minimum { return left; }
     let expected = operator_expected(op, left.kind);
-    let right = core_expression_as(ctx, scan(ctx.source, left.next.end), step(priority), expected);
+    let left_state = after_term(ctx, left);
+    let right = core_expression_as(left_state, scan(ctx.source, left.next.end), step(priority), expected);
     let kind = operand_kind(ctx, op, left, right);
-    let term = new Term(core_binary(ctx, op, left, right), smt_binary(smt_op(op), left.smt, right.smt), kind, binary_safety(op, left, right), right.next);
+    let merged = binary_state(op, left.smt, left_state.state, state_after(left_state, right));
+    let term = new Term(core_binary(ctx, op, left, right), smt_binary(smt_op(op), left.smt, right.smt), kind, binary_safety(op, left, right), right.next, merged);
     return core_infix(ctx, term, minimum);
+}
+
+fn binary_state(op: String, left: String, before: String, after: String) -> String effects {} {
+    if same(op, "&&") { return smt_choose(left, after, before); }
+    if same(op, "||") { return smt_choose(left, before, after); }
+    return after;
 }
 
 fn core_binary(ctx: Core, op: String, left: Term, right: Term) -> String effects {} {

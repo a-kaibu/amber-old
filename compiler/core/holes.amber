@@ -47,7 +47,7 @@ fn typed_hole(ctx: Core, at: Token, id: Token, minimum: Int, expected: String) -
     let effects_hint = hole_effects(ctx);
     let headline = pair("E_HOLE: unfilled hole ?", id.spelling);
     let diagnostic = three(headline, pair(type_hint, scope), effects_hint);
-    return new Term(error_at(at.start, diagnostic), "", "", "", name.next);
+    return plain_term(error_at(at.start, diagnostic), "", "", "", name.next);
 }
 
 fn hole_effects(ctx: Core) -> String effects {} {

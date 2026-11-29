@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -74,13 +75,13 @@ func (s *StorageState) Read(key Int) Int {
 }
 
 func (s *StorageState) Save(key, value Int) Bool {
+	if s.simulation != nil && !s.simulation.recordWrite(key, value) {
+		return false
+	}
 	if s.entries == nil {
 		s.entries = make(map[string]Int)
 	}
 	s.entries[key.String()] = new(big.Int).Set(value)
-	if s.simulation != nil {
-		s.simulation.recordStorage("sim.save", true, key, value)
-	}
 	return true
 }
 
@@ -158,10 +159,24 @@ func CheckedMain(entries map[string]CheckedEntry) {
 }
 
 func SimulationMain(entries map[string]SimulationEntry, booleanTargets ...map[string]uint64) {
-	program := simulationProgram{entries: entries}
+	var targets map[string]uint64
 	if len(booleanTargets) > 0 {
-		program.targets = booleanTargets[0]
+		targets = booleanTargets[0]
 	}
+	runSimulationMain(simulationProgram{entries: entries, targets: targets})
+}
+
+func SimulationMainWithPlans(entries map[string]SimulationEntry, targets map[string]uint64, defaults map[string][]uint32) {
+	plans := make(map[string]*storageFaultPlan, len(defaults))
+	for name, writes := range defaults {
+		plan := &storageFaultPlan{Write: slices.Clone(writes)}
+		slices.Sort(plan.Write)
+		plans[name] = plan
+	}
+	runSimulationMain(simulationProgram{entries: entries, targets: targets, plans: plans, faultAware: true})
+}
+
+func runSimulationMain(program simulationProgram) {
 	Main(func(input String) String {
 		var invocation simulationInvocation
 		decoder := json.NewDecoder(strings.NewReader(input))
@@ -183,11 +198,14 @@ func SimulationMain(entries map[string]SimulationEntry, booleanTargets ...map[st
 }
 
 func (program simulationProgram) invoke(invocation simulationInvocation) any {
+	if invocation.Faults.hasWrites() && !program.faultAware {
+		return Fail("E_FAULT_CONTRACT: recompile this program for storage fault injection")
+	}
 	if invocation.Simulate {
 		return program.simulate(invocation.Function)
 	}
 	if invocation.Sweep != nil {
-		return program.sweep(invocation.Function, invocation.Args, *invocation.Sweep)
+		return program.sweep(invocation.Function, invocation.Args, *invocation.Sweep, invocation.Faults)
 	}
 	fn, exists := program.entries[invocation.Function]
 	if !exists {
@@ -197,7 +215,7 @@ func (program simulationProgram) invoke(invocation simulationInvocation) any {
 	if invocation.Seed != nil {
 		seed = *invocation.Seed
 	}
-	result, sim := executeSimulation(fn, invocation.Args, seed)
+	result, sim := executeSimulation(fn, invocation.Args, seed, invocation.Faults)
 	if invocation.Trace {
 		return makeRecording(result, seed, sim)
 	}

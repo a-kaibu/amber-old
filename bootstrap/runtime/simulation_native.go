@@ -60,11 +60,12 @@ func decodeSimulationArguments(raw string) Arguments {
 
 func runSimulation(compile func(String) String, args []string) string {
 	if len(args) < 2 {
-		return Fail("usage: amber run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--replay FILE]")
+		return Fail("usage: amber run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE]")
 	}
 	options := simulationFlags("run")
 	rawArgs := options.String("args", "[]", "JSON argument array")
 	seed := options.String("seed", "", "unsigned 32-bit seed")
+	faults := options.String("faults", "{}", "JSON fault plan")
 	var replay string
 	options.StringVar(&replay, "replay", "", "run recording to replay")
 	options.StringVar(&replay, "foreign-trace", "", "alias for replay")
@@ -79,8 +80,18 @@ func runSimulation(compile func(String) String, args []string) string {
 			return Fail(err.Error())
 		}
 		recording, value = simulationRecording(data)
+		if plan, found := recording["faults"]; found {
+			raw, err := json.Marshal(plan)
+			if err != nil {
+				return Fail(err.Error())
+			}
+			invocation.Faults = parseStorageFaults(string(raw))
+		}
 	}
 	options.Visit(func(option *flag.Flag) {
+		if option.Name == "faults" {
+			invocation.Faults = parseStorageFaults(*faults)
+		}
 		if option.Name != "seed" {
 			return
 		}
@@ -99,6 +110,17 @@ func runSimulation(compile func(String) String, args []string) string {
 		}
 	}
 	return string(output)
+}
+
+func parseStorageFaults(raw string) *storageFaultPlan {
+	var plan storageFaultPlan
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+		Fail(err.Error())
+	}
+	if !plan.hasWrites() {
+		return nil
+	}
+	return &plan
 }
 
 func executeSimulationProgram(compile func(String) String, path string, invocation simulationInvocation) []byte {

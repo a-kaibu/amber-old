@@ -180,6 +180,7 @@ fn write() -> Bool effects {Storage} { let saved = sim.save(1, status()); return
 	testContractAnalysis(t, root, work, compiler, invoke)
 	testSimulationEffects(t, root, compiler, invoke)
 	testSimulationScenarios(t, root, compiler, invoke)
+	testStorageFaults(t, root, compiler, invoke)
 
 	t.Run("gate catches the review's fee regression and preserves its output", func(t *testing.T) {
 		source := filepath.Join(work, "fee.amber")

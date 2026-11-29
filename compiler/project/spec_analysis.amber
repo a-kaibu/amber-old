@@ -1,5 +1,5 @@
 fn spec_output_domain(ctx: Core, sig: ContractView, at: Token, symbol: String) -> String effects {} {
-    return domain(ctx, sig.result_kind, new Term("", symbol, sig.result_kind, "true", at));
+    return domain(ctx, sig.result_kind, plain_term("", symbol, sig.result_kind, "true", at));
 }
 
 fn spec_decision(query: String, answer: String, key: String, unknown_key: String) -> String effects {} {

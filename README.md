@@ -44,6 +44,12 @@ go build -o build/ledger.exe build/ledger.go
 .\build\amber.exe run examples/verified/sampling.amber below_limit --args '[98]' --replay build/failure.json
 ```
 
+[書き込み再試行の例](examples/verified/storage_retry.amber)では、1回目の書き込みに失敗しても、2回目に保存できることを試します。
+
+```powershell
+.\build\amber.exe run examples/verified/storage_retry.amber retry --faults '[1]'
+```
+
 ## 変更を検査する
 
 ```powershell

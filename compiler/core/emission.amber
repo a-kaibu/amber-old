@@ -13,6 +13,7 @@ struct VerifiedModule {
     exported: String,
     api: String,
     boolean_entries: String,
+    fault_entries: String,
 }
 
 fn verified_refinement(ctx: Core, id: Token) -> Parsed effects {} {
@@ -40,18 +41,20 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
     let initial_state = initial_storage(storage);
     let pre_context = pure_context(source, ctx.declarations, params.bindings, false, initial_state, ctx.schema);
     let pre = clauses(pre_context, effects_decl.next, "requires");
-    let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema, effects_decl.code, "");
+    let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema, effects_decl.code, "", initial_state);
     let implementation = body_expression(body_context, take(source, pre.next, "{"), output.code);
     let value = implementation.value;
     let return_ok = coerce(ctx, value, output.code);
-    let post_context = pure_context(source, ctx.declarations, pair_name("result", output.code, value.smt, params.bindings), false, implementation.final_state, ctx.schema);
+    let post_context = contract_context(body_context, pair_name("result", output.code, value.smt, params.bindings), implementation.final_state);
     let post = clauses(post_context, effects_decl.next, "ensures");
     let assumptions = both(params.domain, pre.pre);
     let violation = smt_unary("not", both(value.safe, both(domain(ctx, output.code, value), post.post)));
-    let proof_scope = three(store_smt(storage), simulation_smt(effects_decl.code), params.smt_declarations);
+    let scope = three(store_smt(storage), simulation_smt(effects_decl.code), params.smt_declarations);
     let display = public_symbol(source, id);
-    let possible = establish(ctx, id.start, proof_scope, assumptions, "sat", pair("impossible precondition for ", display));
-    let checked = establish(ctx, id.start, proof_scope, both(assumptions, violation), "unsat", pair("contract or call obligation failed for ", display));
+    let possible = establish(ctx, id.start, scope, assumptions, "sat", pair("impossible precondition for ", display));
+    let invalid = both(assumptions, violation);
+    let checked = establish(ctx, id.start, scope, invalid, "unsat", pair("contract or call obligation failed for ", display));
+    let fault_safe = storage_fault_safe(ctx, effects_decl.code, params.smt_declarations, invalid);
     let go_params = parameter_prefix(uses_sim, "amber_sim *amber.Simulation", parameter_prefix(storage, "amber_storage *amber.StorageState", params.go_code));
     let go_values = parameter_prefix(uses_sim, "amber_sim", parameter_prefix(storage, "amber_storage", params.go_args));
     let key = local_symbol(source, id);
@@ -62,7 +65,7 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
     let arity = three("amber.CheckArity(values, ", num.format(params.count), ")\n");
     let validation = three("if !(", go_and(params.go_check, pre.go_pre), ") { amber.Fail(\"argument violates refinement or precondition\") }\n");
     let dispatch = three(pair("return ", go_name), "(", pair(go_values, ")\n},\n"));
-    let entry = pair(three(entry_head, arity, params.go_decode), three(store_setup(storage), validation, dispatch));
+    let entry = three(pair(entry_head, storage_fault_guard(fault_safe)), pair(arity, params.go_decode), three(store_setup(storage), validation, dispatch));
     let public_params = parameter_prefix(uses_sim, "amber_sim *amber.Simulation", parameter_prefix(storage, "storage *amber.Storage", params.go_code));
     let public_guard = go_and(params.go_check, pre.go_pre);
     let exported = go_public(key, go_name, public_params, go_values, base(ctx, output.code), public_guard, storage, uses_sim);
@@ -75,8 +78,26 @@ fn initial_storage(present: Bool) -> String effects {} {
 }
 
 fn store_smt(present: Bool) -> String effects {} {
-    if present { return "(declare-const amber_store_initial (Array Int Int))\n"; }
+    if present { return pair(initial_store_smt(), "(define-fun amber_write_ok ((site String)) Bool true)\n"); }
     return "";
+}
+
+fn initial_store_smt() -> String effects {} {
+    return "(declare-const amber_store_initial (Array Int Int))\n";
+}
+
+fn storage_fault_safe(ctx: Core, names: String, parameters_smt: String, invalid: String) -> Bool effects {} {
+    if !has_word(names, "Storage") { return true; }
+    // On the fault boundary, either outcome is possible at every write site.
+    let writes = "(declare-fun amber_write_ok (String) Bool)\n";
+    let declarations_smt = three(pair(ctx.schema, initial_store_smt()), pair(writes, simulation_smt(names)), parameters_smt);
+    let query = solver_preamble(declarations_smt, invalid);
+    return solved(text.solve(query), "unsat");
+}
+
+fn storage_fault_guard(safe: Bool) -> String effects {} {
+    if safe { return ""; }
+    return "amber_sim.RequireInfallibleStorage()\n";
 }
 
 fn parameter_prefix(present: Bool, prefix_value: String, rest: String) -> String effects {} {

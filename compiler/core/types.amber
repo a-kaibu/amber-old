@@ -8,10 +8,11 @@ struct Core {
     schema: String,
     capabilities: String,
     call_path: String,
+    old_state: String,
 }
 
 fn pure_context(source: String, declarations: Token, bindings: String, calls: Bool, state: String, schema: String) -> Core effects {} {
-    return new Core(source, declarations, bindings, 0, calls, state, schema, "", "");
+    return new Core(source, declarations, bindings, 0, calls, state, schema, "", "", state);
 }
 
 struct Term {
@@ -20,6 +21,24 @@ struct Term {
     kind: String,
     safe: String,
     next: Token,
+    state_after: String,
+}
+
+fn plain_term(code: String, smt: String, kind: String, safe: String, next: Token) -> Term effects {} {
+    return new Term(code, smt, kind, safe, next, "");
+}
+
+fn state_after(ctx: Core, term: Term) -> String effects {} {
+    if same(term.state_after, "") { return ctx.state; }
+    return term.state_after;
+}
+
+fn state_context(ctx: Core, state: String) -> Core effects {} {
+    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state);
+}
+
+fn after_term(ctx: Core, term: Term) -> Core effects {} {
+    return state_context(ctx, state_after(ctx, term));
 }
 
 struct Parameters {
@@ -33,6 +52,7 @@ struct Parameters {
     count: Int,
     next: Token,
     argument_next: Token,
+    state_after: String,
 }
 
 fn base(ctx: Core, kind: String) -> String effects {} {
@@ -53,13 +73,13 @@ fn until_byte(data: String, at: Int, wanted: Int) -> Int effects {} {
 
 fn binding(data: String, name: String, from: Int, token: Token) -> Term effects {} {
     if from == text.length(data) {
-        return new Term("", "", "", "true", token);
+        return plain_term("", "", "", "true", token);
     }
     let first = until_byte(data, from, 9);
     let stop = until_byte(data, step(first), 9);
     let end = until_byte(data, step(stop), 10);
     if same(text.slice(data, from, first), name) {
-        return new Term(pair("a_", name), text.slice(data, step(stop), end), text.slice(data, step(first), stop), "true", token);
+        return plain_term(pair("a_", name), text.slice(data, step(stop), end), text.slice(data, step(first), stop), "true", token);
     }
     return binding(data, name, step(end), token);
 }
@@ -127,7 +147,7 @@ fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} 
     let pure = pure_context(ctx.source, ctx.declarations, formal, false, "", ctx.schema);
     let pred = core_expression_as(pure, take(ctx.source, where_token, "where"), 1, "Bool");
     let check = require_kind(pred, "Bool");
-    return new Term(pred.go_code, pred.smt, pred.kind, pred.safe, take(ctx.source, pred.next, ";"));
+    return plain_term(pred.go_code, pred.smt, pred.kind, pred.safe, take(ctx.source, pred.next, ";"));
 }
 
 fn domain(ctx: Core, kind: String, value: Term) -> String effects {} {

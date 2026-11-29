@@ -9,8 +9,10 @@ import (
 // The target table contains only Bool entries. A nonzero count identifies a
 // simulation declaration and supplies the number of seeds it asks to test.
 type simulationProgram struct {
-	entries map[string]SimulationEntry
-	targets map[string]uint64
+	entries    map[string]SimulationEntry
+	targets    map[string]uint64
+	plans      map[string]*storageFaultPlan
+	faultAware bool
 }
 
 type seedRange struct {
@@ -35,7 +37,7 @@ type scenarioResults struct {
 	Scenarios map[string]sweepResult `json:"scenarios"`
 }
 
-func (program simulationProgram) sweep(name string, args Arguments, span seedRange) sweepResult {
+func (program simulationProgram) sweep(name string, args Arguments, span seedRange, faults *storageFaultPlan) sweepResult {
 	if !span.valid() {
 		Fail("E_INPUT: sweep seed range must be nonempty and stay within unsigned 32-bit values")
 	}
@@ -46,7 +48,7 @@ func (program simulationProgram) sweep(name string, args Arguments, span seedRan
 	}
 	for offset := uint64(0); offset < span.Count; offset++ {
 		seed := uint32(span.Start + offset)
-		value, sim := executeSimulation(fn, args, seed)
+		value, sim := executeSimulation(fn, args, seed, faults)
 		switch result := value.(type) {
 		case bool:
 			if !result {
@@ -66,13 +68,13 @@ func (program simulationProgram) simulate(name string) any {
 		if count == 0 {
 			return Fail(fmt.Sprintf("E_SIMULATION: unknown simulation %q", name))
 		}
-		return program.sweep(name, nil, seedRange{Count: count})
+		return program.sweep(name, nil, seedRange{Count: count}, program.plans[name])
 	}
 
 	report := scenarioResults{OK: true, Scenarios: make(map[string]sweepResult)}
 	for _, target := range slices.Sorted(maps.Keys(program.targets)) {
 		if count := program.targets[target]; count != 0 {
-			result := program.sweep(target, nil, seedRange{Count: count})
+			result := program.sweep(target, nil, seedRange{Count: count}, program.plans[target])
 			report.Scenarios[target] = result
 			if !result.OK {
 				report.OK = false

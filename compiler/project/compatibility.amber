@@ -30,7 +30,7 @@ fn comparison_parameters(ctx: Core, at: Token, index: Int) -> ContractInputs eff
     let name = check_name(source, at);
     let label = recognized_type(ctx, take(source, name.next, ":"));
     let symbol = comparison_symbol(index);
-    let value = new Term("", symbol, label.code, "true", at);
+    let value = plain_term("", symbol, label.code, "true", at);
     let tail = comparison_parameters(ctx, after_comma(source, label.next), step(index));
     let scope = pair_name(at.spelling, label.code, symbol, tail.bindings);
     let names = three(at.spelling, " ", tail.names);
@@ -61,7 +61,8 @@ fn comparison_view(ctx: Core, id: Token) -> ContractView effects {} {
 
 fn contract_guarantee(ctx: Core, args: ContractInputs, kind: String, at: Token, output_symbol: String, final_state: String) -> String effects {} {
     let outputs = pair_name("result", kind, output_symbol, args.bindings);
-    let scope = pure_context(ctx.source, ctx.declarations, outputs, false, final_state, ctx.schema);
+    let old = pure_context(ctx.source, ctx.declarations, outputs, false, initial_storage(!same(final_state, "")), ctx.schema);
+    let scope = state_context(old, final_state);
     return clauses(scope, at, "ensures").post;
 }
 
@@ -94,7 +95,7 @@ fn compare_contracts(ctx: Core, id: Token, old: ContractView, current: ContractV
     let declarations_code = pair(comparison_state(old, current), old.args.declarations);
     let pre_violation = both(input_domain, both(old.pre, smt_unary("not", current.pre)));
     let pre = compare_proof(ctx, declarations_code, pre_violation, "E_STRONGER_PRECONDITION", "Previously valid input may fail the new precondition", old.args.kinds, "");
-    let result_value = new Term("", "compat_result", old.result_kind, "true", id);
+    let result_value = plain_term("", "compat_result", old.result_kind, "true", id);
     let result_domain = domain(ctx, old.result_kind, result_value);
     let state_unchanged = comparison_post_state(old, current);
     let allowed = both(input_domain, both(result_domain, both(old.pre, both(current.pre, both(current.post, state_unchanged)))));

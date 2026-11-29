@@ -1,0 +1,17 @@
+module storage_retry layer application;
+
+fn put() -> Bool effects {Storage}
+    ensures if result { state(1) == 42 } else { state(1) == old_state(1) };
+{
+    return sim.save(1, 42);
+}
+
+fn retry() -> Bool effects {Storage} {
+    return put() || put();
+}
+
+simulation retries_first_write effects {Storage} {
+    seeds 3;
+    fail_writes {1}
+    invariant retry();
+}

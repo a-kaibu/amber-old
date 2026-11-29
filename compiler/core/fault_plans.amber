@@ -1,0 +1,49 @@
+fn add_write_fault(at: Token, seen: String) -> String effects {} {
+    if at.kind != 2 {
+        return error_at(at.start, "E_FAULT_PLAN: expected a write call number");
+    }
+    let call = amber_number(at.spelling);
+    if call < 1 || call > 4294967295 {
+        return error_at(at.start, "E_FAULT_PLAN: write call numbers must be between 1 and 4294967295");
+    }
+    let number = num.format(call);
+    if has_word(seen, number) {
+        return error_at(at.start, "E_FAULT_PLAN: duplicate write fault entry");
+    }
+    return three(seen, number, " ");
+}
+
+fn optional_write_faults(source: String, at: Token) -> Parsed effects {} {
+    if !same(at.spelling, "fail_writes") { return new Parsed("", at); }
+    return write_fault_list(source, take(source, scan(source, at.end), "{"), "");
+}
+
+fn write_fault_list(source: String, at: Token, seen: String) -> Parsed effects {} {
+    if same(at.spelling, "}") { return new Parsed(seen, scan(source, at.end)); }
+    let collected = add_write_fault(at, seen);
+    let next = scan(source, at.end);
+    if same(next.spelling, ",") { return write_fault_list(source, scan(source, next.end), collected); }
+    return new Parsed(collected, take(source, next, "}"));
+}
+
+fn optional_fault_plan(source: String, at: Token, seen: String) -> Parsed effects {} {
+    if !same(at.spelling, "faults") { return new Parsed(seen, at); }
+    return fault_plan_entries(source, take(source, scan(source, at.end), "{"), seen);
+}
+
+fn fault_plan_entries(source: String, at: Token, seen: String) -> Parsed effects {} {
+    if same(at.spelling, "}") { return new Parsed(seen, scan(source, at.end)); }
+    if !same(at.spelling, "write") {
+        let issue = error_at(at.start, pair("E_FAULT_PLAN: unsupported fault kind ", at.spelling));
+    }
+    let call = take(source, scan(source, at.end), "(");
+    let collected = add_write_fault(call, seen);
+    let close = after_comma(source, scan(source, call.end));
+    let next = take(source, take(source, close, ")"), ";");
+    return fault_plan_entries(source, next, collected);
+}
+
+fn scenario_fault_entry(label: String, writes: String) -> String effects {} {
+    if same(writes, "") { return ""; }
+    return three(text.quote(label), ": {", pair(effect_names(writes), "},\n"));
+}

@@ -24,44 +24,44 @@ fn is_verified(source: String, token: Token) -> Bool effects {} {
 
 fn verified_declarations(ctx: Core, token: Token) -> VerifiedModule effects {} {
     let source = ctx.source;
-    if token.kind == 0 { return new VerifiedModule("", "", "", "", ""); }
+    if token.kind == 0 { return new VerifiedModule("", "", "", "", "", ""); }
     if source_is_project(source) && module_boundary(token) {
         let next = read_module_header(source, token);
         let rest = verified_declarations(ctx, next.body);
         let api = canonical(source, scan(source, token.end), next.body.start);
-        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries);
+        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries);
     }
     if same(token.spelling, "type") || same(token.spelling, "enum") {
         let decl = verified_type_decl(ctx, token);
         let rest = verified_declarations(ctx, decl.next);
         let api = canonical(source, token, decl.next.start);
-        return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries);
+        return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries);
     }
     if same(token.spelling, "fn") {
         let decl = verified_function(ctx, scan(source, token.end));
         let rest = verified_declarations(ctx, decl.next);
         let api = canonical(source, token, decl.signature_end.start);
-        return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), pair(decl.exported, rest.exported), three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries));
+        return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), pair(decl.exported, rest.exported), three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries), rest.fault_entries);
     }
     if same(token.spelling, "private") {
         let id = take(source, scan(source, token.end), "fn");
         let decl = verified_function(ctx, id);
         let rest = verified_declarations(ctx, decl.next);
-        return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, rest.api, rest.boolean_entries);
+        return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, rest.api, rest.boolean_entries, rest.fault_entries);
     }
     if same(token.spelling, "property") {
         let end = verified_property(ctx, scan(source, token.end));
         let rest = verified_declarations(ctx, end);
         let api = canonical(source, token, end.start);
-        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries);
+        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries);
     }
     if same(token.spelling, "simulation") {
         let decl = verified_scenario(ctx, scan(source, token.end));
         let rest = verified_declarations(ctx, decl.next);
         let api = canonical(source, token, decl.next.start);
-        return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), rest.exported, three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries));
+        return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), rest.exported, three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries), pair(decl.fault_entry, rest.fault_entries));
     }
-    return new VerifiedModule(error_at(token.start, pair("unsupported declaration in verified core: ", token.spelling)), "", "", "", "");
+    return new VerifiedModule(error_at(token.start, pair("unsupported declaration in verified core: ", token.spelling)), "", "", "", "", "");
 }
 
 fn verified_type_decl(ctx: Core, token: Token) -> Parsed effects {} {
@@ -88,7 +88,7 @@ fn verification_context(source: String, start: Token) -> Core effects {} {
 }
 
 fn verified_executable(program: VerifiedModule) -> String effects {} {
-    let targets = three("}, map[string]uint64{\n", program.boolean_entries, "}) }\n");
-    let dispatch = three("func main() { amber.SimulationMain(map[string]amber.SimulationEntry{\n", program.entries, targets);
+    let targets = three("}, map[string]uint64{\n", program.boolean_entries, "}, map[string][]uint32{\n");
+    let dispatch = three("func main() { amber.SimulationMainWithPlans(map[string]amber.SimulationEntry{\n", program.entries, three(targets, program.fault_entries, "}) }\n"));
     return three(header(), program.code, dispatch);
 }

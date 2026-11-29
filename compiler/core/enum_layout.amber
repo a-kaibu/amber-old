@@ -219,7 +219,7 @@ fn enum_payload_domain(ctx: Core, kind: String, spec: VariantSpec, value: String
     if same(fields, "") { return "true"; }
     let selected = smt_unary(enum_field_symbol(kind, spec.tag.spelling, index), value);
     let component = first_word(fields);
-    let rule = domain(ctx, component, new Term("", selected, component, "true", spec.tag));
+    let rule = domain(ctx, component, plain_term("", selected, component, "true", spec.tag));
     return both(rule, enum_payload_domain(ctx, kind, spec, value, other_words(fields), step(index)));
 }
 

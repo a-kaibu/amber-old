@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"math/big"
+	"slices"
 	"sync"
 )
 
@@ -17,6 +18,8 @@ type Simulation struct {
 	time   Int
 	random uint32
 	trace  []SimulationEvent
+	faults *storageFaultPlan
+	writes uint64
 }
 
 type SimulationEvent struct {
@@ -26,27 +29,32 @@ type SimulationEvent struct {
 }
 
 type simulationInvocation struct {
-	Function string     `json:"function"`
-	Args     Arguments  `json:"args"`
-	Seed     *uint32    `json:"seed"`
-	Trace    bool       `json:"trace"`
-	Sweep    *seedRange `json:"sweep,omitempty"`
-	Simulate bool       `json:"simulate,omitempty"`
+	Function string            `json:"function"`
+	Args     Arguments         `json:"args"`
+	Seed     *uint32           `json:"seed"`
+	Trace    bool              `json:"trace"`
+	Sweep    *seedRange        `json:"sweep,omitempty"`
+	Simulate bool              `json:"simulate,omitempty"`
+	Faults   *storageFaultPlan `json:"faults,omitempty"`
 }
 
 type simulationRecordingValue struct {
 	Result any               `json:"result"`
 	Seed   uint32            `json:"seed"`
 	Trace  []SimulationEvent `json:"trace"`
+	Faults *storageFaultPlan `json:"faults,omitempty"`
 }
 
-func executeSimulation(fn SimulationEntry, args Arguments, seed uint32) (any, *Simulation) {
+func executeSimulation(fn SimulationEntry, args Arguments, seed uint32, faults *storageFaultPlan) (any, *Simulation) {
 	sim := NewSimulation(seed)
+	if faults.hasWrites() {
+		sim.faults = faults
+	}
 	return fn(args, sim), sim
 }
 
 func makeRecording(result any, seed uint32, sim *Simulation) simulationRecordingValue {
-	return simulationRecordingValue{result, seed, sim.Trace()}
+	return simulationRecordingValue{result, seed, sim.Trace(), sim.faults}
 }
 
 func NewSimulation(seed uint32) *Simulation {
@@ -79,13 +87,37 @@ func (s *Simulation) NewStorage() *StorageState {
 	return &StorageState{simulation: s}
 }
 
+// RequireInfallibleStorage protects a function whose contracts depend on writes succeeding.
+func (s *Simulation) RequireInfallibleStorage() {
+	if s.faults.hasWrites() {
+		Fail("E_FAULT_CONTRACT: storage write failures could violate a contract or call precondition")
+	}
+}
+
+func (s *Simulation) recordWrite(key, value Int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writes++
+	wrote := true
+	if s.faults.hasWrites() && s.writes <= 1<<32-1 {
+		_, failed := slices.BinarySearch(s.faults.Write, uint32(s.writes))
+		wrote = !failed
+	}
+	s.trace = append(s.trace, storageEvent("sim.save", wrote, key, value))
+	return wrote
+}
+
 func (s *Simulation) recordStorage(call string, value any, arguments ...Int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.trace = append(s.trace, storageEvent(call, value, arguments...))
+}
+
+func storageEvent(call string, value any, arguments ...Int) SimulationEvent {
 	for index, arg := range arguments {
 		arguments[index] = new(big.Int).Set(arg)
 	}
-	s.trace = append(s.trace, SimulationEvent{Call: call, Arguments: arguments, Value: value})
+	return SimulationEvent{Call: call, Arguments: arguments, Value: value}
 }
 
 func (s *Simulation) Trace() []SimulationEvent {

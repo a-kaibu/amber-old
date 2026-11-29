@@ -14,15 +14,15 @@ struct Clauses {
 fn parameters_end(ctx: Core, formal: Token, actual: Token, bind_actual: Bool, count: Int) -> Parameters effects {} {
     if bind_actual {
         let next = take(ctx.source, actual, ")");
-        return new Parameters("", "", "", "true", "true", "", "", count, formal, next);
+        return new Parameters("", "", "", "true", "true", "", "", count, formal, next, ctx.state);
     }
-    return new Parameters("", "", "", "true", "true", "", "", count, formal, actual);
+    return new Parameters("", "", "", "true", "true", "", "", count, formal, actual, ctx.state);
 }
 
 fn param_value(ctx: Core, kind: String, id: Token, actual: Token, bind_actual: Bool) -> Term effects {} {
     if bind_actual { return core_expression_as(ctx, actual, 1, kind); }
     let go_name = pair("a_", id.spelling);
-    return new Term(go_name, go_name, kind, "true", actual);
+    return plain_term(go_name, go_name, kind, "true", actual);
 }
 
 fn after_comma(source: String, token: Token) -> Token effects {} {
@@ -56,7 +56,7 @@ fn parameters(ctx: Core, formal: Token, actual: Token, bind_actual: Bool, index:
     let value = param_value(ctx, kind, formal, actual, bind_actual);
     let convert = coerce(ctx, value, kind);
     let arg_next = advance_argument(source, value.next, bind_actual, next);
-    let tail = parameters(ctx, next, arg_next, bind_actual, step(index));
+    let tail = parameters(after_term(ctx, value), next, arg_next, bind_actual, step(index));
     let dupe = binding(tail.bindings, formal.spelling, 0, formal);
     if !same(dupe.kind, "") {
         let issue = error_at(formal.start, "duplicate parameter");
@@ -67,7 +67,7 @@ fn parameters(ctx: Core, formal: Token, actual: Token, bind_actual: Bool, index:
     let declares = pair(three(pair("(declare-const ", id.code), " ", smt_sort(ctx, kind)), ")\n");
     let read = three(three(id.code, " := ", decoder(ctx, kind)), three("(values, ", num.format(index), ")\n"), tail.go_decode);
     let go_constraints = go_and(go_domain(ctx, kind, id.code), tail.go_check);
-    return new Parameters(bindings, go_params, pair(declares, tail.smt_declarations), constraint, go_constraints, join_comma(value.go_code, tail.go_args), read, tail.count, tail.next, tail.argument_next);
+    return new Parameters(bindings, go_params, pair(declares, tail.smt_declarations), constraint, go_constraints, join_comma(value.go_code, tail.go_args), read, tail.count, tail.next, tail.argument_next, tail.state_after);
 }
 
 fn advance_argument(source: String, actual: Token, bind_actual: Bool, next_formal: Token) -> Token effects {} {
@@ -118,42 +118,39 @@ fn body_expression(ctx: Core, token: Token, expected: String) -> CheckedBody eff
             let issue = error_at(id.start, "duplicate local");
         }
         let start = take(source, name.next, "=");
-        let after = scan(source, start.end);
-        if same(start.spelling, "sim") && same(after.spelling, ".") && same(scan(source, after.end).spelling, "save") {
-            return storage_save(ctx, id, scan(source, after.end), expected);
-        }
         let value = core_expression(ctx, start, 1);
-        return continue_body(ctx, id, value, ctx.state, expected);
+        return continue_body(ctx, id, value, expected);
     }
     let value = core_expression_as(ctx, take(source, token, "return"), 1, expected);
     let next = take(source, take(source, value.next, ";"), "}");
-    return new CheckedBody(new Term(value.go_code, value.smt, value.kind, value.safe, next), three("return ", value.go_code, "\n"), ctx.state);
+    return new CheckedBody(plain_term(value.go_code, value.smt, value.kind, value.safe, next), three("return ", value.go_code, "\n"), state_after(ctx, value));
 }
 
-fn continue_body(ctx: Core, id: Token, value: Term, state_after: String, expected: String) -> CheckedBody effects {} {
+fn continue_body(ctx: Core, id: Token, value: Term, expected: String) -> CheckedBody effects {} {
     let scope = pair_name(id.spelling, value.kind, value.smt, ctx.bindings);
-    let inner = new Core(ctx.source, ctx.declarations, scope, ctx.call_depth, ctx.calls, state_after, ctx.schema, ctx.capabilities, ctx.call_path);
+    let inner = new Core(ctx.source, ctx.declarations, scope, ctx.call_depth, ctx.calls, state_after(ctx, value), ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state);
     let tail = body_expression(inner, take(ctx.source, value.next, ";"), expected);
     let final = tail.value;
-    let all = new Term(final.go_code, final.smt, final.kind, both(value.safe, final.safe), final.next);
+    let all = plain_term(final.go_code, final.smt, final.kind, both(value.safe, final.safe), final.next);
     let name = pair("a_", id.spelling);
     let line = three(three(name, " := ", value.go_code), pair("\n_ = ", name), "\n");
     return new CheckedBody(all, pair(line, tail.go_code), tail.final_state);
 }
 
-fn storage_save(ctx: Core, id: Token, save_token: Token, expected: String) -> CheckedBody effects {} {
-    if same(ctx.state, "") {
-        let issue = error_at(save_token.start, "storage operation requires the Storage effect");
-    }
+fn storage_save(ctx: Core, save_token: Token) -> Term effects {} {
+    let allowed = require_effect(ctx, save_token, "Storage");
     let source = ctx.source;
     let key = core_expression_as(ctx, take(source, scan(source, save_token.end), "("), 1, "Int");
-    let value = core_expression_as(ctx, take(source, key.next, ","), 1, "Int");
+    let key_scope = after_term(ctx, key);
+    let value = core_expression_as(key_scope, take(source, key.next, ","), 1, "Int");
     let checked_key = coerce(ctx, key, "Int");
     let checked_value = coerce(ctx, value, "Int");
     let code = three("amber_storage.Save(", three(key.go_code, ", ", value.go_code), ")");
-    let formula = three(three("(store ", ctx.state, " "), three(key.smt, " ", value.smt), ")");
-    let term = new Term(code, "true", "Bool", both(key.safe, value.safe), take(source, value.next, ")"));
-    return continue_body(ctx, id, term, formula, expected);
+    let prior = state_after(key_scope, value);
+    let stored = three(three("(store ", prior, " "), three(key.smt, " ", value.smt), ")");
+    let wrote = smt_unary("amber_write_ok", text.quote(effect_site(ctx, save_token)));
+    let formula = smt_choose(wrote, stored, prior);
+    return new Term(code, wrote, "Bool", both(key.safe, value.safe), take(source, value.next, ")"), formula);
 }
 
 fn effects_end(source: String, token: Token) -> Token effects {} {
@@ -162,28 +159,57 @@ fn effects_end(source: String, token: Token) -> Token effects {} {
 
 fn core_call(ctx: Core, token: Token, actual: Token, key: String) -> Term effects {} {
     if !ctx.calls || ctx.call_depth >= 16 {
-        return new Term(error_at(token.start, "calls in contracts and recursive or deeply nested calls are unsupported"), "", "", "", token);
+        return plain_term(error_at(token.start, "calls in contracts and recursive or deeply nested calls are unsupported"), "", "", "", token);
     }
     let source = ctx.source;
     let id = declaration(ctx, ctx.declarations, "fn", key);
     if id.kind == 0 {
         let scenario = declaration(ctx, ctx.declarations, "simulation", key);
         if scenario.kind != 0 { return core_scenario_call(ctx, token, actual, scenario, key); }
-        return new Term(error_at(token.start, pair("unknown function ", token.spelling)), "", "", "", token);
+        return plain_term(error_at(token.start, pair("unknown function ", token.spelling)), "", "", "", token);
     }
     let visibility = check_function_visibility(source, token, id);
     let params = parameters(ctx, take(source, scan(source, id.end), "("), actual, true, 0);
     let output = recognized_type(ctx, take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     let allowed = check_call_effects(ctx, token, effects_decl.code);
-    let pure = pure_context(source, ctx.declarations, params.bindings, false, "", ctx.schema);
+    let storage = has_word(effects_decl.code, "Storage");
+    let initial = callee_storage(storage, params.state_after);
+    let pure = pure_context(source, ctx.declarations, params.bindings, false, initial, ctx.schema);
     let pre = clauses(pure, effects_decl.next, "requires");
-    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, "", ctx.schema, effects_decl.code, effect_site(ctx, token));
+    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, initial, ctx.schema, effects_decl.code, effect_site(ctx, token), initial);
     let implementation = body_expression(callee, take(source, pre.next, "{"), output.code);
     let value = implementation.value;
     let output_ok = coerce(ctx, value, output.code);
-    let safe = both(params.domain, both(pre.pre, both(value.safe, domain(ctx, output.code, value))));
-    let arguments = parameter_prefix(simulation_effects(effects_decl.code), "amber_sim", params.go_args);
+    let guarantee = call_postcondition(callee, effects_decl.next, output.code, implementation, storage);
+    let safe = both(params.domain, both(pre.pre, both(value.safe, both(domain(ctx, output.code, value), guarantee))));
+    let arguments = callable_arguments(effects_decl.code, params.go_args);
     let call = three(pair("a_", key), "(", pair(arguments, ")"));
-    return new Term(call, value.smt, output.code, safe, params.argument_next);
+    let resulting_state = call_state(storage, implementation.final_state, params.state_after);
+    return new Term(call, value.smt, output.code, safe, params.argument_next, resulting_state);
+}
+
+fn callee_storage(storage: Bool, state: String) -> String effects {} {
+    if storage { return state; }
+    return "";
+}
+
+fn call_state(storage: Bool, final_state: String, argument_state: String) -> String effects {} {
+    if storage { return final_state; }
+    return argument_state;
+}
+
+fn callable_arguments(names: String, args: String) -> String effects {} {
+    return parameter_prefix(simulation_effects(names), "amber_sim", parameter_prefix(has_word(names, "Storage"), "amber_storage", args));
+}
+
+fn call_postcondition(ctx: Core, at: Token, kind: String, body: CheckedBody, storage: Bool) -> String effects {} {
+    if !storage { return "true"; }
+    let outputs = pair_name("result", kind, body.value.smt, ctx.bindings);
+    let post = contract_context(ctx, outputs, body.final_state);
+    return clauses(post, at, "ensures").post;
+}
+
+fn contract_context(ctx: Core, bindings: String, state: String) -> Core effects {} {
+    return new Core(ctx.source, ctx.declarations, bindings, 0, false, state, ctx.schema, "", "", ctx.old_state);
 }

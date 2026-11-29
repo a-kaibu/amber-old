@@ -16,11 +16,12 @@ func checkSimulations(compile func(String) String, mode string, args []string) b
 	request := simulationInvocation{}
 	if mode == "sweep" {
 		if len(args) < 2 {
-			Fail("usage: amber sweep PROJECT FUNCTION [--args JSON] [--start-seed N] [--seeds N] [--record FILE]")
+			Fail("usage: amber sweep PROJECT FUNCTION [--args JSON] [--start-seed N] [--seeds N] [--faults JSON] [--record FILE]")
 		}
 		raw := flags.String("args", "[]", "JSON argument array")
 		start := flags.Uint64("start-seed", 0, "first seed to run")
 		count := flags.Uint64("seeds", 100, "number of seeds")
+		faults := flags.String("faults", "{}", "JSON fault plan")
 		parseSimulationFlags(flags, args[2:])
 		span := seedRange{Start: *start, Count: *count}
 		if !span.valid() {
@@ -29,6 +30,7 @@ func checkSimulations(compile func(String) String, mode string, args []string) b
 		request.Function = args[1]
 		request.Args = decodeSimulationArguments(*raw)
 		request.Sweep = &span
+		request.Faults = parseStorageFaults(*faults)
 	} else {
 		if len(args) == 0 {
 			Fail("usage: amber simulate PROJECT [NAME] [--record FILE]")
