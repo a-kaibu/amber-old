@@ -28,6 +28,10 @@ fn arm_number(tag: Int, wide: Bool) -> String effects {} {
         if tag == 12 { return "\x00\x7c\x01\x9b"; }
         if tag == 13 { return "\xe0\x03\x00\xcb"; }
         if tag == 14 { return "\x21\x00\x80\xd2\x00\x00\x01\xca"; }
+        if tag == 21 { return "\x00\x74\x40\x92"; } // and x0, x0, #0x3fffffff
+        if tag == 22 { return "\x00\xfc\x5e\x93"; } // asr x0, x0, #30
+        if tag == 23 { return "\x00\x00\x01\x8a"; } // and x0, x0, x1
+        if tag == 24 { return "\x00\x00\x01\xaa"; } // orr x0, x0, x1
         return pair("\x1f\x00\x01\xeb", arm_set_condition(arm_condition(tag, true)));
     }
     // The signed 128-bit ABI loads x1:x0 and x3:x2.

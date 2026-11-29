@@ -1,38 +1,53 @@
 use super::{Answer, Builtin, Value, Width, ssa};
 use crate::ir::Program;
 use crate::value::Kind;
+use num_bigint::{BigInt, Sign};
+use num_traits::{One, Zero};
 use ssa::{Block, Exit, Function, Id, Instruction};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Range {
-    low: i128,
-    high: i128,
+    low: BigInt,
+    high: BigInt,
 }
 
 impl Range {
-    const BOOL: Self = Self { low: 0, high: 1 };
-    fn exact(value: i128) -> Self {
+    fn boolean() -> Self {
         Self {
-            low: value,
+            low: BigInt::zero(),
+            high: BigInt::one(),
+        }
+    }
+
+    fn exact(value: BigInt) -> Self {
+        Self {
+            low: value.clone(),
             high: value,
         }
     }
 
-    fn checked(low: Option<i128>, high: Option<i128>, width: Width) -> Answer<Self> {
-        let error = "AOT could not prove an Int expression fits the target arithmetic width";
-        Ok(Self {
-            low: low.filter(|value| width.supports(*value)).ok_or(error)?,
-            high: high.filter(|value| width.supports(*value)).ok_or(error)?,
-        })
+    fn bits(&self) -> u64 {
+        signed_bits(&self.low).max(signed_bits(&self.high))
     }
 
-    fn join(self, other: Self) -> Self {
-        Self {
-            low: self.low.min(other.low),
-            high: self.high.max(other.high),
+    fn widen(&mut self, other: Self) {
+        if other.low < self.low {
+            self.low = other.low;
+        }
+        if other.high > self.high {
+            self.high = other.high;
         }
     }
+}
+
+fn signed_bits(value: &BigInt) -> u64 {
+    let magnitude = if value.sign() == Sign::Minus {
+        (!value).bits()
+    } else {
+        value.bits()
+    };
+    magnitude + 1
 }
 
 type Invocation = (usize, Vec<Range>);
@@ -40,7 +55,8 @@ type Invocation = (usize, Vec<Range>);
 struct Bounds<'a> {
     program: &'a Program,
     module: &'a ssa::Module,
-    width: Width,
+    width: u64,
+    required: u64,
     active: BTreeSet<Invocation>,
     computed: BTreeMap<Invocation, Vec<Range>>,
     fuel: usize,
@@ -53,8 +69,13 @@ enum Outcome {
 }
 
 pub(in crate::ir) fn check(program: &Program, module: &ssa::Module, width: Width) -> Answer<()> {
+    measure(program, module, width.bits()).map(|_| ())
+}
+
+pub(in crate::ir) fn measure(program: &Program, module: &ssa::Module, width: u64) -> Answer<u64> {
+    let mut required = 2;
     for (&index, function) in &module.functions {
-        check_constants(function, &function.body, width).map_err(|error| {
+        check_constants(function, &function.body, width, &mut required).map_err(|error| {
             format!(
                 "E_AOT_RANGE: {error} in {}",
                 program.symbols.signatures[index].name
@@ -65,25 +86,28 @@ pub(in crate::ir) fn check(program: &Program, module: &ssa::Module, width: Width
         program,
         module,
         width,
+        required,
         active: BTreeSet::new(),
         computed: BTreeMap::new(),
         fuel: 1_000_000,
     };
     bounds.call(module.entry, Vec::new(), 0)?;
-    Ok(())
+    Ok(bounds.required)
 }
 
-fn scalar_constant(value: &num_bigint::BigInt, width: Width) -> Answer<i128> {
-    i128::try_from(value)
-        .ok()
-        .filter(|value| width.supports(*value))
-        .ok_or_else(|| "integer constant exceeds the target arithmetic width".into())
-}
-
-fn check_constants(function: &Function, block: &Block, width: Width) -> Answer<()> {
-    let check = |id: Id| {
+fn check_constants(
+    function: &Function,
+    block: &Block,
+    width: u64,
+    required: &mut u64,
+) -> Answer<()> {
+    let check = |id: Id, required: &mut u64| {
         if let Some(Value::Int(value)) = &function.values[id].constant {
-            scalar_constant(value, width)?;
+            let bits = signed_bits(value);
+            if bits > width {
+                return Err("integer constant exceeds the target arithmetic width".into());
+            }
+            *required = bits.max(*required);
         }
         Ok::<_, String>(())
     };
@@ -91,21 +115,21 @@ fn check_constants(function: &Function, block: &Block, width: Width) -> Answer<(
         match instruction {
             Instruction::Primitive(_, _, arguments) | Instruction::Call(_, _, arguments) => {
                 for id in arguments {
-                    check(*id)?;
+                    check(*id, required)?;
                 }
             }
             Instruction::If {
                 condition, yes, no, ..
             } => {
-                check(*condition)?;
-                check_constants(function, yes, width)?;
-                check_constants(function, no, width)?;
+                check(*condition, required)?;
+                check_constants(function, yes, width, required)?;
+                check_constants(function, no, width, required)?;
             }
         }
     }
     if let Exit::Return(value) | Exit::Yield(value) = &block.exit {
         for id in &value.ids {
-            check(*id)?;
+            check(*id, required)?;
         }
     }
     Ok(())
@@ -122,7 +146,7 @@ impl Bounds<'_> {
         // Recursive invocations are analyzed for each distinct input range.
         // On a returning path a repeated invocation has its declared range.
         if self.active.contains(&invocation) {
-            return Ok(result_ranges(function, self.width));
+            return Ok(self.unknown_result(function));
         }
         if depth >= 128 {
             return Err(format!(
@@ -131,14 +155,13 @@ impl Bounds<'_> {
             ));
         }
         self.active.insert(invocation.clone());
-        let mut values = invocation.1.iter().copied().map(Some).collect::<Vec<_>>();
+        let mut values = invocation.1.iter().cloned().map(Some).collect::<Vec<_>>();
         values.resize(function.values.len(), None);
         let mut frame = Frame {
             function,
             values,
             returned: None,
             depth,
-            width: self.width,
         };
         let outcome = self.block(&function.body, &mut frame).map_err(|error| {
             if error.starts_with("E_AOT_RANGE:") {
@@ -155,10 +178,29 @@ impl Bounds<'_> {
         }
         let result = frame
             .returned
-            .unwrap_or_else(|| result_ranges(function, self.width));
+            .unwrap_or_else(|| self.unknown_result(function));
         self.active.remove(&invocation);
         self.computed.insert(invocation, result.clone());
         Ok(result)
+    }
+
+    fn unknown_result(&mut self, function: &Function) -> Vec<Range> {
+        let limit = BigInt::one() << (self.width - 1);
+        function
+            .returns
+            .iter()
+            .map(|kind| match kind {
+                Kind::Bool => Range::boolean(),
+                Kind::Int => {
+                    self.required = self.width;
+                    Range {
+                        low: -&limit,
+                        high: &limit - 1,
+                    }
+                }
+                _ => unreachable!("validated scalar AOT kind"),
+            })
+            .collect()
     }
 
     fn block(&mut self, block: &Block, frame: &mut Frame<'_>) -> Answer<Outcome> {
@@ -169,11 +211,16 @@ impl Bounds<'_> {
                 .ok_or("AOT range analysis exceeded its instruction budget")?;
             match instruction {
                 Instruction::Primitive(id, operation, arguments) => {
-                    frame.values[*id] = Some(builtin(
-                        *operation,
-                        &frame.arguments(arguments)?,
-                        self.width,
-                    )?);
+                    let range = builtin(*operation, &frame.arguments(arguments)?);
+                    let bits = range.bits();
+                    if bits > self.width {
+                        return Err(
+                            "AOT could not prove an Int expression fits the target arithmetic width"
+                                .into(),
+                        );
+                    }
+                    self.required = bits.max(self.required);
+                    frame.values[*id] = Some(range);
                 }
                 Instruction::Call(ids, callee, arguments) => {
                     let returned =
@@ -189,8 +236,10 @@ impl Bounds<'_> {
                     let condition = frame.value(*condition)?;
                     let mut yielded = None;
                     let mut continues = false;
-                    for (possible, branch) in [(condition.high == 1, yes), (condition.low == 0, no)]
-                    {
+                    for (possible, branch) in [
+                        (condition.high.is_one(), yes),
+                        (condition.low.is_zero(), no),
+                    ] {
                         if !possible {
                             continue;
                         }
@@ -226,16 +275,17 @@ struct Frame<'a> {
     values: Vec<Option<Range>>,
     returned: Option<Vec<Range>>,
     depth: usize,
-    width: Width,
 }
 
 impl Frame<'_> {
     fn value(&self, id: Id) -> Answer<Range> {
         match &self.function.values[id].constant {
-            Some(Value::Bool(value)) => Ok(Range::exact(i128::from(*value))),
-            Some(Value::Int(value)) => scalar_constant(value, self.width).map(Range::exact),
+            Some(Value::Bool(value)) => Ok(Range::exact(BigInt::from(u8::from(*value)))),
+            Some(Value::Int(value)) => Ok(Range::exact((**value).clone())),
             Some(_) => Err("unsupported constant in SSA range analysis".into()),
-            None => self.values[id].ok_or_else(|| "unbound SSA value in range analysis".into()),
+            None => self.values[id]
+                .clone()
+                .ok_or_else(|| "unbound SSA value in range analysis".into()),
         }
     }
 
@@ -251,92 +301,73 @@ impl Frame<'_> {
     }
 }
 
-fn result_ranges(function: &Function, width: Width) -> Vec<Range> {
-    function
-        .returns
-        .iter()
-        .map(|kind| match kind {
-            Kind::Bool => Range::BOOL,
-            Kind::Int => {
-                let (low, high) = width.limits();
-                Range { low, high }
-            }
-            _ => unreachable!("validated scalar AOT kind"),
-        })
-        .collect()
-}
-
 fn join(ranges: &mut Option<Vec<Range>>, additional: Vec<Range>) {
     if let Some(previous) = ranges {
         debug_assert_eq!(previous.len(), additional.len());
         for (previous, range) in previous.iter_mut().zip(additional) {
-            *previous = previous.join(range);
+            previous.widen(range);
         }
     } else {
         *ranges = Some(additional);
     }
 }
 
-fn builtin(op: Builtin, args: &[Range], width: Width) -> Answer<Range> {
+fn builtin(op: Builtin, args: &[Range]) -> Range {
     use Builtin::*;
     let truth = |yes: bool, no: bool| {
         if yes {
-            Range::exact(1)
+            Range::exact(BigInt::one())
         } else if no {
-            Range::exact(0)
+            Range::exact(BigInt::zero())
         } else {
-            Range::BOOL
+            Range::boolean()
         }
     };
     if let [value] = args {
         return match op {
-            Neg => Range::checked(value.high.checked_neg(), value.low.checked_neg(), width),
-            Not => Ok(Range {
-                low: 1 - value.high,
-                high: 1 - value.low,
-            }),
+            Neg => Range {
+                low: -&value.high,
+                high: -&value.low,
+            },
+            Not => Range {
+                low: 1 - &value.high,
+                high: 1 - &value.low,
+            },
             _ => unreachable!("validated unary AOT operation"),
         };
     }
     let [left, right] = args else {
         unreachable!("validated binary AOT operation")
     };
-    let [a, b] = [left.low, left.high];
-    let [c, d] = [right.low, right.high];
+    let (a, b, c, d) = (&left.low, &left.high, &right.low, &right.high);
     match op {
-        Add => Range::checked(a.checked_add(c), b.checked_add(d), width),
-        Sub => Range::checked(a.checked_sub(d), b.checked_sub(c), width),
+        Add => Range {
+            low: a + c,
+            high: b + d,
+        },
+        Sub => Range {
+            low: a - d,
+            high: b - c,
+        },
         Mul => {
-            let products = [
-                a.checked_mul(c),
-                a.checked_mul(d),
-                b.checked_mul(c),
-                b.checked_mul(d),
-            ];
-            if products.iter().any(Option::is_none) {
-                return Err(
-                    "AOT could not prove multiplication fits the target arithmetic width".into(),
-                );
-            }
-            Range::checked(
-                *products.iter().min().unwrap(),
-                *products.iter().max().unwrap(),
-                width,
-            )
+            let mut products = [a * c, a * d, b * c, b * d];
+            products.sort_unstable();
+            let [low, _, _, high] = products;
+            Range { low, high }
         }
         Equal | IntEqual | Different => {
             let equal = a == b && c == d && a == c;
             let disjoint = b < c || d < a;
-            Ok(if matches!(op, Different) {
+            if matches!(op, Different) {
                 truth(disjoint, equal)
             } else {
                 truth(equal, disjoint)
-            })
+            }
         }
-        Less => Ok(truth(b < c, a >= d)),
-        LessEqual => Ok(truth(b <= c, a > d)),
-        Greater => Ok(truth(a > d, b <= c)),
-        GreaterEqual => Ok(truth(a >= d, b < c)),
+        Less => truth(b < c, a >= d),
+        LessEqual => truth(b <= c, a > d),
+        Greater => truth(a > d, b <= c),
+        GreaterEqual => truth(a >= d, b < c),
         _ => unreachable!("validated binary AOT operation"),
     }
 }

@@ -5,6 +5,8 @@ use std::rc::Rc;
 use crate::text;
 
 pub type Solver<'a> = dyn FnMut(&[u8]) -> Result<Vec<u8>, String> + 'a;
+pub(crate) const NATIVE_LIMB_BITS: u32 = 30;
+pub(crate) const NATIVE_LIMB_MASK: u32 = (1 << NATIVE_LIMB_BITS) - 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -86,6 +88,10 @@ pub enum Builtin {
     Different,
     Neg,
     Not,
+    LimbLow,
+    LimbHigh,
+    BoolAnd,
+    BoolOr,
 }
 
 impl Builtin {
@@ -141,8 +147,9 @@ impl Builtin {
             Literal => (&[Text, Int], Text),
             Slice => (&[Text, Int, Int], Text),
             Add | Sub | Mul => (&[Int, Int], Int),
-            Neg => (&[Int], Int),
+            Neg | LimbLow | LimbHigh => (&[Int], Int),
             Not => (&[Bool], Bool),
+            BoolAnd | BoolOr => (&[Bool, Bool], Bool),
             Less | LessEqual | Greater | GreaterEqual | IntEqual => (&[Int, Int], Bool),
             Format => (&[Int], Text),
             Equal | Different => {
@@ -197,6 +204,10 @@ impl Builtin {
             Mul => Value::integer(args[0].int() * args[1].int()),
             Neg => Value::integer(-args[0].int()),
             Not => Value::Bool(!args[0].boolean()),
+            LimbLow => Value::integer(args[0].int() & BigInt::from(NATIVE_LIMB_MASK)),
+            LimbHigh => Value::integer(args[0].int() >> NATIVE_LIMB_BITS),
+            BoolAnd => Value::Bool(args[0].boolean() && args[1].boolean()),
+            BoolOr => Value::Bool(args[0].boolean() || args[1].boolean()),
             Less => Value::Bool(args[0].int() < args[1].int()),
             LessEqual => Value::Bool(args[0].int() <= args[1].int()),
             Greater => Value::Bool(args[0].int() > args[1].int()),

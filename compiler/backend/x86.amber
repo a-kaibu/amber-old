@@ -28,6 +28,10 @@ fn x86_number(tag: Int, wide: Bool) -> String effects {} {
         if tag == 11 { return "\x48\x29\xc8"; }
         if tag == 12 { return "\x48\x0f\xaf\xc1"; }
         if tag == 13 { return "\x48\xf7\xd8"; }
+        if tag == 21 { return "\x48\x25\xff\xff\xff\x3f"; } // mask off all but 30 bits
+        if tag == 22 { return "\x48\xc1\xf8\x1e"; } // arithmetic shift right by 30
+        if tag == 23 { return "\x48\x21\xc8"; } // and rax, rcx
+        if tag == 24 { return "\x48\x09\xc8"; } // or rax, rcx
         return pair("\x48\x39\xc8", x86_set_condition(x86_condition(tag, true)));
     }
     if tag == 10 { return "\x48\x01\xc8\x4c\x11\xc2"; } // add; adc

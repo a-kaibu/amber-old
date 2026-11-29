@@ -304,7 +304,7 @@ impl Program {
         if !signature.inputs.is_empty() || signature.output != Kind::Bool {
             return Err("the AOT entry must be main() -> Bool".into());
         }
-        let module = ssa::Module::lower(self, entry)?;
+        let mut module = ssa::Module::lower(self, entry)?;
         let bounded = aot::bounds::check(self, &module, aot::Width::Word);
         if matches!(target, "wasm32-browser" | "wasm32-wasi" | "wasm32-wasip3") {
             return aot::wasm(
@@ -316,9 +316,12 @@ impl Program {
         }
         let width = if bounded.is_ok() {
             aot::Width::Word
-        } else {
-            aot::bounds::check(self, &module, aot::Width::Double)?;
+        } else if aot::bounds::check(self, &module, aot::Width::Double).is_ok() {
             aot::Width::Double
+        } else {
+            let required = aot::bounds::measure(self, &module, ssa::limbs::MAX_BITS)?;
+            module = ssa::limbs::expand(&module, required)?;
+            aot::Width::Word
         };
         match target {
             "x86_64-linux" => aot::elf(&module, width, compiler),

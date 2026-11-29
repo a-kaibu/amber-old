@@ -1,0 +1,42 @@
+module native_wide layer app;
+
+struct Sample {
+    left: Int,
+    right: Int,
+    selected: Bool,
+}
+
+fn select_sample(left: Int, right: Int, first: Bool) -> Sample effects {} {
+    if first {
+        return new Sample(left, right, true);
+    }
+    return new Sample(right, left, false);
+}
+
+fn products(left: Int, right: Int) -> Bool effects {} {
+    let expected = 53631231719770388398296099992823384510075071307155151427743628933667369350893474303680657129259500701440206804470085701026912595804675763676785819579842557;
+    return left * right == expected && -left * right == -expected
+        && left * -right == -expected && -left * -right == expected;
+}
+
+fn carries(first: Int, next: Int) -> Bool effects {} {
+    return first + 1 == next && next - first == 1 && -next + first == -1
+        && -next < -first && next >= first && next != first;
+}
+
+fn signed_limits(minimum: Int, maximum: Int) -> Bool effects {} {
+    return minimum < 0 && maximum > 0 && minimum < maximum && maximum >= minimum
+        && minimum <= minimum && maximum >= maximum && minimum != maximum
+        && minimum + maximum == -1 && minimum - minimum == 0
+        && -(minimum + 1) == maximum && minimum * 1 == minimum && maximum * 0 == 0;
+}
+
+fn main() -> Bool effects {} {
+    let a = 231584178474632390847141970017375815707220534065123005005841917230690869444607;
+    let b = 231584178474632390847141970017375815706539969331281128078916320937330866126851;
+    let sample = select_sample(b, a, false);
+    return !sample.selected && sample.left == a && sample.right == b
+        && products(sample.left, sample.right)
+        && carries(3138550867693340381917894711603833208051177722232017256447, 3138550867693340381917894711603833208051177722232017256448)
+        && signed_limits(-1799565517817278553124215403074392743547878847320766653240302229044735032268595148127616274441556342859968364253408358049283306422197719875603406072346065542053888, 1799565517817278553124215403074392743547878847320766653240302229044735032268595148127616274441556342859968364253408358049283306422197719875603406072346065542053887);
+}

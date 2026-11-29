@@ -423,11 +423,14 @@ jobs:
             const {instance} = await WebAssembly.instantiate(readFileSync("build/truth.wasm"));
             if (instance.exports.main() !== 1) process.exit(1);
           '
-          printf 'module overflow layer app; fn increase(x: Int) -> Int effects {} { if x < 0 { return 0; } return x + 1; } fn main() -> Bool effects {} { return increase(170141183460469231731687303715884105727) > 0; }\n' > build/overflow.amber
+          large="$(printf '1%0699d' 0)"
+          printf 'module overflow layer app; fn square(x: Int) -> Int effects {} { if x < 0 { return 0; } return x * x; } fn main() -> Bool effects {} { return square(%s) > 0; }\n' "$large" > build/overflow.amber
           if PATH= "$amber" build --aot --target x86_64-linux build/overflow.amber -o build/overflow 2> build/overflow-error; then
             exit 1
           fi
           grep -q E_AOT_RANGE build/overflow-error
+          PATH= "$amber" build --target x86_64-linux build/overflow.amber -o build/overflow
+          PATH= build/overflow
           printf '%s\n' 'module immediates layer app;' 'fn ordered(low: Int, high: Int) -> Bool effects {} { return low < high; }' 'fn main() -> Bool effects {} { return ordered(-65, -64) && ordered(63, 64) && ordered(-9223372036854775808, 9223372036854775807); }' > build/immediates.amber
           PATH= "$amber" build --aot --target wasm32-wasip3 build/immediates.amber -o build/immediates.wasm
           PATH= build/wasmtime run --dir . "$wasm" build --aot --target wasm32-wasip3 build/immediates.amber -o build/immediates-wasi.wasm
@@ -440,6 +443,10 @@ jobs:
           PATH= build/wasmtime run --dir . "$wasm" build --aot --target x86_64-linux standalone/tests/native_int128.amber -o build/native-int128-wasi
           cmp build/native-int128 build/native-int128-wasi
           PATH= build/native-int128
+          PATH= "$amber" build --aot --target x86_64-linux standalone/tests/native_wide.amber -o build/native-wide
+          PATH= build/wasmtime run --dir . "$wasm" build --aot --target x86_64-linux standalone/tests/native_wide.amber -o build/native-wide-wasi
+          cmp build/native-wide build/native-wide-wasi
+          PATH= build/native-wide
           PATH= "$amber" build --aot --target x86_64-linux standalone/tests/ssa_reuse.amber -o build/ssa-reuse
           PATH= build/wasmtime run --dir . "$wasm" build --aot --target x86_64-linux standalone/tests/ssa_reuse.amber -o build/ssa-reuse-wasi
           cmp build/ssa-reuse build/ssa-reuse-wasi
@@ -542,6 +549,7 @@ jobs:
             PATH= build/wasmtime run --dir . "$wasm" build --aot --target "$target" "$source" -o build/wasi-native-target
             cmp "build/targets/$name" build/wasi-native-target
             PATH= "$amber" build --aot --target "$target" standalone/tests/native_int128.amber -o "build/targets/int128-$name"
+            PATH= "$amber" build --aot --target "$target" standalone/tests/native_wide.amber -o "build/targets/wide-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/records.amber -o "build/targets/records-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/text.amber -o "build/targets/text-$name"
           done
@@ -1015,6 +1023,7 @@ jobs:
         run: |
           codesign --verify --strict --verbose=2 build/targets/aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/int128-aarch64-macos
+          codesign --verify --strict --verbose=2 build/targets/wide-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/records-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/text-aarch64-macos
       - name: Run the native executable with no toolchain on PATH
@@ -1022,7 +1031,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          for prefix in '' int128- records- text-; do
+          for prefix in '' int128- wide- records- text-; do
             output="build/targets/${prefix}${{ matrix.artifact }}"
             chmod +x "$output"
             PATH= "$output"
@@ -1032,7 +1041,7 @@ jobs:
         shell: pwsh
         run: |
           $env:Path = ''
-          foreach ($prefix in @('', 'int128-', 'records-', 'text-')) {
+          foreach ($prefix in @('', 'int128-', 'wide-', 'records-', 'text-')) {
             & (Join-Path $PWD ("build/targets/" + $prefix + "${{ matrix.artifact }}"))
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

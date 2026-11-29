@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::ops::Range;
 use std::rc::Rc;
 
+pub(super) mod limbs;
+
 pub(super) type Id = usize;
 
 const INLINE_LEAF_LIMIT: usize = 16;

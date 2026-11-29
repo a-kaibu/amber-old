@@ -26,16 +26,11 @@ impl Width {
         }
     }
 
-    fn limits(self) -> (i128, i128) {
+    fn bits(self) -> u64 {
         match self {
-            Self::Word => (i128::from(i64::MIN), i128::from(i64::MAX)),
-            Self::Double => (i128::MIN, i128::MAX),
+            Self::Word => 64,
+            Self::Double => 128,
         }
-    }
-
-    fn supports(self, value: i128) -> bool {
-        let (min, max) = self.limits();
-        (min..=max).contains(&value)
     }
 }
 
@@ -71,6 +66,10 @@ fn numeric_tag(builtin: Builtin) -> u8 {
         Builtin::LessEqual => 18,
         Builtin::Greater => 19,
         Builtin::GreaterEqual => 20,
+        Builtin::LimbLow => 21,
+        Builtin::LimbHigh => 22,
+        Builtin::BoolAnd => 23,
+        Builtin::BoolOr => 24,
         _ => unreachable!("validated AOT numeric operation"),
     }
 }
