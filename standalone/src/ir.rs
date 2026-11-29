@@ -276,7 +276,7 @@ impl Program {
         }
     }
 
-    pub fn emit_aot(&self, target: &str) -> Answer<Vec<u8>> {
+    pub fn emit_aot(&self, target: &str, compiler: &Program) -> Answer<Vec<u8>> {
         let entry = self.symbols.lookup_function("a_main")?;
         let signature = &self.symbols.signatures[entry];
         if !signature.inputs.is_empty() || signature.output != Kind::Bool {
@@ -285,7 +285,12 @@ impl Program {
         let module = ssa::Module::lower(self, entry)?;
         let bounded = aot::bounds::check(self, &module, aot::Width::Word);
         if matches!(target, "wasm32-browser" | "wasm32-wasi" | "wasm32-wasip3") {
-            return aot::wasm(&module, target != "wasm32-browser", bounded.is_err());
+            return aot::wasm(
+                &module,
+                target != "wasm32-browser",
+                bounded.is_err(),
+                compiler,
+            );
         }
         let width = if bounded.is_ok() {
             aot::Width::Word
@@ -294,8 +299,8 @@ impl Program {
             aot::Width::Double
         };
         match target {
-            "x86_64-linux" => aot::elf(&module, width),
-            "aarch64-linux" => aot::aarch64::elf(&module, width),
+            "x86_64-linux" => aot::elf(&module, width, compiler),
+            "aarch64-linux" => aot::aarch64::elf(&module, width, compiler),
             "x86_64-windows" => aot::pe::x86_64(&module, width),
             "aarch64-windows" => aot::pe::aarch64(&module, width),
             "aarch64-macos" => aot::macho::executable(&module, width),

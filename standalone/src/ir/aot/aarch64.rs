@@ -1,4 +1,4 @@
-use super::{Answer, Builtin, Value, Width, elf_executable, ssa};
+use super::{Answer, Builtin, Program, Value, Width, link_elf, ssa};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -6,14 +6,18 @@ const FRAME: u32 = 29;
 const STACK: u32 = 31;
 const SCRATCH: u32 = 9;
 
-pub(in crate::ir) fn elf(module: &ssa::Module, width: Width) -> Answer<Vec<u8>> {
+pub(in crate::ir) fn elf(
+    module: &ssa::Module,
+    width: Width,
+    compiler: &Program,
+) -> Answer<Vec<u8>> {
     let mut startup = Vec::new();
     invert(&mut startup);
     movz(&mut startup, 8, 93); // Linux SYS_exit
     startup.push(0xd4000001); // svc #0
     let code = machine_code(module, &[], &startup, width)?;
     let machine_code: Vec<u8> = code.into_iter().flat_map(u32::to_le_bytes).collect();
-    Ok(elf_executable(&machine_code, 183, 65536))
+    link_elf(compiler, &machine_code, b"aarch64")
 }
 
 pub(super) fn machine_code(

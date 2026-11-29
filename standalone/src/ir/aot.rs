@@ -1,4 +1,4 @@
-use super::{Answer, Builtin, Value, ssa};
+use super::{Answer, Builtin, Program, Value, ssa};
 use std::collections::BTreeMap;
 
 pub(in crate::ir) mod aarch64;
@@ -38,7 +38,7 @@ impl Width {
     }
 }
 
-pub(super) fn elf(module: &ssa::Module, width: Width) -> Answer<Vec<u8>> {
+pub(super) fn elf(module: &ssa::Module, width: Width, compiler: &Program) -> Answer<Vec<u8>> {
     let startup = [
         0x89, 0xc7, // mov edi, eax
         0x83, 0xf7, 0x01, // xor edi, 1 (true exits with status zero)
@@ -46,44 +46,23 @@ pub(super) fn elf(module: &ssa::Module, width: Width) -> Answer<Vec<u8>> {
         0x0f, 0x05, // syscall
     ];
     let code = x86_64(module, &startup, width)?;
-    Ok(elf_executable(&code, 62, 4096))
+    link_elf(compiler, &code, b"x86_64")
 }
 
-fn elf_executable(code: &[u8], machine: u16, page_alignment: u64) -> Vec<u8> {
-    const HEADER_SIZE: u64 = 64;
-    const PROGRAM_HEADER_SIZE: u64 = 56;
-    const IMAGE_BASE: u64 = 0x400000;
-    let entry = HEADER_SIZE + 2 * PROGRAM_HEADER_SIZE;
-    let size = entry + code.len() as u64;
-    let mut elf = Vec::with_capacity(size as usize);
-    elf.extend(*b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
-    elf.extend(2u16.to_le_bytes()); // ET_EXEC
-    elf.extend(machine.to_le_bytes());
-    elf.extend(1u32.to_le_bytes()); // EV_CURRENT
-    elf.extend((IMAGE_BASE + entry).to_le_bytes());
-    elf.extend(HEADER_SIZE.to_le_bytes());
-    elf.extend(0u64.to_le_bytes()); // no section header table
-    elf.extend(0u32.to_le_bytes());
-    elf.extend((HEADER_SIZE as u16).to_le_bytes());
-    elf.extend((PROGRAM_HEADER_SIZE as u16).to_le_bytes());
-    elf.extend(2u16.to_le_bytes());
-    elf.extend([0; 6]);
-
-    elf.extend(1u32.to_le_bytes()); // PT_LOAD
-    elf.extend(5u32.to_le_bytes()); // PF_R | PF_X
-    for value in [0, IMAGE_BASE, IMAGE_BASE, size, size, page_alignment] {
-        elf.extend(value.to_le_bytes());
-    }
-    elf.extend(0x6474e551u32.to_le_bytes()); // PT_GNU_STACK
-    elf.extend(6u32.to_le_bytes()); // PF_R | PF_W
-    elf.extend([0; 40]);
-    elf.extend(16u64.to_le_bytes());
-    debug_assert_eq!(elf.len(), entry as usize);
-    elf.extend_from_slice(code);
-    elf
+fn link_elf(compiler: &Program, code: &[u8], architecture: &[u8]) -> Answer<Vec<u8>> {
+    compiler.text_entry(
+        "a_link_linux_elf",
+        &[code, architecture],
+        &mut crate::no_solver,
+    )
 }
 
-pub(super) fn wasm(module: &ssa::Module, component: bool, arbitrary: bool) -> Answer<Vec<u8>> {
+pub(super) fn wasm(
+    module: &ssa::Module,
+    component: bool,
+    arbitrary: bool,
+    compiler: &Program,
+) -> Answer<Vec<u8>> {
     let mut runtime = arbitrary.then(wide::Wide::load).transpose()?;
     let function_base = runtime
         .as_ref()
@@ -135,54 +114,19 @@ pub(super) fn wasm(module: &ssa::Module, component: bool, arbitrary: bool) -> An
     exports.push(0); // function export
     uleb(&mut exports, exported);
 
-    let mut module = b"\0asm\x01\0\0\0".to_vec();
-    wasm_section(&mut module, 1, &types);
-    wasm_section(&mut module, 3, &functions);
-    let memory = runtime.map(|runtime| runtime.memory());
-    if let Some((memory, globals, _)) = &memory {
-        wasm_section(&mut module, 5, memory);
-        wasm_section(&mut module, 6, globals);
-    }
-    wasm_section(&mut module, 7, &exports);
-    wasm_section(&mut module, 10, &bodies);
-    if let Some((_, _, data)) = &memory {
-        wasm_section(&mut module, 11, data);
-    }
-    Ok(if component {
-        wasi_component(&module)
+    let (memory, globals, data) = runtime.map(|runtime| runtime.memory()).unwrap_or_default();
+    let target = if component {
+        b"wasip3".as_slice()
     } else {
-        module
-    })
-}
-
-fn wasm_section(output: &mut Vec<u8>, id: u8, bytes: &[u8]) {
-    output.push(id);
-    uleb(output, bytes.len());
-    output.extend_from_slice(bytes);
-}
-
-fn wasi_component(core: &[u8]) -> Vec<u8> {
-    let mut component = b"\0asm\x0d\0\x01\0".to_vec();
-    wasm_section(&mut component, 1, core); // embed one core module
-    wasm_section(&mut component, 2, &[1, 0, 0, 0]); // instantiate module 0
-    let mut alias = vec![1, 0, 0, 1, 0, 4]; // alias core instance 0's function "main"
-    alias.extend(b"main");
-    wasm_section(&mut component, 6, &alias);
-    // The Preview 3 command exports async func() -> result. The core entry
-    // finishes synchronously, so the lift uses the synchronous Canonical ABI.
-    wasm_section(&mut component, 7, &[2, 0x6a, 0, 0, 0x43, 0, 0, 0]);
-    wasm_section(&mut component, 8, &[1, 0, 0, 0, 0, 1]);
-    let mut instance = vec![1, 1, 1, 0, 3]; // one inline instance with one function export
-    instance.extend(b"run");
-    instance.extend([1, 0]);
-    wasm_section(&mut component, 5, &instance);
-    let interface = b"wasi:cli/run@0.3.0";
-    let mut exports = vec![1, 0];
-    uleb(&mut exports, interface.len());
-    exports.extend(interface);
-    exports.extend([5, 0, 0]); // export instance 0 with its inferred type
-    wasm_section(&mut component, 11, &exports);
-    component
+        b"browser".as_slice()
+    };
+    compiler.text_entry(
+        "a_link_wasm_module",
+        &[
+            &types, &functions, &memory, &globals, &exports, &bodies, &data, target,
+        ],
+        &mut crate::no_solver,
+    )
 }
 
 fn wasm_scalar(code: &mut Vec<u8>, op: Builtin) {

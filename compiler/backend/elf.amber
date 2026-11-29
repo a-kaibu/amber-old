@@ -1,0 +1,28 @@
+fn link_linux_elf(code: String, architecture: String) -> String effects {} {
+    if same(architecture, "aarch64") { return elf_executable(code, 183, 65536); }
+    if same(architecture, "x86_64") { return elf_executable(code, 62, 4096); }
+    return text.fail("unknown ELF architecture");
+}
+
+fn elf_executable(code: String, machine: Int, alignment: Int) -> String effects {} {
+    let header_size = 64;
+    let segment_size = 56;
+    let image_base = 4194304;
+    let data_offset = header_size + 2 * segment_size;
+    let file_size = data_offset + text.length(code);
+    let signature = "\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    let family = three("\x02\x00", binary_le(machine, 2), "\x01\x00\x00\x00");
+    let addresses = three(binary_le(image_base + data_offset, 8), binary_le(header_size, 8), binary_le(0, 8));
+    let directory = three(binary_le(0, 4), binary_le(header_size, 2), binary_le(segment_size, 2));
+    let file_header = three(pair(signature, family), addresses, three(directory, binary_le(2, 2), binary_le(0, 6)));
+    let load = elf_load_segment(image_base, file_size, alignment);
+    let stack = three("\x51\xe5\x74\x64\x06\x00\x00\x00", binary_le(0, 40), binary_le(16, 8));
+    return three(file_header, pair(load, stack), code);
+}
+
+fn elf_load_segment(base_address: Int, size: Int, alignment: Int) -> String effects {} {
+    let attributes = "\x01\x00\x00\x00\x05\x00\x00\x00";
+    let addresses = three(binary_le(0, 8), binary_le(base_address, 8), binary_le(base_address, 8));
+    let extents = three(binary_le(size, 8), binary_le(size, 8), binary_le(alignment, 8));
+    return three(attributes, addresses, extents);
+}

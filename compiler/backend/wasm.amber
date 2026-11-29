@@ -1,0 +1,32 @@
+fn wasm_section(id: Int, contents: String) -> String effects {} {
+    return three(binary_byte(id), binary_uleb(text.length(contents)), contents);
+}
+
+fn wasm_optional_section(id: Int, contents: String) -> String effects {} {
+    if same(contents, "") { return ""; }
+    return wasm_section(id, contents);
+}
+
+fn link_wasm_module(types: String, functions: String, memory: String, globals: String,
+                    exports: String, code: String, data: String, target: String) -> String effects {} {
+    let declarations = three("\x00asm\x01\x00\x00\x00", wasm_section(1, types), wasm_section(3, functions));
+    let state = pair(wasm_optional_section(5, memory), wasm_optional_section(6, globals));
+    let bodies = three(wasm_section(7, exports), wasm_section(10, code), wasm_optional_section(11, data));
+    let module_bytes = three(declarations, state, bodies);
+    if same(target, "wasip3") { return link_wasi_preview3(module_bytes); }
+    return module_bytes;
+}
+
+fn link_wasi_preview3(core: String) -> String effects {} {
+    // The module returns the command result synchronously. Its Preview 3
+    // interface exposes run as an async function through a synchronous lift.
+    let component = three("\x00asm\x0d\x00\x01\x00", wasm_section(1, core), wasm_section(2, "\x01\x00\x00\x00"));
+    let alias = wasm_section(6, "\x01\x00\x00\x01\x00\x04main");
+    let types = wasm_section(7, "\x02\x6a\x00\x00\x43\x00\x00\x00");
+    let lift = wasm_section(8, "\x01\x00\x00\x00\x00\x01");
+    let instance = wasm_section(5, "\x01\x01\x01\x00\x03run\x01\x00");
+    let interface = "wasi:cli/run@0.3.0";
+    let exported_name = three("\x01\x00", binary_uleb(text.length(interface)), interface);
+    let exports = wasm_section(11, pair(exported_name, "\x05\x00\x00"));
+    return three(component, three(alias, types, lift), pair(instance, exports));
+}

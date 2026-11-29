@@ -71,7 +71,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
         let artifact = if template.is_none() {
             executable
                 .direct_program()
-                .and_then(|program| program.emit_aot(target))
+                .and_then(|program| program.emit_aot(target, &compiler))
         } else {
             Err("an application runtime template was requested".into())
         };
@@ -81,7 +81,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
         let executable = Program::read(&image)?;
         executable.application_entry()?;
         let artifact = if template.is_none() {
-            executable.emit_aot(target)
+            executable.emit_aot(target, &compiler)
         } else {
             Err("an application runtime template was requested".into())
         };
