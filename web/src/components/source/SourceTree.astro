@@ -1,0 +1,28 @@
+---
+import { sourceHref } from '../../lib/amber-source.mjs';
+
+const { nodes, active, base, depth = 0 } = Astro.props;
+---
+
+<ul class="file-tree" role="list">
+  {nodes.map((node) => (
+    <li data-tree-node>
+      {node.children ? (
+        <details open={(active ? active.startsWith(node.path + '/') : node.path === 'compiler')} data-directory>
+          <summary class="tree-row" style={`--depth:${depth}`}>
+            <span class="chevron" aria-hidden="true"></span>
+            <span class="folder-icon" aria-hidden="true"></span>
+            <span>{node.name}</span>
+          </summary>
+          <Astro.self nodes={node.children} {active} {base} depth={depth + 1} />
+        </details>
+      ) : (
+        <a class="tree-row tree-file" style={`--depth:${depth}`} href={sourceHref(base, node.path)} title={node.path}
+          data-source-file={node.path} aria-current={node.path === active ? 'page' : undefined}>
+          <span class="file-icon" aria-hidden="true"></span>
+          <span>{node.name}</span>
+        </a>
+      )}
+    </li>
+  ))}
+</ul>

@@ -45,5 +45,10 @@ for (const path of pagesWithAmber) {
   const block = html.match(/<pre\b[^>]*data-language="amber"[^>]*>[\s\S]*?<\/pre>/)?.[0];
   assert(block, `${path}: no Amber code block`);
   assert(new Set(block.match(/--0:#[\da-f]{6}/gi)).size > 1, `${path}: Amber syntax was not highlighted`);
+  if (path.startsWith('source/')) {
+    assert(/class="ln"[^>]*>1</.test(block), `${path}: missing code line numbers`);
+    assert(html.includes('aria-label="ファイルツリー"'), `${path}: missing file tree`);
+    assert(html.includes('https://github.dev/a-kaibu/amber/blob/main/'), `${path}: missing VS Code for the Web link`);
+  }
 }
 console.log(`Verified deployment links and Amber syntax highlighting on ${pagesWithAmber.length} pages.`);

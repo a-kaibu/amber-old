@@ -33,6 +33,36 @@ export function sourceSlug(path) {
   return path.slice(0, -'.amber'.length);
 }
 
+export function sourceHref(base, path) {
+  const slug = sourceSlug(path).split('/').map(encodeURIComponent).join('/');
+  return `${base}/source/${slug}/`;
+}
+
+export const sourceFiles = sourceGroups.flatMap(({ files }) => files).sort();
+
+function buildTree(files) {
+  const root = new Map();
+  for (const file of files) {
+    const parts = file.split('/');
+    let siblings = root;
+    for (const [index, name] of parts.entries()) {
+      const path = parts.slice(0, index + 1).join('/');
+      if (path === file) {
+        siblings.set(name, { name, path });
+      } else {
+        if (!siblings.has(name)) siblings.set(name, { name, path, children: new Map() });
+        siblings = siblings.get(name).children;
+      }
+    }
+  }
+  const toArray = (nodes) => Array.from(nodes.values(), (node) => node.children
+    ? { ...node, children: toArray(node.children) }
+    : node);
+  return toArray(root);
+}
+
+export const sourceTree = buildTree(sourceFiles);
+
 export function readSource(path) {
   return readFile(resolve(repository, path), 'utf8');
 }

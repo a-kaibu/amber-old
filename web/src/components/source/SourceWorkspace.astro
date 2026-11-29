@@ -1,0 +1,153 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { Code } from '@astrojs/starlight/components';
+import { sourceHref, sourceTree } from '../../lib/amber-source.mjs';
+import './workspace.css';
+import SourceTree from './SourceTree.astro';
+
+const { file, code } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const parts = file?.split('/') ?? [];
+const name = parts.at(-1);
+const lines = code?.trimEnd().split(/\r?\n/).length;
+const repo = 'a-kaibu/amber';
+const github = 'https://github.com/' + repo + (file ? '/blob/main/' + parts.map(encodeURIComponent).join('/') : '');
+const vscode = github.replace('https://github.com/', 'https://github.dev/');
+const title = name ?? 'ソースを読む';
+const examples = [
+  ['compiler/compiler.amber', 'セルフホスト処理系の入口'],
+  ['examples/verified/outcome.amber', '列挙型とパターンマッチ'],
+  ['examples/verified/ledger.amber', '契約付きの台帳'],
+];
+---
+
+<StarlightPage
+  frontmatter={{ title, template: 'splash', description: file ? `${file} のAmberソースコード。` : 'Amber処理系とサンプルのソースコード。' }}
+  hasSidebar={false}
+>
+  <source-workspace class="source-workspace not-content" data-active={file} data-open={file ? 'false' : 'true'}>
+    <aside class="source-sidebar" id="source-tree" aria-label="ファイルツリー">
+      <div class="source-sidebar-header">
+        <span>ファイル</span>
+        <a href={`${base}/source/`}>ソース一覧</a>
+      </div>
+      <label class="source-filter">
+        <span class="search-icon" aria-hidden="true"></span>
+        <span class="sr-only">ファイル名で絞り込む</span>
+        <input type="search" placeholder="ファイル名で絞り込む" autocomplete="off" data-file-filter />
+      </label>
+      <nav class="source-tree-panel" aria-label="リポジトリのファイル">
+        <SourceTree nodes={sourceTree} active={file} {base} />
+        <p class="source-no-files" data-no-files hidden>一致するファイルはありません。</p>
+      </nav>
+    </aside>
+    <div class="source-editor">
+      <div class="source-toolbar">
+        <button class="source-toggle" type="button" aria-controls="source-tree" aria-expanded={file ? 'false' : 'true'} data-tree-toggle>
+          ファイル
+        </button>
+        <div class="source-location">
+          {file ? <div class="source-path" title={file}>
+            {parts.map((part, index) => <><span class:list={{ 'source-filename': index === parts.length - 1 }}>{part}</span>{index < parts.length - 1 && <span aria-hidden="true" class="source-separator">/</span>}</>)}
+          </div> : <span class="source-filename">Amber ソース</span>}
+        </div>
+        <div class="source-actions">
+          <a href={github} target="_blank" rel="noreferrer">GitHub<span aria-hidden="true"> ↗</span></a>
+          <a href={vscode} target="_blank" rel="noreferrer">VS Codeで開く<span aria-hidden="true"> ↗</span></a>
+        </div>
+      </div>
+      {file ? (
+        <>
+          <nav class="source-tabs" aria-label="最近開いたファイル" data-file-tabs>
+            <a href={sourceHref(base, file)} aria-current="page"><span class="file-icon" aria-hidden="true"></span>{name}</a>
+          </nav>
+          <div class="source-code-panel" tabindex="0" role="region" aria-label={`${name} のコード`} data-code-panel>
+            <Code lang="amber" code={code} frame="none" showLineNumbers />
+          </div>
+          <div class="source-status"><span>Amber</span><span>{lines} 行</span></div>
+        </>
+      ) : (
+        <div class="source-start">
+          <span class="source-start-icon" aria-hidden="true"></span>
+          <h2>Amberのソースを読む</h2>
+          <p>ファイルツリーから処理系やサンプルを選べます。</p>
+          <ul role="list">
+            {examples.map(([path, description]) => <li><a href={sourceHref(base, path)}><span>{path}</span><span>{description}</span></a></li>)}
+          </ul>
+        </div>
+      )}
+    </div>
+  </source-workspace>
+</StarlightPage>
+
+<script>
+  class SourceWorkspace extends HTMLElement {
+    connectedCallback() {
+      this.dataset.ready = 'true';
+      const toggle = this.querySelector<HTMLButtonElement>('[data-tree-toggle]');
+      const filter = this.querySelector<HTMLInputElement>('[data-file-filter]');
+      const files = this.querySelectorAll<HTMLAnchorElement>('[data-source-file]');
+      const directories = Array.from(this.querySelectorAll<HTMLDetailsElement>('[data-directory]'));
+      const noFiles = this.querySelector<HTMLElement>('[data-no-files]');
+      const openBeforeSearch = new Map<HTMLDetailsElement, boolean>();
+
+      toggle?.addEventListener('click', () => {
+        const open = this.dataset.open !== 'true';
+        this.dataset.open = String(open);
+        toggle.setAttribute('aria-expanded', String(open));
+        if (open) filter?.focus();
+      });
+      filter?.addEventListener('input', () => {
+        const query = filter.value.trim().toLowerCase();
+        if (query && !openBeforeSearch.size) {
+          directories.forEach((directory) => openBeforeSearch.set(directory, directory.open));
+        }
+
+        let matches = 0;
+        files.forEach((file) => {
+          const match = file.dataset.sourceFile!.toLowerCase().includes(query);
+          file.closest('li')!.hidden = !match;
+          if (match) matches++;
+        });
+
+        directories.forEach((directory) => {
+          const visible = Boolean(directory.querySelector('li:not([hidden]) > [data-source-file]'));
+          directory.closest('li')!.hidden = !visible;
+          if (query) directory.open = visible;
+          else if (openBeforeSearch.has(directory)) directory.open = openBeforeSearch.get(directory)!;
+        });
+
+        if (!query) openBeforeSearch.clear();
+        if (noFiles) noFiles.hidden = matches !== 0;
+      });
+
+      this.restoreTabs(files);
+    }
+
+    restoreTabs(files: NodeListOf<HTMLAnchorElement>) {
+      const tabs = this.querySelector('[data-file-tabs]');
+      const active = this.dataset.active;
+      if (!tabs || !active) return;
+      const links = new Map(Array.from(files, (file) => [file.dataset.sourceFile!, file]));
+      try {
+        const key = 'amber:source-recent';
+        const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+        const previous = Array.isArray(saved) ? saved.filter((path): path is string =>
+          typeof path === 'string' && path !== active && links.has(path)) : [];
+        const recent = [active, ...new Set(previous)].slice(0, 6);
+        sessionStorage.setItem(key, JSON.stringify(recent));
+
+        for (const path of recent.slice(1)) {
+          const link = document.createElement('a');
+          link.href = links.get(path)!.href;
+          link.textContent = path.split('/').at(-1)!;
+          link.title = path;
+          tabs.append(link);
+        }
+      } catch {
+        // The active tab remains available when session storage is disabled.
+      }
+    }
+  }
+  customElements.define('source-workspace', SourceWorkspace);
+</script>
