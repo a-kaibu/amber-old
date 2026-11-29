@@ -61,10 +61,10 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         return storage_read(ctx, key, ctx.state);
     }
     if same(after.spelling, "(") && token.kind == 1 {
-        return core_call(ctx, token, scan(source, after.end));
+        return core_call(ctx, token, scan(source, after.end), local_symbol(source, token));
     }
-    if same(after.spelling, ".") && is_enum(ctx, token.spelling) {
-        return enum_constructor(ctx, token, scan(source, after.end));
+    if same(after.spelling, ".") && token.kind == 1 {
+        return dotted_expression(ctx, token, scan(source, after.end));
     }
     let local = binding(ctx.bindings, token.spelling, 0, after);
     if same(local.kind, "") {

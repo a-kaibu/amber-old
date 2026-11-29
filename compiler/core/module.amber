@@ -3,6 +3,7 @@ fn header() -> String effects {} {
 }
 
 fn is_verified(source: String, token: Token) -> Bool effects {} {
+    if source_is_project(source) { return true; }
     if token.kind == 0 {
         return false;
     }
@@ -22,6 +23,12 @@ fn is_verified(source: String, token: Token) -> Bool effects {} {
 fn verified_declarations(ctx: Core, token: Token) -> VerifiedModule effects {} {
     let source = ctx.source;
     if token.kind == 0 { return new VerifiedModule("", "", "", ""); }
+    if source_is_project(source) && module_boundary(token) {
+        let next = read_module_header(source, token);
+        let rest = verified_declarations(ctx, next.body);
+        let api = canonical(source, scan(source, token.end), next.body.start);
+        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api));
+    }
     if same(token.spelling, "type") || same(token.spelling, "enum") {
         let decl = verified_type_decl(ctx, token);
         let rest = verified_declarations(ctx, decl.next);
@@ -60,6 +67,9 @@ fn verified_module(source: String, start: Token) -> String effects {} {
 }
 
 fn verified_program(source: String, start: Token) -> VerifiedModule effects {} {
+    if source_is_project(source) {
+        let checked = validate_modules(source, scan(source, 0));
+    }
     let initial = new Core(source, start, "", 0, false, "", "");
     let schema = schema_preamble(initial);
     let ctx = new Core(source, start, "", 0, false, "", schema);

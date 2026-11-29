@@ -95,8 +95,14 @@ fn string_end(source: String, at: Int, start: Int) -> Int effects {} {
 }
 
 fn scan(source: String, from: Int) -> Token effects {} {
+    if from == 0 && source_is_project(source) {
+        return scan(source, source_payload_start(source));
+    }
     let at = skip(source, from);
     let c = text.byte(source, at);
+    if c == 29 && source_is_project(source) {
+        return new Token(4, "<module boundary>", at, step(at));
+    }
     if num.less(c, 0) {
         return new Token(0, "<eof>", at, at);
     }

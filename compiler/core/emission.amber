@@ -21,7 +21,7 @@ fn verified_refinement(ctx: Core, id: Token) -> Parsed effects {} {
     }
     let pred = refinement_predicate(ctx, id, "a_self");
     let nonempty = establish(ctx, id.start, "(declare-const a_self Int)\n", pred.smt, "sat", pair("empty refinement ", id.spelling));
-    let head = three(pair("func refine_", id.spelling), "(a_self amber.Int) amber.Bool { return ", pred.go_code);
+    let head = three(pair("func refine_", local_symbol(ctx.source, id)), "(a_self amber.Int) amber.Bool { return ", pred.go_code);
     return new Parsed(pair(head, " }\n"), pred.next);
 }
 
@@ -30,34 +30,37 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
     let name = check_name(source, id);
     let unique = unique_declaration(ctx, "fn", id);
     let params = parameters(ctx, take(source, name.next, "("), id, false, 0);
-    let output = take(source, params.next, "->");
-    let effects_decl = function_effects(source, recognized_type(ctx, output));
+    let output = recognized_type(ctx, take(source, params.next, "->"));
+    let effects_decl = function_effects(source, output.next);
     let initial_state = initial_storage(effects_decl.storage);
     let pre_context = new Core(source, ctx.declarations, params.bindings, 0, false, initial_state, ctx.schema);
     let pre = clauses(pre_context, effects_decl.next, "requires");
     let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema);
-    let implementation = body_expression(body_context, take(source, pre.next, "{"), output.spelling);
+    let implementation = body_expression(body_context, take(source, pre.next, "{"), output.code);
     let value = implementation.value;
-    let return_ok = coerce(ctx, value, output.spelling);
-    let post_context = new Core(source, ctx.declarations, pair_name("result", output.spelling, value.smt, params.bindings), 0, false, implementation.final_state, ctx.schema);
+    let return_ok = coerce(ctx, value, output.code);
+    let post_context = new Core(source, ctx.declarations, pair_name("result", output.code, value.smt, params.bindings), 0, false, implementation.final_state, ctx.schema);
     let post = clauses(post_context, effects_decl.next, "ensures");
     let assumptions = both(params.domain, pre.pre);
-    let violation = smt_unary("not", both(value.safe, both(domain(ctx, output.spelling, value), post.post)));
+    let violation = smt_unary("not", both(value.safe, both(domain(ctx, output.code, value), post.post)));
     let proof_scope = pair(store_smt(effects_decl.storage), params.smt_declarations);
-    let possible = establish(ctx, id.start, proof_scope, assumptions, "sat", pair("impossible precondition for ", id.spelling));
-    let checked = establish(ctx, id.start, proof_scope, both(assumptions, violation), "unsat", pair("contract or call obligation failed for ", id.spelling));
+    let display = public_symbol(source, id);
+    let possible = establish(ctx, id.start, proof_scope, assumptions, "sat", pair("impossible precondition for ", display));
+    let checked = establish(ctx, id.start, proof_scope, both(assumptions, violation), "unsat", pair("contract or call obligation failed for ", display));
     let go_params = store_prefix(effects_decl.storage, "amber_storage *amber.StorageState", params.go_code);
     let go_values = store_prefix(effects_decl.storage, "amber_storage", params.go_args);
-    let head = three(pair("func ", name.code), pair("(", go_params), three(") amber.", base(ctx, output.spelling), " {\n"));
+    let key = local_symbol(source, id);
+    let go_name = pair("a_", key);
+    let head = three(pair("func ", go_name), pair("(", go_params), three(") amber.", base(ctx, output.code), " {\n"));
     let code = three(head, implementation.go_code, "}\n");
-    let entry_head = pair(text.quote(id.spelling), ": func(values amber.Arguments) any {\n");
+    let entry_head = pair(text.quote(display), ": func(values amber.Arguments) any {\n");
     let arity = three("amber.CheckArity(values, ", num.format(params.count), ")\n");
     let validation = three("if !(", go_and(params.go_check, pre.go_pre), ") { amber.Fail(\"argument violates refinement or precondition\") }\n");
-    let dispatch = three(pair("return ", name.code), "(", pair(go_values, ")\n},\n"));
+    let dispatch = three(pair("return ", go_name), "(", pair(go_values, ")\n},\n"));
     let entry = pair(three(entry_head, arity, params.go_decode), three(store_setup(effects_decl.storage), validation, dispatch));
     let public_params = store_prefix(effects_decl.storage, "storage *amber.Storage", params.go_code);
     let public_guard = go_and(params.go_check, pre.go_pre);
-    let exported = go_public(id.spelling, name.code, public_params, go_values, base(ctx, output.spelling), public_guard, effects_decl.storage);
+    let exported = go_public(key, go_name, public_params, go_values, base(ctx, output.code), public_guard, effects_decl.storage);
     return new VerifiedFunction(code, entry, exported, pre.next, value.next);
 }
 
@@ -116,7 +119,7 @@ fn verified_property(ctx: Core, id: Token) -> Token effects {} {
 }
 
 fn unique_declaration(ctx: Core, keyword: String, name: Token) -> String effects {} {
-    let first = declaration(ctx, ctx.declarations, keyword, name.spelling);
+    let first = declaration(ctx, ctx.declarations, keyword, local_symbol(ctx.source, name));
     if first.start != name.start {
         return error_at(name.start, three(pair("duplicate ", keyword), " ", name.spelling));
     }

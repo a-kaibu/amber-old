@@ -1,0 +1,225 @@
+struct ModuleHeader {
+    name: Token,
+    layer_token: Token,
+    body: Token,
+}
+
+struct LayerPolicy {
+    name: String,
+    dependencies: String,
+    allowed_effects: String,
+}
+
+fn source_is_project(source: String) -> Bool effects {} {
+    return text.byte(source, 0) == 30;
+}
+
+fn source_payload_start(source: String) -> Int effects {} {
+    if !source_is_project(source) { return 0; }
+    let boundary = until_byte(source, 1, 31);
+    if boundary == text.length(source) {
+        let issue = text.fail("incomplete project header");
+    }
+    return step(boundary);
+}
+
+fn read_module_header(source: String, cursor: Token) -> ModuleHeader effects {} {
+    if module_boundary(cursor) {
+        return read_module_header(source, scan(source, cursor.end));
+    }
+    let name = take(source, cursor, "module");
+    let module_layer = take(source, identifier(source, name).next, "layer");
+    let body = take(source, identifier(source, module_layer).next, ";");
+    return new ModuleHeader(name, module_layer, body);
+}
+
+fn module_boundary(token: Token) -> Bool effects {} {
+    return same(token.spelling, "<module boundary>");
+}
+
+fn module_before(source: String, cursor: Token, position: Int, current: ModuleHeader) -> ModuleHeader effects {} {
+    if cursor.kind == 0 || cursor.start > position { return current; }
+    if module_boundary(cursor) {
+        let next = read_module_header(source, cursor);
+        return module_before(source, next.body, position, next);
+    }
+    return module_before(source, scan(source, cursor.end), position, current);
+}
+
+fn source_owner(source: String, position: Int) -> ModuleHeader effects {} {
+    let initial = read_module_header(source, scan(source, 0));
+    return module_before(source, initial.body, position, initial);
+}
+
+fn find_module(source: String, cursor: Token, name: String) -> ModuleHeader effects {} {
+    if cursor.kind == 0 { return new ModuleHeader(cursor, cursor, cursor); }
+    if same(cursor.spelling, "module") || module_boundary(cursor) {
+        let current = read_module_header(source, cursor);
+        if same(current.name.spelling, name) { return current; }
+        return find_module(source, current.body, name);
+    }
+    return find_module(source, scan(source, cursor.end), name);
+}
+
+fn project_declaration(source: String, token: Token, keyword: String, name: String, owner: String) -> Token effects {} {
+    if token.kind == 0 { return token; }
+    if module_boundary(token) {
+        let next = read_module_header(source, token);
+        return project_declaration(source, next.body, keyword, name, next.name.spelling);
+    }
+    if same(token.spelling, keyword) {
+        let id = scan(source, token.end);
+        if same(symbol_in(source, owner, id.spelling), name) { return id; }
+    }
+    return project_declaration(source, scan(source, token.end), keyword, name, owner);
+}
+
+fn symbol_in(source: String, module_name: String, name: String) -> String effects {} {
+    if !source_is_project(source) { return name; }
+    let prefix = three("project_", num.format(text.length(module_name)), "_");
+    return three(prefix, module_name, pair("_", name));
+}
+
+fn format_type_name(source: String, key: String) -> String effects {} {
+    if !source_is_project(source) || text.length(key) <= 8 {
+        return key;
+    }
+    if !same(text.slice(key, 0, 8), "project_") { return key; }
+    let size_end = until_byte(key, 8, 95);
+    let size = amber_number(text.slice(key, 8, size_end));
+    let name_start = step(size_end);
+    let name_end = name_start + size;
+    return three(text.slice(key, name_start, name_end), ".", text.slice(key, step(name_end), text.length(key)));
+}
+
+fn local_symbol(source: String, token: Token) -> String effects {} {
+    if !source_is_project(source) { return token.spelling; }
+    return symbol_in(source, source_owner(source, token.start).name.spelling, token.spelling);
+}
+
+fn public_symbol(source: String, token: Token) -> String effects {} {
+    if !source_is_project(source) { return token.spelling; }
+    return three(source_owner(source, token.start).name.spelling, ".", token.spelling);
+}
+
+fn layer_rule(source: String, at: Int, name: String) -> LayerPolicy effects {} {
+    let boundary = source_payload_start(source) - 1;
+    if at >= boundary {
+        return new LayerPolicy("", "", "");
+    }
+    let first = until_byte(source, at, 9);
+    let middle = until_byte(source, step(first), 9);
+    let end = until_byte(source, step(middle), 10);
+    if end >= boundary {
+        let issue = error_at(at, "E_POLICY: malformed project policy");
+    }
+    let current = text.slice(source, at, first);
+    if same(current, name) {
+        return new LayerPolicy(current, text.slice(source, step(first), middle), text.slice(source, step(middle), end));
+    }
+    return layer_rule(source, step(end), name);
+}
+
+fn validate_module(source: String, current: ModuleHeader) -> String effects {} {
+    if same(current.name.spelling, "sim") {
+        return error_at(current.name.start, "E_MODULE: reserved module sim");
+    }
+    let first = find_module(source, scan(source, 0), current.name.spelling);
+    if first.name.start != current.name.start {
+        return error_at(current.name.start, pair("E_MODULE: duplicate module ", current.name.spelling));
+    }
+    let rule = layer_rule(source, 1, current.layer_token.spelling);
+    if same(rule.name, "") {
+        return error_at(current.layer_token.start, pair("E_POLICY: unknown layer ", current.layer_token.spelling));
+    }
+    return "";
+}
+
+fn validate_modules(source: String, token: Token) -> String effects {} {
+    let first = read_module_header(source, token);
+    let checked = validate_module(source, first);
+    return validate_following_modules(source, first.body);
+}
+
+fn validate_following_modules(source: String, token: Token) -> String effects {} {
+    if token.kind == 0 { return ""; }
+    if same(token.spelling, "module") {
+        return error_at(token.start, "E_MODULE: expected exactly one module declaration per file");
+    }
+    if module_boundary(token) {
+        let current = read_module_header(source, token);
+        let checked = validate_module(source, current);
+        return validate_following_modules(source, current.body);
+    }
+    return validate_following_modules(source, scan(source, token.end));
+}
+
+fn check_layer(source: String, reference: Token, target: ModuleHeader) -> String effects {} {
+    if !source_is_project(source) { return ""; }
+    let origin = source_owner(source, reference.start);
+    if same(origin.layer_token.spelling, target.layer_token.spelling) { return ""; }
+    let rule = layer_rule(source, 1, origin.layer_token.spelling);
+    if !has_word(rule.dependencies, target.layer_token.spelling) {
+        let detail = three(pair("E_ARCHITECTURE: layer ", origin.layer_token.spelling), " cannot depend on ", target.layer_token.spelling);
+        return error_at(reference.start, detail);
+    }
+    return "";
+}
+
+fn check_layer_effect(source: String, token: Token) -> String effects {} {
+    if !source_is_project(source) { return ""; }
+    let owner = source_owner(source, token.start);
+    let policy = layer_rule(source, 1, owner.layer_token.spelling);
+    if !has_word(policy.allowed_effects, token.spelling) {
+        return error_at(token.start, three(pair("E_EFFECT: layer ", owner.layer_token.spelling), " does not allow ", token.spelling));
+    }
+    return "";
+}
+
+fn private_function_at(source: String, cursor: Token, function_name: Token) -> Bool effects {} {
+    if cursor.kind == 0 || cursor.start >= function_name.start { return false; }
+    if same(cursor.spelling, "private") {
+        let fn_keyword = scan(source, cursor.end);
+        if same(fn_keyword.spelling, "fn") && scan(source, fn_keyword.end).start == function_name.start {
+            return true;
+        }
+    }
+    return private_function_at(source, scan(source, cursor.end), function_name);
+}
+
+fn check_function_visibility(source: String, reference: Token, target: Token) -> String effects {} {
+    if !source_is_project(source) { return ""; }
+    let origin = source_owner(source, reference.start);
+    let destination = source_owner(source, target.start);
+    if same(origin.name.spelling, destination.name.spelling) { return ""; }
+    if private_function_at(source, scan(source, 0), target) {
+        return error_at(reference.start, pair("E_MODULE: private function ", public_symbol(source, target)));
+    }
+    return check_layer(source, reference, destination);
+}
+
+fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effects {} {
+    let source = ctx.source;
+    let after = scan(source, member.end);
+    if source_is_project(source) {
+        let target = find_module(source, scan(source, 0), prefix_token.spelling);
+        if target.name.kind != 0 {
+            let key = symbol_in(source, target.name.spelling, member.spelling);
+            if same(after.spelling, "(") && declaration(ctx, ctx.declarations, "fn", key).kind != 0 {
+                return core_call(ctx, prefix_token, scan(source, after.end), key);
+            }
+            if same(after.spelling, ".") {
+                let checked = check_layer(source, prefix_token, target);
+                let enum_check = declared_type(ctx, member, key);
+                if !is_enum(ctx, key) {
+                    let issue = error_at(member.start, "variant constructor requires an enum");
+                }
+                return enum_constructor(ctx, key, scan(source, after.end));
+            }
+        }
+    }
+    let kind = local_symbol(source, prefix_token);
+    if is_enum(ctx, kind) { return enum_constructor(ctx, kind, member); }
+    let name = three(prefix_token.spelling, ".", member.spelling);
+    return new Term(error_at(prefix_token.start, pair("unknown qualified expression ", name)), "", "", "", member);
+}

@@ -1,0 +1,11 @@
+module stock layer domain;
+
+type Quantity = Int where self >= 0;
+
+fn remove(on_hand: Quantity, ordered: Quantity) -> Quantity
+    effects {}
+    requires ordered <= on_hand;
+    ensures result == on_hand - ordered;
+{
+    return on_hand - ordered;
+}

@@ -29,21 +29,21 @@ fn skip_parentheses(source: String, token: Token, depth: Int) -> Token effects {
     return skip_parentheses(source, next, depth);
 }
 
-fn hole_scope(bindings: String, at: Int) -> String effects {} {
+fn hole_scope(source: String, bindings: String, at: Int) -> String effects {} {
     if at == text.length(bindings) { return ""; }
     let name_end = until_byte(bindings, at, 9);
     let kind_end = until_byte(bindings, step(name_end), 9);
     let line_end = until_byte(bindings, step(kind_end), 10);
     let name = text.slice(bindings, at, name_end);
-    let kind = text.slice(bindings, step(name_end), kind_end);
-    return join_comma(three(name, ": ", kind), hole_scope(bindings, step(line_end)));
+    let kind = format_type_name(source, text.slice(bindings, step(name_end), kind_end));
+    return join_comma(three(name, ": ", kind), hole_scope(source, bindings, step(line_end)));
 }
 
 fn typed_hole(ctx: Core, at: Token, id: Token, minimum: Int, expected: String) -> Term effects {} {
     let name = check_name(ctx.source, id);
     let hint = prefix_expected(name.next.spelling, minimum, expected);
-    let type_hint = pair("\nexpected type: ", expected_or(hint, "unknown"));
-    let scope = three("\nscope: {", hole_scope(ctx.bindings, 0), "}");
+    let type_hint = pair("\nexpected type: ", expected_or(format_type_name(ctx.source, hint), "unknown"));
+    let scope = three("\nscope: {", hole_scope(ctx.source, ctx.bindings, 0), "}");
     let effects_hint = hole_effects(ctx);
     let headline = pair("E_HOLE: unfilled hole ?", id.spelling);
     let diagnostic = three(headline, pair(type_hint, scope), effects_hint);

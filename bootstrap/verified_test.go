@@ -108,6 +108,75 @@ fn flag(n: Int) -> Bool effects {} { return n == ?target; }`)
 		invoke(t, "E_HOLE: unfilled hole ?target\nexpected type: Int", "check", source)
 	})
 
+	t.Run("projects resolve module namespaces and enforce architecture policy", func(t *testing.T) {
+		project := t.TempDir()
+		ledgerFile := filepath.Join(project, "z-ledger.amber")
+		checkoutFile := filepath.Join(project, "a-checkout.amber")
+		policyFile := filepath.Join(project, "policy.json")
+		ledger := readFile(t, filepath.Join(root, "examples", "billing", "ledger.amber"))
+		ledger += "\nprivate fn hidden() -> Int effects {} { return 1; }\n"
+		const checkout = `module checkout layer application;
+type Balance = Int where self > 10;
+enum Receipt { Paid(ledger.Balance), Declined }
+fn status() -> Int effects {} { return 1; }
+fn charge(balance: ledger.Balance, amount: ledger.Amount) -> Receipt
+    effects {}
+    ensures match result {
+        Paid(net) => net == balance - amount,
+        Declined => balance < amount,
+    };
+{
+    return if ledger.status(balance, amount) == ledger.PaymentStatus.Settled {
+        Receipt.Paid(ledger.debit(balance, amount))
+    } else { Receipt.Declined };
+}
+fn reset() -> ledger.PaymentStatus effects {} { return ledger.PaymentStatus.InsufficientFunds; }
+fn write() -> Bool effects {Storage} { let saved = sim.save(1, status()); return saved; }
+`
+		const policy = `{"layers":{"domain":{"depends_on":[],"effects":[]},"application":{"depends_on":["domain"],"effects":["Storage"]}}}`
+		writeFile(t, ledgerFile, ledger)
+		writeFile(t, checkoutFile, checkout)
+		writeFile(t, policyFile, policy)
+
+		generated := filepath.Join(work, "project.go")
+		invoke(t, "", project, generated)
+		binary := filepath.Join(work, executable("project"))
+		if err := command(root, "go", "build", "-o", binary, generated); err != nil {
+			t.Fatal(err)
+		}
+		call(t, binary, `{"function":"checkout.charge","args":[100,25]}`, `{"tag":"Paid","values":[75]}`, false)
+		call(t, binary, `{"function":"checkout.charge","args":[4,5]}`, `"Declined"`, false)
+		call(t, binary, `{"function":"checkout.reset","args":[]}`, `"InsufficientFunds"`, false)
+		call(t, binary, `{"function":"checkout.status","args":[]}`, "1", false)
+		call(t, binary, `{"function":"checkout.write","args":[]}`, "true", false)
+		call(t, binary, `{"function":"ledger.debit","args":[100,25]}`, "75", false)
+		call(t, binary, `{"function":"ledger.hidden","args":[]}`, "unknown function", true)
+
+		baseline := filepath.Join(work, "project.baseline")
+		invoke(t, "", "snapshot", project, baseline)
+		writeFile(t, policyFile, strings.Replace(policy, `"Storage"`, `"Storage","Clock"`, 1))
+		invoke(t, "baseline mismatch", "gate", project, baseline)
+		writeFile(t, policyFile, strings.Replace(policy, `["domain"]`, "[]", 1))
+		invoke(t, "E_ARCHITECTURE: layer application cannot depend on domain", "check", project)
+		writeFile(t, checkoutFile, "module checkout layer application; fn bypass() -> Int effects {} { return ledger.debit(5, 1); }")
+		invoke(t, "E_ARCHITECTURE: layer application cannot depend on domain", "check", project)
+		writeFile(t, checkoutFile, checkout)
+		writeFile(t, policyFile, strings.Replace(policy, `["Storage"]`, "[]", 1))
+		invoke(t, "E_EFFECT: layer application does not allow Storage", "check", project)
+		writeFile(t, policyFile, strings.Replace(policy, `["domain"]`, `["domain","domain"]`, 1))
+		invoke(t, "E_POLICY: invalid or repeated depends_on value", "check", project)
+
+		writeFile(t, policyFile, policy)
+		writeFile(t, checkoutFile, checkout+"\nfn sneaky() -> Int effects {} { return ledger.hidden(); }\n")
+		invoke(t, "E_MODULE: private function ledger.hidden", "check", project)
+		writeFile(t, checkoutFile, checkout+"\nfn mix(x: Balance) -> ledger.Balance effects {} { return x; }\n")
+		invoke(t, "expected ledger.Balance, got checkout.Balance", "check", project)
+		writeFile(t, checkoutFile, checkout+"\nmodule second layer domain;\n")
+		invoke(t, "E_MODULE: expected exactly one module declaration per file", "check", project)
+		writeFile(t, checkoutFile, strings.Replace(checkout, "module checkout", "module ledger", 1))
+		invoke(t, "E_MODULE: duplicate module ledger", "check", project)
+	})
+
 	t.Run("gate catches the review's fee regression and preserves its output", func(t *testing.T) {
 		source := filepath.Join(work, "fee.amber")
 		baseline := filepath.Join(work, "fee.approved")

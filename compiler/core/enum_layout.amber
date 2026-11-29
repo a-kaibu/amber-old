@@ -67,8 +67,9 @@ fn enum_fields(ctx: Core, token: Token) -> Parsed effects {} {
     if same(token.spelling, ")") {
         return new Parsed("", scan(source, token.end));
     }
-    let tail = enum_fields(ctx, after_comma(source, recognized_type(ctx, token)));
-    return new Parsed(three(token.spelling, " ", tail.code), tail.next);
+    let field = recognized_type(ctx, token);
+    let tail = enum_fields(ctx, after_comma(source, field.next));
+    return new Parsed(three(field.code, " ", tail.code), tail.next);
 }
 
 fn variant_spec(ctx: Core, tag: Token) -> VariantSpec effects {} {
@@ -160,7 +161,7 @@ fn enum_nonempty(ctx: Core, kind: String, start: Token) -> VariantList effects {
 }
 
 fn enum_layout(ctx: Core, id: Token) -> Parsed effects {} {
-    let kind = id.spelling;
+    let kind = local_symbol(ctx.source, id);
     let variants = enum_nonempty(ctx, kind, take(ctx.source, scan(ctx.source, id.end), "{"));
     let guard = three(pair("func valid_", kind), "(value amber.Variant) bool {\n", pair(variants.validator, "return false\n}\n"));
     let read = three(pair("func decode_", kind), "(values amber.Arguments, index int) amber.Variant {\nreturn amber.ReadVariant(values, index, ", text.quote(kind));
@@ -194,10 +195,10 @@ fn enum_schema(ctx: Core, at: Token) -> EnumSchema effects {} {
     if same(at.spelling, "enum") {
         let id = scan(source, at.end);
         let name = check_name(source, id);
-        let kind = id.spelling;
+        let kind = local_symbol(source, id);
         let unique = unique_declaration(ctx, "enum", id);
-        if same(kind, "Int") || same(kind, "Bool") || same(kind, "String") || declaration(ctx, ctx.declarations, "type", kind).kind != 0 {
-            let issue = error_at(id.start, pair("duplicate or built-in type ", kind));
+        if same(id.spelling, "Int") || same(id.spelling, "Bool") || same(id.spelling, "String") || declaration(ctx, ctx.declarations, "type", kind).kind != 0 {
+            let issue = error_at(id.start, pair("duplicate or built-in type ", public_symbol(source, id)));
         }
         let start = take(source, name.next, "{");
         let list = enum_nonempty(ctx, kind, start);

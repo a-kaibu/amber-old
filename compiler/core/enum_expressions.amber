@@ -29,8 +29,7 @@ fn enum_arguments(ctx: Core, fields: String, token: Token) -> VariantArgument ef
     return new VariantArgument(pair(pair(", ", head.go_code), tail.go_code), pair(pair(" ", head.smt), tail.smt), both(head.safe, both(domain(ctx, kind, head), tail.safe)), tail.next);
 }
 
-fn enum_constructor(ctx: Core, type_token: Token, tag: Token) -> Term effects {} {
-    let kind = type_token.spelling;
+fn enum_constructor(ctx: Core, kind: String, tag: Token) -> Term effects {} {
     let spec = find_variant(ctx, enum_first(ctx, kind), tag);
     let args_at = scan(ctx.source, tag.end);
     if same(args_at.spelling, "(") {

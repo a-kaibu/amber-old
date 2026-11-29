@@ -24,10 +24,10 @@ fn parameters_end(ctx: Core, formal: Token, actual: Token, bind_actual: Bool, co
     return new Parameters("", "", "", "true", "true", "", "", count, formal, actual);
 }
 
-fn param_value(ctx: Core, type_token: Token, id: Token, actual: Token, bind_actual: Bool) -> Term effects {} {
-    if bind_actual { return core_expression_as(ctx, actual, 1, type_token.spelling); }
+fn param_value(ctx: Core, kind: String, id: Token, actual: Token, bind_actual: Bool) -> Term effects {} {
+    if bind_actual { return core_expression_as(ctx, actual, 1, kind); }
     let go_name = pair("a_", id.spelling);
-    return new Term(go_name, go_name, type_token.spelling, "true", actual);
+    return new Term(go_name, go_name, kind, "true", actual);
 }
 
 fn after_comma(source: String, token: Token) -> Token effects {} {
@@ -55,10 +55,10 @@ fn parameters(ctx: Core, formal: Token, actual: Token, bind_actual: Bool, index:
         return parameters_end(ctx, scan(source, formal.end), actual, bind_actual, index);
     }
     let id = check_name(source, formal);
-    let type_token = take(source, id.next, ":");
-    let kind = type_token.spelling;
-    let next = after_comma(source, recognized_type(ctx, type_token));
-    let value = param_value(ctx, type_token, formal, actual, bind_actual);
+    let label = recognized_type(ctx, take(source, id.next, ":"));
+    let kind = label.code;
+    let next = after_comma(source, label.next);
+    let value = param_value(ctx, kind, formal, actual, bind_actual);
     let convert = coerce(ctx, value, kind);
     let arg_next = advance_argument(source, value.next, bind_actual, next);
     let tail = parameters(ctx, next, arg_next, bind_actual, step(index));
@@ -168,30 +168,32 @@ fn effects_end(source: String, token: Token) -> Token effects {} {
 fn function_effects(source: String, token: Token) -> Effects effects {} {
     let inside = take(source, take(source, token, "effects"), "{");
     if same(inside.spelling, "Storage") {
+        let allowed = check_layer_effect(source, inside);
         return new Effects(true, take(source, scan(source, inside.end), "}"));
     }
     return new Effects(false, take(source, inside, "}"));
 }
 
-fn core_call(ctx: Core, token: Token, actual: Token) -> Term effects {} {
+fn core_call(ctx: Core, token: Token, actual: Token, key: String) -> Term effects {} {
     if !ctx.calls || ctx.call_depth >= 16 {
         return new Term(error_at(token.start, "calls in contracts and recursive or deeply nested calls are unsupported"), "", "", "", token);
     }
     let source = ctx.source;
-    let id = declaration(ctx, ctx.declarations, "fn", token.spelling);
+    let id = declaration(ctx, ctx.declarations, "fn", key);
     if id.kind == 0 {
         let problem = error_at(token.start, pair("unknown function ", token.spelling));
     }
+    let visibility = check_function_visibility(source, token, id);
     let params = parameters(ctx, take(source, scan(source, id.end), "("), actual, true, 0);
-    let output = take(source, params.next, "->");
-    let from = effects_end(source, recognized_type(ctx, output));
+    let output = recognized_type(ctx, take(source, params.next, "->"));
+    let from = effects_end(source, output.next);
     let pure = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), false, "", ctx.schema);
     let pre = clauses(pure, from, "requires");
     let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, "", ctx.schema);
-    let implementation = body_expression(callee, take(source, pre.next, "{"), output.spelling);
+    let implementation = body_expression(callee, take(source, pre.next, "{"), output.code);
     let value = implementation.value;
-    let output_ok = coerce(ctx, value, output.spelling);
-    let safe = both(params.domain, both(pre.pre, both(value.safe, domain(ctx, output.spelling, value))));
-    let call = three(pair("a_", token.spelling), "(", pair(params.go_args, ")"));
-    return new Term(call, value.smt, output.spelling, safe, params.argument_next);
+    let output_ok = coerce(ctx, value, output.code);
+    let safe = both(params.domain, both(pre.pre, both(value.safe, domain(ctx, output.code, value))));
+    let call = three(pair("a_", key), "(", pair(params.go_args, ")"));
+    return new Term(call, value.smt, output.code, safe, params.argument_next);
 }

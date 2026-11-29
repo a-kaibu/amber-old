@@ -1,6 +1,6 @@
 # Amber 言語仕様
 
-ソースは最大65,536バイトの単一モジュールである。識別子はASCII英字または下線で始まり、続いてASCII英数字と下線を使える。空白と `//` コメントを無視する。診断位置は、ソースの先頭から数えた0始まりのバイト位置である。
+単一ファイルまたはプロジェクトディレクトリを入力にできる。各ソースファイルは一つのモジュールを含む。処理系に渡すソース全体の上限は65,536バイトである。識別子はASCII英字または下線で始まり、続いてASCII英数字と下線を使える。空白と `//` コメントを無視する。診断位置は、処理系に渡す入力の先頭から数えた0始まりのバイト位置である。
 
 ## 実行と検証
 
@@ -11,14 +11,15 @@ module     = "module" ID "layer" ID ";" { declaration } ;
 declaration = refinement | enum | function | property ;
 refinement = "type" ID "=" "Int" "where" expr ";" ;
 enum       = "enum" ID "{" nonempty(variant) "}" ;
-variant    = ID [ "(" list(ID) ")" ] ;
-function   = [ "private" ] "fn" ID "(" parameters ")" "->" ID
+variant    = ID [ "(" list(type_ref) ")" ] ;
+function   = [ "private" ] "fn" ID "(" parameters ")" "->" type_ref
              "effects" "{" [ "Storage" ] "}" { clause } body ;
 property   = "property" ID "(" parameters ")" "effects" "{" "}"
              { "requires" expr ";" }
              "{" "cases" INTEGER ";" "expect" expr ";" "}" ;
 parameters = [ parameter { "," parameter } [ "," ] ] ;
-parameter  = ID ":" ID ;
+parameter  = ID ":" type_ref ;
+type_ref   = ID [ "." ID ] ;
 clause     = ("requires" | "ensures") expr ";" ;
 body       = "{" { "let" ID "=" expr ";" } "return" expr ";" "}" ;
 expr       = prefix { binary-op prefix } ;
@@ -28,7 +29,7 @@ prefix     = ID | INTEGER | "true" | "false" | "self" | "result"
            | "if" expr "{" expr "}" "else" "{" expr "}"
            | "match" expr "{" nonempty(arm) "}"
            | ID "(" list(expr) ")"
-           | ID "." ID [ "(" list(expr) ")" ]
+           | ID "." ID [ "." ID ] [ "(" list(expr) ")" ]
            | "sim" "." ("load" | "save") "(" expr [ "," expr ] ")" ;
 arm        = ID [ "(" list(ID) ")" ] "=>" expr ;
 list(X)    = [ X { "," X } [ "," ] ] ;
@@ -39,9 +40,17 @@ nonempty(X) = X { "," X } [ "," ] ;
 
 演算子の優先順位は高い順に単項 `!` と `-`、`*`、`+` と `-`、`< <= > >=`、`== !=`、`&&`、`||` とする。二項演算子は左結合。関数の引数とローカル変数の初期化式は左から右へ評価し、`if` と短絡演算では選ばれた式だけを評価する。
 
-`requires` は引数を、`ensures` は引数と `result` を参照できる。各節は真偽値を返す。契約からユーザー定義関数は呼び出せない。本体とプロパティから同一モジュールにある純粋な関数を呼び出せる。再帰や16段以上の呼び出しは拒否する。モジュール名とレイヤー名はベースラインに含まれる。この単一モジュールの実装では、レイヤー間の依存は生じない。
+`requires` は引数を、`ensures` は引数と `result` を参照できる。各節は真偽値を返す。契約からユーザー定義関数は呼び出せない。本体とプロパティから純粋な関数を呼び出せる。再帰や16段以上の呼び出しは拒否する。
 
 `?implementation` は未記入の式を表す。検証用コアは `E_HOLE` を報告し、分かる範囲で期待型、参照できる名前と型、許可されるエフェクトを表示する。ホールを含む関数は検証やGoコード生成に進めない。
+
+## モジュールとレイヤー
+
+プロジェクトディレクトリの直下にあるUTF-8の `.amber` ファイルを読み込む。モジュール名はプロジェクト内で一意で、`sim` は予約されている。修飾のない型名と関数名は同じモジュールで解決する。別モジュールの宣言には `stock.Quantity`、`stock.remove(...)`、`stock.State.Ready` のようにモジュール名を付ける。`private fn` は宣言したモジュール内から呼び出せる。
+
+`policy.json` の `layers` に各レイヤーの `depends_on` と `effects` を配列で指定する。同じレイヤー間の参照は許可される。異なるレイヤーの関数・型・列挙コンストラクタへの参照には、参照元の `depends_on` に参照先を直接指定する必要がある。宣言するエフェクトはモジュールのレイヤーで許可されている必要がある。レイヤー名とポリシーはベースラインに含まれる。
+
+コンパイル、`check`、`snapshot`、`gate`、`package` にディレクトリを指定できる。プロジェクトから生成した実行ファイルでは、呼び出す関数を `orders.fulfill` のような修飾名で指定する。
 
 ## 列挙型とパターンマッチ
 

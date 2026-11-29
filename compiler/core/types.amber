@@ -59,6 +59,10 @@ fn binding(data: String, name: String, from: Int, token: Token) -> Term effects 
 }
 
 fn declaration(ctx: Core, token: Token, keyword: String, name: String) -> Token effects {} {
+    if source_is_project(ctx.source) {
+        let initial = read_module_header(ctx.source, scan(ctx.source, 0));
+        return project_declaration(ctx.source, token, keyword, name, initial.name.spelling);
+    }
     if token.kind == 0 { return token; }
     if same(token.spelling, keyword) {
         let id = scan(ctx.source, token.end);
@@ -67,13 +71,33 @@ fn declaration(ctx: Core, token: Token, keyword: String, name: String) -> Token 
     return declaration(ctx, scan(ctx.source, token.end), keyword, name);
 }
 
-fn recognized_type(ctx: Core, token: Token) -> Token effects {} {
-    if same(token.spelling, "Int") || same(token.spelling, "Bool") { return scan(ctx.source, token.end); }
-    let found = declaration(ctx, ctx.declarations, "type", token.spelling);
-    if token.kind != 1 || (found.kind == 0 && !is_enum(ctx, token.spelling)) {
-        let issue = error_at(token.start, pair("unknown type ", token.spelling));
+fn recognized_type(ctx: Core, token: Token) -> Parsed effects {} {
+    let next = scan(ctx.source, token.end);
+    if source_is_project(ctx.source) && same(next.spelling, ".") {
+        let target = find_module(ctx.source, scan(ctx.source, 0), token.spelling);
+        if target.name.kind == 0 {
+            let issue = error_at(token.start, pair("unknown module ", token.spelling));
+        }
+        let member = scan(ctx.source, next.end);
+        let edge = check_layer(ctx.source, token, target);
+        let key = symbol_in(ctx.source, target.name.spelling, member.spelling);
+        let checked = declared_type(ctx, member, key);
+        return new Parsed(key, scan(ctx.source, member.end));
     }
-    return scan(ctx.source, token.end);
+    if same(token.spelling, "Int") || same(token.spelling, "Bool") {
+        return new Parsed(token.spelling, next);
+    }
+    let key = local_symbol(ctx.source, token);
+    let checked = declared_type(ctx, token, key);
+    return new Parsed(key, next);
+}
+
+fn declared_type(ctx: Core, token: Token, key: String) -> String effects {} {
+    let found = declaration(ctx, ctx.declarations, "type", key);
+    if token.kind != 1 || (found.kind == 0 && !is_enum(ctx, key)) {
+        return error_at(token.start, pair("unknown type ", token.spelling));
+    }
+    return "";
 }
 
 fn require_kind(value: Term, expected: String) -> String effects {} {
@@ -84,7 +108,9 @@ fn require_kind(value: Term, expected: String) -> String effects {} {
 fn coerce(ctx: Core, value: Term, expected: String) -> String effects {} {
     if same(value.kind, expected) { return ""; }
     if same(base(ctx, value.kind), "Int") && same(base(ctx, expected), "Int") && (same(value.kind, "Int") || same(expected, "Int")) { return ""; }
-    return require_kind(value, expected);
+    let wanted = format_type_name(ctx.source, expected);
+    let actual = format_type_name(ctx.source, value.kind);
+    return error_at(value.next.start, three(pair("expected ", wanted), ", got ", actual));
 }
 
 fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} {

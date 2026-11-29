@@ -1,0 +1,17 @@
+module orders layer application;
+
+enum Fulfillment { Shipped(stock.Quantity), OutOfStock }
+
+fn fulfill(on_hand: stock.Quantity, ordered: stock.Quantity) -> Fulfillment
+    effects {}
+    ensures match result {
+        Shipped(remaining) => ordered <= on_hand && remaining == on_hand - ordered,
+        OutOfStock => ordered > on_hand,
+    };
+{
+    return if ordered <= on_hand {
+        Fulfillment.Shipped(stock.remove(on_hand, ordered))
+    } else {
+        Fulfillment.OutOfStock
+    };
+}

@@ -15,6 +15,10 @@ fn module_start(source: String) -> Token effects {} {
 
 fn format_baseline(source: String, start: Token, program: VerifiedModule) -> String effects {} {
     let module_header = canonical(source, scan(source, 0), start.start);
+    if source_is_project(source) {
+        let policy = text.slice(source, 1, source_payload_start(source) - 1);
+        return three("amber-gate-v1\nproject\n", policy, three(module_header, "\n", program.api));
+    }
     return three("amber-gate-v1\n", pair(module_header, "\n"), program.api);
 }
 

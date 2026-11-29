@@ -134,7 +134,7 @@ func validateGenerated(code string) {
 }
 
 func load(path string) string {
-	value, err := os.ReadFile(path)
+	value, err := readCompilerInput(path)
 	if err != nil {
 		return Fail(err.Error())
 	}
