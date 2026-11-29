@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 pub(in crate::ir) mod aarch64;
 pub(super) mod bounds;
 pub(in crate::ir) mod macho;
+mod operations;
 pub(in crate::ir) mod pe;
 mod wasm_code;
 mod wide;

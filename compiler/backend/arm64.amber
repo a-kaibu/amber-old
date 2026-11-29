@@ -1,0 +1,119 @@
+fn arm_condition(tag: Int, signed: Bool) -> Int effects {} {
+    if tag == 15 { return 0; }
+    if tag == 16 { return 1; }
+    if signed {
+        if tag == 17 { return 11; }
+        if tag == 18 { return 13; }
+        if tag == 19 { return 12; }
+        if tag == 20 { return 10; }
+    } else {
+        if tag == 17 { return 3; }
+        if tag == 18 { return 9; }
+        if tag == 19 { return 8; }
+        if tag == 20 { return 2; }
+    }
+    let invalid = text.fail("invalid ARM64 comparison");
+    return 0;
+}
+
+fn arm_set_condition(condition: Int) -> String effects {} {
+    let parity = binary_division(condition, 2, 1).remainder;
+    return binary_le(2594113504 + (condition + 1 - parity * 2) * 4096, 4);
+}
+
+fn arm_number(tag: Int, wide: Bool) -> String effects {} {
+    if !wide {
+        if tag == 10 { return "\x00\x00\x01\x8b"; }
+        if tag == 11 { return "\x00\x00\x01\xcb"; }
+        if tag == 12 { return "\x00\x7c\x01\x9b"; }
+        if tag == 13 { return "\xe0\x03\x00\xcb"; }
+        if tag == 14 { return "\x21\x00\x80\xd2\x00\x00\x01\xca"; }
+        return pair("\x1f\x00\x01\xeb", arm_set_condition(arm_condition(tag, true)));
+    }
+    // The signed 128-bit ABI loads x1:x0 and x3:x2.
+    if tag == 10 { return "\x00\x00\x02\xab\x21\x00\x03\x9a"; }
+    if tag == 11 { return "\x00\x00\x02\xeb\x21\x00\x03\xda"; }
+    if tag == 12 { return "\x04\x7c\xc2\x9b\x24\x10\x02\x9b\x61\x10\x00\x9b\x00\x7c\x02\x9b"; }
+    if tag == 13 { return "\xe0\x03\x00\xeb\xe1\x03\x01\xda"; }
+    if tag == 14 { return "\x21\x00\x80\xd2\x00\x00\x01\xca\x01\x00\x80\xd2"; }
+    let low = arm_set_condition(arm_condition(tag, false));
+    let high = arm_set_condition(arm_condition(tag, true));
+    return three("\x3f\x00\x03\xeb\x81\x00\x00\x54\x1f\x00\x02\xeb", three(low, "\x02\x00\x00\x14", high), "\x01\x00\x80\xd2");
+}
+
+fn arm_move_chunks(records: String, at: Int, register: Int, halfword: Int) -> String effects {} {
+    if halfword == 4 { return ""; }
+    let piece = binary_read_le(records, at, 2);
+    let next = arm_move_chunks(records, at + 2, register, halfword + 1);
+    if piece == 0 { return next; }
+    return pair(binary_le(4068474880 + halfword * 2097152 + piece * 32 + register, 4), next);
+}
+
+fn arm_immediate(records: String, at: Int, register: Int) -> String effects {} {
+    let lower = binary_read_le(records, at, 2);
+    return pair(binary_le(3531603968 + lower * 32 + register, 4), arm_move_chunks(records, at + 2, register, 1));
+}
+
+fn arm_adjust_piece(opcode: Int, destination: Int, source: Int, magnitude: Int) -> String effects {} {
+    if magnitude == 0 && destination == source { return ""; }
+    if magnitude < 4096 {
+        return binary_le(opcode + magnitude * 1024 + source * 32 + destination, 4);
+    }
+    let limit = binary_division(magnitude, 4096, 1).quotient;
+    return arm_adjust_shifted(opcode, destination, source, magnitude, limit);
+}
+
+fn arm_adjust_shifted(opcode: Int, destination: Int, source: Int, magnitude: Int, limit: Int) -> String effects {} {
+    if limit > 4095 { return arm_adjust_shifted(opcode, destination, source, magnitude, 4095); }
+    let word = opcode + 4194304 + limit * 1024 + source * 32 + destination;
+    return pair(binary_le(word, 4), arm_adjust_piece(opcode, destination, destination, magnitude - limit * 4096));
+}
+
+fn arm_adjust(records: String, at: Int, destination: Int, source: Int) -> String effects {} {
+    let offset = binary_read_le(records, at, 4);
+    if offset >= 2147483648 { return arm_adjust_piece(3506438144, destination, source, 4294967296 - offset); }
+    return arm_adjust_piece(2432696320, destination, source, offset);
+}
+
+// Operation tag, two register or mode bytes, and an eight-byte operand.
+fn arm_operation(records: String, at: Int) -> String effects {} {
+    let tag = text.byte(records, at);
+    if tag == 0 { return "\x00\x00\x00\x94"; } // bl
+    if tag == 1 { return "\x00\x00\x00\x14"; } // b
+    if tag == 2 { return "\x00\x00\x00\xb4"; } // cbz x0
+    if tag == 3 { return "\xfd\x7b\xbf\xa9\xfd\x03\x00\x91"; } // function prologue
+    if tag == 4 { return "\xbf\x03\x00\x91\xfd\x7b\xc1\xa8\xc0\x03\x5f\xd6"; } // function return
+    if tag == 5 { return "\x00\x00\x20\xd4"; } // brk
+    if tag == 6 { return "\xff\x03\x40\xf9"; } // stack probe
+    let first = text.byte(records, at + 1);
+    let second = text.byte(records, at + 2);
+    if tag == 7 {
+        if first != 0 { return "\xe0\x07\xbf\xa9"; }
+        return "\xe0\x0f\x1f\xf8";
+    }
+    if tag == 8 { return arm_adjust(records, at + 3, first, second); }
+    if tag == 9 { return binary_le(4181721376 + first + second * 1024, 4); } // ldr xN, [x9, #0 or #8]
+    if tag == 10 {
+        if first != 0 { return "\x20\x01\x00\xf9\x21\x05\x00\xf9"; }
+        return "\x20\x01\x00\xf9";
+    }
+    if tag == 11 { return arm_immediate(records, at + 3, first); }
+    if tag == 12 { return arm_number(first, second != 0); }
+    return text.fail("invalid ARM64 operation");
+}
+
+fn arm_operation_regions(records: String, at: Int, count: Int) -> String effects {} {
+    if count == 0 { return ""; }
+    if count == 1 {
+        let code = arm_operation(records, at);
+        return pair(binary_le(text.length(code), 2), code);
+    }
+    let left = binary_division(count, 2, 1).quotient;
+    return pair(arm_operation_regions(records, at, left), arm_operation_regions(records, at + left * 11, count - left));
+}
+
+fn encode_arm_operations(records: String) -> String effects {} {
+    let size = binary_division(text.length(records), 11, 1);
+    if size.remainder != 0 { return text.fail("invalid ARM64 operation records"); }
+    return arm_operation_regions(records, 0, size.quotient);
+}

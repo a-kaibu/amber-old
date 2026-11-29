@@ -33,8 +33,7 @@ pub(in crate::ir) fn aarch64(
         0xd63f0200, // blr x16
         0xd4200000, // brk if ExitProcess returns
     ];
-    let code = arm::machine_code(module, &[], &startup, width)?;
-    let code: Vec<u8> = code.into_iter().flat_map(u32::to_le_bytes).collect();
+    let code = arm::machine_code(module, &[], &startup, width, compiler)?;
     compiler.text_entry(
         "a_link_windows_pe",
         &[&code, b"aarch64"],

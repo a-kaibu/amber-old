@@ -84,7 +84,7 @@ fn x86_operation_regions(records: String, at: Int, count: Int) -> String effects
     if count == 0 { return ""; }
     if count == 1 {
         let code = x86_operation(records, at);
-        return pair(binary_byte(text.length(code)), code);
+        return pair(binary_le(text.length(code), 2), code);
     }
     let left = binary_division(count, 2, 1).quotient;
     return pair(x86_operation_regions(records, at, left), x86_operation_regions(records, at + left * 10, count - left));

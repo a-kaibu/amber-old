@@ -13,11 +13,7 @@ pub(in crate::ir) fn executable(
         0xa8c17bfd, // restore fp and lr
         0xd65f03c0, // return to dyld with the exit status
     ];
-    let instructions = aarch64::machine_code(module, &prologue, &startup, width)?;
-    let code: Vec<u8> = instructions
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect();
+    let code = aarch64::machine_code(module, &prologue, &startup, width, compiler)?;
     let identity = Sha256::digest(&code);
     let mut image = compiler.text_entry(
         "a_link_macos_macho",

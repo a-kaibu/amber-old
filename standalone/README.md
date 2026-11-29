@@ -33,7 +33,7 @@ wasmtime run --dir . "$wasm" link-compiler build/compiler.amber "$wasm" build/am
 
 x86-64、ARM64、Wasm の直接コード生成は共通の型付き SSA を使います。任意精度で定数演算を簡約し、到達しない分岐と関数を取り除きます。整数幅は、簡約後に実行時へ残る演算と値について検査します。値が使われる範囲をもとにスタックや Wasm のローカルを再利用します。
 
-x86-64 と Wasm の関数本体は Amber でエンコードします。x86-64 は Linux と Windows で、Wasm はブラウザと WASI Preview 3 で、制御フロー、呼び出し、整数演算のエンコーダを共有します。
+x86-64、ARM64、Wasm の関数本体は Amber でエンコードします。同じ命令セットを使うターゲット間で、制御フロー、呼び出し、整数演算のエンコーダを共有します。
 
 Linux ELF、Windows PE、macOS Mach-O、ブラウザ用 Wasm、WASI Preview 3 Component の組み立ては Amber で実装しています。Mach-O の署名に使うハッシュ計算は実行器が担当します。次世代のコンパイラにもこのリンカーが含まれます。
 

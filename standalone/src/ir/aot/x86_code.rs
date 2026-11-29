@@ -1,7 +1,6 @@
-use super::{Answer, Program, Value, Width, ssa};
+use super::{Answer, Program, Value, Width, operations::Operations, ssa};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 pub(super) fn emit(
     module: &ssa::Module,
@@ -36,7 +35,8 @@ pub(super) fn emit(
         };
         lowering.block(&function.body, None)?;
     }
-    let (mut bytes, regions) = code.finish(compiler, startup)?;
+    let (mut bytes, regions) =
+        code.finish(compiler, "a_encode_x86_operations", Vec::new(), startup)?;
     for (site, target) in calls
         .into_iter()
         .map(|(site, target)| (site, labels[&target]))
@@ -73,50 +73,15 @@ enum Operation {
     Primitive,
 }
 
-#[derive(Default)]
-struct Encoding(Vec<u8>);
+type Encoding = Operations<2>;
 
 impl Encoding {
-    fn index(&self) -> usize {
-        self.0.len() / 10
-    }
-
     fn push(&mut self, operation: Operation) -> usize {
-        let index = self.index();
-        self.operand(operation, 0, 0);
-        index
+        self.write([operation as u8, 0], 0)
     }
 
     fn operand(&mut self, operation: Operation, register: u8, value: u64) {
-        self.0.extend([operation as u8, register]);
-        self.0.extend(value.to_le_bytes());
-    }
-
-    fn finish(self, compiler: &Program, startup: &[u8]) -> Answer<(Vec<u8>, Vec<Range<usize>>)> {
-        let encoded =
-            compiler.text_entry("a_encode_x86_operations", &[&self.0], &mut crate::no_solver)?;
-        let mut remaining = encoded.as_slice();
-        let mut bytes = Vec::new();
-        let mut regions = Vec::with_capacity(self.index());
-        for index in 0..self.index() {
-            let (&length, code) = remaining
-                .split_first()
-                .ok_or("incomplete x86-64 encoding")?;
-            let (operation, rest) = code
-                .split_at_checked(length.into())
-                .ok_or("truncated x86-64 instruction")?;
-            let start = bytes.len();
-            bytes.extend_from_slice(operation);
-            regions.push(start..bytes.len());
-            if index == 0 {
-                bytes.extend_from_slice(startup);
-            }
-            remaining = rest;
-        }
-        if !remaining.is_empty() {
-            return Err("unexpected bytes after x86-64 encoding".into());
-        }
-        Ok((bytes, regions))
+        self.write([operation as u8, register], value);
     }
 }
 
