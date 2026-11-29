@@ -167,7 +167,9 @@ fn core_call(ctx: Core, token: Token, actual: Token, key: String) -> Term effect
     let source = ctx.source;
     let id = declaration(ctx, ctx.declarations, "fn", key);
     if id.kind == 0 {
-        let problem = error_at(token.start, pair("unknown function ", token.spelling));
+        let scenario = declaration(ctx, ctx.declarations, "simulation", key);
+        if scenario.kind != 0 { return core_scenario_call(ctx, token, actual, scenario, key); }
+        return new Term(error_at(token.start, pair("unknown function ", token.spelling)), "", "", "", token);
     }
     let visibility = check_function_visibility(source, token, id);
     let params = parameters(ctx, take(source, scan(source, id.end), "("), actual, true, 0);

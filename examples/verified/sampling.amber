@@ -1,0 +1,17 @@
+module sampling layer application;
+
+fn below_limit(limit: Int) -> Bool effects {Random}
+    requires limit >= 0;
+{
+    return sim.roll() < limit;
+}
+
+simulation starts_at_epoch effects {Clock} {
+    seeds 3;
+    invariant sim.now() == 1700000000;
+}
+
+simulation samples_are_bounded effects {Random} {
+    seeds 100;
+    invariant below_limit(100);
+}

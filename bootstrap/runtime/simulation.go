@@ -26,10 +26,27 @@ type SimulationEvent struct {
 }
 
 type simulationInvocation struct {
-	Function string    `json:"function"`
-	Args     Arguments `json:"args"`
-	Seed     *uint32   `json:"seed"`
-	Trace    bool      `json:"trace"`
+	Function string     `json:"function"`
+	Args     Arguments  `json:"args"`
+	Seed     *uint32    `json:"seed"`
+	Trace    bool       `json:"trace"`
+	Sweep    *seedRange `json:"sweep,omitempty"`
+	Simulate bool       `json:"simulate,omitempty"`
+}
+
+type simulationRecordingValue struct {
+	Result any               `json:"result"`
+	Seed   uint32            `json:"seed"`
+	Trace  []SimulationEvent `json:"trace"`
+}
+
+func executeSimulation(fn SimulationEntry, args Arguments, seed uint32) (any, *Simulation) {
+	sim := NewSimulation(seed)
+	return fn(args, sim), sim
+}
+
+func makeRecording(result any, seed uint32, sim *Simulation) simulationRecordingValue {
+	return simulationRecordingValue{result, seed, sim.Trace()}
 }
 
 func NewSimulation(seed uint32) *Simulation {

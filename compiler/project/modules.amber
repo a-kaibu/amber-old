@@ -205,7 +205,7 @@ fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effe
         let target = find_module(source, scan(source, 0), prefix_token.spelling);
         if target.name.kind != 0 {
             let key = symbol_in(source, target.name.spelling, member.spelling);
-            if same(after.spelling, "(") && declaration(ctx, ctx.declarations, "fn", key).kind != 0 {
+            if same(after.spelling, "(") && (declaration(ctx, ctx.declarations, "fn", key).kind != 0 || declaration(ctx, ctx.declarations, "simulation", key).kind != 0) {
                 return core_call(ctx, prefix_token, scan(source, after.end), key);
             }
             if same(after.spelling, ".") {

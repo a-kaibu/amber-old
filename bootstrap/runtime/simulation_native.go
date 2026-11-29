@@ -16,35 +16,61 @@ import (
 )
 
 func HandleSimulation(compile func(String) String) bool {
-	if len(os.Args) < 2 || os.Args[1] != "run" {
+	if len(os.Args) < 2 {
 		return false
 	}
-	runEntry(func() { fmt.Print(runSimulation(compile, os.Args[2:])) })
+	mode, args := os.Args[1], os.Args[2:]
+	switch mode {
+	case "run":
+		runEntry(func() { fmt.Print(runSimulation(compile, args)) })
+	case "sweep", "simulate":
+		ok := false
+		runEntry(func() { ok = checkSimulations(compile, mode, args) })
+		if !ok {
+			os.Exit(1)
+		}
+	default:
+		return false
+	}
 	return true
+}
+
+func simulationFlags(name string) *flag.FlagSet {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	return flags
+}
+
+func parseSimulationFlags(options *flag.FlagSet, args []string) {
+	if err := options.Parse(args); err != nil {
+		Fail(err.Error())
+	}
+	if options.NArg() != 0 {
+		Fail("unexpected argument: " + options.Arg(0))
+	}
+}
+
+func decodeSimulationArguments(raw string) Arguments {
+	var args Arguments
+	if err := json.Unmarshal([]byte(raw), &args); err != nil || args == nil {
+		Fail("E_INPUT: expected a JSON array of arguments")
+	}
+	return args
 }
 
 func runSimulation(compile func(String) String, args []string) string {
 	if len(args) < 2 {
 		return Fail("usage: amber run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--replay FILE]")
 	}
-	options := flag.NewFlagSet("run", flag.ContinueOnError)
-	options.SetOutput(io.Discard)
+	options := simulationFlags("run")
 	rawArgs := options.String("args", "[]", "JSON argument array")
 	seed := options.String("seed", "", "unsigned 32-bit seed")
 	var replay string
 	options.StringVar(&replay, "replay", "", "run recording to replay")
 	options.StringVar(&replay, "foreign-trace", "", "alias for replay")
-	if err := options.Parse(args[2:]); err != nil {
-		return Fail(err.Error())
-	}
-	if options.NArg() != 0 {
-		return Fail("unexpected argument: " + options.Arg(0))
-	}
+	parseSimulationFlags(options, args[2:])
 
-	invocation := simulationInvocation{Function: args[1], Trace: true}
-	if err := json.Unmarshal([]byte(*rawArgs), &invocation.Args); err != nil || invocation.Args == nil {
-		return Fail("E_INPUT: expected a JSON array of arguments")
-	}
+	invocation := simulationInvocation{Function: args[1], Trace: true, Args: decodeSimulationArguments(*rawArgs)}
 	value := uint32(defaultSimulationSeed)
 	var recording map[string]any
 	if replay != "" {
@@ -65,22 +91,7 @@ func runSimulation(compile func(String) String, args []string) string {
 		value = uint32(parsed)
 	})
 	invocation.Seed = &value
-	input, err := json.Marshal(invocation)
-	if err != nil {
-		return Fail(err.Error())
-	}
-	code := compile(load(args[0]))
-	dir, err := os.MkdirTemp("", "amber-run-")
-	if err != nil {
-		return Fail(err.Error())
-	}
-	defer os.RemoveAll(dir)
-	cmd := exec.Command(buildGenerated(dir, code))
-	cmd.Stdin = bytes.NewReader(input)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return Fail(fmt.Sprintf("run failed: %v\n%s", err, strings.TrimSpace(string(output))))
-	}
+	output := executeSimulationProgram(compile, args[0], invocation)
 	if replay != "" {
 		actual, _ := simulationRecording(output)
 		if !reflect.DeepEqual(actual, recording) {
@@ -88,6 +99,26 @@ func runSimulation(compile func(String) String, args []string) string {
 		}
 	}
 	return string(output)
+}
+
+func executeSimulationProgram(compile func(String) String, path string, invocation simulationInvocation) []byte {
+	input, err := json.Marshal(invocation)
+	if err != nil {
+		Fail(err.Error())
+	}
+	code := compile(load(path))
+	dir, err := os.MkdirTemp("", "amber-run-")
+	if err != nil {
+		Fail(err.Error())
+	}
+	defer os.RemoveAll(dir)
+	cmd := exec.Command(buildGenerated(dir, code))
+	cmd.Stdin = bytes.NewReader(input)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		Fail(fmt.Sprintf("run failed: %v\n%s", err, strings.TrimSpace(string(output))))
+	}
+	return output
 }
 
 func simulationRecording(data []byte) (map[string]any, uint32) {

@@ -2,6 +2,7 @@ struct VerifiedFunction {
     code: String,
     entry: String,
     exported: String,
+    boolean_entry: String,
     signature_end: Token,
     next: Token,
 }
@@ -11,6 +12,7 @@ struct VerifiedModule {
     entries: String,
     exported: String,
     api: String,
+    boolean_entries: String,
 }
 
 fn verified_refinement(ctx: Core, id: Token) -> Parsed effects {} {
@@ -29,11 +31,12 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
     let source = ctx.source;
     let name = check_name(source, id);
     let unique = unique_declaration(ctx, "fn", id);
+    let distinct = no_other_callable(ctx, "simulation", id);
     let params = parameters(ctx, take(source, name.next, "("), id, false, 0);
     let output = recognized_type(ctx, take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     let storage = has_word(effects_decl.code, "Storage");
-    let simulation = simulation_effects(effects_decl.code);
+    let uses_sim = simulation_effects(effects_decl.code);
     let initial_state = initial_storage(storage);
     let pre_context = pure_context(source, ctx.declarations, params.bindings, false, initial_state, ctx.schema);
     let pre = clauses(pre_context, effects_decl.next, "requires");
@@ -49,8 +52,8 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
     let display = public_symbol(source, id);
     let possible = establish(ctx, id.start, proof_scope, assumptions, "sat", pair("impossible precondition for ", display));
     let checked = establish(ctx, id.start, proof_scope, both(assumptions, violation), "unsat", pair("contract or call obligation failed for ", display));
-    let go_params = parameter_prefix(simulation, "amber_sim *amber.Simulation", parameter_prefix(storage, "amber_storage *amber.StorageState", params.go_code));
-    let go_values = parameter_prefix(simulation, "amber_sim", parameter_prefix(storage, "amber_storage", params.go_args));
+    let go_params = parameter_prefix(uses_sim, "amber_sim *amber.Simulation", parameter_prefix(storage, "amber_storage *amber.StorageState", params.go_code));
+    let go_values = parameter_prefix(uses_sim, "amber_sim", parameter_prefix(storage, "amber_storage", params.go_args));
     let key = local_symbol(source, id);
     let go_name = pair("a_", key);
     let head = three(pair("func ", go_name), pair("(", go_params), three(") amber.", base(ctx, output.code), " {\n"));
@@ -60,10 +63,10 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
     let validation = three("if !(", go_and(params.go_check, pre.go_pre), ") { amber.Fail(\"argument violates refinement or precondition\") }\n");
     let dispatch = three(pair("return ", go_name), "(", pair(go_values, ")\n},\n"));
     let entry = pair(three(entry_head, arity, params.go_decode), three(store_setup(storage), validation, dispatch));
-    let public_params = parameter_prefix(simulation, "amber_sim *amber.Simulation", parameter_prefix(storage, "storage *amber.Storage", params.go_code));
+    let public_params = parameter_prefix(uses_sim, "amber_sim *amber.Simulation", parameter_prefix(storage, "storage *amber.Storage", params.go_code));
     let public_guard = go_and(params.go_check, pre.go_pre);
-    let exported = go_public(key, go_name, public_params, go_values, base(ctx, output.code), public_guard, storage, simulation);
-    return new VerifiedFunction(code, entry, exported, pre.next, value.next);
+    let exported = go_public(key, go_name, public_params, go_values, base(ctx, output.code), public_guard, storage, uses_sim);
+    return new VerifiedFunction(code, entry, exported, boolean_run_entry(display, output.code), pre.next, value.next);
 }
 
 fn initial_storage(present: Bool) -> String effects {} {
@@ -86,9 +89,9 @@ fn store_setup(present: Bool) -> String effects {} {
     return "";
 }
 
-fn go_public(id: String, target: String, params: String, values: String, kind: String, pre: String, storage: Bool, simulation: Bool) -> String effects {} {
+fn go_public(id: String, target: String, params: String, values: String, kind: String, pre: String, storage: Bool, uses_sim: Bool) -> String effects {} {
     let head = three(three("func Amber_", id, "("), params, three(") (amber.", kind, ", error) {\n"));
-    let checked = simulation_guard(simulation, pre);
+    let checked = simulation_guard(uses_sim, pre);
     let validation = three("if !(", checked, ") { return zero, amber.ContractError() }\n");
     let dispatch = three(pair("return ", target), "(", pair(values, "), nil\n"));
     let body = three(three("var zero amber.", kind, "\n"), validation, dispatch);
@@ -131,6 +134,17 @@ fn unique_declaration(ctx: Core, keyword: String, name: Token) -> String effects
     if first.start != name.start {
         return error_at(name.start, three(pair("duplicate ", keyword), " ", name.spelling));
     }
+    return "";
+}
+
+fn no_other_callable(ctx: Core, keyword: String, name: Token) -> String effects {} {
+    let other = declaration(ctx, ctx.declarations, keyword, local_symbol(ctx.source, name));
+    if other.kind != 0 { return error_at(name.start, pair("duplicate callable ", name.spelling)); }
+    return "";
+}
+
+fn boolean_run_entry(label: String, kind: String) -> String effects {} {
+    if same(kind, "Bool") { return pair(text.quote(label), ": 0,\n"); }
     return "";
 }
 

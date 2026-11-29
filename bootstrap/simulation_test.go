@@ -95,3 +95,65 @@ fn two_rolls() -> Pair effects {Random} { return Pair.Values(roll(), roll()); }
 		invoke(t, "layer application does not allow Random", "check", project)
 	})
 }
+
+func testSimulationScenarios(t *testing.T, root, compiler string, invoke func(*testing.T, string, ...string)) {
+	t.Run("sweep and simulate record the first failure", func(t *testing.T) {
+		dir := t.TempDir()
+		source := filepath.Join(dir, "sampling.amber")
+		sample := readFile(t, filepath.Join(root, "examples", "verified", "sampling.amber"))
+		writeFile(t, source, sample)
+		command := func(code int, expected string, args ...string) {
+			t.Helper()
+			cmd := exec.Command(compiler, args...)
+			cmd.Dir = root
+			out, err := cmd.CombinedOutput()
+			actualCode := cmd.ProcessState
+			if actualCode == nil || actualCode.ExitCode() != code || strings.TrimSpace(string(out)) != expected {
+				t.Fatalf("amber %v returned %v\n%s\nexpected exit %d and %s", args, err, out, code, expected)
+			}
+		}
+		record := filepath.Join(dir, "runs", "failure.json")
+		command(0, `{"ok":true,"tested":4}`, "sweep", source, "below_limit", "--args", "[100]", "--seeds", "4", "--record", record)
+		const failure = `{"result":false,"seed":7,"trace":[{"call":"sim.roll","value":98}]}`
+		command(1, `{"ok":false,"tested":2,"first_failure":`+failure+`}`, "sweep", source, "below_limit", "--args", "[98]", "--start-seed", "6", "--seeds", "10", "--record", record)
+		if got := strings.TrimSpace(readFile(t, record)); got != failure {
+			t.Fatalf("record = %s, want %s", got, failure)
+		}
+		command(0, failure, "run", source, "below_limit", "--args", "[98]", "--replay", record)
+		command(0, `{"ok":true,"tested":1}`, "sweep", source, "below_limit", "--args", "[100]", "--start-seed", "4294967295", "--seeds", "1")
+		invoke(t, "sweep seed range must be nonempty", "sweep", source, "below_limit", "--start-seed", "4294967295", "--seeds", "2")
+		invoke(t, "sweep seed range must be nonempty", "sweep", source, "below_limit", "--seeds", "0")
+
+		command(0, `{"ok":true,"tested":3}`, "simulate", source, "starts_at_epoch")
+		command(0, `{"ok":true,"scenarios":{"samples_are_bounded":{"ok":true,"tested":100},"starts_at_epoch":{"ok":true,"tested":3}}}`, "simulate", source)
+		invoke(t, "unknown simulation", "simulate", source, "below_limit")
+		writeFile(t, source, sample+`
+fn numeric() -> Int effects {} { return 1; }
+fn uses_scenario() -> Bool effects {Clock} { return starts_at_epoch(); }
+simulation z_later effects {} { seeds 1; invariant true; }
+simulation mid_breaks effects {} { seeds 8; invariant false; }
+`)
+		invoke(t, "runnable function returning Bool", "sweep", source, "numeric")
+		const broken = `{"result":false,"seed":0,"trace":[]}`
+		command(1, `{"ok":false,"failed":"mid_breaks","scenarios":{"mid_breaks":{"ok":false,"tested":1,"first_failure":`+broken+`}}}`, "simulate", source, "--record", record)
+		command(0, broken, "run", source, "mid_breaks", "--replay", record)
+		command(0, `{"ok":true,"tested":1}`, "sweep", source, "uses_scenario", "--seeds", "1")
+
+		baseline := filepath.Join(dir, "approved.txt")
+		invoke(t, "", "snapshot", source, baseline)
+		writeFile(t, source, strings.Replace(readFile(t, source), "seeds 8;", "seeds 9;", 1))
+		invoke(t, "baseline mismatch", "gate", source, baseline)
+
+		for _, invalid := range []struct{ code, want string }{
+			{`simulation bad effects {} { seeds 0; invariant true; }`, "seed count must be between"},
+			{`simulation bad effects {} { seeds 4294967297; invariant true; }`, "seed count must be between"},
+			{`simulation bad effects {} { seeds 1; invariant 42; }`, "expected Bool"},
+			{`simulation bad effects {} { seeds 1; invariant sim.roll() >= 0; }`, "requires the Random effect"},
+			{`simulation bad effects {Random} { seeds 1; invariant below_limit(-1); }`, "simulation invariant cannot be evaluated safely"},
+			{`simulation below_limit effects {} { seeds 1; invariant true; }`, "duplicate callable"},
+		} {
+			writeFile(t, source, sample+invalid.code)
+			invoke(t, invalid.want, "check", source)
+		}
+	})
+}

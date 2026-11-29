@@ -1,0 +1,66 @@
+struct ScenarioHeader {
+    count: String,
+    capabilities: String,
+    next: Token,
+}
+
+struct VerifiedScenario {
+    code: String,
+    entry: String,
+    boolean_entry: String,
+    next: Token,
+}
+
+fn scenario_header(ctx: Core, id: Token) -> ScenarioHeader effects {} {
+    let source = ctx.source;
+    let name = check_name(source, id);
+    let declared = function_effects(source, name.next);
+    let seeds_at = take(source, take(source, declared.next, "{"), "seeds");
+    if seeds_at.kind != 2 {
+        let issue = error_at(seeds_at.start, "E_SIMULATION: expected seed count");
+    }
+    let count = amber_number(seeds_at.spelling);
+    if count < 1 || count > 4294967296 {
+        let issue = error_at(seeds_at.start, "E_SIMULATION: seed count must be between 1 and 4294967296");
+    }
+    let body_at = take(source, scan(source, seeds_at.end), ";");
+    return new ScenarioHeader(num.format(count), declared.code, take(source, body_at, "invariant"));
+}
+
+fn verified_scenario(ctx: Core, id: Token) -> VerifiedScenario effects {} {
+    let source = ctx.source;
+    let unique = unique_declaration(ctx, "simulation", id);
+    let distinct = no_other_callable(ctx, "fn", id);
+    let decl = scenario_header(ctx, id);
+    let storage = has_word(decl.capabilities, "Storage");
+    let uses_sim = simulation_effects(decl.capabilities);
+    let scope = new Core(source, ctx.declarations, "", 0, true, initial_storage(storage), ctx.schema, decl.capabilities, "");
+    let value = core_expression_as(scope, decl.next, 1, "Bool");
+    let kind_ok = require_kind(value, "Bool");
+    let next = take(source, take(source, value.next, ";"), "}");
+    let display = public_symbol(source, id);
+    let proof = pair(store_smt(storage), simulation_smt(decl.capabilities));
+    let safe = establish(ctx, id.start, proof, smt_unary("not", value.safe), "unsat", pair("simulation invariant cannot be evaluated safely for ", display));
+    let go_name = pair("a_", local_symbol(source, id));
+    let params = parameter_prefix(uses_sim, "amber_sim *amber.Simulation", parameter_prefix(storage, "amber_storage *amber.StorageState", ""));
+    let args = parameter_prefix(uses_sim, "amber_sim", parameter_prefix(storage, "amber_storage", ""));
+    let head = three(pair("func ", go_name), pair("(", params), ") amber.Bool {\n");
+    let code = three(head, three("return ", value.go_code, "\n"), "}\n");
+    let entry_head = pair(text.quote(display), ": func(values amber.Arguments, amber_sim *amber.Simulation) any {\n");
+    let entry_body = three("amber.CheckArity(values, 0)\n", store_setup(storage), three(pair("return ", go_name), three("(", args, ")"), "\n},\n"));
+    let target = three(text.quote(display), ": ", pair(decl.count, ",\n"));
+    return new VerifiedScenario(code, pair(entry_head, entry_body), target, next);
+}
+
+fn core_scenario_call(ctx: Core, ref: Token, actual: Token, id: Token, key: String) -> Term effects {} {
+    let source = ctx.source;
+    let visible = check_function_visibility(source, ref, id);
+    let next = take(source, actual, ")");
+    let decl = scenario_header(ctx, id);
+    let allowed = check_call_effects(ctx, ref, decl.capabilities);
+    let scope = new Core(source, ctx.declarations, "", step(ctx.call_depth), true, "", ctx.schema, decl.capabilities, effect_site(ctx, ref));
+    let value = core_expression_as(scope, decl.next, 1, "Bool");
+    let ok = require_kind(value, "Bool");
+    let args = parameter_prefix(simulation_effects(decl.capabilities), "amber_sim", "");
+    return new Term(three(pair("a_", key), "(", pair(args, ")")), value.smt, "Bool", value.safe, next);
+}

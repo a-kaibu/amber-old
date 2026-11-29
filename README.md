@@ -36,6 +36,14 @@ go build -o build/ledger.exe build/ledger.go
 
 `sim.now()` と `sim.roll()` は、実行ごとに初期化される仮想時計と乱数を使います。保存した実行結果を `--replay FILE` で照合できます。
 
+[シード範囲のテスト例](examples/verified/sampling.amber)では、`simulate` が宣言済みのシナリオを実行し、`sweep` が指定した関数と引数で失敗する最初のシードを探します。
+
+```powershell
+.\build\amber.exe simulate examples/verified/sampling.amber
+.\build\amber.exe sweep examples/verified/sampling.amber below_limit --args '[98]' --start-seed 6 --seeds 10 --record build/failure.json
+.\build\amber.exe run examples/verified/sampling.amber below_limit --args '[98]' --replay build/failure.json
+```
+
 ## 変更を検査する
 
 ```powershell

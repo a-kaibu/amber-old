@@ -144,6 +144,7 @@ fn take(source: String, token: Token, expected: String) -> Token effects {} {
 }
 
 fn reserved(name: String) -> Bool effects {} {
+    if same(name, "simulation") { return true; }
     return same(name, "module") || same(name, "layer") || same(name, "struct") || same(name, "fn") || same(name, "effects") || same(name, "let") || same(name, "return") || same(name, "if") || same(name, "else") || same(name, "new") || same(name, "true") || same(name, "false") || same(name, "requires") || same(name, "ensures") || same(name, "type") || same(name, "enum") || same(name, "extern") || same(name, "match") || same(name, "self") || same(name, "result") || same(name, "text") || same(name, "num");
 }
 

@@ -8,7 +8,7 @@
 
 ```ebnf
 module     = "module" ID "layer" ID ";" { declaration } ;
-declaration = refinement | enum | function | property ;
+declaration = refinement | enum | function | property | simulation ;
 refinement = "type" ID "=" "Int" "where" expr ";" ;
 enum       = "enum" ID "{" nonempty(variant) "}" ;
 variant    = ID [ "(" list(type_ref) ")" ] ;
@@ -18,6 +18,8 @@ effect     = "Storage" | "Clock" | "Random" ;
 property   = "property" ID "(" parameters ")" "effects" "{" "}"
              { "requires" expr ";" }
              "{" "cases" INTEGER ";" "expect" expr ";" "}" ;
+simulation = "simulation" ID "effects" "{" list(effect) "}"
+             "{" "seeds" INTEGER ";" "invariant" expr ";" "}" ;
 parameters = [ parameter { "," parameter } [ "," ] ] ;
 parameter  = ID ":" type_ref ;
 type_ref   = ID [ "." ID ] ;
@@ -79,6 +81,12 @@ nonempty(X) = X { "," X } [ "," ] ;
 
 `amber run PROJECT FUNCTION --args '[1,true]' --seed 7` は検証済みの関数を実行し、`result`、`seed`、`trace` をJSONで返す。トレースに時計、乱数、ストレージ操作の戻り値と、あれば引数を評価順に記録する。保存した出力を `--replay FILE` に指定すると、記録のシードを既定値に使い、結果とトレースを照合する。生成済み実行ファイルのJSON入力では `"seed":7` と `"trace":true` を指定できる。Goパッケージでは `Clock` または `Random` を宣言する関数の先頭に、ランタイムの `NewSimulation(seed)` で作った `*Simulation` を渡す。
 
+## シード範囲のテスト
+
+`amber sweep PROJECT FUNCTION --args '[100]' --start-seed 0 --seeds 100` は、公開の `Bool` 関数を指定された連続シードで実行する。既定の開始値は0、回数は100。シード範囲は空でなく、32ビット符号なし整数の範囲内に収める。時計、乱数、ストレージはシードごとに初期化する。最初の `false` で停止し、`ok`、`tested`、失敗時の `first_failure` を返す。失敗時の終了コードは1。`--record FILE` を指定すると、失敗した実行の記録を保存し、同じ引数を渡した `run --replay FILE` で照合できる。
+
+`simulation` 宣言には、シード0から試す回数を `seeds` に、期待する `Bool` 式を `invariant` に記述する。回数は1以上2³²以下。処理系は式の型、エフェクト、評価時の呼び出し前提を検証する。`amber simulate PROJECT NAME` で一つの宣言を実行し、名前を省略すると宣言の名前順で最初の失敗まで実行する。`--record FILE` はどちらの形式でも使える。ベースラインにはシミュレーション宣言全体を含める。障害計画の指定と並行・分散スケジュールは移植中である。
+
 ## 受理と信頼範囲
 
 コンパイラは型付きの項から、Goで実行する式、SMT上の値、安全に評価できる条件を導く。SMTの整数と真偽値をそれぞれAmberの `Int` と `Bool` に対応させる。ストレージは整数から整数へのSMT配列で、読み出しは `select`、書き込みは `store` に対応する。分岐では選択した経路で成立すべき義務を条件付きで生成する。純粋な呼び出しは実引数を仮引数へ代入して本体の式を展開する。
@@ -87,7 +95,7 @@ nonempty(X) = X { "," X } [ "," ] ;
 2. 条件を満たす入力に対して、到達する呼び出しの前提、戻り値の型制約、事後条件のいずれかに違反するモデルが存在しないことを確認する。
 3. プロパティも同様に、型制約と事前条件を満たすすべての入力で期待式が成り立つことを検査する。`cases` は正の整数を記載し、承認済み宣言として保存される。検証にサンプリングは使わない。
 
-反例がある場合は、ソース位置とZ3のモデルを返す。Z3の `unknown`、タイムアウト、失敗も受理しない。現行の検証は、Amberの型検査と証明義務生成、Z3の判定、Goコード生成、Goコンパイラとランタイムを信頼する。独立証明書の検査、生成Goの独立した意味比較、複数シードを使ったシミュレーション宣言、証明キャッシュは移植中である。自己再コンパイルの出力一致はブートストラップの固定点を検査する。
+反例がある場合は、ソース位置とZ3のモデルを返す。Z3の `unknown`、タイムアウト、失敗も受理しない。現行の検証は、Amberの型検査と証明義務生成、Z3の判定、Goコード生成、Goコンパイラとランタイムを信頼する。独立証明書の検査、生成Goの独立した意味比較、証明キャッシュは移植中である。自己再コンパイルの出力一致はブートストラップの固定点を検査する。
 
 `gate` は、公開関数のシグネチャと契約、篩型、列挙型、プロパティ、モジュールヘッダーをベースラインと比較する。空白とコメントは比較から除く。関数本体と非公開関数は対象外だが、候補に存在する関数は全て検証する。違反時は成果物を出力しない。`check`、`gate`、`package` は生成コードをGoコンパイラで検査する。
 

@@ -157,7 +157,11 @@ func CheckedMain(entries map[string]CheckedEntry) {
 	SimulationMain(runs)
 }
 
-func SimulationMain(entries map[string]SimulationEntry) {
+func SimulationMain(entries map[string]SimulationEntry, booleanTargets ...map[string]uint64) {
+	program := simulationProgram{entries: entries}
+	if len(booleanTargets) > 0 {
+		program.targets = booleanTargets[0]
+	}
 	Main(func(input String) String {
 		var invocation simulationInvocation
 		decoder := json.NewDecoder(strings.NewReader(input))
@@ -169,27 +173,33 @@ func SimulationMain(entries map[string]SimulationEntry) {
 		if err := decoder.Decode(&trailing); err != io.EOF {
 			return Fail("expected exactly one JSON invocation")
 		}
-		fn, exists := entries[invocation.Function]
-		if !exists {
-			return Fail(fmt.Sprintf("unknown function %q", invocation.Function))
-		}
-		seed := uint32(defaultSimulationSeed)
-		if invocation.Seed != nil {
-			seed = *invocation.Seed
-		}
-		simulation := NewSimulation(seed)
-		result := fn(invocation.Args, simulation)
-		if invocation.Trace {
-			result = struct {
-				Result any               `json:"result"`
-				Seed   uint32            `json:"seed"`
-				Trace  []SimulationEvent `json:"trace"`
-			}{result, seed, simulation.Trace()}
-		}
+		result := program.invoke(invocation)
 		value, err := json.Marshal(result)
 		if err != nil {
 			return Fail(fmt.Sprintf("could not encode result: %v", err))
 		}
 		return string(value) + "\n"
 	})
+}
+
+func (program simulationProgram) invoke(invocation simulationInvocation) any {
+	if invocation.Simulate {
+		return program.simulate(invocation.Function)
+	}
+	if invocation.Sweep != nil {
+		return program.sweep(invocation.Function, invocation.Args, *invocation.Sweep)
+	}
+	fn, exists := program.entries[invocation.Function]
+	if !exists {
+		return Fail(fmt.Sprintf("unknown function %q", invocation.Function))
+	}
+	seed := uint32(defaultSimulationSeed)
+	if invocation.Seed != nil {
+		seed = *invocation.Seed
+	}
+	result, sim := executeSimulation(fn, invocation.Args, seed)
+	if invocation.Trace {
+		return makeRecording(result, seed, sim)
+	}
+	return result
 }
