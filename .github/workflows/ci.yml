@@ -245,6 +245,27 @@ jobs:
           PATH= "$amber" run examples/indexed series.final_sample | grep -q '"result":30'
           PATH= "$amber" run examples/linear checkout.pay --args '[42]' | grep -q '"result":42'
           PATH= "$amber" protocols examples/linear | grep -q '"transaction.Payment"'
+      - name: Prove checked foreign contracts and replay ABI values
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          host="$(command -v node)"
+          source=examples/billing
+          PATH= "$amber" certify "$source" build/adapter.proof.json
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" audit "$source" build/adapter.proof.json
+          PATH= "$amber" run "$source" adapter.count_flags --args '[18446744073709551615]' > build/adapter-trace.json
+          grep -q '"result":64' build/adapter-trace.json
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" run "$source" adapter.count_flags --args '[18446744073709551615]' --replay build/adapter-trace.json > build/adapter-replay.json
+          cmp build/adapter-trace.json build/adapter-replay.json
+          sed 's/"value":64/"value":65/' build/adapter-trace.json > build/adapter-out-of-range.json
+          if PATH= "$amber" run "$source" adapter.count_flags --args '[18446744073709551615]' --replay build/adapter-out-of-range.json 2>build/adapter-error; then
+            exit 1
+          fi
+          grep -q E_FOREIGN_POSTCONDITION build/adapter-error
+          PATH= "$amber" simulate "$source" > build/billing-scenarios.json
+          grep -q '"concurrency.receipt_write_retry":{"ok":true,"tested":100}' build/billing-scenarios.json
+          grep -q '"replication.recover_replica":{"ok":true,"tested":32}' build/billing-scenarios.json
       - name: Package the static Linux compiler and exercise its next generation
         run: |
           set -eu

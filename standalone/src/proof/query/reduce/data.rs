@@ -22,14 +22,20 @@ pub(super) struct Variant<'a> {
     fields: Vec<&'a Expr<'a>>,
 }
 
-pub(super) enum Shape<'a> {
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Shape {
     Scalar(Sort),
-    Opaque(&'a str),
-    Product {
-        family: &'a str,
-        variant: &'a str,
-        fields: Vec<Rc<Shape<'a>>>,
+    Opaque(String),
+    Data {
+        family: String,
+        variants: Vec<CaseShape>,
     },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct CaseShape {
+    pub(super) tag: String,
+    pub(super) fields: Vec<Rc<Shape>>,
 }
 
 impl<'a> Schema<'a> {
@@ -125,16 +131,51 @@ impl<'a> Schema<'a> {
         Ok(name)
     }
 
-    pub(super) fn shape(&self, sort: &'a Expr<'a>) -> Answer<Rc<Shape<'a>>> {
+    pub(super) fn shape(&self, sort: &Expr<'_>) -> Answer<Rc<Shape>> {
         self.specialize(sort, &BTreeMap::new(), 0)
+    }
+
+    pub(super) fn constructor_shape(
+        &self,
+        tag: &str,
+        annotation: Option<&Expr<'_>>,
+        fields: &[Rc<Shape>],
+    ) -> Answer<Rc<Shape>> {
+        let variant = self.variants.get(tag).ok_or("unknown proof constructor")?;
+        let family = &self.families[variant.family];
+        if variant.arity != fields.len() {
+            return Err("invalid proof constructor arity".into());
+        }
+        if let Some(sort) = annotation {
+            if self.family(sort)? != variant.family {
+                return Err("wrong annotated type for proof constructor".into());
+            }
+            return self.shape(sort);
+        }
+        let mut bindings = BTreeMap::new();
+        for (field, actual) in variant.fields.iter().zip(fields) {
+            if let Expr::Atom(name) = field
+                && family.parameters.contains(name)
+            {
+                if let Some(old) = bindings.insert(*name, Rc::clone(actual))
+                    && old != *actual
+                {
+                    return Err("inconsistent proof type parameter".into());
+                }
+            }
+        }
+        if bindings.len() != family.parameters.len() {
+            return Err("proof constructor needs a full type annotation".into());
+        }
+        self.expand(variant.family, family, &bindings, 0)
     }
 
     fn specialize(
         &self,
-        sort: &'a Expr<'a>,
-        bindings: &BTreeMap<&'a str, Rc<Shape<'a>>>,
+        sort: &Expr<'_>,
+        bindings: &BTreeMap<&str, Rc<Shape>>,
         depth: usize,
-    ) -> Answer<Rc<Shape<'a>>> {
+    ) -> Answer<Rc<Shape>> {
         if depth >= 96 {
             return Err("proof datatype specialization is too deeply nested".into());
         }
@@ -146,7 +187,7 @@ impl<'a> Schema<'a> {
             let primitive = match name {
                 "Int" => Some(Shape::Scalar(Sort::Int)),
                 "Bool" => Some(Shape::Scalar(Sort::Bool)),
-                _ if self.opaque.contains(name) => Some(Shape::Opaque(name)),
+                _ if self.opaque.contains(name) => Some(Shape::Opaque(name.into())),
                 _ => None,
             };
             if let Some(shape) = primitive {
@@ -155,25 +196,39 @@ impl<'a> Schema<'a> {
         }
         let family_name = self.family(sort)?;
         let family = &self.families[family_name];
-        let [variant] = family.variants.as_slice() else {
-            return Err(format!(
-                "symbolic proof datatype {family_name} needs a single constructor"
-            ));
-        };
         let args = arguments
             .iter()
             .map(|argument| self.specialize(argument, bindings, depth + 1))
             .collect::<Answer<Vec<_>>>()?;
         let nested = family.parameters.iter().copied().zip(args).collect();
-        let fields = self.variants[variant]
-            .fields
+        self.expand(family_name, family, &nested, depth)
+    }
+
+    fn expand(
+        &self,
+        name: &str,
+        family: &Family<'a>,
+        bindings: &BTreeMap<&str, Rc<Shape>>,
+        depth: usize,
+    ) -> Answer<Rc<Shape>> {
+        let variants = family
+            .variants
             .iter()
-            .map(|field| self.specialize(field, &nested, depth + 1))
+            .map(|tag| {
+                let fields = self.variants[tag]
+                    .fields
+                    .iter()
+                    .map(|field| self.specialize(field, bindings, depth + 1))
+                    .collect::<Answer<_>>()?;
+                Ok(CaseShape {
+                    tag: (*tag).into(),
+                    fields,
+                })
+            })
             .collect::<Answer<_>>()?;
-        Ok(Rc::new(Shape::Product {
-            family: family_name,
-            variant,
-            fields,
+        Ok(Rc::new(Shape::Data {
+            family: name.into(),
+            variants,
         }))
     }
 }

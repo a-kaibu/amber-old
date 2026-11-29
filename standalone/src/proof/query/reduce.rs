@@ -2,11 +2,13 @@ use super::{Expr, Sort, Tokens, expression};
 use crate::ir::Answer;
 use num_bigint::BigInt;
 use num_traits::Signed;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
+mod axiom;
 mod data;
+mod variant;
 
 const MAX_TERMS: usize = 40_000;
 const MAX_SYMBOLIC_CELLS: usize = 64;
@@ -67,14 +69,8 @@ enum Value {
     Scalar(Scalar),
     Site(String),
     Array(Rc<Array>),
-    Data(Rc<VariantValue>),
+    Data(Rc<variant::Data>),
     Opaque(String, Scalar),
-}
-
-struct VariantValue {
-    family: String,
-    tag: String,
-    fields: Vec<Value>,
 }
 
 impl Value {
@@ -85,6 +81,15 @@ impl Value {
             Self::Array(_) => Type::Array,
             Self::Data(_) | Self::Opaque(..) => Type::Other,
         }
+    }
+
+    fn shape(&self) -> Answer<Rc<data::Shape>> {
+        Ok(match self {
+            Self::Scalar(value) => Rc::new(data::Shape::Scalar(value.sort)),
+            Self::Opaque(kind, _) => Rc::new(data::Shape::Opaque(kind.clone())),
+            Self::Data(value) => Rc::clone(&value.shape),
+            _ => return Err("a proof constructor field needs a supported value type".into()),
+        })
     }
 
     fn scalar(self) -> Answer<Scalar> {
@@ -128,7 +133,7 @@ enum Array {
 
 enum Declaration<'a> {
     Constant(Type, &'a Expr<'a>),
-    Function(Vec<Type>, Type),
+    Function(Vec<Type>, Type, &'a Expr<'a>),
     Definition(Vec<(&'a str, Type)>, Type, &'a Expr<'a>),
 }
 
@@ -142,16 +147,34 @@ type Scope<'a> = BTreeMap<&'a str, Value>;
 
 struct Lowering<'a> {
     declarations: BTreeMap<&'a str, Declaration<'a>>,
+    contracts: BTreeMap<&'a str, axiom::Contract<'a>>,
+    instantiated: BTreeSet<String>,
     data: data::Schema<'a>,
     data_bindings: BTreeMap<String, Value>,
+    selectors: BTreeMap<String, Vec<Projection>>,
     symbols: BTreeMap<String, Sort>,
-    cells: BTreeMap<Group, BTreeMap<Vec<Key>, Scalar>>,
+    cells: BTreeMap<Group, BTreeMap<Vec<Key>, Value>>,
     remainders: BTreeMap<(String, String), Scalar>,
     assertions: Vec<Scalar>,
     fuel: usize,
+    bound_depth: usize,
+    bound_index: usize,
+    compact: bool,
 }
 
-pub(super) fn lower(input: &[u8]) -> Answer<Vec<u8>> {
+pub(super) struct Lowered {
+    pub(super) bytes: Vec<u8>,
+    pub(super) compact: bool,
+}
+
+#[derive(Clone)]
+struct Projection {
+    shape: Rc<data::Shape>,
+    input: variant::Case,
+    result: Value,
+}
+
+pub(super) fn lower(input: &[u8]) -> Answer<Lowered> {
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let mut parser = Tokens { remainder: text }.peekable();
     let mut forms = Vec::new();
@@ -160,13 +183,19 @@ pub(super) fn lower(input: &[u8]) -> Answer<Vec<u8>> {
     }
     let mut lowering = Lowering {
         declarations: BTreeMap::new(),
+        contracts: BTreeMap::new(),
+        instantiated: BTreeSet::new(),
         data: data::Schema::default(),
         data_bindings: BTreeMap::new(),
+        selectors: BTreeMap::new(),
         symbols: BTreeMap::new(),
         cells: BTreeMap::new(),
         remainders: BTreeMap::new(),
         assertions: Vec::new(),
         fuel: MAX_TERMS,
+        bound_depth: 0,
+        bound_index: 0,
+        compact: false,
     };
     let Some((last, forms)) = forms.split_last() else {
         return Err("missing SMT commands".into());
@@ -196,7 +225,11 @@ impl<'a> Lowering<'a> {
             }
             ("declare-fun", [name, Expr::List(args), result]) => self.declare(
                 name.name()?,
-                Declaration::Function(args.iter().map(Type::parse).collect(), Type::parse(result)),
+                Declaration::Function(
+                    args.iter().map(Type::parse).collect(),
+                    Type::parse(result),
+                    result,
+                ),
             ),
             ("define-fun", [name, Expr::List(args), result, body]) => {
                 let mut formals = Vec::with_capacity(args.len());
@@ -219,6 +252,9 @@ impl<'a> Lowering<'a> {
                 )
             }
             ("assert", [formula]) => {
+                if let Some(contract) = axiom::parse(formula)? {
+                    return self.register(contract);
+                }
                 let assertion = self.term(formula, &Scope::new(), 0)?.of_sort(Sort::Bool)?;
                 self.assertions.push(assertion);
                 Ok(())
@@ -245,7 +281,7 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
-    fn term(&mut self, term: &Expr<'_>, scope: &Scope<'a>, depth: usize) -> Answer<Value> {
+    fn term(&mut self, term: &Expr<'a>, scope: &Scope<'a>, depth: usize) -> Answer<Value> {
         self.step(depth)?;
         if let Expr::Atom(symbol) = term {
             if let Some(value) = scope.get(symbol) {
@@ -306,7 +342,7 @@ impl<'a> Lowering<'a> {
         if let Expr::List(items) = term {
             match items.as_slice() {
                 [Expr::Atom("as"), Expr::Atom(tag), kind] => {
-                    return self.construct(tag, Some(self.data.family(kind)?), Vec::new());
+                    return self.construct(tag, Some(kind), Vec::new());
                 }
                 [Expr::List(head), operands @ ..] => {
                     return self.qualified(head, operands, scope, depth);
@@ -315,6 +351,9 @@ impl<'a> Lowering<'a> {
             }
         }
         let (operator, operands) = term.prefix()?;
+        if let (op @ ("exists" | "forall"), [Expr::List(binders), body]) = (operator, operands) {
+            return self.quantifier(op, binders, body, scope, depth);
+        }
         let mut args = operands
             .iter()
             .map(|operand| self.term(operand, scope, depth))
@@ -356,20 +395,7 @@ impl<'a> Lowering<'a> {
             }
             (tag, _) if self.data.variant(tag).is_some() => self.construct(tag, None, args),
             (selector, [Value::Data(record)]) if self.data.selector(selector).is_some() => {
-                let (tag, slot) = self
-                    .data
-                    .selector(selector)
-                    .expect("registered proof selector");
-                if tag != record.tag {
-                    return Err(format!(
-                        "proof selector {selector} is applied to a different constructor"
-                    ));
-                }
-                record
-                    .fields
-                    .get(slot)
-                    .cloned()
-                    .ok_or("missing proof selector field".into())
+                self.project_field(selector, record, depth)
             }
             _ => self.application(operator, args, depth),
         }
@@ -398,7 +424,7 @@ impl<'a> Lowering<'a> {
                 }
                 Ok(value)
             }
-            Declaration::Function(formals, result) => {
+            Declaration::Function(formals, result, result_layout) => {
                 if args.len() != formals.len()
                     || !formals
                         .iter()
@@ -407,23 +433,97 @@ impl<'a> Lowering<'a> {
                 {
                     return Err(format!("unsupported proof arguments to {name}"));
                 }
-                let args = args.into_iter().map(Value::key).collect::<Answer<_>>()?;
+                let keys = args
+                    .iter()
+                    .cloned()
+                    .map(Value::key)
+                    .collect::<Answer<_>>()?;
                 match *result {
-                    Type::Scalar(sort) => self
-                        .cell(Group::Function(name.to_owned()), args, sort)
-                        .map(Value::Scalar),
-                    Type::Array => Ok(Value::Array(Rc::new(Array::Origin(name.to_owned(), args)))),
-                    _ => Err(format!("unsupported proof result of {name}")),
+                    Type::Scalar(sort) => {
+                        let cell =
+                            self.cell(Group::Function(name.to_owned()), keys, sort, depth)?;
+                        if let Some(contract) = self.contracts.get(name).cloned()
+                            && self.instantiated.insert(cell.code.clone())
+                        {
+                            let mut scope = contract
+                                .binds
+                                .iter()
+                                .map(|(name, _)| *name)
+                                .zip(args)
+                                .collect::<Scope<'_>>();
+                            scope.insert(axiom::RESULT, Value::Scalar(cell.clone()));
+                            let relation = self
+                                .term(&contract.relation, &scope, depth)?
+                                .of_sort(Sort::Bool)?;
+                            self.assertions.push(relation);
+                        }
+                        Ok(Value::Scalar(cell))
+                    }
+                    Type::Array => Ok(Value::Array(Rc::new(Array::Origin(name.to_owned(), keys)))),
+                    Type::Other => {
+                        let shape = self.data.shape(result_layout)?;
+                        self.application_cell(Group::Function(name.to_owned()), keys, &shape, depth)
+                    }
+                    Type::Site => Err(format!("unsupported proof result of {name}")),
                 }
             }
             Declaration::Constant(..) => Err(format!("proof constant {name} is not callable")),
         }
     }
 
+    fn register(&mut self, contract: axiom::Contract<'a>) -> Answer<()> {
+        let Some(Declaration::Function(params, Type::Scalar(result), _)) =
+            self.declarations.get(contract.name)
+        else {
+            return Err("expected a declared scalar host function for the proof contract".into());
+        };
+        if params.len() != contract.binds.len()
+            || params
+                .iter()
+                .zip(&contract.binds)
+                .any(|(param, (_, bound))| param != bound)
+            || self.contracts.contains_key(contract.name)
+            || self
+                .cells
+                .contains_key(&Group::Function(contract.name.to_owned()))
+        {
+            return Err(
+                "foreign proof contract does not match its unique function declaration".into(),
+            );
+        }
+        let result = *result;
+        let mut scope = Scope::new();
+        let mut universal = Vec::new();
+        for &(name, kind) in &contract.binds {
+            if let Type::Scalar(sort) = kind {
+                let (binder, value) = self.bind(sort);
+                universal.push(binder);
+                scope.insert(name, value);
+            }
+        }
+        let (result, value) = self.bind(result);
+        scope.insert(axiom::RESULT, value);
+        // Establish totality for as yet unseen calls as well as the concrete
+        // instances. Without this check, finite instantiation preserves only UNSAT.
+        self.bound_depth += 1;
+        let value = self.term(&contract.relation, &scope, 0);
+        self.bound_depth -= 1;
+        let relation = value?.of_sort(Sort::Bool)?;
+        let witness = format!("(exists ({result}) {})", relation.code);
+        let complete = if universal.is_empty() {
+            witness
+        } else {
+            format!("(forall ({}) {witness})", universal.join(" "))
+        };
+        self.assertions.push(Scalar::new(complete, Sort::Bool));
+        self.contracts.insert(contract.name, contract);
+        Ok(())
+    }
+
     fn qualified(
         &mut self,
-        head: &[Expr<'_>],
-        args: &[Expr<'_>],
+        head: &[Expr<'a>],
+        args: &[Expr<'a>],
         scope: &Scope<'a>,
         depth: usize,
     ) -> Answer<Value> {
@@ -435,12 +535,11 @@ impl<'a> Lowering<'a> {
                 Ok(Value::Array(Rc::new(Array::Constant(value))))
             }
             ([Expr::Atom("as"), Expr::Atom(tag), kind], args) => {
-                let family = self.data.family(kind)?;
                 let fields = args
                     .iter()
                     .map(|part| self.term(part, scope, depth))
                     .collect::<Answer<_>>()?;
-                self.construct(tag, Some(family), fields)
+                self.construct(tag, Some(kind), fields)
             }
             ([Expr::Atom("_"), Expr::Atom("is"), Expr::Atom(tag)], [argument]) => {
                 let constructor = self.data.variant(tag).ok_or("unknown proof discriminant")?;
@@ -448,30 +547,94 @@ impl<'a> Lowering<'a> {
                 let Value::Data(value) = self.term(argument, scope, depth)? else {
                     return Err("expected a data value in proof discriminant".into());
                 };
-                if family != value.family {
+                if !matches!(value.shape.as_ref(), data::Shape::Data { family: value_kind, .. } if family == value_kind)
+                {
                     return Err("incompatible proof discriminant types".into());
                 }
-                let code = if value.tag == *tag { "true" } else { "false" };
-                Ok(Value::Scalar(Scalar::new(code, Sort::Bool)))
+                let active = value
+                    .cases
+                    .iter()
+                    .filter(|case| case.tag == *tag)
+                    .map(|case| case.active.clone())
+                    .collect();
+                Ok(Value::Scalar(variant::combine("or", active)?))
             }
             _ => Err("unsupported qualified proof application".into()),
         }
     }
 
-    fn construct(&self, tag: &str, family: Option<&str>, fields: Vec<Value>) -> Answer<Value> {
-        let variant = self
-            .data
-            .variant(tag)
-            .ok_or_else(|| format!("unknown proof constructor {tag}"))?;
-        if variant.arity != fields.len() || family.is_some_and(|family| family != variant.family) {
-            return Err(format!(
-                "wrong arguments or type for proof constructor {tag}"
-            ));
+    fn quantifier(
+        &mut self,
+        operator: &str,
+        binders: &[Expr<'a>],
+        body: &Expr<'a>,
+        scope: &Scope<'a>,
+        depth: usize,
+    ) -> Answer<Value> {
+        let mut nested = scope.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut output = Vec::new();
+        for binder in binders {
+            let Expr::List(pair) = binder else {
+                return Err("invalid proof binder".into());
+            };
+            let [Expr::Atom(name), type_name] = pair.as_slice() else {
+                return Err("invalid proof binder".into());
+            };
+            let Type::Scalar(sort) = Type::parse(type_name) else {
+                return Err(format!("unsupported quantified sort at {name}"));
+            };
+            if !seen.insert(*name) {
+                return Err(format!("duplicate proof binder {name}"));
+            }
+            let (binder, value) = self.bind(sort);
+            output.push(binder);
+            nested.insert(*name, value);
         }
-        Ok(data_value(variant.family, tag, fields))
+        self.bound_depth += 1;
+        let value = self.term(body, &nested, depth);
+        self.bound_depth -= 1;
+        let body = value?.of_sort(Sort::Bool)?;
+        let formula = format!("({operator} ({}) {})", output.join(" "), body.code);
+        Ok(Value::Scalar(Scalar::new(formula, Sort::Bool)))
     }
 
-    fn data_binding(&mut self, name: &str, shape: &data::Shape<'a>, depth: usize) -> Answer<Value> {
+    fn bind(&mut self, sort: Sort) -> (String, Value) {
+        let symbol = loop {
+            let symbol = format!("amber_bound_{}", self.bound_index);
+            self.bound_index += 1;
+            if !self.declarations.contains_key(symbol.as_str()) {
+                break symbol;
+            }
+        };
+        let kind = if sort == Sort::Bool { "Bool" } else { "Int" };
+        (
+            format!("({symbol} {kind})"),
+            Value::Scalar(Scalar::new(symbol, sort)),
+        )
+    }
+
+    fn construct(
+        &mut self,
+        tag: &str,
+        annotation: Option<&Expr<'_>>,
+        fields: Vec<Value>,
+    ) -> Answer<Value> {
+        let kinds = fields
+            .iter()
+            .map(Value::shape)
+            .collect::<Answer<Vec<_>>>()?;
+        let shape = self.data.constructor_shape(tag, annotation, &kinds)?;
+        self.compact |=
+            matches!(shape.as_ref(), data::Shape::Data { variants, .. } if variants.len() > 1);
+        let expected = field_shape(&shape, tag)?;
+        if expected.fields != kinds {
+            return Err(format!("wrong field type for proof constructor {tag}"));
+        }
+        Ok(variant::construct(shape, tag, fields))
+    }
+
+    fn data_binding(&mut self, name: &str, shape: &Rc<data::Shape>, depth: usize) -> Answer<Value> {
         if let Some(value) = self.data_bindings.get(name) {
             return Ok(value.clone());
         }
@@ -480,25 +643,146 @@ impl<'a> Lowering<'a> {
         Ok(value)
     }
 
-    fn extend_shape(&mut self, shape: &data::Shape<'a>, depth: usize) -> Answer<Value> {
+    fn extend_shape(&mut self, shape: &Rc<data::Shape>, depth: usize) -> Answer<Value> {
         self.step(depth)?;
-        Ok(match shape {
+        Ok(match shape.as_ref() {
             data::Shape::Scalar(sort) => Value::Scalar(fresh(&mut self.symbols, *sort)),
             data::Shape::Opaque(name) => {
-                Value::Opaque((*name).into(), fresh(&mut self.symbols, Sort::Int))
+                Value::Opaque(name.clone(), fresh(&mut self.symbols, Sort::Int))
             }
-            data::Shape::Product {
-                family,
-                variant,
-                fields,
-            } => {
-                let fields = fields
+            data::Shape::Data { variants, .. } => {
+                let discriminants = self.discriminants(variants.len())?;
+                let cases = variants
                     .iter()
-                    .map(|field| self.extend_shape(field, depth + 1))
+                    .zip(discriminants)
+                    .map(|(case, active)| {
+                        let fields = case
+                            .fields
+                            .iter()
+                            .map(|field| self.extend_shape(field, depth + 1))
+                            .collect::<Answer<_>>()?;
+                        Ok(variant::Case {
+                            tag: case.tag.clone(),
+                            fields,
+                            active,
+                        })
+                    })
                     .collect::<Answer<_>>()?;
-                data_value(family, variant, fields)
+                Value::Data(Rc::new(variant::Data {
+                    shape: Rc::clone(shape),
+                    cases,
+                }))
             }
         })
+    }
+
+    fn discriminants(&mut self, count: usize) -> Answer<Vec<Scalar>> {
+        self.compact |= count > 1;
+        match count {
+            0 => Err("proof datatype has no constructors".into()),
+            1 => Ok(vec![variant::boolean("true")]),
+            2 => {
+                let tag = fresh(&mut self.symbols, Sort::Bool);
+                Ok(vec![variant::boolean(format!("(not {})", tag.code)), tag])
+            }
+            count => {
+                let tag = fresh(&mut self.symbols, Sort::Int);
+                self.assertions.push(variant::boolean(format!(
+                    "(and (<= 0 {}) (< {} {count}))",
+                    tag.code, tag.code
+                )));
+                Ok((0..count)
+                    .map(|case| variant::boolean(format!("(= {} {case})", tag.code)))
+                    .collect())
+            }
+        }
+    }
+
+    fn project_field(&mut self, name: &str, data: &variant::Data, depth: usize) -> Answer<Value> {
+        let (owner, slot) = self
+            .data
+            .selector(name)
+            .ok_or("unregistered proof selector")?;
+        let output = field_shape(&data.shape, owner)?
+            .fields
+            .get(slot)
+            .ok_or("missing proof selector shape")?;
+        let mut alternatives = Vec::new();
+        for alternative in &data.cases {
+            if alternative.active.code == "false" {
+                continue;
+            }
+            let value = if alternative.tag == owner {
+                alternative
+                    .fields
+                    .get(slot)
+                    .cloned()
+                    .ok_or("missing proof selector field")?
+            } else {
+                self.unspecified_field(name, &data.shape, alternative, output, depth)?
+            };
+            alternatives.push((alternative.active.clone(), value));
+        }
+        let mut alternatives = alternatives.into_iter().rev();
+        let (_, default) = alternatives
+            .next()
+            .ok_or("missing cases for proof selector")?;
+        alternatives.try_fold(default, |no, (active, yes)| choice(active, yes, no))
+    }
+
+    fn unspecified_field(
+        &mut self,
+        name: &str,
+        source: &Rc<data::Shape>,
+        input: &variant::Case,
+        output: &Rc<data::Shape>,
+        depth: usize,
+    ) -> Answer<Value> {
+        if self.bound_depth != 0 {
+            return Err(
+                "unconstrained datatype selectors under SMT binders need proof instantiation"
+                    .into(),
+            );
+        }
+        // A selector has a total but unspecified value on a different
+        // constructor. Keep equal arguments consistent there as well.
+        let mut equal_call = Vec::new();
+        for previous in self.selectors.get(name).into_iter().flatten() {
+            if previous.shape != *source || previous.input.tag != input.tag {
+                continue;
+            }
+            let condition = variant::field_equality(&previous.input, input)?;
+            if condition.code == "true" {
+                return Ok(previous.result.clone());
+            }
+            if condition.code != "false" {
+                equal_call.push((condition, previous.result.clone()));
+            }
+        }
+        if self
+            .selectors
+            .get(name)
+            .is_some_and(|terms| terms.len() == MAX_SYMBOLIC_CELLS)
+        {
+            return Err("too many applications of an unspecified proof selector".into());
+        }
+        let result = self.extend_shape(output, depth + 1)?;
+        for (condition, previous) in equal_call {
+            let equal = equal_values(&result, &previous)?;
+            self.assertions.push(variant::boolean(format!(
+                "(=> {} {})",
+                condition.code, equal.code
+            )));
+        }
+        self.selectors
+            .entry(name.to_owned())
+            .or_default()
+            .push(Projection {
+                shape: Rc::clone(source),
+                input: input.clone(),
+                result: result.clone(),
+            });
+        Ok(result)
     }
 
     fn select(&mut self, array: Rc<Array>, key: Scalar, depth: usize) -> Answer<Scalar> {
@@ -507,7 +791,7 @@ impl<'a> Lowering<'a> {
             Array::Origin(name, arguments) => {
                 let mut arguments = arguments.clone();
                 arguments.push(Key::Scalar(key));
-                self.cell(Group::Array(name.clone()), arguments, Sort::Int)
+                self.cell(Group::Array(name.clone()), arguments, Sort::Int, depth)
             }
             Array::Constant(value) => Ok(value.clone()),
             Array::Store(base, written_key, value) => {
@@ -528,22 +812,46 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn cell(&mut self, group: Group, arguments: Vec<Key>, sort: Sort) -> Answer<Scalar> {
+    fn cell(
+        &mut self,
+        group: Group,
+        arguments: Vec<Key>,
+        sort: Sort,
+        depth: usize,
+    ) -> Answer<Scalar> {
+        self.application_cell(group, arguments, &Rc::new(data::Shape::Scalar(sort)), depth)?
+            .scalar()
+    }
+
+    fn application_cell(
+        &mut self,
+        group: Group,
+        arguments: Vec<Key>,
+        shape: &Rc<data::Shape>,
+        depth: usize,
+    ) -> Answer<Value> {
+        if self.bound_depth != 0 {
+            return Err(
+                "symbolic function applications under SMT binders need proof instantiation".into(),
+            );
+        }
+        if let Some(cells) = self.cells.get(&group) {
+            if let Some(found) = cells.get(&arguments) {
+                return Ok(found.clone());
+            }
+            if cells.len() == MAX_SYMBOLIC_CELLS {
+                return Err("too many applications of one symbolic proof function".into());
+            }
+        }
+        let cell = self.extend_shape(shape, depth + 1)?;
         let cells = self.cells.entry(group).or_default();
-        if let Some(found) = cells.get(&arguments) {
-            return Ok(found.clone());
-        }
-        if cells.len() == MAX_SYMBOLIC_CELLS {
-            return Err("too many applications of one symbolic proof function".into());
-        }
-        let cell = fresh(&mut self.symbols, sort);
         // A finite map extends to a total array or function precisely when
         // applications with equal arguments also have equal results.
         for (previous_args, previous) in cells.iter() {
             let Some(guards) = equivalent_keys(&arguments, previous_args)? else {
                 continue;
             };
-            let equal = equality(&cell, previous);
+            let equal = equal_values(&cell, previous)?;
             let formula = match guards.as_slice() {
                 [] => equal,
                 [guard] => Scalar::new(format!("(=> {guard} {})", equal.code), Sort::Bool),
@@ -559,6 +867,9 @@ impl<'a> Lowering<'a> {
     }
 
     fn remainder(&mut self, value: Scalar, divisor: Scalar) -> Answer<Scalar> {
+        if self.bound_depth != 0 {
+            return Err("quantified mod requires a wider arithmetic proof theory".into());
+        }
         let divisor = divisor
             .code
             .parse::<BigInt>()
@@ -587,7 +898,7 @@ impl<'a> Lowering<'a> {
         Ok(remainder)
     }
 
-    fn render(self) -> Answer<Vec<u8>> {
+    fn render(self) -> Answer<Lowered> {
         let mut text = String::new();
         for (symbol, sort) in self.symbols {
             let sort = if sort == Sort::Bool { "Bool" } else { "Int" };
@@ -600,7 +911,10 @@ impl<'a> Lowering<'a> {
             }
         }
         text.push_str("(check-sat)\n");
-        Ok(text.into_bytes())
+        Ok(Lowered {
+            bytes: text.into_bytes(),
+            compact: self.compact,
+        })
     }
 }
 
@@ -613,12 +927,14 @@ fn fresh(symbols: &mut BTreeMap<String, Sort>, sort: Sort) -> Scalar {
     Scalar::new(name, sort)
 }
 
-fn data_value(family: &str, tag: &str, fields: Vec<Value>) -> Value {
-    Value::Data(Rc::new(VariantValue {
-        family: family.into(),
-        tag: tag.into(),
-        fields,
-    }))
+fn field_shape<'a>(shape: &'a data::Shape, tag: &str) -> Answer<&'a data::CaseShape> {
+    let data::Shape::Data { variants, .. } = shape else {
+        return Err("expected a proof datatype shape".into());
+    };
+    variants
+        .iter()
+        .find(|variant| variant.tag == tag)
+        .ok_or("unknown case of proof datatype".into())
 }
 
 fn equal_values(left: &Value, right: &Value) -> Answer<Scalar> {
@@ -631,17 +947,12 @@ fn equal_values(left: &Value, right: &Value) -> Answer<Scalar> {
         {
             Ok(equality(left, right))
         }
-        (Value::Data(left), Value::Data(right)) if left.family == right.family => {
-            if left.tag != right.tag {
-                return Ok(Scalar::new("false", Sort::Bool));
+        (Value::Data(left), Value::Data(right)) if left.shape == right.shape => {
+            if Rc::ptr_eq(left, right) {
+                Ok(variant::boolean("true"))
+            } else {
+                variant::equality(left, right)
             }
-            let fields = left
-                .fields
-                .iter()
-                .zip(&right.fields)
-                .map(|(left, right)| equal_values(left, right).map(Value::Scalar))
-                .collect::<Answer<Vec<_>>>()?;
-            scalar_operation("and", fields, Sort::Bool, Sort::Bool)?.scalar()
         }
         _ => Err("unsupported proof equality operand types".into()),
     }
@@ -700,14 +1011,12 @@ fn choice(cond: Scalar, yes: Value, no: Value) -> Answer<Value> {
         (_, Value::Opaque(kind, yes), Value::Opaque(no_kind, no)) if kind == no_kind => {
             Ok(Value::Opaque(kind, choose_scalar(&cond, &yes, &no)))
         }
-        (_, Value::Data(yes), Value::Data(no)) if yes.family == no.family && yes.tag == no.tag => {
-            let fields = yes
-                .fields
-                .iter()
-                .zip(&no.fields)
-                .map(|(yes, no)| choice(cond.clone(), yes.clone(), no.clone()))
-                .collect::<Answer<_>>()?;
-            Ok(data_value(&yes.family, &yes.tag, fields))
+        (_, Value::Data(yes), Value::Data(no)) if yes.shape == no.shape => {
+            if Rc::ptr_eq(&yes, &no) {
+                Ok(Value::Data(yes))
+            } else {
+                variant::choose(cond, &yes, &no)
+            }
         }
         _ => Err("unsupported symbolic proof choice".into()),
     }

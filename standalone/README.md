@@ -48,7 +48,10 @@ node standalone/run-wasi.mjs "$wasm" link-compiler build/compiler.amber "$wasm" 
 "$amber" certify examples/indexed build/indexed.proof.json
 "$amber" certify examples/linear build/linear.proof.json
 "$amber" protocols examples/linear
+"$amber" certify examples/billing build/billing.proof.json
 ```
+
+検査器は、列挙型をタグとフィールドに展開し、対応する線形な量化式から整数・真偽値の束縛変数を除去します。`extern go checked` では、その契約を満たせる戻り値がすべての許可された入力に存在することと、各呼び出しの契約を検査します。
 
 現在の証明書形式は単一ファイルまたは実装モジュールを含むプロジェクトに対応します。非線形算術、配列全体の等価性、未対応の量化式を含む検証義務では、対応する証明を生成できないことを報告します。
 
@@ -62,16 +65,21 @@ node standalone/run-wasi.mjs "$wasm" link-compiler build/compiler.amber "$wasm" 
 "$amber" run examples/verified/sampling.amber below_limit --args '[0]' --replay build/failure.json
 ```
 
-Linux のブートストラップ作成時に `bundled-z3` を選ぶと、整数算術の証明カーネルが扱えない検証義務を、実行ファイルに静的リンクされた Z3 へ渡します。ビルド済みコマンドは `z3` を起動しません。`audit` は同梱ソルバーを使わず、対応する証明書を独立して検査します。
+請求、線形型、添字型のサンプルは内蔵の検査器で検証・実行できます。
 
 ```sh
-AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
-  cargo build --manifest-path standalone/Cargo.toml --release --locked --features bundled-z3
 "$amber" check examples/billing
 "$amber" run examples/indexed series.final_sample
 "$amber" run examples/linear checkout.pay --args '[42]'
 "$amber" run examples/billing adapter.count_flags --args '[18446744073709551615]'
 "$amber" simulate examples/billing
+```
+
+Linux のブートストラップ作成時に `bundled-z3` を選ぶと、内蔵の検査器が扱えない検証義務を、実行ファイルに静的リンクされた Z3 へ渡します。`audit` は対応する証明書を内蔵の検査器で独立して検査します。
+
+```sh
+AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
+  cargo build --manifest-path standalone/Cargo.toml --release --locked --features bundled-z3
 ```
 
 スタンドアロン版の実行器は `math/bits.OnesCount64` を内蔵しています。`extern go checked` のトレース再生では、記録した引数、ABI の範囲、結果の契約、トレース全体を照合します。外部シンボルのライブ実行には、対応するホスト実装が必要です。

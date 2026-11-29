@@ -4,6 +4,7 @@ use num_integer::Integer;
 use num_traits::{One, Zero};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod quantifier;
 mod reduce;
 
 const BRANCH_LIMIT: usize = 128;
@@ -127,10 +128,17 @@ pub(super) fn requested_values(request: &str) -> Answer<Vec<&str>> {
 }
 
 pub fn read(input: &[u8]) -> Answer<Query> {
-    read_linear(input).or_else(|_| read_linear(&reduce::lower(input)?))
+    read_linear::<false>(input).or_else(|_| {
+        let reduced = reduce::lower(input)?;
+        if reduced.compact {
+            read_linear::<true>(&reduced.bytes)
+        } else {
+            read_linear::<false>(&reduced.bytes).or_else(|_| read_linear::<true>(&reduced.bytes))
+        }
+    })
 }
 
-fn read_linear(input: &[u8]) -> Answer<Query> {
+fn read_linear<const COMPACT: bool>(input: &[u8]) -> Answer<Query> {
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let tokens = Tokens { remainder: text };
     let mut variables = BTreeMap::new();
@@ -181,7 +189,7 @@ fn read_linear(input: &[u8]) -> Answer<Query> {
     check_limit(variables.len(), ROW_LIMIT, "too many proof variables")?;
     let mut branches = vec![initial_bounds(&variables)];
     for statement in &assertions {
-        branches = meet(&branches, &boolean(statement, &variables, true)?)?;
+        branches = meet::<COMPACT>(&branches, &boolean::<COMPACT>(statement, &variables, true)?)?;
     }
     Ok(Query {
         variables,
@@ -212,7 +220,7 @@ fn check_limit<T>(length: usize, limit: usize, error: T) -> Result<(), T> {
     if length > limit { Err(error) } else { Ok(()) }
 }
 
-fn meet(left: &[Branch], right: &[Branch]) -> Answer<Choices> {
+fn meet<const COMPACT: bool>(left: &[Branch], right: &[Branch]) -> Answer<Choices> {
     let mut combos = BTreeSet::new();
     for first in left {
         for second in right {
@@ -228,6 +236,12 @@ fn meet(left: &[Branch], right: &[Branch]) -> Answer<Choices> {
                     .or_insert_with(|| row.bound.clone());
             }
             check_limit(row_limits.len(), ROW_LIMIT, "too many proof inequalities")?;
+            if COMPACT {
+                if inconsistent(&row_limits) {
+                    continue;
+                }
+                row_limits.remove(&BTreeMap::new());
+            }
             combos.insert(
                 row_limits
                     .into_iter()
@@ -247,7 +261,25 @@ fn meet(left: &[Branch], right: &[Branch]) -> Answer<Choices> {
     Ok(combos.into_iter().collect())
 }
 
-fn either(left: Choices, right: Choices) -> Answer<Choices> {
+fn inconsistent(row_limits: &BTreeMap<BTreeMap<String, BigInt>, BigInt>) -> bool {
+    row_limits.iter().any(|(coefficients, bound)| {
+        if coefficients.is_empty() {
+            return bound < &BigInt::zero();
+        }
+        let opposite = coefficients
+            .iter()
+            .map(|(symbol, factor)| (symbol.clone(), -factor))
+            .collect();
+        row_limits
+            .get(&opposite)
+            .is_some_and(|other| bound + other < BigInt::zero())
+    })
+}
+
+fn either<const COMPACT: bool>(left: Choices, right: Choices) -> Answer<Choices> {
+    if COMPACT && left.iter().chain(&right).any(Vec::is_empty) {
+        return Ok(truth(true));
+    }
     let combined: BTreeSet<_> = left.into_iter().chain(right).collect();
     check_limit(
         combined.len(),
@@ -257,7 +289,7 @@ fn either(left: Choices, right: Choices) -> Answer<Choices> {
     Ok(combined.into_iter().collect())
 }
 
-fn boolean(
+fn boolean<const COMPACT: bool>(
     value: &Expr<'_>,
     variables: &BTreeMap<String, Sort>,
     positive: bool,
@@ -280,62 +312,65 @@ fn boolean(
             let conjunct = (operator == "and") == positive;
             let mut result = truth(conjunct);
             for term in terms {
-                let next = boolean(term, variables, positive)?;
+                let next = boolean::<COMPACT>(term, variables, positive)?;
                 result = if conjunct {
-                    meet(&result, &next)?
+                    meet::<COMPACT>(&result, &next)?
                 } else {
-                    either(result, next)?
+                    either::<COMPACT>(result, next)?
                 };
             }
             Ok(result)
         }
-        ("not", [operand]) => boolean(operand, variables, !positive),
+        ("not", [operand]) => boolean::<COMPACT>(operand, variables, !positive),
         ("=>", [left, right]) => {
-            let left = boolean(left, variables, !positive)?;
-            let right = boolean(right, variables, positive)?;
+            let left = boolean::<COMPACT>(left, variables, !positive)?;
+            let right = boolean::<COMPACT>(right, variables, positive)?;
             if positive {
-                either(left, right)
+                either::<COMPACT>(left, right)
             } else {
-                meet(&left, &right)
+                meet::<COMPACT>(&left, &right)
             }
         }
-        ("ite", [condition, yes, no]) => either(
-            meet(
-                &boolean(condition, variables, true)?,
-                &boolean(yes, variables, positive)?,
+        ("ite", [condition, yes, no]) => either::<COMPACT>(
+            meet::<COMPACT>(
+                &boolean::<COMPACT>(condition, variables, true)?,
+                &boolean::<COMPACT>(yes, variables, positive)?,
             )?,
-            meet(
-                &boolean(condition, variables, false)?,
-                &boolean(no, variables, positive)?,
+            meet::<COMPACT>(
+                &boolean::<COMPACT>(condition, variables, false)?,
+                &boolean::<COMPACT>(no, variables, positive)?,
             )?,
         ),
+        (operator @ ("exists" | "forall"), [Expr::List(binders), body]) => {
+            quantifier::project::<COMPACT>(operator, binders, body, variables, positive)
+        }
         ("=" | "distinct", [left, right]) => {
             let equality = (operator == "=") == positive;
             if sort(left, variables)? == Sort::Bool && sort(right, variables)? == Sort::Bool {
-                return either(
-                    meet(
-                        &boolean(left, variables, true)?,
-                        &boolean(right, variables, equality)?,
+                return either::<COMPACT>(
+                    meet::<COMPACT>(
+                        &boolean::<COMPACT>(left, variables, true)?,
+                        &boolean::<COMPACT>(right, variables, equality)?,
                     )?,
-                    meet(
-                        &boolean(left, variables, false)?,
-                        &boolean(right, variables, !equality)?,
+                    meet::<COMPACT>(
+                        &boolean::<COMPACT>(left, variables, false)?,
+                        &boolean::<COMPACT>(right, variables, !equality)?,
                     )?,
                 );
             }
-            let less = compare(left, right, !equality, variables)?;
-            let greater = compare(right, left, !equality, variables)?;
+            let less = compare::<COMPACT>(left, right, !equality, variables)?;
+            let greater = compare::<COMPACT>(right, left, !equality, variables)?;
             if equality {
-                meet(&less, &greater)
+                meet::<COMPACT>(&less, &greater)
             } else {
-                either(less, greater)
+                either::<COMPACT>(less, greater)
             }
         }
         ("<=" | "<" | ">=" | ">", [left, right]) => {
             let order = matches!(operator, "<=" | "<") == positive;
             let strict = matches!(operator, "<" | ">") == positive;
             let (left, right) = if order { (left, right) } else { (right, left) };
-            compare(left, right, strict, variables)
+            compare::<COMPACT>(left, right, strict, variables)
         }
         _ => Err(format!("unsupported Boolean proof operator {operator}")),
     }
@@ -353,24 +388,31 @@ fn sort(value: &Expr<'_>, variables: &BTreeMap<String, Sort>) -> Answer<Sort> {
     }
     Ok(match value.prefix()? {
         ("ite", [_, yes, _]) => sort(yes, variables)?,
-        ("and" | "or" | "not" | "=>" | "=" | "distinct" | "<" | "<=" | ">" | ">=", _) => Sort::Bool,
+        (
+            "and" | "or" | "not" | "=>" | "=" | "distinct" | "<" | "<=" | ">" | ">=" | "exists"
+            | "forall",
+            _,
+        ) => Sort::Bool,
         _ => Sort::Int,
     })
 }
 
-fn compare(
+fn compare<const COMPACT: bool>(
     left: &Expr<'_>,
     right: &Expr<'_>,
     strict: bool,
     variables: &BTreeMap<String, Sort>,
 ) -> Answer<Choices> {
     let mut result = Vec::new();
-    for (left_guard, left) in integer(left, variables)? {
-        for (right_guard, right) in integer(right, variables)? {
+    for (left_guard, left) in integer::<COMPACT>(left, variables)? {
+        for (right_guard, right) in integer::<COMPACT>(right, variables)? {
             let mut difference = left.add(&right, &(-BigInt::one()));
             difference.bound = -difference.bound - i32::from(strict);
-            let guard = meet(std::slice::from_ref(&left_guard), &[right_guard])?;
-            result = either(result, meet(&guard, &[vec![difference.tighten()]])?)?;
+            let guard = meet::<COMPACT>(std::slice::from_ref(&left_guard), &[right_guard])?;
+            result = either::<COMPACT>(
+                result,
+                meet::<COMPACT>(&guard, &[vec![difference.tighten()]])?,
+            )?;
         }
     }
     Ok(result)
@@ -379,7 +421,10 @@ fn compare(
 // An affine term reuses Row with the constant (instead of the bound) on the right.
 type Pieces = Vec<(Branch, Row)>;
 
-fn integer(value: &Expr<'_>, variables: &BTreeMap<String, Sort>) -> Answer<Pieces> {
+fn integer<const COMPACT: bool>(
+    value: &Expr<'_>,
+    variables: &BTreeMap<String, Sort>,
+) -> Answer<Pieces> {
     if let Expr::Atom(name) = value {
         let affine = if variables.get(*name) == Some(&Sort::Int) {
             row(name, 1, 0)
@@ -394,13 +439,13 @@ fn integer(value: &Expr<'_>, variables: &BTreeMap<String, Sort>) -> Answer<Piece
         return Ok(vec![(vec![], affine)]);
     }
     match value.prefix()? {
-        ("-", [operand]) => Ok(integer(operand, variables)?
+        ("-", [operand]) => Ok(integer::<COMPACT>(operand, variables)?
             .into_iter()
             .map(|(guard, term)| (guard, term.scaled(&(-BigInt::one()))))
             .collect()),
         (operator @ ("+" | "-" | "*"), [left, right]) => {
-            let left = integer(left, variables)?;
-            let right = integer(right, variables)?;
+            let left = integer::<COMPACT>(left, variables)?;
+            let right = integer::<COMPACT>(right, variables)?;
             let mut result = Vec::new();
             for (left_guard, left) in &left {
                 for (right_guard, right) in &right {
@@ -411,7 +456,7 @@ fn integer(value: &Expr<'_>, variables: &BTreeMap<String, Sort>) -> Answer<Piece
                         "*" if right.coefficients.is_empty() => left.scaled(&right.bound),
                         _ => return Err("nonlinear integers need a different proof theory".into()),
                     };
-                    for guard in meet(
+                    for guard in meet::<COMPACT>(
                         std::slice::from_ref(left_guard),
                         std::slice::from_ref(right_guard),
                     )? {
@@ -429,9 +474,19 @@ fn integer(value: &Expr<'_>, variables: &BTreeMap<String, Sort>) -> Answer<Piece
         ("ite", [condition, yes, no]) => {
             let mut terms = Vec::new();
             for (positive, arm) in [(true, yes), (false, no)] {
-                let guard = boolean(condition, variables, positive)?;
-                for (other, term) in integer(arm, variables)? {
-                    for piece in meet(&guard, &[other])? {
+                let guard = boolean::<COMPACT>(condition, variables, positive)?;
+                if COMPACT && guard.is_empty() {
+                    continue;
+                }
+                for (other, term) in integer::<COMPACT>(arm, variables)? {
+                    for piece in meet::<COMPACT>(&guard, &[other])? {
+                        if COMPACT
+                            && terms
+                                .iter()
+                                .any(|(earlier, value)| *earlier == piece && *value == term)
+                        {
+                            continue;
+                        }
                         terms.push((piece, term.clone()));
                         check_limit(
                             terms.len(),
