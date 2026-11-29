@@ -187,6 +187,11 @@ jobs:
           assert draw["call"] == "sim.roll" and 0 <= draw["value"] < 100
           assert record["result"] == draw["value"]
           PY
+      - name: Exchange live UDP datagrams and replay across native and Preview 3
+        run: |
+          python3 standalone/tests/network.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Verify approved tests and patches without Go
         run: |
           set -eu

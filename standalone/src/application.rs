@@ -21,7 +21,7 @@ pub struct Execution {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options<'a> {
     storage: Option<&'a Path>,
-    sources: EffectSources,
+    sources: EffectSources<'a>,
 }
 
 impl<'a> Options<'a> {
@@ -31,6 +31,9 @@ impl<'a> Options<'a> {
         while let Some(argument) = arguments.next() {
             if argument == Path::new("--storage") && options.storage.is_none() {
                 options.storage = Some(arguments.next().ok_or("missing --storage file")?.as_path());
+            } else if argument == Path::new("--network") && options.sources.udp.is_none() {
+                options.sources.udp =
+                    Some(arguments.next().ok_or("missing --network file")?.as_path());
             } else if argument == Path::new("--wall-clock")
                 && options.sources.clock == Clock::Simulated
             {

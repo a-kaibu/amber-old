@@ -116,6 +116,14 @@ printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run bui
 
 `--system-random` を指定すると、ネイティブ実行器と Preview 3 の `sim.roll()` はホストの乱数源から 0〜99 を一様に選びます。ほかのエフェクトと同じ順序で記録し、`--replay` で再現できます。
 
+`run PROJECT FUNCTION --network FILE` と `APPLICATION --network FILE` は `sim.send` と `sim.receive` に UDP を使います。設定の `id` は 32 ビット符号なし整数です。`bind` を有効にしたノードだけがその実行プロセスでソケットを開きます。別プロセスのノードも同じアドレスで記載します。
+
+```json
+{"nodes":[{"id":1,"address":"127.0.0.1:40001","bind":true},{"id":2,"address":"127.0.0.1:40002"}]}
+```
+
+Preview 3 では、設定ファイルのあるディレクトリを公開し、ホストから UDP ソケットの利用を許可します。Wasmtime CLI では `--dir . -S inherit-network=y` で実行できます。送信が OS に受理された場合は `true` を返します。受信は待機せず、登録済みの送信元から届いたデータグラムを読みます。記録した送受信の結果は、設定ファイルやソケットの権限なしで `--replay` できます。遅延、分断、クラッシュを注入するテストには既定のシミュレーターを使います。
+
 請求、線形型、添字型のサンプルは内蔵の検査器で検証・実行できます。
 
 ```sh

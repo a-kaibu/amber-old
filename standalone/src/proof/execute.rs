@@ -126,7 +126,7 @@ pub struct Run<'a> {
     pub seed: u32,
     pub faults: FaultPlan,
     pub replay: Option<&'a Recording>,
-    pub sources: EffectSources,
+    pub sources: EffectSources<'a>,
 }
 
 pub struct Executable(Module);
@@ -390,7 +390,7 @@ impl Executable {
             foreign,
             storage,
             run.sources,
-        );
+        )?;
         let value = plan::Interpreter::new(&self.0, &mut simulation).invoke(function, args, 0)?;
         simulation.finish(run.seed, encode(value, &function.layout)?)
     }

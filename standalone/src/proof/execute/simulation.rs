@@ -5,8 +5,11 @@ use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
+mod network;
 mod storage;
+use network::{Network, Udp};
 pub use storage::Storage;
 
 const CLOCK_EPOCH: u64 = 1_700_000_000;
@@ -40,9 +43,10 @@ impl Random {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct EffectSources {
+pub struct EffectSources<'a> {
     pub clock: Clock,
     pub random: Random,
+    pub udp: Option<&'a Path>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -124,6 +128,8 @@ pub struct Recording {
     clock: Clock,
     #[serde(default, skip_serializing_if = "Random::simulated")]
     random: Random,
+    #[serde(default, skip_serializing_if = "Network::simulated")]
+    network: Network,
 }
 
 impl Recording {
@@ -190,7 +196,10 @@ struct Nodes {
 }
 
 pub(super) struct Simulation<'a> {
-    sources: EffectSources,
+    clock: Clock,
+    random_source: Random,
+    network: Network,
+    udp: Option<Udp>,
     time: BigInt,
     random: u32,
     scheduler: u32,
@@ -214,15 +223,35 @@ impl<'a> Simulation<'a> {
         expected: Option<&'a Recording>,
         foreign: Option<&'a [Event]>,
         storage: Storage,
-        sources: EffectSources,
-    ) -> Self {
+        sources: EffectSources<'_>,
+    ) -> Answer<Self> {
+        if expected.is_some() && sources.udp.is_some() {
+            return Err("E_NETWORK: --network and --replay cannot be combined".into());
+        }
+        let network = expected.map_or_else(
+            || {
+                if sources.udp.is_some() {
+                    Network::Udp
+                } else {
+                    Network::Simulated
+                }
+            },
+            |recording| recording.network,
+        );
+        if network == Network::Udp
+            && !(faults.delay.is_empty() && faults.partition.is_empty() && faults.crash.is_empty())
+        {
+            return Err(
+                "E_NETWORK: UDP cannot use simulated delay, partition or crash faults".into(),
+            );
+        }
         let storage = expected.map_or(storage, |recording| recording.initial_storage.clone());
         let overwritten = (!storage.is_empty()).then(BTreeSet::new);
-        Self {
-            sources: expected.map_or(sources, |recording| EffectSources {
-                clock: recording.clock,
-                random: recording.random,
-            }),
+        Ok(Self {
+            clock: expected.map_or(sources.clock, |recording| recording.clock),
+            random_source: expected.map_or(sources.random, |recording| recording.random),
+            network,
+            udp: sources.udp.map(Udp::open).transpose()?,
             time: CLOCK_EPOCH.into(),
             random: seed,
             scheduler: seed ^ 0x9e3779b9,
@@ -239,7 +268,7 @@ impl<'a> Simulation<'a> {
                 .map(|recording| recording.trace.as_slice())
                 .or(foreign),
             replay_cursor: 0,
-        }
+        })
     }
 
     pub(super) fn finish(self, seed: u32, result: Json) -> Answer<(Recording, Storage)> {
@@ -249,8 +278,9 @@ impl<'a> Simulation<'a> {
             trace: self.trace,
             faults: self.faults,
             initial_storage: self.observed_storage,
-            clock: self.sources.clock,
-            random: self.sources.random,
+            clock: self.clock,
+            random: self.random_source,
+            network: self.network,
         };
         if let Some(replay) = self.replay {
             if replay[self.replay_cursor..].iter().any(Event::foreign) {
@@ -320,14 +350,15 @@ impl<'a> Simulation<'a> {
     }
 
     fn clock(&mut self) -> Answer<BigInt> {
-        if self.sources.clock == Clock::Simulated {
+        if self.clock == Clock::Simulated {
             let value = self.time.clone();
             self.time += 1;
             return Ok(value);
         }
         if self.expected.is_some() {
             return self
-                .recorded_reading("sim.now")
+                .recorded_value("sim.now", &[])
+                .and_then(Json::as_u64)
                 .filter(|time| *time >= CLOCK_EPOCH)
                 .map(BigInt::from)
                 .ok_or("E_REPLAY_CLOCK: missing or invalid wall-clock reading".into());
@@ -336,13 +367,14 @@ impl<'a> Simulation<'a> {
     }
 
     fn random(&mut self) -> Answer<BigInt> {
-        if self.sources.random == Random::Simulated {
+        if self.random_source == Random::Simulated {
             self.random = step_random(self.random);
             return Ok(BigInt::from(self.random % 100));
         }
         if self.expected.is_some() {
             return self
-                .recorded_reading("sim.roll")
+                .recorded_value("sim.roll", &[])
+                .and_then(Json::as_u64)
                 .filter(|value| *value < 100)
                 .map(BigInt::from)
                 .ok_or("E_REPLAY_RANDOM: missing or invalid system random draw".into());
@@ -350,16 +382,37 @@ impl<'a> Simulation<'a> {
         system_roll().map(BigInt::from)
     }
 
-    fn recorded_reading(&self, call: &str) -> Option<u64> {
+    fn recorded_value(&self, call: &str, arguments: &[Json]) -> Option<&Json> {
         self.expected?
             .trace
             .get(self.trace.len())
-            .filter(|event| event.call == call && event.arguments.is_empty())
-            .and_then(|event| event.value.as_u64())
+            .filter(|event| event.call == call && event.arguments == arguments)
+            .map(|event| &event.value)
+    }
+
+    fn recorded_receive(&self, arguments: &[Json]) -> Answer<Option<BigInt>> {
+        const INVALID: &str = "E_REPLAY_NETWORK: missing or invalid sim.receive";
+        let value = self
+            .recorded_value("sim.receive", arguments)
+            .ok_or(INVALID)?;
+        if value.as_str() == Some("None") {
+            return Ok(None);
+        }
+        let fields = value
+            .get("values")
+            .and_then(Json::as_array)
+            .filter(|fields| fields.len() == 1 && fields[0].is_number())
+            .filter(|_| value.get("tag").and_then(Json::as_str) == Some("Some"))
+            .ok_or(INVALID)?;
+        fields[0]
+            .to_string()
+            .parse()
+            .map(Some)
+            .map_err(|_| INVALID.into())
     }
 
     pub(super) fn effect(&mut self, name: &str, args: Vec<Value>) -> Answer<Value> {
-        let arguments = args.iter().map(scalar_json).collect::<Answer<_>>()?;
+        let arguments = args.iter().map(scalar_json).collect::<Answer<Vec<_>>>()?;
         let ints = args
             .into_iter()
             .map(Value::integer)
@@ -387,11 +440,22 @@ impl<'a> Simulation<'a> {
             }
             ("sim.send", [from, to, value]) => {
                 self.advance_nodes();
-                Value::Bool(self.send(from, to, value))
+                Value::Bool(match (&self.udp, self.network) {
+                    (Some(udp), _) => udp.send(from, to, value),
+                    (None, Network::Simulated) => self.send(from, to, value),
+                    (None, Network::Udp) => self
+                        .recorded_value(name, &arguments)
+                        .and_then(Json::as_bool)
+                        .ok_or("E_REPLAY_NETWORK: missing or invalid sim.send")?,
+                })
             }
             ("sim.receive", [node]) => {
                 self.advance_nodes();
-                option_int(self.receive(node))
+                option_int(match (&mut self.udp, self.network) {
+                    (Some(udp), _) => udp.receive(node)?,
+                    (None, Network::Simulated) => self.receive(node),
+                    (None, Network::Udp) => self.recorded_receive(&arguments)?,
+                })
             }
             ("sim.get_local", [node, key]) => {
                 self.advance_nodes();

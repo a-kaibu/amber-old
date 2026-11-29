@@ -1,0 +1,129 @@
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+
+amber, wasmtime, component = sys.argv[1:]
+build = Path("build")
+source = build / "udp.amber"
+source.write_text(
+    """module packets layer app;
+fn round_trip(value: Int) -> Option<Int> effects {Network} {
+    let sent = sim.send(1, 2, value);
+    return sim.receive(2);
+}
+fn send(value: Int) -> Bool effects {Network} {
+    return sim.send(1, 2, value);
+}
+fn poll() -> Option<Int> effects {Network} {
+    return sim.receive(1);
+}
+""",
+    encoding="utf-8",
+)
+native = [amber]
+wasi = [wasmtime, "run", "--dir", ".", component]
+wasi_live = [wasmtime, "run", "--dir", ".", "-S", "inherit-network=y", component]
+value = -(1 << 519) + 23
+args = ["--args", json.dumps([value])]
+env = dict(os.environ, PATH="")
+
+
+def run(host, function, *options):
+    return subprocess.run(
+        [*host, "run", source, function, *options],
+        env=env,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
+
+
+def address(sock):
+    host, port = sock.getsockname()
+    return f"{host}:{port}"
+
+
+def write_config(path, first, second, bind_second):
+    path.write_text(
+        json.dumps(
+            {
+                "nodes": [
+                    {"id": 1, "address": first, "bind": True},
+                    {"id": 2, "address": second, "bind": bind_second},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def reserve(sock):
+    sock.bind(("127.0.0.1", 0))
+    return address(sock)
+
+
+config = build / "udp.json"
+recorded = build / "udp-record.json"
+for live, offline in ((native, wasi), (wasi_live, native)):
+    with socket.socket(type=socket.SOCK_DGRAM) as first, socket.socket(type=socket.SOCK_DGRAM) as second:
+        write_config(config, reserve(first), reserve(second), True)
+    trace = run(live, "round_trip", *args, "--network", config)
+    record = json.loads(trace)
+    expected = {"tag": "Some", "values": [value]}
+    assert record["network"] == "udp"
+    assert record["result"] == expected
+    assert record["trace"] == [
+        {"call": "sim.send", "arguments": [1, 2, value], "value": True},
+        {"call": "sim.receive", "arguments": [2], "value": expected},
+    ]
+    config.unlink()
+    recorded.write_bytes(trace)
+    assert run(offline, "round_trip", *args, "--replay", recorded) == trace
+    record["trace"][1]["arguments"] = [1]
+    recorded.write_text(json.dumps(record), encoding="utf-8")
+    rejected = subprocess.run(
+        [*offline, "run", source, "round_trip", *args, "--replay", recorded],
+        env=env,
+        capture_output=True,
+        timeout=30,
+    )
+    assert rejected.returncode != 0 and b"E_REPLAY_NETWORK" in rejected.stderr
+
+    with socket.socket(type=socket.SOCK_DGRAM) as peer:
+        with socket.socket(type=socket.SOCK_DGRAM) as first:
+            local = reserve(first)
+            write_config(config, local, reserve(peer), False)
+        peer.settimeout(5)
+        sent = json.loads(run(live, "send", *args, "--network", config))
+        assert sent["network"] == "udp" and sent["result"] is True
+        payload, origin = peer.recvfrom(65508)
+        assert ":".join(map(str, origin)) == local
+        assert payload == b"amber-int-v1\0" + value.to_bytes(65, "big", signed=True)
+        empty = json.loads(run(live, "poll", "--network", config))
+        assert empty["result"] == "None"
+
+assert "network" not in json.loads(run(native, "round_trip", *args))
+
+for target, output, command in (
+    (None, build / "udp-app", [build / "udp-app"]),
+    ("wasm32-wasip3", build / "udp-app.wasm", [
+        wasmtime, "run", "--dir", ".", "-S", "inherit-network=y", build / "udp-app.wasm"
+    ]),
+):
+    options = ["--target", target, "--runtime-template", component] if target else []
+    subprocess.run([amber, "build", source, "-o", output, *options], env=env, check=True, timeout=30)
+    with socket.socket(type=socket.SOCK_DGRAM) as first, socket.socket(type=socket.SOCK_DGRAM) as second:
+        write_config(config, reserve(first), reserve(second), True)
+    checked = subprocess.run(
+        [*command, "--network", config],
+        input=json.dumps({"function": "round_trip", "args": [value], "trace": True}).encode(),
+        env=env,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert checked.stdout == trace
