@@ -1,0 +1,33 @@
+{
+  "name": "amber-language",
+  "displayName": "Amber Language",
+  "description": "Syntax highlighting and basic editing support for Amber source files.",
+  "version": "0.1.0",
+  "publisher": "a-kaibu",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Programming Languages"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/a-kaibu/amber.git",
+    "directory": "editors/vscode"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "amber",
+        "aliases": ["Amber"],
+        "extensions": [".amber"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "amber",
+        "scopeName": "source.amber",
+        "path": "./syntaxes/amber.tmLanguage.json"
+      }
+    ]
+  }
+}
