@@ -30,6 +30,7 @@ wasi_live = [wasmtime, "run", "--dir", ".", "-S", "inherit-network=y", component
 value = -(1 << 519) + 23
 args = ["--args", json.dumps([value])]
 env = dict(os.environ, PATH="")
+expected = {"tag": "Some", "values": [value]}
 
 
 def run(host, function, *options):
@@ -40,6 +41,23 @@ def run(host, function, *options):
         capture_output=True,
         timeout=30,
     ).stdout
+
+
+def round_trip(call):
+    # A nonblocking poll can precede delivery even over loopback.
+    for _ in range(8):
+        trace = call()
+        record = json.loads(trace)
+        received = record["result"]
+        assert record["network"] == "udp", record
+        assert record["trace"] == [
+            {"call": "sim.send", "arguments": [1, 2, value], "value": True},
+            {"call": "sim.receive", "arguments": [2], "value": received},
+        ], record
+        if received != "None":
+            assert received == expected, record
+            return trace
+    raise AssertionError(f"Loopback message did not arrive: {trace!r}")
 
 
 def address(sock):
@@ -71,15 +89,8 @@ recorded = build / "udp-record.json"
 for live, offline in ((native, wasi), (wasi_live, native)):
     with socket.socket(type=socket.SOCK_DGRAM) as first, socket.socket(type=socket.SOCK_DGRAM) as second:
         write_config(config, reserve(first), reserve(second), True)
-    trace = run(live, "round_trip", *args, "--network", config)
+    trace = round_trip(lambda: run(live, "round_trip", *args, "--network", config))
     record = json.loads(trace)
-    expected = {"tag": "Some", "values": [value]}
-    assert record["network"] == "udp"
-    assert record["result"] == expected
-    assert record["trace"] == [
-        {"call": "sim.send", "arguments": [1, 2, value], "value": True},
-        {"call": "sim.receive", "arguments": [2], "value": expected},
-    ]
     config.unlink()
     recorded.write_bytes(trace)
     assert run(offline, "round_trip", *args, "--replay", recorded) == trace
@@ -118,12 +129,14 @@ for target, output, command in (
     subprocess.run([amber, "build", source, "-o", output, *options], env=env, check=True, timeout=30)
     with socket.socket(type=socket.SOCK_DGRAM) as first, socket.socket(type=socket.SOCK_DGRAM) as second:
         write_config(config, reserve(first), reserve(second), True)
-    checked = subprocess.run(
-        [*command, "--network", config],
-        input=json.dumps({"function": "round_trip", "args": [value], "trace": True}).encode(),
-        env=env,
-        check=True,
-        capture_output=True,
-        timeout=30,
+    application_trace = round_trip(
+        lambda: subprocess.run(
+            [*command, "--network", config],
+            input=json.dumps({"function": "round_trip", "args": [value], "trace": True}).encode(),
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=30,
+        ).stdout
     )
-    assert checked.stdout == trace
+    assert application_trace == trace, (application_trace, trace)
