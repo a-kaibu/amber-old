@@ -1,7 +1,9 @@
 use super::{Answer, Builtin, Kind, Op, Program, Value};
+use num_bigint::BigInt;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::ops::Range;
+use std::rc::Rc;
 
 pub(super) type Id = usize;
 
@@ -136,6 +138,8 @@ impl Function {
             locals: vec![None; function.locals.len()],
             values: Vec::new(),
             records,
+            constants: BTreeMap::new(),
+            primitives: vec![BTreeMap::new()],
         };
         for (local, parameter) in signature.inputs.iter().enumerate() {
             lower.locals[local] = Some(lower.allocate(parameter.kind)?);
@@ -272,6 +276,14 @@ struct Lower<'a> {
     locals: Vec<Option<Operand>>,
     values: Vec<Definition>,
     records: &'a mut Records,
+    constants: BTreeMap<ScalarConstant, Id>,
+    primitives: Vec<BTreeMap<(Builtin, Vec<Id>), Id>>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ScalarConstant {
+    Bool(bool),
+    Int(Rc<BigInt>),
 }
 
 impl Lower<'_> {
@@ -281,11 +293,23 @@ impl Lower<'_> {
         id
     }
 
-    fn scalar(&mut self, kind: Kind, constant: Option<Value>) -> Operand {
-        Operand {
+    fn constant(&mut self, value: Value) -> Answer<Operand> {
+        let (kind, key) = match &value {
+            Value::Bool(value) => (Kind::Bool, ScalarConstant::Bool(*value)),
+            Value::Int(value) => (Kind::Int, ScalarConstant::Int(value.clone())),
+            _ => return Err("unsupported SSA constant".into()),
+        };
+        let id = if let Some(&id) = self.constants.get(&key) {
+            id
+        } else {
+            let id = self.define(kind, Some(value));
+            self.constants.insert(key, id);
+            id
+        };
+        Ok(Operand {
             kind,
-            ids: vec![self.define(kind, constant)],
-        }
+            ids: vec![id],
+        })
     }
 
     fn allocate(&mut self, kind: Kind) -> Answer<Operand> {
@@ -329,14 +353,7 @@ impl Lower<'_> {
                         .ok_or("SSA local has no dominating definition")?,
                 ),
                 Op::Bind(local) => self.locals[*local] = Some(pop(&mut stack)?),
-                Op::Constant(value) => {
-                    let kind = match value {
-                        Value::Bool(_) => Kind::Bool,
-                        Value::Int(_) => Kind::Int,
-                        _ => return Err("unsupported SSA constant".into()),
-                    };
-                    stack.push(self.scalar(kind, Some(value.clone())));
-                }
+                Op::Constant(value) => stack.push(self.constant(value.clone())?),
                 Op::Record { layout, fields } => {
                     let ids = arguments(&mut stack, *fields)?
                         .into_iter()
@@ -356,24 +373,7 @@ impl Lower<'_> {
                         .iter()
                         .map(Operand::scalar)
                         .collect::<Answer<Vec<_>>>()?;
-                    let kind = operation
-                        .output(
-                            &arguments
-                                .iter()
-                                .map(|id| self.values[*id].kind)
-                                .collect::<Vec<_>>(),
-                        )
-                        .ok_or("invalid SSA primitive argument types")?;
-                    if !matches!(kind, Kind::Bool | Kind::Int) {
-                        return Err("AOT primitive results must be Bool or Int".into());
-                    }
-                    let constant = self.fold(*operation, &arguments)?;
-                    let value = self.scalar(kind, constant);
-                    let id = value.scalar()?;
-                    if self.values[id].constant.is_none() {
-                        code.push(Instruction::Primitive(id, *operation, arguments));
-                    }
-                    stack.push(value);
+                    stack.push(self.primitive(*operation, arguments, &mut code)?);
                 }
                 Op::Call(callee, count) => {
                     let arguments = arguments(&mut stack, *count)?
@@ -405,8 +405,8 @@ impl Lower<'_> {
                             _ => return Err("invalid constant SSA branch result".into()),
                         }
                     } else {
-                        let yes = self.block(yes.start, yes.end)?;
-                        let no = self.block(no.start, no.end)?;
+                        let yes = self.conditional_block(yes)?;
+                        let no = self.conditional_block(no)?;
                         let result = if *yields_value {
                             let (Exit::Yield(a), Exit::Yield(b)) = (&yes.exit, &no.exit) else {
                                 return Err("SSA expression branches must yield a value".into());
@@ -461,6 +461,62 @@ impl Lower<'_> {
             _ => return Err("SSA block leaves more than one value".into()),
         };
         Ok(Block { code, exit })
+    }
+
+    fn conditional_block(&mut self, range: Range<usize>) -> Answer<Block> {
+        // A definition made inside one arm does not dominate the other arm
+        // or the continuation. A folded branch stays in the enclosing scope.
+        self.primitives.push(BTreeMap::new());
+        let block = self.block(range.start, range.end);
+        self.primitives.pop();
+        block
+    }
+
+    fn primitive(
+        &mut self,
+        operation: Builtin,
+        mut arguments: Vec<Id>,
+        code: &mut Vec<Instruction>,
+    ) -> Answer<Operand> {
+        use Builtin::*;
+        if matches!(operation, Add | Mul | Equal | IntEqual | Different) {
+            arguments.sort_unstable();
+        }
+        let key = (operation, arguments);
+        if let Some(&id) = self
+            .primitives
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&key))
+        {
+            return Ok(Operand {
+                kind: self.values[id].kind,
+                ids: vec![id],
+            });
+        }
+        let kind = operation
+            .output(
+                &key.1
+                    .iter()
+                    .map(|id| self.values[*id].kind)
+                    .collect::<Vec<_>>(),
+            )
+            .ok_or("invalid SSA primitive argument types")?;
+        if !matches!(kind, Kind::Bool | Kind::Int) {
+            return Err("AOT primitive results must be Bool or Int".into());
+        }
+        let id = if let Some(constant) = self.fold(operation, &key.1)? {
+            self.constant(constant)?.scalar()?
+        } else {
+            let id = self.define(kind, None);
+            code.push(Instruction::Primitive(id, operation, key.1.clone()));
+            id
+        };
+        self.primitives.last_mut().unwrap().insert(key, id);
+        Ok(Operand {
+            kind,
+            ids: vec![id],
+        })
     }
 
     fn regions(

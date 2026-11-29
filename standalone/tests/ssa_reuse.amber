@@ -1,0 +1,17 @@
+module ssa_reuse layer app;
+
+fn compute(choose: Bool, x: Int) -> Int effects {} {
+    let base = x + 1;
+    if choose {
+        let first = x + 2;
+        let second = 2 + x;
+        return first + second + base;
+    }
+    let later = 2 + x;
+    let duplicate = x + 1;
+    return later + duplicate;
+}
+
+fn main() -> Bool effects {} {
+    return compute(true, 40) == 125 && compute(false, 40) == 83;
+}

@@ -252,6 +252,10 @@ jobs:
           PATH= build/wasmtime run --dir . "$wasm" build --aot --target x86_64-linux standalone/tests/native_int128.amber -o build/native-int128-wasi
           cmp build/native-int128 build/native-int128-wasi
           PATH= build/native-int128
+          PATH= "$amber" build --aot --target x86_64-linux standalone/tests/ssa_reuse.amber -o build/ssa-reuse
+          PATH= build/wasmtime run --dir . "$wasm" build --aot --target x86_64-linux standalone/tests/ssa_reuse.amber -o build/ssa-reuse-wasi
+          cmp build/ssa-reuse build/ssa-reuse-wasi
+          PATH= build/ssa-reuse
       - name: Run arbitrary-precision code on WASI Preview 3 and browser Wasm
         run: |
           set -eu
