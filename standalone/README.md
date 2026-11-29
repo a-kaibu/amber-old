@@ -184,6 +184,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
 
+`strings` は空文字を判定する `is_empty`、空文字に既定値を使う `or_else`、真偽値を変換する `bool_text` と `parse_bool` を提供します。`parse_bool` が受け付ける表記は `"true"` と `"false"` です。
+
 ```json
 {"stdlib":["math"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}
 ```

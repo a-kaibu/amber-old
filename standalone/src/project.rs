@@ -249,6 +249,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         .map(|name| match name {
             "collections" => Ok(include_bytes!("../../stdlib/collections.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
+            "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
             _ => Err(format!("E_POLICY: unknown standard module {name}")),
         })
         .collect::<Answer<Vec<_>>>()?;

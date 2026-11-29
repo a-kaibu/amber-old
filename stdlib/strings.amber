@@ -1,0 +1,27 @@
+module strings layer stdlib;
+
+fn is_empty(value: String) -> Bool effects {}
+    ensures result == (value == "");
+{
+    return value == "";
+}
+
+fn or_else(value: String, fallback: String) -> String effects {}
+    ensures result == if value == "" { fallback } else { value };
+{
+    return if is_empty(value) { fallback } else { value };
+}
+
+fn bool_text(value: Bool) -> String effects {}
+    ensures result == if value { "true" } else { "false" };
+{
+    return if value { "true" } else { "false" };
+}
+
+fn parse_bool(value: String) -> Option<Bool> effects {}
+    ensures result == if value == "true" { Option::<Bool>.Some(true) }
+        else { if value == "false" { Option::<Bool>.Some(false) } else { Option::<Bool>.None } };
+{
+    return if value == bool_text(true) { Option::<Bool>.Some(true) }
+        else { if value == bool_text(false) { Option::<Bool>.Some(false) } else { Option::<Bool>.None } };
+}
