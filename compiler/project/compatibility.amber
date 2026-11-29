@@ -1,0 +1,178 @@
+struct ContractInputs {
+    bindings: String,
+    names: String,
+    kinds: String,
+    declarations: String,
+    domain: String,
+    next: Token,
+}
+
+struct ContractView {
+    args: ContractInputs,
+    result_kind: String,
+    storage: Bool,
+    pre: String,
+    post: String,
+    clauses_start: Token,
+}
+
+struct FunctionCompatibility {
+    compatible: Bool,
+    entries: String,
+}
+
+fn comparison_parameters(ctx: Core, at: Token, index: Int) -> ContractInputs effects {} {
+    let source = ctx.source;
+    if same(at.spelling, ")") {
+        return new ContractInputs("", "", "", "", "true", scan(source, at.end));
+    }
+    let name = check_name(source, at);
+    let label = recognized_type(ctx, take(source, name.next, ":"));
+    let symbol = comparison_symbol(index);
+    let value = new Term("", symbol, label.code, "true", at);
+    let tail = comparison_parameters(ctx, after_comma(source, label.next), step(index));
+    let scope = pair_name(at.spelling, label.code, symbol, tail.bindings);
+    let names = three(at.spelling, " ", tail.names);
+    let sorts = three(label.code, " ", tail.kinds);
+    let decl = pair(declare_value(symbol, smt_sort(ctx, label.code)), tail.declarations);
+    return new ContractInputs(scope, names, sorts, decl, both(domain(ctx, label.code, value), tail.domain), tail.next);
+}
+
+fn declare_value(symbol: String, sort_name: String) -> String effects {} {
+    return three(pair("(declare-const ", symbol), " ", pair(sort_name, ")\n"));
+}
+
+fn comparison_symbol(index: Int) -> String effects {} {
+    return pair("compat_arg_", num.format(index));
+}
+
+fn comparison_view(ctx: Core, id: Token) -> ContractView effects {} {
+    let source = ctx.source;
+    let args = comparison_parameters(ctx, take(source, scan(source, id.end), "("), 0);
+    let output = recognized_type(ctx, take(source, args.next, "->"));
+    let capability = function_effects(source, output.next);
+    let pre_scope = new Core(source, ctx.declarations, args.bindings, 0, false, initial_storage(capability.storage), ctx.schema);
+    let pre = clauses(pre_scope, capability.next, "requires");
+    let post = contract_guarantee(ctx, args, output.code, capability.next, "compat_result", comparison_final_state(capability.storage));
+    return new ContractView(args, output.code, capability.storage, pre.pre, post, capability.next);
+}
+
+fn contract_guarantee(ctx: Core, args: ContractInputs, kind: String, at: Token, output_symbol: String, final_state: String) -> String effects {} {
+    let outputs = pair_name("result", kind, output_symbol, args.bindings);
+    let scope = new Core(ctx.source, ctx.declarations, outputs, 0, false, final_state, ctx.schema);
+    return clauses(scope, at, "ensures").post;
+}
+
+fn comparison_final_state(present: Bool) -> String effects {} {
+    if present { return "amber_store_final"; }
+    return "";
+}
+
+fn comparison_state(old: ContractView, current: ContractView) -> String effects {} {
+    if old.storage || current.storage {
+        return pair(store_smt(true), declare_value("amber_store_final", "(Array Int Int)"));
+    }
+    return "";
+}
+
+fn compare_proof(ctx: Core, declarations_code: String, formula: String, code: String, message: String, kinds: String, result_kind: String) -> String effects {} {
+    let query = solver_preamble(pair(ctx.schema, declarations_code), formula);
+    let answer = text.solve(query);
+    if solved(answer, "unsat") { return ""; }
+    if !solved(answer, "sat") {
+        return text.fail(three("compatibility proof failed for ", code, pair(": ", answer)));
+    }
+    let values = comparison_counterexample(ctx, query, kinds, result_kind);
+    let headline = three("{\"code\":", text.quote(code), ",\"message\":");
+    return three(headline, text.quote(message), three(",\"counterexample\":", values, "}"));
+}
+
+fn compare_contracts(ctx: Core, id: Token, old: ContractView, current: ContractView) -> String effects {} {
+    let input_domain = old.args.domain;
+    let declarations_code = pair(comparison_state(old, current), old.args.declarations);
+    let pre_violation = both(input_domain, both(old.pre, smt_unary("not", current.pre)));
+    let pre = compare_proof(ctx, declarations_code, pre_violation, "E_STRONGER_PRECONDITION", "Previously valid input may fail the new precondition", old.args.kinds, "");
+    let result_value = new Term("", "compat_result", old.result_kind, "true", id);
+    let result_domain = domain(ctx, old.result_kind, result_value);
+    let state_unchanged = comparison_post_state(old, current);
+    let allowed = both(input_domain, both(result_domain, both(old.pre, both(current.pre, both(current.post, state_unchanged)))));
+    let post_violation = both(allowed, smt_unary("not", old.post));
+    let result_decl = declare_value(result_value.smt, smt_sort(ctx, result_value.kind));
+    let post = compare_proof(ctx, pair(declarations_code, result_decl), post_violation, "E_WEAKER_POSTCONDITION", "New postcondition may permit a result outside the old guarantee", old.args.kinds, old.result_kind);
+    let effect = compare_added_effect(old, current);
+    return append_json(append_json(effect, pre), post);
+}
+
+fn comparison_post_state(old: ContractView, current: ContractView) -> String effects {} {
+    if old.storage && !current.storage {
+        return "(= amber_store_final amber_store_initial)";
+    }
+    return "true";
+}
+
+fn compare_added_effect(old: ContractView, current: ContractView) -> String effects {} {
+    if !old.storage && current.storage { return "{\"code\":\"E_ADDED_EFFECTS\",\"added\":[\"Storage\"]}"; }
+    return "";
+}
+
+fn bool_json(value: Bool) -> String effects {} {
+    if value { return "true"; }
+    return "false";
+}
+
+fn append_json(left: String, right: String) -> String effects {} {
+    if same(left, "") { return right; }
+    return join_comma(left, right);
+}
+
+fn names_json(names: String) -> String effects {} {
+    if same(names, "") { return ""; }
+    return append_json(text.quote(first_word(names)), names_json(other_words(names)));
+}
+
+fn compare_function(previous: Core, current: Core, id: Token, revised: Token) -> FunctionCompatibility effects {} {
+    let name = public_symbol(previous.source, id);
+    let key = pair(text.quote(name), ":");
+    if revised.kind == 0 || private_function_at(current.source, current.declarations, revised) {
+        return new FunctionCompatibility(false, pair(key, "{\"compatible\":false,\"diagnostics\":[{\"code\":\"E_REMOVED_FUNCTION\"}]}"));
+    }
+    let old = comparison_view(previous, id);
+    let new_view = comparison_view(current, revised);
+    if !same(old.args.kinds, new_view.args.kinds) || !same(old.result_kind, new_view.result_kind) {
+        return new FunctionCompatibility(false, pair(key, "{\"compatible\":false,\"diagnostics\":[{\"code\":\"E_CHANGED_SIGNATURE\"}]}"));
+    }
+    let diagnostics = compare_contracts(current, revised, old, new_view);
+    let compatible = same(diagnostics, "");
+    let status = three("{\"compatible\":", bool_json(compatible), ",\"parameters\":[");
+    let details = three(pair(names_json(old.args.names), "],\"diagnostics\":["), diagnostics, "]}");
+    return new FunctionCompatibility(compatible, three(key, status, details));
+}
+
+fn compare_functions(previous: Core, current: Core, at: Token) -> FunctionCompatibility effects {} {
+    if at.kind == 0 { return new FunctionCompatibility(true, ""); }
+    let next = scan(previous.source, at.end);
+    if same(at.spelling, "fn") && !private_function_at(previous.source, previous.declarations, next) {
+        let replacement = declaration(current, current.declarations, "fn", local_symbol(previous.source, next));
+        let entry = compare_function(previous, current, next, replacement);
+        let rest = compare_functions(previous, current, scan(previous.source, next.end));
+        return new FunctionCompatibility(entry.compatible && rest.compatible, append_json(entry.entries, rest.entries));
+    }
+    return compare_functions(previous, current, next);
+}
+
+fn compatibility_report(compatible: Bool, structures: String, functions: String) -> String effects {} {
+    return three(three("{\"compatible\":", bool_json(compatible), ",\"structural_changes\":{"), pair(structures, "},\"functions\":{"), pair(functions, "}}"));
+}
+
+fn compare_versions(current_source: String, previous_source: String) -> String effects {} {
+    let previous_start = module_start(previous_source);
+    let current_start = module_start(current_source);
+    let previous = verification_context(previous_source, previous_start);
+    let current = verification_context(current_source, current_start);
+    let checked_previous = verified_declarations(previous, previous_start);
+    let checked_current = verified_declarations(current, current_start);
+    let structures = compare_structures(previous, current);
+    if !same(structures, "") { return compatibility_report(false, structures, ""); }
+    let functions = compare_functions(previous, current, previous_start);
+    return compatibility_report(functions.compatible, "", functions.entries);
+}

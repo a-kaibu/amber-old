@@ -1,0 +1,100 @@
+fn spec_output_domain(ctx: Core, sig: ContractView, at: Token, symbol: String) -> String effects {} {
+    return domain(ctx, sig.result_kind, new Term("", symbol, sig.result_kind, "true", at));
+}
+
+fn spec_decision(query: String, answer: String, key: String, unknown_key: String) -> String effects {} {
+    let label = pair(text.quote(key), ":");
+    if solved(answer, "unsat") { return pair(label, "true"); }
+    if solved(answer, "sat") { return pair(label, "false"); }
+    if solved(answer, "unknown") {
+        let reason = text.solve(pair(query, "(get-info :reason-unknown)\n"));
+        let payload = text.slice(reason, step(until_byte(reason, 0, 10)), text.length(reason));
+        return three(pair(label, "null, "), pair(text.quote(unknown_key), ":"), text.quote(payload));
+    }
+    return text.fail(pair("unexpected specification solver result: ", answer));
+}
+
+fn spec_arguments(ctx: Core, source: String, at: Int, names: String, kinds: String, index: Int) -> ModelValue effects {} {
+    if same(names, "") { return new ModelValue("", at); }
+    let value = model_assignment(ctx, source, at, comparison_symbol(index), first_word(kinds), first_word(names));
+    let tail = spec_arguments(ctx, source, value.next_offset, other_words(names), other_words(kinds), step(index));
+    return new ModelValue(append_json(value.json, tail.json), tail.next_offset);
+}
+
+fn spec_example(ctx: Core, query: String, sig: ContractView) -> String effects {} {
+    let output = solver_model(query, pair(model_symbols(sig.args.kinds, 0, sig.result_kind), " spec_other_result"));
+    let args = spec_arguments(ctx, output, first_model_value(output), sig.args.names, sig.args.kinds, 0);
+    let first = model_named_value(ctx, output, args.next_offset, "compat_result", sig.result_kind);
+    let second = model_named_value(ctx, output, first.next_offset, "spec_other_result", sig.result_kind);
+    return three(three("\"example\":{\"arguments\":{", args.json, "},\"results\":["), join_comma(first.json, second.json), "]}");
+}
+
+fn spec_other_state(storage: Bool) -> String effects {} {
+    if storage { return "amber_store_other"; }
+    return "";
+}
+
+fn spec_function(ctx: Core, id: Token) -> String effects {} {
+    let sig = comparison_view(ctx, id);
+    let output_sort = smt_sort(ctx, sig.result_kind);
+    let storage_decls = comparison_state(sig, sig);
+    let shared_decls = three(ctx.schema, sig.args.declarations, storage_decls);
+    let first_decls = pair(shared_decls, declare_value("compat_result", output_sort));
+    let first_domain = spec_output_domain(ctx, sig, id, "compat_result");
+    let shared_domain = both(sig.args.domain, sig.pre);
+    let first_legal = both(shared_domain, first_domain);
+    let restriction = solver_preamble(first_decls, both(first_legal, smt_unary("not", sig.post)));
+    let restriction_answer = text.solve(restriction);
+    let type_only = spec_decision(restriction, restriction_answer, "type_only", "restriction_check");
+
+    let other_state = spec_other_state(sig.storage);
+    let second_state_decl = spec_array_declaration(other_state);
+    let declarations_code = three(first_decls, declare_value("spec_other_result", output_sort), second_state_decl);
+    let second_domain = spec_output_domain(ctx, sig, id, "spec_other_result");
+    let same_inputs = both(first_legal, second_domain);
+    let second_post = contract_guarantee(ctx, sig.args, sig.result_kind, sig.clauses_start, "spec_other_result", other_state);
+    let requirements = both(sig.post, both(second_post, "(distinct compat_result spec_other_result)"));
+    let uniqueness = solver_preamble(declarations_code, both(same_inputs, requirements));
+    let uniqueness_answer = text.solve(uniqueness);
+    let unique_result = spec_decision(uniqueness, uniqueness_answer, "unique_result", "uniqueness_check");
+    let response = append_json(type_only, unique_result);
+    if solved(uniqueness_answer, "sat") {
+        return three("{", append_json(response, spec_example(ctx, uniqueness, sig)), "}");
+    }
+    return three("{", response, "}");
+}
+
+fn spec_array_declaration(symbol: String) -> String effects {} {
+    if same(symbol, "") { return ""; }
+    return declare_value(symbol, "(Array Int Int)");
+}
+
+fn spec_entry(ctx: Core, id: Token, label: String) -> String effects {} {
+    return three(text.quote(label), ":", spec_function(ctx, id));
+}
+
+fn spec_entries(ctx: Core, at: Token, requested: String) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    let next = scan(ctx.source, at.end);
+    if same(at.spelling, "fn") && !private_function_at(ctx.source, ctx.declarations, next) {
+        let label = public_symbol(ctx.source, next);
+        if same(requested, label) { return spec_entry(ctx, next, label); }
+        let tail = spec_entries(ctx, scan(ctx.source, next.end), requested);
+        if same(requested, "") {
+            return append_json(spec_entry(ctx, next, label), tail);
+        }
+        return tail;
+    }
+    return spec_entries(ctx, next, requested);
+}
+
+fn analyze_contracts(source: String, requested: String) -> String effects {} {
+    let start = module_start(source);
+    let ctx = verification_context(source, start);
+    let checked = verified_declarations(ctx, start);
+    let entries = spec_entries(ctx, start, requested);
+    if !same(requested, "") && same(entries, "") {
+        return text.fail(pair("E_SPEC_ANALYSIS: unknown function declaration ", requested));
+    }
+    return three("{\"functions\":{", entries, "}}");
+}

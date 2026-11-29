@@ -177,6 +177,8 @@ fn write() -> Bool effects {Storage} { let saved = sim.save(1, status()); return
 		invoke(t, "E_MODULE: duplicate module ledger", "check", project)
 	})
 
+	testContractAnalysis(t, root, work, compiler, invoke)
+
 	t.Run("gate catches the review's fee regression and preserves its output", func(t *testing.T) {
 		source := filepath.Join(work, "fee.amber")
 		baseline := filepath.Join(work, "fee.approved")

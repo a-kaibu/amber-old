@@ -1,0 +1,64 @@
+fn compare_structures(previous: Core, current: Core) -> String effects {} {
+    let module_changes = changed_modules(previous, current, scan(previous.source, 0));
+    let type_changes = changed_types(previous, current, previous.declarations);
+    let policy = changed_policy(previous.source, current.source);
+    let entries = append_json(change_list("modules", module_changes), change_list("types", type_changes));
+    return append_json(entries, policy);
+}
+
+fn change_list(key: String, entries: String) -> String effects {} {
+    if same(entries, "") { return ""; }
+    return three(pair(text.quote(key), ":["), entries, "]");
+}
+
+fn policy_header(source: String) -> String effects {} {
+    if !source_is_project(source) { return ""; }
+    return text.slice(source, 0, source_payload_start(source));
+}
+
+fn changed_policy(previous: String, current: String) -> String effects {} {
+    if same(policy_header(previous), policy_header(current)) { return ""; }
+    return "\"policy\":true";
+}
+
+fn changed_modules(previous: Core, current: Core, at: Token) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    let source = previous.source;
+    if same(at.spelling, "module") || module_boundary(at) {
+        let header = read_module_header(source, at);
+        let actual = find_module(current.source, scan(current.source, 0), header.name.spelling);
+        let tail = changed_modules(previous, current, header.body);
+        if actual.name.kind == 0 || !same(header.layer_token.spelling, actual.layer_token.spelling) {
+            return append_json(text.quote(header.name.spelling), tail);
+        }
+        return tail;
+    }
+    return changed_modules(previous, current, scan(source, at.end));
+}
+
+fn type_end(ctx: Core, keyword: String, id: Token) -> Token effects {} {
+    if same(keyword, "enum") {
+        let start = take(ctx.source, scan(ctx.source, id.end), "{");
+        return enum_nonempty(ctx, local_symbol(ctx.source, id), start).next;
+    }
+    return refinement_predicate(ctx, id, "a_self").next;
+}
+
+fn type_definition(ctx: Core, keyword: String, id: Token) -> String effects {} {
+    return canonical(ctx.source, id, type_end(ctx, keyword, id).start);
+}
+
+fn changed_types(previous: Core, current: Core, at: Token) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    let source = previous.source;
+    let next = scan(source, at.end);
+    if same(at.spelling, "type") || same(at.spelling, "enum") {
+        let revised = declaration(current, current.declarations, at.spelling, local_symbol(source, next));
+        let remainder = changed_types(previous, current, type_end(previous, at.spelling, next));
+        if revised.kind == 0 || !same(type_definition(previous, at.spelling, next), type_definition(current, at.spelling, revised)) {
+            return append_json(text.quote(public_symbol(source, next)), remainder);
+        }
+        return remainder;
+    }
+    return changed_types(previous, current, next);
+}

@@ -67,13 +67,16 @@ fn verified_module(source: String, start: Token) -> String effects {} {
 }
 
 fn verified_program(source: String, start: Token) -> VerifiedModule effects {} {
+    return verified_declarations(verification_context(source, start), start);
+}
+
+fn verification_context(source: String, start: Token) -> Core effects {} {
     if source_is_project(source) {
         let checked = validate_modules(source, scan(source, 0));
     }
     let initial = new Core(source, start, "", 0, false, "", "");
     let schema = schema_preamble(initial);
-    let ctx = new Core(source, start, "", 0, false, "", schema);
-    return verified_declarations(ctx, start);
+    return new Core(source, start, "", 0, false, "", schema);
 }
 
 fn verified_executable(program: VerifiedModule) -> String effects {} {

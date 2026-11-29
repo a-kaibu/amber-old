@@ -1,0 +1,140 @@
+struct ModelValue {
+    json: String,
+    next_offset: Int,
+}
+
+fn model_is_delimiter(c: Int) -> Bool effects {} {
+    return c < 0 || c == 32 || c == 9 || c == 10 || c == 13 || c == 40 || c == 41;
+}
+
+fn model_atom_end(source: String, at: Int) -> Int effects {} {
+    if model_is_delimiter(text.byte(source, at)) { return at; }
+    return model_atom_end(source, step(at));
+}
+
+fn model_atom(source: String, at: Int) -> ModelValue effects {} {
+    let from = skip(source, at);
+    let end = model_atom_end(source, from);
+    if from == end {
+        return new ModelValue(text.fail("expected atom in solver model"), end);
+    }
+    return new ModelValue(text.slice(source, from, end), end);
+}
+
+fn model_delimiter(source: String, at: Int, wanted: Int) -> Int effects {} {
+    let here = skip(source, at);
+    if text.byte(source, here) != wanted {
+        let issue = text.fail("unexpected delimiter in solver model");
+    }
+    return step(here);
+}
+
+fn model_assert(actual: String, expected: String) -> String effects {} {
+    if same(actual, expected) { return ""; }
+    return text.fail(three("unexpected solver model symbol ", actual, pair(", expected ", expected)));
+}
+
+fn read_model_integer(source: String, at: Int) -> ModelValue effects {} {
+    if text.byte(source, at) == 40 {
+        let op = model_atom(source, step(at));
+        let checked = model_assert(op.json, "-");
+        let absolute = model_atom(source, op.next_offset);
+        return new ModelValue(text.quote(pair("-", absolute.json)), model_delimiter(source, absolute.next_offset, 41));
+    }
+    let atom = model_atom(source, at);
+    return new ModelValue(text.quote(atom.json), atom.next_offset);
+}
+
+fn model_enum_fields(ctx: Core, source: String, at: Int, kinds: String) -> ModelValue effects {} {
+    if same(kinds, "") { return new ModelValue("", model_delimiter(source, at, 41)); }
+    let value = read_model_value(ctx, source, at, first_word(kinds));
+    let rest = model_enum_fields(ctx, source, value.next_offset, other_words(kinds));
+    return new ModelValue(append_json(value.json, rest.json), rest.next_offset);
+}
+
+fn model_enum(ctx: Core, source: String, at: Int, kind: String) -> ModelValue effects {} {
+    let parenthesized = text.byte(source, at) == 40;
+    let atom = constructor_atom(source, at, parenthesized);
+    let prefix = three("variant$", kind, "$");
+    let length = text.length(prefix);
+    if text.length(atom.json) <= length || !same(text.slice(atom.json, 0, length), prefix) {
+        return new ModelValue(text.fail(pair("unexpected solver constructor ", atom.json)), atom.next_offset);
+    }
+    let tag = text.slice(atom.json, length, text.length(atom.json));
+    if !parenthesized { return new ModelValue(text.quote(tag), atom.next_offset); }
+    let tag_token = new Token(1, tag, 0, 0);
+    let variant = find_variant(ctx, enum_first(ctx, kind), tag_token);
+    let values = model_enum_fields(ctx, source, atom.next_offset, variant.fields);
+    let json = three(three("{\"tag\":", text.quote(tag), ",\"values\":["), values.json, "]}");
+    return new ModelValue(json, values.next_offset);
+}
+
+fn constructor_atom(source: String, at: Int, parenthesized: Bool) -> ModelValue effects {} {
+    if parenthesized { return model_atom(source, step(at)); }
+    return model_atom(source, at);
+}
+
+fn read_model_value(ctx: Core, source: String, at: Int, kind: String) -> ModelValue effects {} {
+    let start = skip(source, at);
+    if same(kind, "Bool") {
+        let atom = model_atom(source, start);
+        if !same(atom.json, "true") && !same(atom.json, "false") {
+            return new ModelValue(text.fail("expected a Boolean in solver model"), atom.next_offset);
+        }
+        return atom;
+    }
+    if is_enum(ctx, kind) { return model_enum(ctx, source, start, kind); }
+    return read_model_integer(source, start);
+}
+
+fn model_named_value(ctx: Core, source: String, at: Int, symbol: String, kind: String) -> ModelValue effects {} {
+    let atom = model_atom(source, model_delimiter(source, at, 40));
+    let checked = model_assert(atom.json, symbol);
+    let value = read_model_value(ctx, source, atom.next_offset, kind);
+    return new ModelValue(value.json, model_delimiter(source, value.next_offset, 41));
+}
+
+fn model_assignment(ctx: Core, source: String, at: Int, symbol: String, kind: String, key: String) -> ModelValue effects {} {
+    let value = model_named_value(ctx, source, at, symbol, kind);
+    return new ModelValue(three(text.quote(key), ":", value.json), value.next_offset);
+}
+
+fn model_assignments(ctx: Core, source: String, at: Int, kinds: String, index: Int, result_kind: String) -> String effects {} {
+    if same(kinds, "") {
+        if same(result_kind, "") { return ""; }
+        return model_assignment(ctx, source, at, "compat_result", result_kind, "result").json;
+    }
+    let key = three("arg[", num.format(index), "]");
+    let value = model_assignment(ctx, source, at, comparison_symbol(index), first_word(kinds), key);
+    let rest = model_assignments(ctx, source, value.next_offset, other_words(kinds), step(index), result_kind);
+    return append_json(value.json, rest);
+}
+
+fn model_symbols(kinds: String, index: Int, result_kind: String) -> String effects {} {
+    if same(kinds, "") {
+        if same(result_kind, "") { return ""; }
+        return "compat_result";
+    }
+    return three(comparison_symbol(index), " ", model_symbols(other_words(kinds), step(index), result_kind));
+}
+
+fn solver_model(query: String, symbols: String) -> String effects {} {
+    let settings = "(set-option :pp.min_alias_size 4294967295)\n(set-option :pp.max_depth 4294967295)\n";
+    let output = text.solve(three(settings, query, three("(get-value (", symbols, "))\n")));
+    if !solved(output, "sat") {
+        return text.fail(pair("expected a solver counterexample: ", output));
+    }
+    return output;
+}
+
+fn first_model_value(output: String) -> Int effects {} {
+    return model_delimiter(output, until_byte(output, 0, 10), 40);
+}
+
+fn comparison_counterexample(ctx: Core, query: String, kinds: String, result_kind: String) -> String effects {} {
+    let symbols = model_symbols(kinds, 0, result_kind);
+    if same(symbols, "") { return "{}"; }
+    let output = solver_model(query, symbols);
+    let start = first_model_value(output);
+    return three("{", model_assignments(ctx, output, start, kinds, 0, result_kind), "}");
+}

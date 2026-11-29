@@ -16,7 +16,7 @@ fn main(source: String) -> String effects {} {
         return verified_module(source, body);
     }
     if same(module_keyword.spelling, "compiler") {
-        return pair(header(), three(basic_declarations(source, body), "\n", "func main() { amber.CompilerMain(a_main, a_snapshot, a_gate, a_emit_package) }\n"));
+        return pair(header(), three(basic_declarations(source, body), "\n", "func main() { if !amber.HandleContractAnalysis(a_compare_versions, a_analyze_contracts) { amber.CompilerMain(a_main, a_snapshot, a_gate, a_emit_package) } }\n"));
     }
     return pair(header(), declarations(source, body));
 }
