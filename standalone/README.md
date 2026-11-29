@@ -45,6 +45,9 @@ node standalone/run-wasi.mjs "$wasm" link-compiler build/compiler.amber "$wasm" 
 ```sh
 "$amber" certify examples/certified build/ledger.proof.json --cache build/proof-cache
 "$amber" audit examples/certified build/ledger.proof.json
+"$amber" certify examples/indexed build/indexed.proof.json
+"$amber" certify examples/linear build/linear.proof.json
+"$amber" protocols examples/linear
 ```
 
 現在の証明書形式は単一ファイルまたは実装モジュールを含むプロジェクトに対応します。非線形算術、配列全体の等価性、未対応の量化式を含む検証義務では、対応する証明を生成できないことを報告します。

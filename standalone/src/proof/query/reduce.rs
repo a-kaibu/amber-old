@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
+mod data;
+
 const MAX_TERMS: usize = 40_000;
 const MAX_SYMBOLIC_CELLS: usize = 64;
 
@@ -65,6 +67,14 @@ enum Value {
     Scalar(Scalar),
     Site(String),
     Array(Rc<Array>),
+    Data(Rc<VariantValue>),
+    Opaque(String, Scalar),
+}
+
+struct VariantValue {
+    family: String,
+    tag: String,
+    fields: Vec<Value>,
 }
 
 impl Value {
@@ -73,6 +83,7 @@ impl Value {
             Self::Scalar(value) => Type::Scalar(value.sort),
             Self::Site(_) => Type::Site,
             Self::Array(_) => Type::Array,
+            Self::Data(_) | Self::Opaque(..) => Type::Other,
         }
     }
 
@@ -116,7 +127,7 @@ enum Array {
 }
 
 enum Declaration<'a> {
-    Constant(Type),
+    Constant(Type, &'a Expr<'a>),
     Function(Vec<Type>, Type),
     Definition(Vec<(&'a str, Type)>, Type, &'a Expr<'a>),
 }
@@ -131,6 +142,8 @@ type Scope<'a> = BTreeMap<&'a str, Value>;
 
 struct Lowering<'a> {
     declarations: BTreeMap<&'a str, Declaration<'a>>,
+    data: data::Schema<'a>,
+    data_bindings: BTreeMap<String, Value>,
     symbols: BTreeMap<String, Sort>,
     cells: BTreeMap<Group, BTreeMap<Vec<Key>, Scalar>>,
     remainders: BTreeMap<(String, String), Scalar>,
@@ -147,6 +160,8 @@ pub(super) fn lower(input: &[u8]) -> Answer<Vec<u8>> {
     }
     let mut lowering = Lowering {
         declarations: BTreeMap::new(),
+        data: data::Schema::default(),
+        data_bindings: BTreeMap::new(),
         symbols: BTreeMap::new(),
         cells: BTreeMap::new(),
         remainders: BTreeMap::new(),
@@ -168,14 +183,16 @@ pub(super) fn lower(input: &[u8]) -> Answer<Vec<u8>> {
 impl<'a> Lowering<'a> {
     fn form(&mut self, form: &'a Expr<'a>) -> Answer<()> {
         match form.prefix()? {
-            ("set-option", [_, _]) | ("declare-datatypes", [_, _]) => Ok(()),
-            ("declare-const", [name, kind]) => {
+            ("set-option", [_, _]) => Ok(()),
+            ("declare-datatypes", [declarations, bodies]) => self.data.read(declarations, bodies),
+            ("declare-sort", [name, Expr::Atom("0")]) => self.data.opaque(name.name()?),
+            ("declare-const", [name, layout]) => {
                 let name = name.name()?;
-                let kind = Type::parse(kind);
+                let kind = Type::parse(layout);
                 if let Type::Scalar(sort) = kind {
                     self.symbols.insert(name.to_owned(), sort);
                 }
-                self.declare(name, Declaration::Constant(kind))
+                self.declare(name, Declaration::Constant(kind, layout))
             }
             ("declare-fun", [name, Expr::List(args), result]) => self.declare(
                 name.name()?,
@@ -260,12 +277,19 @@ impl<'a> Lowering<'a> {
                     Ok(Value::Site(site.to_owned()))
                 }
                 name => match self.declarations.get(name) {
-                    Some(Declaration::Constant(Type::Scalar(sort))) => {
+                    Some(Declaration::Constant(Type::Scalar(sort), _)) => {
                         Ok(Value::Scalar(Scalar::new(name, *sort)))
                     }
-                    Some(Declaration::Constant(Type::Array)) => Ok(Value::Array(Rc::new(
+                    Some(Declaration::Constant(Type::Array, _)) => Ok(Value::Array(Rc::new(
                         Array::Origin(name.to_owned(), Vec::new()),
                     ))),
+                    Some(Declaration::Constant(Type::Other, layout)) => {
+                        let shape = self.data.shape(layout)?;
+                        self.data_binding(name, &shape, depth + 1)
+                    }
+                    _ if self.data.variant(name).is_some() => {
+                        self.construct(name, None, Vec::new())
+                    }
                     _ => Err(format!("unsupported proof atom {name}")),
                 },
             };
@@ -278,8 +302,19 @@ impl<'a> Lowering<'a> {
             let value = self.term(argument, scope, depth + 1)?.of_sort(Sort::Int)?;
             return Ok(Value::Array(Rc::new(Array::Constant(value))));
         }
-        let (operator, operands) = term.prefix()?;
         let depth = depth + 1;
+        if let Expr::List(items) = term {
+            match items.as_slice() {
+                [Expr::Atom("as"), Expr::Atom(tag), kind] => {
+                    return self.construct(tag, Some(self.data.family(kind)?), Vec::new());
+                }
+                [Expr::List(head), operands @ ..] => {
+                    return self.qualified(head, operands, scope, depth);
+                }
+                _ => {}
+            }
+        }
+        let (operator, operands) = term.prefix()?;
         let mut args = operands
             .iter()
             .map(|operand| self.term(operand, scope, depth))
@@ -312,17 +347,29 @@ impl<'a> Lowering<'a> {
             ("+" | "-" | "*", _) => scalar_operation(operator, args, Sort::Int, Sort::Int),
             ("<" | "<=" | ">" | ">=", _) => scalar_operation(operator, args, Sort::Int, Sort::Bool),
             ("=" | "distinct", [lhs, rhs]) => {
-                let lhs = lhs.clone().scalar()?;
-                let rhs = rhs.clone().scalar()?;
-                if lhs.sort != rhs.sort {
-                    return Err("mismatched proof equality operand sorts".into());
-                }
-                let equal = equality(&lhs, &rhs);
+                let equal = equal_values(lhs, rhs)?;
                 if operator == "=" {
                     Ok(Value::Scalar(equal))
                 } else {
                     scalar_operation("not", vec![Value::Scalar(equal)], Sort::Bool, Sort::Bool)
                 }
+            }
+            (tag, _) if self.data.variant(tag).is_some() => self.construct(tag, None, args),
+            (selector, [Value::Data(record)]) if self.data.selector(selector).is_some() => {
+                let (tag, slot) = self
+                    .data
+                    .selector(selector)
+                    .expect("registered proof selector");
+                if tag != record.tag {
+                    return Err(format!(
+                        "proof selector {selector} is applied to a different constructor"
+                    ));
+                }
+                record
+                    .fields
+                    .get(slot)
+                    .cloned()
+                    .ok_or("missing proof selector field".into())
             }
             _ => self.application(operator, args, depth),
         }
@@ -369,8 +416,89 @@ impl<'a> Lowering<'a> {
                     _ => Err(format!("unsupported proof result of {name}")),
                 }
             }
-            Declaration::Constant(_) => Err(format!("proof constant {name} is not callable")),
+            Declaration::Constant(..) => Err(format!("proof constant {name} is not callable")),
         }
+    }
+
+    fn qualified(
+        &mut self,
+        head: &[Expr<'_>],
+        args: &[Expr<'_>],
+        scope: &Scope<'a>,
+        depth: usize,
+    ) -> Answer<Value> {
+        match (head, args) {
+            ([Expr::Atom("as"), Expr::Atom("const"), kind], [argument])
+                if Type::parse(kind) == Type::Array =>
+            {
+                let value = self.term(argument, scope, depth)?.of_sort(Sort::Int)?;
+                Ok(Value::Array(Rc::new(Array::Constant(value))))
+            }
+            ([Expr::Atom("as"), Expr::Atom(tag), kind], args) => {
+                let family = self.data.family(kind)?;
+                let fields = args
+                    .iter()
+                    .map(|part| self.term(part, scope, depth))
+                    .collect::<Answer<_>>()?;
+                self.construct(tag, Some(family), fields)
+            }
+            ([Expr::Atom("_"), Expr::Atom("is"), Expr::Atom(tag)], [argument]) => {
+                let constructor = self.data.variant(tag).ok_or("unknown proof discriminant")?;
+                let family = constructor.family;
+                let Value::Data(value) = self.term(argument, scope, depth)? else {
+                    return Err("expected a data value in proof discriminant".into());
+                };
+                if family != value.family {
+                    return Err("incompatible proof discriminant types".into());
+                }
+                let code = if value.tag == *tag { "true" } else { "false" };
+                Ok(Value::Scalar(Scalar::new(code, Sort::Bool)))
+            }
+            _ => Err("unsupported qualified proof application".into()),
+        }
+    }
+
+    fn construct(&self, tag: &str, family: Option<&str>, fields: Vec<Value>) -> Answer<Value> {
+        let variant = self
+            .data
+            .variant(tag)
+            .ok_or_else(|| format!("unknown proof constructor {tag}"))?;
+        if variant.arity != fields.len() || family.is_some_and(|family| family != variant.family) {
+            return Err(format!(
+                "wrong arguments or type for proof constructor {tag}"
+            ));
+        }
+        Ok(data_value(variant.family, tag, fields))
+    }
+
+    fn data_binding(&mut self, name: &str, shape: &data::Shape<'a>, depth: usize) -> Answer<Value> {
+        if let Some(value) = self.data_bindings.get(name) {
+            return Ok(value.clone());
+        }
+        let value = self.extend_shape(shape, depth)?;
+        self.data_bindings.insert(name.to_owned(), value.clone());
+        Ok(value)
+    }
+
+    fn extend_shape(&mut self, shape: &data::Shape<'a>, depth: usize) -> Answer<Value> {
+        self.step(depth)?;
+        Ok(match shape {
+            data::Shape::Scalar(sort) => Value::Scalar(fresh(&mut self.symbols, *sort)),
+            data::Shape::Opaque(name) => {
+                Value::Opaque((*name).into(), fresh(&mut self.symbols, Sort::Int))
+            }
+            data::Shape::Product {
+                family,
+                variant,
+                fields,
+            } => {
+                let fields = fields
+                    .iter()
+                    .map(|field| self.extend_shape(field, depth + 1))
+                    .collect::<Answer<_>>()?;
+                data_value(family, variant, fields)
+            }
+        })
     }
 
     fn select(&mut self, array: Rc<Array>, key: Scalar, depth: usize) -> Answer<Scalar> {
@@ -485,6 +613,40 @@ fn fresh(symbols: &mut BTreeMap<String, Sort>, sort: Sort) -> Scalar {
     Scalar::new(name, sort)
 }
 
+fn data_value(family: &str, tag: &str, fields: Vec<Value>) -> Value {
+    Value::Data(Rc::new(VariantValue {
+        family: family.into(),
+        tag: tag.into(),
+        fields,
+    }))
+}
+
+fn equal_values(left: &Value, right: &Value) -> Answer<Scalar> {
+    match (left, right) {
+        (Value::Scalar(left), Value::Scalar(right)) if left.sort == right.sort => {
+            Ok(equality(left, right))
+        }
+        (Value::Opaque(left_kind, left), Value::Opaque(right_kind, right))
+            if left_kind == right_kind =>
+        {
+            Ok(equality(left, right))
+        }
+        (Value::Data(left), Value::Data(right)) if left.family == right.family => {
+            if left.tag != right.tag {
+                return Ok(Scalar::new("false", Sort::Bool));
+            }
+            let fields = left
+                .fields
+                .iter()
+                .zip(&right.fields)
+                .map(|(left, right)| equal_values(left, right).map(Value::Scalar))
+                .collect::<Answer<Vec<_>>>()?;
+            scalar_operation("and", fields, Sort::Bool, Sort::Bool)?.scalar()
+        }
+        _ => Err("unsupported proof equality operand types".into()),
+    }
+}
+
 fn equivalent_keys(left: &[Key], right: &[Key]) -> Answer<Option<Vec<String>>> {
     let mut guards = Vec::new();
     for (left, right) in left.iter().zip(right) {
@@ -535,6 +697,18 @@ fn choice(cond: Scalar, yes: Value, no: Value) -> Answer<Value> {
         (_, Value::Array(yes), Value::Array(no)) => {
             Ok(Value::Array(Rc::new(Array::Choice(cond, yes, no))))
         }
+        (_, Value::Opaque(kind, yes), Value::Opaque(no_kind, no)) if kind == no_kind => {
+            Ok(Value::Opaque(kind, choose_scalar(&cond, &yes, &no)))
+        }
+        (_, Value::Data(yes), Value::Data(no)) if yes.family == no.family && yes.tag == no.tag => {
+            let fields = yes
+                .fields
+                .iter()
+                .zip(&no.fields)
+                .map(|(yes, no)| choice(cond.clone(), yes.clone(), no.clone()))
+                .collect::<Answer<_>>()?;
+            Ok(data_value(&yes.family, &yes.tag, fields))
+        }
         _ => Err("unsupported symbolic proof choice".into()),
     }
 }
@@ -553,10 +727,20 @@ fn choose_scalar(cond: &Scalar, yes: &Scalar, no: &Scalar) -> Scalar {
 }
 
 fn scalar_operation(op: &str, args: Vec<Value>, input: Sort, output: Sort) -> Answer<Value> {
-    let args = args
+    let mut args = args
         .into_iter()
         .map(|value| value.of_sort(input).map(|scalar| scalar.code))
         .collect::<Answer<Vec<_>>>()?;
+    if matches!(op, "and" | "or") {
+        let ignored = if op == "and" { "true" } else { "false" };
+        args.retain(|argument| argument != ignored);
+        if args.is_empty() {
+            return Ok(Value::Scalar(Scalar::new(ignored, Sort::Bool)));
+        }
+        if let [argument] = args.as_slice() {
+            return Ok(Value::Scalar(Scalar::new(argument.clone(), Sort::Bool)));
+        }
+    }
     let code = match (op, args.as_slice()) {
         ("not", [value]) if value == "true" => "false".to_owned(),
         ("not", [value]) if value == "false" => "true".to_owned(),

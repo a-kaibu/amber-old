@@ -232,6 +232,19 @@ jobs:
           printf 'module sample layer application; fn roll() -> Int effects {Random} ensures result >= 0 && result < 100; { return sim.roll(); }\n' > build/roll.amber
           PATH= "$amber" certify build/roll.amber build/roll.proof.json
           PATH= "$host" standalone/run-wasi.mjs "$wasm" audit build/roll.amber build/roll.proof.json
+      - name: Verify linear protocols and indexed values with the built-in prover
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          host="$(command -v node)"
+          for project in indexed linear; do
+            PATH= "$amber" certify "examples/$project" "build/$project.proof.json" --cache build/proof-cache
+            PATH= "$host" standalone/run-wasi.mjs "$wasm" audit "examples/$project" "build/$project.proof.json"
+          done
+          PATH= "$amber" run examples/indexed series.final_sample | grep -q '"result":30'
+          PATH= "$amber" run examples/linear checkout.pay --args '[42]' | grep -q '"result":42'
+          PATH= "$amber" protocols examples/linear | grep -q '"transaction.Payment"'
       - name: Package the static Linux compiler and exercise its next generation
         run: |
           set -eu
