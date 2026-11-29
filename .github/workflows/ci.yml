@@ -152,6 +152,30 @@ jobs:
             fi
             grep -q E_GO_EQUIVALENCE build/effects-error
           done
+      - name: Initialize projects and analyze contracts without Go
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          PATH= "$amber" init build/initialized
+          PATH= "$amber" check build/initialized
+          PATH= "$amber" run build/initialized
+          PATH= build/wasmtime run --dir . "$wasm" run build/initialized
+          PATH= "$amber" check examples/bootstrap/receipt.amber
+          printf 'module compare layer domain; fn f(x: Int) -> Int effects {} requires x >= 0; ensures result == x; { return x; }\n' > build/api-old.amber
+          sed 's/x >= 0/x > 0/' build/api-old.amber > build/api-new.amber
+          PATH= "$amber" --json compare build/api-old.amber build/api-old.amber > build/api-compatible.json
+          grep -q '"compatible":true' build/api-compatible.json
+          if PATH= "$amber" compare build/api-new.amber build/api-old.amber > build/api-incompatible.json; then
+            exit 1
+          fi
+          grep -q 'E_STRONGER_PRECONDITION' build/api-incompatible.json
+          PATH= "$amber" spec-check build/api-old.amber f > build/api-spec.json
+          PATH= build/wasmtime run --dir . "$wasm" spec-check build/api-old.amber f > build/api-spec-wasi.json
+          cmp build/api-spec.json build/api-spec-wasi.json
+          grep -q '"unique_result":true' build/api-spec.json
+          PATH= "$amber" package build/api-old.amber api build/api.go
+          grep -q '^package api$' build/api.go
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu

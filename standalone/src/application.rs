@@ -1,9 +1,10 @@
 use crate::ir::{Answer, ApplicationEntry, Program};
-use crate::no_solver;
 use crate::proof::{Executable, FaultPlan, Run};
+use crate::{compile, no_solver, project, seed};
 use serde::Deserialize;
 use serde_json::Value as Json;
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 const MAGIC: &[u8] = b"amber-application-v1\n";
 
@@ -137,7 +138,21 @@ fn status(success: bool) -> Execution {
 }
 
 pub fn installed(bytes: &[u8]) -> Answer<bool> {
-    let program = Image::read(bytes)?;
+    run(Image::read(bytes)?)
+}
+
+pub fn run_project(path: &Path) -> Answer<bool> {
+    let compiler = seed::compiler()?;
+    let source = project::verification_source(path)?;
+    let image = if project::is_verified(&compiler, &source)? {
+        Image::Verified(Executable::load(&compiler, &source)?)
+    } else {
+        Image::Basic(Program::read(&compile(&compiler, &source)?)?)
+    };
+    run(image)
+}
+
+fn run(program: Image) -> Answer<bool> {
     let mut input = Vec::new();
     if program.needs_input()? {
         io::stdin()

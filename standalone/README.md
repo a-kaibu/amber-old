@@ -41,6 +41,8 @@ wasmtime run build/truth.component.wasm
 
 `build PROJECT` は実行中のプラットフォーム向けにビルドします。`wasm32-wasip3` は `wasm32-wasi` と同じ出力を生成します。直接コード生成の対象外では、検証済みの実行計画とスタンドアロン実行器を成果物に組み込みます。`--aot` を指定すると直接コード生成が可能な場合だけビルドします。
 
+`init [DIRECTORY]` は最小の `policy.json` と `main.amber` を作成します。`run PROJECT` は成果物を作らずに、`build PROJECT` で生成する実行ファイルと同じ入口を実行します。`run PROJECT FUNCTION` で関数名、引数、シードを指定できます。
+
 Wasm の任意精度演算を変更したら、同梱するバイトコードも更新します。
 
 ```sh
@@ -116,6 +118,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `gate` は承認済みインターフェースを照合し、承認済みテストを通した後に検証済み IR を出力します。`patch PROJECT CANDIDATE --baseline FILE` は、指定した本体ハッシュ、契約、承認済みテストを検査します。`--write` を指定すると、検査を通過した関数本体だけを保存します。
 
+`compare CURRENT PREVIOUS` は公開契約とプロジェクトの互換性を JSON で報告します。互換性違反があれば終了コード 1 を返します。`spec-check PROJECT [FUNCTION]` は事後条件が戻り値を一意に定めるかを検査し、複数の値が許される場合は例を出力します。
+
 ## Go 変換の検証
 
 `validate-go` は生成した Go コードのインポート、エントリーポイント、シグネチャを照合します。`Int` と `Bool` を受け渡す関数では、事前条件の下で結果、呼び出しの安全性、エフェクトの順番と引数を比較します。クロック、乱数、ストレージの読み書きに対応し、条件分岐と短絡評価も検査します。エフェクトの戻り値は、実際に起こり得る値を含む記号モデルで検査します。差があればモデルを出力します。`--strict` は未検証の関数が残ると失敗します。Go コンパイラの起動は不要です。
@@ -123,6 +127,7 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 ```sh
 "$amber" emit-go examples/certified build/ledger.go
 "$amber" validate-go examples/certified build/ledger.go --strict
+"$amber" package examples/certified ledgerpkg build/ledgerpkg.go
 ```
 
 ## ブラウザ版のコンパイラ

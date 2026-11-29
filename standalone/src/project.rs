@@ -1,9 +1,11 @@
-use crate::ir::Answer;
-use crate::{checked_source, read};
+use crate::filesystem::new_file;
+use crate::ir::{Answer, Program};
+use crate::{checked_source, no_solver, read};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 #[derive(Deserialize)]
@@ -18,6 +20,31 @@ struct Policy {
 struct Layer {
     depends_on: Vec<String>,
     effects: Vec<String>,
+}
+
+pub fn init(directory: &Path) -> Answer<()> {
+    const POLICY: &[u8] =
+        b"{\n  \"layers\": {\n    \"app\": {\"depends_on\": [], \"effects\": []}\n  }\n}\n";
+    const MAIN: &[u8] =
+        b"module main layer app;\n\nfn main() -> Bool effects {} {\n    return true;\n}\n";
+    fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    let mut created = Vec::new();
+    for (name, contents) in [("policy.json", POLICY), ("main.amber", MAIN)] {
+        let path = directory.join(name);
+        let result = (|| {
+            let mut file = new_file().open(&path)?;
+            created.push(path.clone());
+            file.write_all(contents)?;
+            file.sync_all()
+        })();
+        if let Err(error) = result {
+            for file in created {
+                let _ = fs::remove_file(file);
+            }
+            return Err(format!("{}: {error}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 fn unique_layers<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeMap<String, Layer>, D::Error> {
@@ -44,6 +71,12 @@ fn unique_layers<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeMap<String,
 
 pub fn verification_source(path: &Path) -> Answer<Vec<u8>> {
     pack(path, false, &read)
+}
+
+pub fn is_verified(compiler: &Program, source: &[u8]) -> Answer<bool> {
+    compiler
+        .text_entry("a_verified_source_mode", &[source], &mut no_solver)
+        .map(|mode| mode == b"verified")
 }
 
 pub fn with_tests(path: &Path) -> Answer<Vec<u8>> {

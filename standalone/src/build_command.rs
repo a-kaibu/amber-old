@@ -1,7 +1,7 @@
 use crate::filesystem::{atomic_write, containing_directory};
 use crate::ir::{Answer, Program};
 use crate::proof::Executable;
-use crate::{application, compile, mark_executable, no_solver, project, read, seed};
+use crate::{application, compile, mark_executable, project, read, seed};
 use std::env::consts::{ARCH, OS};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,8 +56,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
 
     let compiler = seed::compiler()?;
     let source = project::verification_source(source)?;
-    let mode = compiler.text_entry("a_verified_source_mode", &[&source], &mut no_solver)?;
-    let verified = mode == b"verified";
+    let verified = project::is_verified(&compiler, &source)?;
     let (artifact, program) = if verified {
         let manifest = Executable::emit(&compiler, &source)?;
         let executable = Executable::read(&manifest)?;

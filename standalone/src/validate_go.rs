@@ -65,6 +65,20 @@ pub fn emit(project: &Path, output: &Path) -> Answer<()> {
     atomic_write(output, &bytes, None)
 }
 
+pub fn emit_package(project: &Path, package: &Path, output: &Path) -> Answer<()> {
+    let package = package.to_str().ok_or("Go package name is not UTF-8")?;
+    if !lex::identifier(package) || matches!(package, "main" | "_") {
+        return Err("expected a Go package identifier other than main".into());
+    }
+    let project = project::verification_source(project)?;
+    let bytes = seed::compiler()?.text_entry(
+        "a_emit_package",
+        &[&project, package.as_bytes()],
+        &mut solver::solve,
+    )?;
+    atomic_write(output, &bytes, None)
+}
+
 fn go_source(program: &Program, project: &[u8]) -> Answer<Vec<u8>> {
     program.text_entry("a_main", &[project], &mut solver::solve)
 }

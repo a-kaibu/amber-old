@@ -1,3 +1,4 @@
+mod analysis;
 mod application;
 #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
 mod browser;
@@ -29,7 +30,8 @@ fn main() -> ExitCode {
         if application::is_application(bytes) {
             application::installed(bytes)
         } else {
-            command(env::args_os().skip(1).map(PathBuf::from).collect()).map(|()| true)
+            let args: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
+            command(&args)
         }
     });
     match outcome {
@@ -42,13 +44,45 @@ fn main() -> ExitCode {
     }
 }
 
-fn command(args: Vec<PathBuf>) -> Answer<()> {
-    match args.as_slice() {
+fn command(args: &[PathBuf]) -> Answer<bool> {
+    if let [mode, project] = args
+        && mode == Path::new("run")
+    {
+        return application::run_project(project);
+    }
+    let report = match args {
+        [flag, rest @ ..] if flag == Path::new("--json") => rest,
+        _ => args,
+    };
+    match report {
+        [mode, current, previous] if mode == Path::new("compare") => {
+            analysis::compare(current, previous)
+        }
+        [mode, project] if mode == Path::new("spec-check") => {
+            analysis::spec_check(project, None).map(|()| true)
+        }
+        [mode, project, function] if mode == Path::new("spec-check") => {
+            analysis::spec_check(project, Some(function)).map(|()| true)
+        }
+        [mode, ..] if mode == Path::new("compare") => {
+            Err("usage: amber-standalone compare CURRENT PREVIOUS".into())
+        }
+        [mode, ..] if mode == Path::new("spec-check") => {
+            Err("usage: amber-standalone spec-check PROJECT [FUNCTION]".into())
+        }
+        _ => compile_command(args).map(|()| true),
+    }
+}
+
+fn compile_command(args: &[PathBuf]) -> Answer<()> {
+    match args {
+        [mode] if mode == Path::new("init") => project::init(Path::new(".")),
+        [mode, directory] if mode == Path::new("init") => project::init(directory),
         [mode, options @ ..] if mode == Path::new("build") => build_command::run(options),
         [mode, source, output] if mode == Path::new("emit-ir") => {
             let input = read(source)?;
             let compiled = compile(&seed::compiler()?, &input)?;
-            Program::read(&compiled)?.check_text_entry("a_main", 1)?;
+            Program::read(&compiled)?;
             write(output, &compiled)
         }
         [mode, image] if mode == Path::new("run-ir") => {
@@ -62,7 +96,13 @@ fn command(args: Vec<PathBuf>) -> Answer<()> {
             write(output, &compiler_source(directory)?)
         }
         [mode, source] if mode == Path::new("check") => {
-            proof::verify(&seed::compiler()?, &project::verification_source(source)?)?;
+            let compiler = seed::compiler()?;
+            let input = project::verification_source(source)?;
+            if project::is_verified(&compiler, &input)? {
+                proof::verify(&compiler, &input)?;
+            } else {
+                Program::read(&compile(&compiler, &input)?)?;
+            }
             println!("Amber source checked");
             Ok(())
         }
@@ -87,6 +127,9 @@ fn command(args: Vec<PathBuf>) -> Answer<()> {
         }
         [mode, project, output] if mode == Path::new("emit-go") => {
             validate_go::emit(project, output)
+        }
+        [mode, project, package, output] if mode == Path::new("package") => {
+            validate_go::emit_package(project, package, output)
         }
         [mode, project, candidate, options @ ..] if mode == Path::new("validate-go") => {
             validate_go::run(project, candidate, options)
@@ -125,7 +168,7 @@ fn command(args: Vec<PathBuf>) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone build PROJECT [--target TARGET] [-o OUTPUT] | check PROJECT | eval PROJECT EXPRESSION | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT OUTPUT | gate PROJECT BASELINE [OUTPUT] | patch PROJECT CANDIDATE --baseline FILE [--write] | protocols PROJECT | emit-go PROJECT OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | build PROJECT [--target TARGET] [-o OUTPUT] | check PROJECT | eval PROJECT EXPRESSION | run PROJECT [FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE] [--tests]] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT OUTPUT | gate PROJECT BASELINE [OUTPUT] | patch PROJECT CANDIDATE --baseline FILE [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | protocols PROJECT | emit-go PROJECT OUTPUT | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 
