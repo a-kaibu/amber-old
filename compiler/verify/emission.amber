@@ -42,7 +42,7 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
 fn verified_function_body(ctx: Core, id: Token, formals: TypeParameters) -> VerifiedFunction effects {} {
     let source = ctx.source;
     let params = parameters(ctx, take(source, formals.next, "("), id, false, 0);
-    let output = recognized_type(ctx, take(source, params.next, "->"));
+    let output = parameter_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     let storage = has_word(effects_decl.code, "Storage");
     let uses_sim = simulation_effects(effects_decl.code);
@@ -52,6 +52,7 @@ fn verified_function_body(ctx: Core, id: Token, formals: TypeParameters) -> Veri
     let pre = clauses(pre_context, effects_decl.next, "requires");
     let implementation = body_expression(body_context, take(source, pre.next, "{"), output.code);
     let value = implementation.value;
+    let ownership = linear_scope(body_context, params.bindings, "", value.moves, id);
     let return_ok = coerce(ctx, value, output.code);
     let post_context = contract_context(body_context, pair_name("result", output.code, value.smt, params.bindings), implementation.final_state);
     let post = clauses(post_context, effects_decl.next, "ensures");
@@ -70,6 +71,9 @@ fn verified_function_body(ctx: Core, id: Token, formals: TypeParameters) -> Veri
     let go_name = pair("a_", key);
     let head = three(pair("func ", go_name), pair("(", go_params), three(") amber.", base(ctx, output.code), " {\n"));
     let code = three(head, implementation.go_code, "}\n");
+    if linear_type(ctx, output.code) || signature_linear(ctx, params.bindings) {
+        return new VerifiedFunction(code, "", "", "", pre.next, value.next);
+    }
     let entry_head = pair(text.quote(display), ": func(values amber.Arguments, amber_sim *amber.Simulation) any {\n");
     let arity = three("amber.CheckArity(values, ", num.format(params.count), ")\n");
     let validation = three("if !(", go_and(params.go_check, pre.go_pre), ") { amber.Fail(\"argument violates refinement or precondition\") }\n");
@@ -100,7 +104,7 @@ fn storage_fault_safe(ctx: Core, names: String, parameters_smt: String, invalid:
     // On the fault boundary, either outcome is possible at every write site.
     let writes = "(declare-fun amber_write_ok (String) Bool)\n";
     let declarations_smt = three(pair(ctx.schema, initial_store_smt()), pair(writes, simulation_smt(names)), parameters_smt);
-    let query = solver_preamble(declarations_smt, invalid);
+    let query = solver_preamble(pair(declarations_smt, foreign_query(ctx, invalid)), invalid);
     return solved(text.solve(query), "unsat");
 }
 
@@ -137,22 +141,62 @@ fn simulation_guard(present: Bool, pre: String) -> String effects {} {
     return pre;
 }
 
-fn verified_property(ctx: Core, id: Token, selected: Bool) -> Token effects {} {
+fn verified_property(ctx: Core, id: Token, selected: Bool, action: String) -> VerifiedTest effects {} {
     let source = ctx.source;
     let name = check_name(source, id);
     let unique = unique_declaration(ctx, "property", id);
-    let params = parameters(ctx, take(source, name.next, "("), id, false, 0);
+    let formal = take(source, name.next, "(");
+    let params = parameters(ctx, formal, id, false, 0);
     let from = optional_pure_effects(source, params.next);
     let pre_context = pure_context(source, ctx.declarations, params.bindings, false, "", ctx.schema);
     let pre = clauses(pre_context, from, "property");
     let start = take(source, pre.next, "{");
     let body_context = pure_context(source, ctx.declarations, params.bindings, true, "", ctx.schema);
     let predicate = property_predicate(body_context, start);
-    if !selected { return predicate.next; }
+    let ownership = linear_scope(body_context, params.bindings, "", predicate.moves, id);
+    let label = public_symbol(source, id);
+    let row = test_row(label, "property", "", "");
+    if !selected { return new VerifiedTest(row, predicate.next); }
     let assumptions = both(params.domain, pre.pre);
     let witness = establish(ctx, id.start, params.smt_declarations, assumptions, "sat", pair("impossible property precondition for ", id.spelling));
+    if !same(action, "") {
+        let metadata = property_regression(ctx, id, formal, params, pre, predicate, action);
+        return new VerifiedTest(metadata, predicate.next);
+    }
     let checked = establish(ctx, id.start, params.smt_declarations, both(assumptions, smt_unary("not", both(predicate.safe, predicate.smt))), "unsat", pair("property failed: ", id.spelling));
-    return predicate.next;
+    return new VerifiedTest(row, predicate.next);
+}
+
+fn property_regression(ctx: Core, id: Token, formal: Token, params: Parameters, pre: Clauses, predicate: Term, action: String) -> String effects {} {
+    if signature_linear(ctx, params.bindings) { let issue = error_at(id.start, "E_LINEAR_INPUT: cannot record linear property arguments"); }
+    let inputs = both(params.domain, pre.pre);
+    let unsafe = both(inputs, smt_unary("not", predicate.safe));
+    let checked = establish(ctx, id.start, params.smt_declarations, unsafe, "unsat", pair("property cannot be evaluated safely: ", id.spelling));
+    let rows = property_counterexample(ctx, id, formal, params, action);
+    let label = public_symbol(ctx.source, id);
+    if same(action, "record") && same(rows, "") { return test_row(label, "property", "", ""); }
+    let arity = three("amber.CheckArity(values, ", num.format(params.count), ")\n");
+    let guards = three("if !(", go_and(params.go_check, pre.go_pre), ") { amber.Fail(\"E_TEST_REPLAY: input is outside the property domain\") }\n");
+    let head = three(three(", Inputs: ", text.quote(rows), ", Run: func(values amber.Arguments, _ *amber.Simulation) any {\n"), pair(arity, params.go_decode), guards);
+    return test_row(label, "property", three(head, pair("return ", predicate.go_code), "\n}"), "");
+}
+
+fn property_counterexample(ctx: Core, id: Token, formal: Token, params: Parameters, action: String) -> String effects {} {
+    if !same(action, "record") { return ""; }
+    let args = comparison_parameters(ctx, formal, 0);
+    let pure = pure_context(ctx.source, ctx.declarations, args.bindings, false, "", ctx.schema);
+    let pre = clauses(pure, optional_pure_effects(ctx.source, args.next), "property");
+    let scope = pure_context(ctx.source, ctx.declarations, args.bindings, true, "", ctx.schema);
+    let assertion = property_predicate(scope, take(ctx.source, pre.next, "{"));
+    let violation = both(args.domain, both(pre.pre, smt_unary("not", assertion.smt)));
+    let query = solver_preamble(pair(ctx.schema, args.declarations), violation);
+    let answer = text.solve(query);
+    if solved(answer, "unsat") { return ""; }
+    if !solved(answer, "sat") { return error_at(id.start, pair("E_PROPERTY_UNKNOWN: ", answer)); }
+    if params.count == 0 { return "[[]]"; }
+    let output = solver_model(query, model_symbols(args.kinds, 0, ""));
+    let values = fuzz_model_row(ctx, output, first_model_value(output), args.kinds, 0);
+    return three("[[", values.arguments, "]]");
 }
 
 fn optional_pure_effects(source: String, at: Token) -> Token effects {} {
@@ -171,7 +215,7 @@ fn property_predicate(ctx: Core, start: Token) -> Term effects {} {
     let predicate = core_expression_as(ctx, at, 1, "Bool");
     let checked_kind = require_kind(predicate, "Bool");
     let next = take(source, take(source, predicate.next, ";"), "}");
-    return plain_term(predicate.go_code, predicate.smt, "Bool", predicate.safe, next);
+    return new Term(predicate.go_code, predicate.smt, "Bool", predicate.safe, next, predicate.state_after, predicate.moves);
 }
 
 fn unique_declaration(ctx: Core, keyword: String, name: Token) -> String effects {} {

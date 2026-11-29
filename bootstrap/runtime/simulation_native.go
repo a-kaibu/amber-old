@@ -81,6 +81,7 @@ func runSimulation(compile func(String) String, args []string) string {
 			return Fail(err.Error())
 		}
 		recording, value = simulationRecording(data)
+		invocation.Foreign = foreignRecording(recording["trace"])
 		if plan, found := recording["faults"]; found {
 			raw, err := json.Marshal(plan)
 			if err != nil {

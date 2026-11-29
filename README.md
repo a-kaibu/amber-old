@@ -17,6 +17,8 @@ go test ./bootstrap/...
 
 [検証器の実装](compiler/verify)は型検査、SMTの証明義務生成、検証済みプログラムのコード生成を担当します。現行のブートストラップと実行ファイル生成はGoツールチェーンを使います。
 
+[独立ブートストラップ](standalone/README.md)でも、コンパイラのIR再生成、対応する純粋関数の検証・実行、Linux ELF とブラウザ用 Wasm の直接生成を試せます。
+
 ## 契約付きプログラムを実行する
 
 ```powershell
@@ -85,7 +87,7 @@ go build -o build/ledger.exe build/ledger.go
 
 `snapshot` は検証済みの公開シグネチャと契約、篩型、プロパティ、テスト宣言を記録します。`gate` はベースラインとの一致、契約・プロパティの成立、承認済みテストの成功、成果物のビルドをすべて確認してから出力を書きます。プロパティの失敗時は反例を、実行テストの失敗時はテスト結果を表示します。対象の変更から独立した場所に承認済みベースラインを保管してください。
 
-`test --record FILE` は最初に失敗した単体テスト、fuzz、シミュレーションの入力・シード・障害計画を保存します。`test --replay FILE` は現在の実装に対して記録した1ケースを実行します。
+`test --record FILE` は最初に失敗した単体テスト、プロパティ、fuzz、シミュレーションの入力・シード・障害計画を保存します。プロパティでは安全に実行できる反例をソルバーから取得します。`test --replay FILE` は現在の実装に対して記録した1ケースを実行します。
 
 ```powershell
 .\build\amber.exe test examples/verified/inventory --record build/failure.json
@@ -109,7 +111,15 @@ go test ./build/ledgerpkg
 
 生成するパッケージは公開関数を `Amber_debit` のような名前で公開します。事前条件と篩型をGoとの境界で検査し、違反をGoの `error` として返します。外部のGoモジュールでは、ランタイムを依存関係に追加します。
 
-[現行の言語仕様](SPEC.md)に、受理する文法、状態の意味、検証の信頼範囲を記載しています。0.18 の設計例では、台帳、請求処理の `Result` とジェネリック関数、協調スケジューリング、レプリケーションを検証できます。依存型と線形型は移植中です。
+[現行の言語仕様](SPEC.md)に、受理する文法、状態の意味、検証の信頼範囲を記載しています。[添字型の例](examples/indexed/series.amber)では `Index` と `Vector` を、[取引の例](examples/linear/transaction.amber)では線形型と状態プロトコルを検証します。
+
+```powershell
+.\build\amber.exe run examples/indexed series.final_sample
+.\build\amber.exe protocols examples/linear
+.\build\amber.exe run examples/linear checkout.pay --args '[42]'
+.\build\amber.exe check examples/billing
+.\build\amber.exe run examples/billing adapter.count_flags --args '[255]'
+```
 
 ## ドキュメントサイト
 

@@ -1,8 +1,8 @@
 module compiler layer bootstrap;
 
 fn main(source: String) -> String effects {} {
-    if num.less(262144, text.length(source)) {
-        return text.fail("compiler source exceeds 262144 bytes");
+    if num.less(1048576, text.length(source)) {
+        return text.fail("compiler source exceeds 1048576 bytes");
     }
     let module_keyword = take(source, scan(source, 0), "module");
     if num.less(65536, text.length(source)) && !same(module_keyword.spelling, "compiler") {
@@ -13,7 +13,7 @@ fn main(source: String) -> String effects {} {
     let layer_name = identifier(source, layer_keyword);
     let body = take(source, layer_name.next, ";");
     if same(module_keyword.spelling, "compiler") && same(layer_keyword.spelling, "bootstrap") {
-        return pair(header(), three(basic_declarations(source, body, false), "\n", "func main() { if !amber.HandleContractAnalysis(a_compare_versions, a_analyze_contracts) && !amber.HandleTests(a_main, a_compile_tests) && !amber.HandleSimulation(a_compile_execution) { amber.CompilerMain(a_main, a_snapshot, a_gate, a_emit_package, a_playground_evaluate, a_patch_body, a_emit_portable) } }\n"));
+        return pair(header(), three(basic_declarations(source, body, false), "\n", "func main() { if !amber.HandleContractAnalysis(a_compare_versions, a_analyze_contracts) && !amber.HandleTests(a_main, a_compile_tests) && !amber.HandleSimulation(a_compile_execution) { amber.CompilerMain(a_main, a_snapshot, a_gate, a_emit_package, a_playground_evaluate, a_patch_body, a_emit_portable, a_protocol_command, a_verified_scalar_module) } }\n"));
     }
     if is_verified(source, body) {
         return verified_module(source, body);

@@ -10,6 +10,7 @@ fn verified_fuzz(ctx: Core, id: Token, selected: Bool, replay: Bool) -> Verified
     let unique = unique_declaration(ctx, "fuzz", id);
     let formal = take(source, name.next, "(");
     let params = parameters(ctx, formal, id, false, 0);
+    if signature_linear(ctx, params.bindings) { let issue = error_at(id.start, "E_LINEAR_INPUT: fuzz declarations cannot receive linear inputs"); }
     let effects_decl = test_capabilities(ctx, params.next);
     let storage = has_word(effects_decl.code, "Storage");
     let initial = initial_storage(storage);

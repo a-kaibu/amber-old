@@ -5,7 +5,7 @@ struct VerifiedTest {
 
 fn test_capabilities(ctx: Core, at: Token) -> Parsed effects {} {
     if same(at.spelling, "effects") { return function_effects(ctx.source, at); }
-    if !source_is_project(ctx.source) { return new Parsed("Clock Random Storage Network Process Schedule ", at); }
+    if !source_is_project(ctx.source) { return new Parsed("Clock Random Storage Network Process Schedule Foreign ", at); }
     let owner = source_owner(ctx.source, at.start);
     let policy = layer_rule(ctx.source, 1, owner.layer_token.spelling);
     return new Parsed(policy.allowed_effects, at);
@@ -17,13 +17,14 @@ fn assertion_list(ctx: Core, at: Token) -> Term effects {} {
     let typed = require_kind(head, "Bool");
     let next = take(ctx.source, head.next, ";");
     if same(next.spelling, "}") {
-        return new Term(head.go_code, head.smt, "Bool", head.safe, scan(ctx.source, next.end), head.state_after);
+        return new Term(head.go_code, head.smt, "Bool", head.safe, scan(ctx.source, next.end), head.state_after, head.moves);
     }
     let after = after_term(ctx, head);
     let tail = assertion_list(after, next);
     let safe = both(head.safe, guarded(head.smt, tail.safe));
     let final = smt_choose(head.smt, state_after(after, tail), after.state);
-    return new Term(go_and(head.go_code, tail.go_code), both(head.smt, tail.smt), "Bool", safe, tail.next, final);
+    let moves = binary_moves(ctx, "&&", head, tail);
+    return new Term(go_and(head.go_code, tail.go_code), both(head.smt, tail.smt), "Bool", safe, tail.next, final, moves);
 }
 
 fn test_row(label: String, kind: String, entry: String, cases_code: String) -> String effects {} {

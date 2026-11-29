@@ -8,6 +8,8 @@ struct VerificationScan {
 }
 
 fn verified_marker(source: String, token: Token) -> Bool effects {} {
+    if same(token.spelling, "extern") { return true; }
+    if same(token.spelling, "linear") || same(token.spelling, "protocol") { return true; }
     if same(token.spelling, "?") { return true; }
     if same(token.spelling, "parallel") { return true; }
     if test_definition(token.spelling) { return true; }
@@ -15,7 +17,7 @@ fn verified_marker(source: String, token: Token) -> Bool effects {} {
         let name = scan(source, token.end);
         if same(scan(source, name.end).spelling, "<") { return true; }
     }
-    if builtin_enum_name(token.spelling) {
+    if builtin_enum_name(token.spelling) || same(token.spelling, "Index") {
         let next = scan(source, token.end);
         if same(next.spelling, "<") { return true; }
         if same(next.spelling, ":") && same(scan(source, next.end).spelling, ":") { return true; }
@@ -88,10 +90,31 @@ fn selected_declarations(ctx: Core, token: Token, selection: String) -> Verified
         let api = canonical(source, token, decl.next.start);
         return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, rest.tests);
     }
+    if same(token.spelling, "linear") {
+        let enum_at = scan(source, token.end);
+        let id = take(source, enum_at, "enum");
+        let decl = verified_type_decl(ctx, enum_at);
+        let rest = selected_declarations(ctx, decl.next, selection);
+        let api = canonical(source, token, decl.next.start);
+        return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, rest.tests);
+    }
+    if same(token.spelling, "protocol") {
+        let spec = read_protocol(source, token);
+        let checked = protocol_availability(ctx, spec, protocol_reach(spec, spec.initial, "", ""));
+        let rest = selected_declarations(ctx, spec.next, selection);
+        let api = canonical(source, token, spec.next.start);
+        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, rest.tests);
+    }
     if same(token.spelling, "fn") {
         let decl = verified_function(ctx, scan(source, token.end));
         let rest = selected_declarations(ctx, decl.next, selection);
         let api = canonical(source, token, decl.signature_end.start);
+        return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), pair(decl.exported, rest.exported), three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries), rest.fault_entries, rest.tests);
+    }
+    if same(token.spelling, "extern") {
+        let decl = verified_foreign(ctx, read_foreign(source, token));
+        let rest = selected_declarations(ctx, decl.next, selection);
+        let api = canonical(source, token, decl.next.start);
         return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), pair(decl.exported, rest.exported), three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries), rest.fault_entries, rest.tests);
     }
     if same(token.spelling, "private") {
@@ -103,11 +126,10 @@ fn selected_declarations(ctx: Core, token: Token, selection: String) -> Verified
     if same(token.spelling, "property") {
         let id = scan(source, token.end);
         let label = public_symbol(source, id);
-        let end = verified_property(ctx, id, selected_test("property", label, selection));
-        let rest = selected_declarations(ctx, end, selection);
-        let api = canonical(source, token, end.start);
-        let row = test_row(label, "property", "", "");
-        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, pair(row, rest.tests));
+        let decl = verified_property(ctx, id, selected_test("property", label, selection), test_selection_action(selection));
+        let rest = selected_declarations(ctx, decl.next, selection);
+        let api = canonical(source, token, decl.next.start);
+        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, pair(decl.metadata, rest.tests));
     }
     if same(token.spelling, "simulation") {
         let id = scan(source, token.end);
@@ -127,7 +149,7 @@ fn verified_type_decl(ctx: Core, token: Token) -> Parsed effects {} {
 }
 
 fn verified_module(source: String, start: Token) -> String effects {} {
-    return verified_executable(verified_program(source, start));
+    return verified_executable(source, verified_program(source, start));
 }
 
 fn verified_program(source: String, start: Token) -> VerifiedModule effects {} {
@@ -140,12 +162,15 @@ fn verification_context(source: String, start: Token) -> Core effects {} {
     }
     let initial = pure_context(source, start, "", false, "", "");
     let schema = schema_preamble(initial);
-    return pure_context(source, start, "", false, "", schema);
+    let ctx = pure_context(source, start, "", false, "", schema);
+    let protocols = protocol_checks(ctx);
+    return ctx;
 }
 
-fn verified_executable(program: VerifiedModule) -> String effects {} {
+fn verified_executable(source: String, program: VerifiedModule) -> String effects {} {
     let targets = three("}, map[string]uint64{\n", program.boolean_entries, "}, map[string]string{\n");
     let testing = three("}, map[string]amber.TestTarget{\n", program.tests, "}) }\n");
     let dispatch = three("func main() { amber.SimulationMainWithTests(map[string]amber.SimulationEntry{\n", program.entries, three(targets, program.fault_entries, testing));
-    return three(header(), program.code, dispatch);
+    let imports = foreign_imports(source, scan(source, 0), "");
+    return three(pair(header(), imports), program.code, dispatch);
 }

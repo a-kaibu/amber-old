@@ -49,7 +49,7 @@ func (program simulationProgram) sweep(name string, args Arguments, span seedRan
 	}
 	for offset := uint64(0); offset < span.Count; offset++ {
 		seed := uint32(span.Start + offset)
-		value, sim := executeSimulation(fn, args, seed, faults)
+		value, sim := executeSimulation(fn, args, seed, faults, nil)
 		switch result := value.(type) {
 		case bool:
 			if !result {

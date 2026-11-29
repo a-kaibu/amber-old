@@ -1,0 +1,97 @@
+fn linear_mark(source: String, at: Token, id: Token) -> Bool effects {} {
+    if at.kind == 0 || at.start >= id.start { return false; }
+    let next = scan(source, at.end);
+    if same(at.spelling, "linear") && same(next.spelling, "enum") && scan(source, next.end).start == id.start {
+        return true;
+    }
+    return linear_mark(source, next, id);
+}
+
+fn linear_type(ctx: Core, kind: String) -> Bool effects {} {
+    if is_pair(kind) { return linear_type(ctx, pair_left(kind)) || linear_type(ctx, pair_right(kind)); }
+    if is_result(kind) { return linear_type(ctx, binary_left(kind, 8)) || linear_type(ctx, binary_right(kind, 8)); }
+    if is_option(kind) { return linear_type(ctx, option_item(kind)); }
+    if is_vector(kind) { return vector_size(kind) != 0 && linear_type(ctx, vector_item(kind)); }
+    if opaque_type(kind) || !is_enum(ctx, kind) { return false; }
+    let source = ctx.source;
+    let id = declaration(ctx, ctx.declarations, "enum", kind);
+    let owner = source_owner(source, id.start);
+    if linear_mark(source, owner.body, id) { return true; }
+    return linear_variants(ctx, take(source, scan(source, id.end), "{"));
+}
+
+fn linear_variants(ctx: Core, at: Token) -> Bool effects {} {
+    if same(at.spelling, "}") { return false; }
+    let variant = variant_spec(ctx, at);
+    return linear_fields(ctx, variant.fields) || linear_variants(ctx, enum_next(ctx.source, variant.next));
+}
+
+fn linear_fields(ctx: Core, fields: String) -> Bool effects {} {
+    if same(fields, "") { return false; }
+    return linear_type(ctx, first_word(fields)) || linear_fields(ctx, other_words(fields));
+}
+
+fn linear_overlap(left: String, right: String) -> String effects {} {
+    if same(left, "") { return ""; }
+    let head = first_word(left);
+    if has_word(right, head) { return head; }
+    return linear_overlap(other_words(left), right);
+}
+
+fn linear_sequence(left: String, right: String, at: Token, error_code: String) -> String effects {} {
+    let overlap = linear_overlap(left, right);
+    if !same(overlap, "") {
+        return error_at(at.start, three(error_code, ": linear value consumed more than once: ", overlap));
+    }
+    return pair(left, right);
+}
+
+fn linear_subset(left: String, right: String) -> Bool effects {} {
+    if same(left, "") { return true; }
+    return has_word(right, first_word(left)) && linear_subset(other_words(left), right);
+}
+
+fn linear_join(left: String, right: String, at: Token) -> String effects {} {
+    if !linear_subset(left, right) || !linear_subset(right, left) {
+        return error_at(at.start, "E_LINEAR_BRANCH: branches consume different linear values");
+    }
+    return left;
+}
+
+fn linear_remove(moved: String, name: String) -> String effects {} {
+    if same(moved, "") { return ""; }
+    let head = first_word(moved);
+    let tail = other_words(moved);
+    if same(head, name) { return tail; }
+    return three(head, " ", linear_remove(tail, name));
+}
+
+fn linear_binding(ctx: Core, moves: String, name: String, kind: String, at: Token) -> String effects {} {
+    if !ctx.calls || !linear_type(ctx, kind) { return moves; }
+    if !has_word(moves, name) {
+        return error_at(at.start, pair("E_LINEAR_UNUSED: linear value must be consumed or returned: ", name));
+    }
+    return linear_remove(moves, name);
+}
+
+fn linear_scope(ctx: Core, bindings: String, rest: String, moves: String, at: Token) -> String effects {} {
+    if same(bindings, rest) { return moves; }
+    let name_end = until_byte(bindings, 0, 9);
+    let kind_start = step(name_end);
+    let kind_end = until_byte(bindings, kind_start, 9);
+    let end = until_byte(bindings, step(kind_end), 10);
+    let name = text.slice(bindings, 0, name_end);
+    let kind = text.slice(bindings, kind_start, kind_end);
+    let remaining = linear_binding(ctx, moves, name, kind, at);
+    return linear_scope(ctx, text.slice(bindings, step(end), text.length(bindings)), rest, remaining, at);
+}
+
+fn signature_linear(ctx: Core, bindings: String) -> Bool effects {} {
+    if same(bindings, "") { return false; }
+    let name_end = until_byte(bindings, 0, 9);
+    let kind_start = step(name_end);
+    let kind_end = until_byte(bindings, kind_start, 9);
+    let end = until_byte(bindings, step(kind_end), 10);
+    let kind = text.slice(bindings, kind_start, kind_end);
+    return linear_type(ctx, kind) || signature_linear(ctx, text.slice(bindings, step(end), text.length(bindings)));
+}

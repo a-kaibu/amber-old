@@ -61,6 +61,10 @@ func CompilerMain(compile, snapshot func(String) String, gate, emitPackage func(
 		runEntry(func() { patchCommand(compile, gate, extensions[1], os.Args[2:]) })
 	case len(os.Args) == 4 && os.Args[1] == "emit-ir" && len(extensions) > 2:
 		runEntry(func() { save(os.Args[3], extensions[2](load(os.Args[2]), "")) })
+	case len(os.Args) == 3 && os.Args[1] == "protocols" && len(extensions) > 3:
+		runEntry(func() { fmt.Print(extensions[3](load(os.Args[2]), "")) })
+	case len(os.Args) >= 2 && os.Args[1] == "validate-go" && len(extensions) > 4:
+		runEntry(func() { validateGoCommand(compile, extensions[4], os.Args[2:]) })
 	default:
 		Main(compile)
 	}

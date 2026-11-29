@@ -24,12 +24,13 @@ type testSelection struct {
 }
 
 type testRecording struct {
-	Schema    string     `json:"schema"`
-	Name      string     `json:"name"`
-	Kind      string     `json:"kind"`
-	Arguments Arguments  `json:"arguments"`
-	Seed      *uint32    `json:"seed"`
-	Faults    *faultPlan `json:"faults,omitempty"`
+	Schema    string          `json:"schema"`
+	Name      string          `json:"name"`
+	Kind      string          `json:"kind"`
+	Arguments Arguments       `json:"arguments"`
+	Seed      *uint32         `json:"seed"`
+	Faults    *faultPlan      `json:"faults,omitempty"`
+	Foreign   *[]foreignEvent `json:"foreign_replay,omitempty"`
 }
 
 func (record testRecording) validate() {
@@ -41,7 +42,7 @@ func (record testRecording) validate() {
 		if len(record.Arguments) != 0 {
 			Fail("E_TEST_REPLAY: unexpected test arguments")
 		}
-	case "fuzz":
+	case "fuzz", "property":
 	default:
 		Fail("E_TEST_REPLAY: unknown test kind " + record.Kind)
 	}
@@ -103,7 +104,7 @@ func (program simulationProgram) replayTest(record testRecording) testOutcome {
 		Fail("E_TEST_REPLAY: test has no runtime entry " + record.Name)
 	}
 	result := testOutcome{Name: target.Name, Kind: target.Kind, Tested: 1}
-	value, sim := executeSimulation(entry, record.Arguments, *record.Seed, record.Faults)
+	value, sim := executeSimulation(entry, record.Arguments, *record.Seed, record.Faults, record.Foreign)
 	result.OK = value == true
 	if !result.OK {
 		result.Inputs = record.Arguments
@@ -117,7 +118,9 @@ func (program simulationProgram) runTest(target TestTarget, iterations uint32) t
 	outcome := testOutcome{Name: target.Name, Kind: target.Kind, OK: true}
 	switch target.Kind {
 	case "property":
-		return outcome
+		if target.Inputs == "" {
+			return outcome
+		}
 	case "simulation":
 		count := program.targets[target.Name]
 		result := program.sweep(target.Name, nil, seedRange{Count: count}, program.plans[target.Name])
@@ -125,7 +128,7 @@ func (program simulationProgram) runTest(target TestTarget, iterations uint32) t
 		return outcome
 	}
 	cases := []Arguments{nil}
-	if target.Kind == "fuzz" {
+	if target.Kind == "fuzz" || target.Kind == "property" {
 		cases = decodeFuzzCases(target.Inputs)
 	}
 	count := uint32(len(cases))
@@ -138,8 +141,11 @@ func (program simulationProgram) runTest(target TestTarget, iterations uint32) t
 	start := time.Now()
 	for index := uint32(0); index < count; index++ {
 		args := cases[int(index)%len(cases)]
-		value, sim := executeSimulation(target.Run, args, index, nil)
+		value, sim := executeSimulation(target.Run, args, index, nil, nil)
 		outcome.Tested++
+		if target.Kind == "property" && value == true {
+			Fail("E_TEST_REPLAY: generated property did not reproduce its verification counterexample")
+		}
 		if value != true {
 			outcome.OK = false
 			outcome.Inputs = args

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 )
 
 func HandleTests(build func(String) String, compile func(String, String) String) bool {
@@ -61,13 +62,19 @@ func runTestCommand(compile func(String, String) String, mode string, args []str
 		}
 	}
 	selection.Filter = *filter
+	if strings.ContainsRune(selection.Filter, '\n') {
+		Fail("E_INPUT: test filter must be one line")
+	}
 	selector := selection.Kind + "\n" + selection.Filter
+	if record != "" {
+		selector += "\nrecord"
+	}
 	if replay != "" {
 		if record != "" || selection.Kind != "" || selection.Filter != "" {
 			Fail("E_TEST_REPLAY: --replay cannot be combined with --record, --kind or --filter")
 		}
 		selection.Replay = readTestRecording(replay)
-		selector = selection.Replay.Kind + "\n" + selection.Replay.Name + "\n"
+		selector = selection.Replay.Kind + "\n" + selection.Replay.Name + "\nreplay"
 	}
 	code := compile(loadWithTests(args[0]), selector)
 	report, output := executeTests(code, selection)
@@ -86,7 +93,9 @@ func runTestCommand(compile func(String, String) String, mode string, args []str
 func executeTests(code string, selection testSelection) (testReport, []byte) {
 	output := executeCompiledSimulation(code, simulationInvocation{Tests: &selection})
 	var report testReport
-	if err := json.Unmarshal(output, &report); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	decoder.UseNumber()
+	if err := decoder.Decode(&report); err != nil {
 		Fail(fmt.Sprintf("could not decode test report: %v", err))
 	}
 	return report, output
@@ -116,6 +125,9 @@ func writeTestRecording(path string, result testOutcome) {
 	value := testRecording{
 		Schema: "amber-test-v1", Name: result.Name, Kind: result.Kind, Arguments: args,
 		Seed: &result.Failure.Seed, Faults: result.Failure.Faults,
+	}
+	if trace := foreignRecording(result.Failure.Trace); len(*trace) != 0 {
+		value.Foreign = trace
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		Fail(err.Error())

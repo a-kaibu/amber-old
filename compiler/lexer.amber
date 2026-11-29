@@ -147,6 +147,7 @@ fn take(source: String, token: Token, expected: String) -> Token effects {} {
 }
 
 fn reserved(name: String) -> Bool effects {} {
+    if same(name, "linear") || same(name, "protocol") { return true; }
     if test_definition(name) || same(name, "assert") { return true; }
     if same(name, "parallel") || same(name, "and") { return true; }
     if same(name, "simulation") { return true; }

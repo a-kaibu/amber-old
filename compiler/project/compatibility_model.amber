@@ -53,6 +53,11 @@ fn model_enum_fields(ctx: Core, source: String, at: Int, kinds: String) -> Model
 }
 
 fn model_enum(ctx: Core, source: String, at: Int, kind: String) -> ModelValue effects {} {
+    if is_vector(kind) {
+        let fields = model_vector_items(ctx, source, at, vector_item(kind), vector_size(kind));
+        if vector_size(kind) == 0 { return new ModelValue("\"Items\"", fields.next_offset); }
+        return new ModelValue(three("{\"tag\":\"Items\",\"values\":[", fields.json, "]}"), fields.next_offset);
+    }
     let parenthesized = text.byte(source, at) == 40;
     let atom = constructor_atom(source, at, parenthesized);
     if is_result(kind) {
@@ -89,6 +94,19 @@ fn model_enum(ctx: Core, source: String, at: Int, kind: String) -> ModelValue ef
     let values = model_enum_fields(ctx, source, atom.next_offset, variant.fields);
     let json = three(three("{\"tag\":", text.quote(tag), ",\"values\":["), values.json, "]}");
     return new ModelValue(json, values.next_offset);
+}
+
+fn model_vector_items(ctx: Core, source: String, at: Int, item: String, length: Int) -> ModelValue effects {} {
+    if length == 0 {
+        let end = model_atom(source, at);
+        let checked = model_assert(end.json, "false");
+        return new ModelValue("", end.next_offset);
+    }
+    let constructor = model_atom(source, model_delimiter(source, at, 40));
+    let checked = model_assert(constructor.json, "amber_both");
+    let first = read_model_value(ctx, source, constructor.next_offset, item);
+    let rest = model_vector_items(ctx, source, first.next_offset, item, length - 1);
+    return new ModelValue(append_json(first.json, rest.json), model_delimiter(source, rest.next_offset, 41));
 }
 
 fn result_model_tag(constructor: String) -> String effects {} {

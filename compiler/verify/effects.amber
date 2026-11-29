@@ -3,7 +3,7 @@ fn effect_supported(name: String) -> Bool effects {} {
 }
 
 fn simulation_effect(name: String) -> Bool effects {} {
-    return same(name, "Clock") || same(name, "Random") || same(name, "Schedule") || same(name, "Network") || same(name, "Process");
+    return same(name, "Clock") || same(name, "Random") || same(name, "Schedule") || same(name, "Network") || same(name, "Process") || same(name, "Foreign");
 }
 
 fn function_effects(source: String, token: Token) -> Parsed effects {} {

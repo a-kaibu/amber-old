@@ -6,8 +6,8 @@ package main
 import amber "github.com/a-kaibu/amber/bootstrap/runtime"
 
 func a_main(a_source amber.String) amber.String {
-	if amber.Less(amber.Integer("262144"), amber.Length(a_source)) {
-		return amber.Fail("compiler source exceeds 262144 bytes")
+	if amber.Less(amber.Integer("1048576"), amber.Length(a_source)) {
+		return amber.Fail("compiler source exceeds 1048576 bytes")
 	}
 	a_module_keyword := a_take(a_source, a_scan(a_source, amber.Integer("0")), "module")
 	_ = a_module_keyword

@@ -23,20 +23,28 @@ struct FunctionCompatibility {
 }
 
 fn comparison_parameters(ctx: Core, at: Token, index: Int) -> ContractInputs effects {} {
+    return comparison_parameter_list(ctx, at, index, false);
+}
+
+fn comparison_parameter_list(ctx: Core, at: Token, index: Int, foreign: Bool) -> ContractInputs effects {} {
     let source = ctx.source;
     if same(at.spelling, ")") {
         return new ContractInputs("", "", "", "", "true", scan(source, at.end));
     }
     let name = check_name(source, at);
-    let label = recognized_type(ctx, take(source, name.next, ":"));
+    let label = parameter_type(ctx, take(source, name.next, ":"));
+    let abi = foreign_abi(ctx, label, foreign);
     let symbol = comparison_symbol(index);
     let value = plain_term("", symbol, label.code, "true", at);
-    let tail = comparison_parameters(ctx, after_comma(source, label.next), step(index));
+    let bound = pair_name(at.spelling, label.code, symbol, ctx.bindings);
+    let tail = comparison_parameter_list(comparison_scope(ctx, bound, ""), after_comma(source, abi.next), step(index), foreign);
     let scope = pair_name(at.spelling, label.code, symbol, tail.bindings);
     let names = three(at.spelling, " ", tail.names);
     let sorts = three(label.code, " ", tail.kinds);
     let decl = pair(declare_value(symbol, smt_sort(ctx, label.code)), tail.declarations);
-    return new ContractInputs(scope, names, sorts, decl, both(domain(ctx, label.code, value), tail.domain), tail.next);
+    let constraint = both(domain(ctx, label.code, value), tail.domain);
+    if foreign { return new ContractInputs(scope, names, sorts, decl, both(foreign_bound(abi.code, symbol, true), constraint), tail.next); }
+    return new ContractInputs(scope, names, sorts, decl, constraint, tail.next);
 }
 
 fn declare_value(symbol: String, sort_name: String) -> String effects {} {
@@ -49,15 +57,31 @@ fn comparison_symbol(index: Int) -> String effects {} {
 
 fn comparison_view(ctx: Core, id: Token) -> ContractView effects {} {
     let source = ctx.source;
+    let foreign = foreign_before(source, source_owner(source, id.start).body, id);
+    if foreign.id.kind != 0 { return foreign_comparison_view(ctx, foreign); }
     let formals = type_parameters(source, scan(source, id.end));
     let args = comparison_parameters(ctx, take(source, formals.next, "("), 0);
-    let output = recognized_type(ctx, take(source, args.next, "->"));
+    let output = parameter_type(comparison_scope(ctx, args.bindings, ""), take(source, args.next, "->"));
     let capability = function_effects(source, output.next);
     let storage = has_word(capability.code, "Storage");
     let pre_scope = comparison_scope(ctx, args.bindings, initial_storage(storage));
     let pre = clauses(pre_scope, capability.next, "requires");
     let post = contract_guarantee(ctx, args, output.code, capability.next, "compat_result", comparison_final_state(storage));
     return new ContractView(args, output.code, storage, capability.code, pre.pre, post, capability.next);
+}
+
+fn foreign_comparison_view(ctx: Core, foreign: ForeignDecl) -> ContractView effects {} {
+    let source = ctx.source;
+    let formal = take(source, scan(source, foreign.id.end), "(");
+    let args = comparison_parameter_list(ctx, formal, 0, true);
+    let shape = comparison_scope(ctx, args.bindings, "");
+    let output = parameter_type(shape, take(source, args.next, "->"));
+    let abi = foreign_abi(shape, output, true);
+    let capability = function_effects(source, abi.next);
+    let clauses_at = take(source, capability.next, "{");
+    let pre = clauses(shape, clauses_at, "requires");
+    let post = contract_guarantee(ctx, args, output.code, clauses_at, "compat_result", "");
+    return new ContractView(args, output.code, false, capability.code, pre.pre, both(foreign_bound(abi.code, "compat_result", false), post), clauses_at);
 }
 
 fn comparison_scope(ctx: Core, bindings: String, state: String) -> Core effects {} {
@@ -99,13 +123,15 @@ fn compare_proof(ctx: Core, declarations_code: String, formula: String, code: St
 fn compare_contracts(ctx: Core, id: Token, old: ContractView, current: ContractView) -> String effects {} {
     let input_domain = old.args.domain;
     let declarations_code = pair(comparison_state(old, current), old.args.declarations);
-    let pre_violation = both(input_domain, both(old.pre, smt_unary("not", current.pre)));
+    let new_input = both(current.args.domain, current.pre);
+    let pre_violation = both(input_domain, both(old.pre, smt_unary("not", new_input)));
     let pre = compare_proof(ctx, declarations_code, pre_violation, "E_STRONGER_PRECONDITION", "Previously valid input may fail the new precondition", old.args.kinds, "");
-    let result_value = plain_term("", "compat_result", old.result_kind, "true", id);
-    let result_domain = domain(ctx, old.result_kind, result_value);
+    let result_value = plain_term("", "compat_result", current.result_kind, "true", id);
+    let previous_output = both(domain(ctx, old.result_kind, result_value), old.post);
+    let new_output = both(domain(ctx, current.result_kind, result_value), current.post);
     let state_unchanged = comparison_post_state(old, current);
-    let allowed = both(input_domain, both(result_domain, both(old.pre, both(current.pre, both(current.post, state_unchanged)))));
-    let post_violation = both(allowed, smt_unary("not", old.post));
+    let allowed = both(input_domain, both(old.pre, both(new_input, both(new_output, state_unchanged))));
+    let post_violation = both(allowed, smt_unary("not", previous_output));
     let result_decl = declare_value(result_value.smt, smt_sort(ctx, result_value.kind));
     let post = compare_proof(ctx, pair(declarations_code, result_decl), post_violation, "E_WEAKER_POSTCONDITION", "New postcondition may permit a result outside the old guarantee", old.args.kinds, old.result_kind);
     let effect = compare_added_effect(old, current);
@@ -159,7 +185,7 @@ fn compare_function(previous: Core, current: Core, id: Token, revised: Token) ->
     let old = comparison_view(abstract_context(previous, old_params, id), id);
     let typed = abstract_context(current, new_params, revised);
     let new_view = comparison_view(typed, revised);
-    if !same(old_params.sorts, new_params.sorts) || !same(old.args.kinds, new_view.args.kinds) || !same(old.result_kind, new_view.result_kind) {
+    if !same(old_params.sorts, new_params.sorts) || !same(compatibility_types(old.args.kinds), compatibility_types(new_view.args.kinds)) || !same(compatibility_type(old.result_kind), compatibility_type(new_view.result_kind)) {
         return new FunctionCompatibility(false, pair(key, "{\"compatible\":false,\"diagnostics\":[{\"code\":\"E_CHANGED_SIGNATURE\"}]}"));
     }
     let diagnostics = compare_contracts(typed, revised, old, new_view);
@@ -167,6 +193,16 @@ fn compare_function(previous: Core, current: Core, id: Token, revised: Token) ->
     let status = three("{\"compatible\":", bool_json(compatible), ",\"parameters\":[");
     let details = three(pair(names_json(old.args.names), "],\"diagnostics\":["), diagnostics, "]}");
     return new FunctionCompatibility(compatible, three(key, status, details));
+}
+
+fn compatibility_type(kind: String) -> String effects {} {
+    if is_index(kind) { return "Int"; }
+    return kind;
+}
+
+fn compatibility_types(kinds: String) -> String effects {} {
+    if same(kinds, "") { return ""; }
+    return three(compatibility_type(first_word(kinds)), " ", compatibility_types(other_words(kinds)));
 }
 
 fn compare_functions(previous: Core, current: Core, at: Token) -> FunctionCompatibility effects {} {

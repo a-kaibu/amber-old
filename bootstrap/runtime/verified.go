@@ -240,7 +240,7 @@ func (program simulationProgram) invoke(invocation simulationInvocation) any {
 	if invocation.Seed != nil {
 		seed = *invocation.Seed
 	}
-	result, sim := executeSimulation(fn, invocation.Args, seed, invocation.Faults)
+	result, sim := executeSimulation(fn, invocation.Args, seed, invocation.Faults, invocation.Foreign)
 	if invocation.Trace {
 		return makeRecording(result, seed, sim)
 	}

@@ -14,32 +14,35 @@ const (
 // Simulation holds the deterministic clock, random stream and event trace of a run.
 // Use NewSimulation to start an independent run.
 type Simulation struct {
-	mu       sync.Mutex
-	time     Int
-	random   uint32
-	schedule uint32
-	groups   uint64
-	trace    []SimulationEvent
-	faults   *faultPlan
-	writes   uint64
-	nodes    nodeWorld
+	mu            sync.Mutex
+	time          Int
+	random        uint32
+	schedule      uint32
+	groups        uint64
+	trace         []SimulationEvent
+	faults        *faultPlan
+	writes        uint64
+	nodes         nodeWorld
+	foreignReplay *[]foreignEvent
+	foreignIndex  int
 }
 
 type SimulationEvent struct {
 	Call      string `json:"call"`
-	Arguments []Int  `json:"arguments,omitempty"`
+	Arguments []any  `json:"arguments,omitempty"`
 	Value     any    `json:"value"`
 }
 
 type simulationInvocation struct {
-	Function string         `json:"function"`
-	Args     Arguments      `json:"args"`
-	Seed     *uint32        `json:"seed"`
-	Trace    bool           `json:"trace"`
-	Sweep    *seedRange     `json:"sweep,omitempty"`
-	Simulate bool           `json:"simulate,omitempty"`
-	Faults   *faultPlan     `json:"faults,omitempty"`
-	Tests    *testSelection `json:"tests,omitempty"`
+	Function string          `json:"function"`
+	Args     Arguments       `json:"args"`
+	Seed     *uint32         `json:"seed"`
+	Trace    bool            `json:"trace"`
+	Sweep    *seedRange      `json:"sweep,omitempty"`
+	Simulate bool            `json:"simulate,omitempty"`
+	Faults   *faultPlan      `json:"faults,omitempty"`
+	Tests    *testSelection  `json:"tests,omitempty"`
+	Foreign  *[]foreignEvent `json:"foreign_replay,omitempty"`
 }
 
 type simulationRecordingValue struct {
@@ -49,12 +52,15 @@ type simulationRecordingValue struct {
 	Faults *faultPlan        `json:"faults,omitempty"`
 }
 
-func executeSimulation(fn SimulationEntry, args Arguments, seed uint32, faults *faultPlan) (any, *Simulation) {
+func executeSimulation(fn SimulationEntry, args Arguments, seed uint32, faults *faultPlan, replay *[]foreignEvent) (any, *Simulation) {
 	sim := NewSimulation(seed)
+	sim.foreignReplay = replay
 	if faults.nonempty() {
 		sim.faults = faults
 	}
-	return fn(args, sim), sim
+	value := fn(args, sim)
+	sim.finishForeign()
+	return value, sim
 }
 
 func makeRecording(result any, seed uint32, sim *Simulation) simulationRecordingValue {
@@ -122,10 +128,11 @@ func (s *Simulation) recordStorage(call string, value any, arguments ...Int) {
 }
 
 func simulationEvent(call string, value any, arguments ...Int) SimulationEvent {
+	args := make([]any, len(arguments))
 	for index, arg := range arguments {
-		arguments[index] = new(big.Int).Set(arg)
+		args[index] = cloneEventValue(arg)
 	}
-	return SimulationEvent{Call: call, Arguments: arguments, Value: cloneEventValue(value)}
+	return SimulationEvent{Call: call, Arguments: args, Value: cloneEventValue(value)}
 }
 
 func cloneEventValue(value any) any {
@@ -151,9 +158,9 @@ func (s *Simulation) Trace() []SimulationEvent {
 		trace[index] = event
 		trace[index].Value = cloneEventValue(event.Value)
 		if event.Arguments != nil {
-			trace[index].Arguments = make([]Int, len(event.Arguments))
+			trace[index].Arguments = make([]any, len(event.Arguments))
 			for argIndex, argument := range event.Arguments {
-				trace[index].Arguments[argIndex] = new(big.Int).Set(argument)
+				trace[index].Arguments[argIndex] = cloneEventValue(argument)
 			}
 		}
 	}

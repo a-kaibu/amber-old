@@ -3,7 +3,26 @@ fn compare_structures(previous: Core, current: Core) -> String effects {} {
     let type_changes = changed_types(previous, current, previous.declarations);
     let policy = changed_policy(previous.source, current.source);
     let entries = append_json(change_list("modules", module_changes), change_list("types", type_changes));
-    return append_json(entries, policy);
+    return append_json(append_json(entries, policy), changed_protocols(previous, current));
+}
+
+fn protocol_syntax(source: String, at: Token) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    if !same(at.spelling, "protocol") { return protocol_syntax(source, scan(source, at.end)); }
+    let spec = read_protocol(source, at);
+    let head = three(spec.owner, ":", canonical(source, at, spec.next.start));
+    return three(head, "\n", protocol_syntax(source, spec.next));
+}
+
+fn changed_protocols(previous: Core, current: Core) -> String effects {} {
+    if same(protocol_syntax(previous.source, previous.declarations), protocol_syntax(current.source, current.declarations)) { return ""; }
+    return "\"protocols\":true";
+}
+
+fn changed_linear_marker(previous: Core, current: Core, old_id: Token, new_id: Token) -> Bool effects {} {
+    let old_owner = source_owner(previous.source, old_id.start);
+    let new_owner = source_owner(current.source, new_id.start);
+    return linear_mark(previous.source, old_owner.body, old_id) != linear_mark(current.source, new_owner.body, new_id);
 }
 
 fn change_list(key: String, entries: String) -> String effects {} {
@@ -55,7 +74,7 @@ fn changed_types(previous: Core, current: Core, at: Token) -> String effects {} 
     if same(at.spelling, "type") || same(at.spelling, "enum") {
         let revised = declaration(current, current.declarations, at.spelling, local_symbol(source, next));
         let remainder = changed_types(previous, current, type_end(previous, at.spelling, next));
-        if revised.kind == 0 || !same(type_definition(previous, at.spelling, next), type_definition(current, at.spelling, revised)) {
+        if revised.kind == 0 || !same(type_definition(previous, at.spelling, next), type_definition(current, at.spelling, revised)) || (same(at.spelling, "enum") && changed_linear_marker(previous, current, next, revised)) {
             return append_json(text.quote(public_symbol(source, next)), remainder);
         }
         return remainder;

@@ -1,0 +1,400 @@
+struct Protocol {
+    name: Token,
+    owner: String,
+    states: String,
+    initial: String,
+    terminals: String,
+    forbidden: String,
+    actions: String,
+    next: Token,
+}
+
+struct ProtocolAction {
+    name: String,
+    from_state: String,
+    to_state: String,
+    rest: String,
+}
+
+struct ProtocolCatalog {
+    names: String,
+    states: String,
+    actions: String,
+}
+
+struct ProtocolGuard {
+    formula: String,
+    storage: Bool,
+}
+
+fn protocol_row(name: String, from_state: String, to_state: String, tail: String) -> String effects {} {
+    return three(three(name, "\t", from_state), three("\t", to_state, "\n"), tail);
+}
+
+fn protocol_action(rows: String) -> ProtocolAction effects {} {
+    let first = until_byte(rows, 0, 9);
+    let second = until_byte(rows, step(first), 9);
+    let end = until_byte(rows, step(second), 10);
+    return new ProtocolAction(text.slice(rows, 0, first), text.slice(rows, step(first), second), text.slice(rows, step(second), end), text.slice(rows, step(end), text.length(rows)));
+}
+
+fn protocol_names(source: String, at: Token, previous: String) -> Parsed effects {} {
+    if same(at.spelling, "}") { return new Parsed(previous, scan(source, at.end)); }
+    let name = check_name(source, at);
+    if has_word(previous, at.spelling) { let issue = error_at(at.start, pair("E_PROTOCOL_SHAPE: repeated state ", at.spelling)); }
+    let listed = three(previous, at.spelling, " ");
+    if same(name.next.spelling, ",") { return protocol_names(source, scan(source, name.next.end), listed); }
+    return new Parsed(listed, take(source, name.next, "}"));
+}
+
+fn protocol_rows(source: String, at: Token) -> Parsed effects {} {
+    if same(at.spelling, "}") { return new Parsed("", scan(source, at.end)); }
+    let transition = same(at.spelling, "transition");
+    if !transition && !same(at.spelling, "finish") { let issue = error_at(at.start, "E_PROTOCOL_SHAPE: expected a transition or finish"); }
+    let label = scan(source, at.end);
+    let origin = take(source, check_name(source, label).next, ":");
+    let after = check_name(source, origin).next;
+    if transition {
+        let destination = take(source, after, "->");
+        let rest = protocol_rows(source, take(source, check_name(source, destination).next, ";"));
+        return new Parsed(protocol_row(label.spelling, origin.spelling, destination.spelling, rest.code), rest.next);
+    }
+    let rest = protocol_rows(source, take(source, after, ";"));
+    return new Parsed(protocol_row(label.spelling, origin.spelling, "", rest.code), rest.next);
+}
+
+fn protocol_optional_forbidden(source: String, at: Token) -> Parsed effects {} {
+    if !same(at.spelling, "forbid") { return new Parsed("", at); }
+    return protocol_names(source, take(source, scan(source, at.end), "{"), "");
+}
+
+fn read_protocol(source: String, at: Token) -> Protocol effects {} {
+    let id = scan(source, at.end);
+    let open = take(source, check_name(source, id).next, "{");
+    let states = protocol_names(source, take(source, take(source, open, "states"), "{"), "");
+    let initial = take(source, states.next, "initial");
+    let begin = take(source, check_name(source, initial).next, "via");
+    let terminal = take(source, take(source, check_name(source, begin).next, ";"), "terminal");
+    let terminals = protocol_names(source, take(source, terminal, "{"), "");
+    let forbidden = protocol_optional_forbidden(source, terminals.next);
+    let actions = protocol_rows(source, forbidden.next);
+    let owner = source_owner(source, id.start).name.spelling;
+    return new Protocol(id, owner, states.code, initial.spelling, terminals.code, forbidden.code, protocol_row(begin.spelling, "", initial.spelling, actions.code), actions.next);
+}
+
+fn protocol_label(owner: String, member: String) -> String effects {} {
+    return three(owner, ".", member);
+}
+
+fn protocol_states(ctx: Core, spec: Protocol, local: String, found: String) -> String effects {} {
+    if same(local, "") { return found; }
+    let name = first_word(local);
+    let key = symbol_in(ctx.source, spec.owner, name);
+    let id = declaration(ctx, ctx.declarations, "enum", key);
+    let at = source_owner(ctx.source, spec.name.start).body;
+    if id.kind == 0 || !linear_mark(ctx.source, at, id) || has_word(found, key) {
+        let issue = error_at(spec.name.start, pair("E_PROTOCOL_SHAPE: expected a unique local linear enum for state ", name));
+    }
+    return protocol_states(ctx, spec, other_words(local), three(found, key, " "));
+}
+
+fn protocol_actions(source: String, spec: Protocol, rows: String, found: String) -> String effects {} {
+    if same(rows, "") { return found; }
+    let action = protocol_action(rows);
+    let key = symbol_in(source, spec.owner, action.name);
+    if has_word(found, key) { let issue = error_at(spec.name.start, pair("E_PROTOCOL_ACTION: repeated protocol action ", action.name)); }
+    return protocol_actions(source, spec, action.rest, three(found, key, " "));
+}
+
+fn protocol_catalog(ctx: Core, at: Token, found: ProtocolCatalog) -> ProtocolCatalog effects {} {
+    if at.kind == 0 { return found; }
+    if !same(at.spelling, "protocol") { return protocol_catalog(ctx, scan(ctx.source, at.end), found); }
+    if in_test_source(ctx.source, at.start) { let issue = error_at(at.start, "E_TEST_FILE: protocol declarations belong in implementation files"); }
+    let spec = read_protocol(ctx.source, at);
+    let name = protocol_label(spec.owner, spec.name.spelling);
+    if has_word(found.names, name) { let issue = error_at(spec.name.start, pair("E_PROTOCOL_SHAPE: repeated protocol ", name)); }
+    let states = protocol_states(ctx, spec, spec.states, found.states);
+    let actions = protocol_actions(ctx.source, spec, spec.actions, found.actions);
+    return protocol_catalog(ctx, spec.next, new ProtocolCatalog(three(found.names, name, " "), states, actions));
+}
+
+fn protocol_nested_state(ctx: Core, kind: String, states: String) -> Bool effects {} {
+    if has_word(states, kind) { return true; }
+    if is_vector(kind) { return vector_size(kind) != 0 && protocol_nested_state(ctx, vector_item(kind), states); }
+    if is_pair(kind) { return protocol_nested_fields(ctx, pair_fields(kind), states); }
+    if is_option(kind) { return protocol_nested_state(ctx, option_item(kind), states); }
+    if is_result(kind) { return protocol_nested_fields(ctx, pair(result_fields(kind, "Ok"), result_fields(kind, "Err")), states); }
+    if !is_enum(ctx, kind) { return false; }
+    return protocol_nested_variants(ctx, enum_first(ctx, kind), states);
+}
+
+fn protocol_nested_fields(ctx: Core, fields: String, states: String) -> Bool effects {} {
+    if same(fields, "") { return false; }
+    return protocol_nested_state(ctx, first_word(fields), states) || protocol_nested_fields(ctx, other_words(fields), states);
+}
+
+fn protocol_nested_variants(ctx: Core, token: Token, states: String) -> Bool effects {} {
+    if same(token.spelling, "}") { return false; }
+    let variant = variant_spec(ctx, token);
+    return protocol_nested_fields(ctx, variant.fields, states) || protocol_nested_variants(ctx, enum_next(ctx.source, variant.next), states);
+}
+
+fn protocol_payloads(ctx: Core, spec: Protocol, local: String, states: String) -> String effects {} {
+    if same(local, "") { return ""; }
+    let kind = symbol_in(ctx.source, spec.owner, first_word(local));
+    if protocol_nested_variants(ctx, enum_first(ctx, kind), states) {
+        return error_at(spec.name.start, pair("E_PROTOCOL_SHAPE: protocol state contains another protocol state: ", first_word(local)));
+    }
+    return protocol_payloads(ctx, spec, other_words(local), states);
+}
+
+fn protocol_signature(ctx: Core, spec: Protocol, action: ProtocolAction, states: String) -> String effects {} {
+    let source = ctx.source;
+    let key = symbol_in(source, spec.owner, action.name);
+    let id = declaration(ctx, ctx.declarations, "fn", key);
+    if id.kind == 0 || in_test_source(source, id.start) { return error_at(spec.name.start, pair("E_PROTOCOL_ACTION: expected a local function ", action.name)); }
+    if foreign_before(source, source_owner(source, id.start).body, id).id.kind != 0 {
+        return error_at(id.start, "E_PROTOCOL_ACTION: protocol actions cannot be external");
+    }
+    let at = scan(source, id.end);
+    if same(at.spelling, "<") { return error_at(id.start, "E_PROTOCOL_ACTION: protocol actions cannot be generic"); }
+    let params = comparison_parameters(ctx, take(source, at, "("), 0);
+    let output = parameter_type(comparison_scope(ctx, params.bindings, ""), take(source, params.next, "->"));
+    let checked_inputs = protocol_action_inputs(ctx, spec, action, params.kinds, states, id);
+    if !same(action.to_state, "") {
+        if !same(output.code, symbol_in(source, spec.owner, action.to_state)) {
+            return error_at(id.start, pair("E_PROTOCOL_ACTION: expected return type ", action.to_state));
+        }
+    } else {
+        if protocol_nested_state(ctx, output.code, states) { return error_at(id.start, "E_PROTOCOL_ACTION: finish cannot return a protocol state"); }
+    }
+    return "";
+}
+
+fn protocol_action_inputs(ctx: Core, spec: Protocol, action: ProtocolAction, kinds: String, states: String, id: Token) -> String effects {} {
+    if same(action.from_state, "") {
+        if protocol_nested_fields(ctx, kinds, states) { return error_at(id.start, "E_PROTOCOL_ACTION: start cannot receive a protocol state"); }
+        return "";
+    }
+    if !same(first_word(kinds), symbol_in(ctx.source, spec.owner, action.from_state)) {
+        return error_at(id.start, pair("E_PROTOCOL_ACTION: first argument must consume ", action.from_state));
+    }
+    if protocol_nested_fields(ctx, other_words(kinds), states) { return error_at(id.start, "E_PROTOCOL_ACTION: extra protocol state argument"); }
+    return "";
+}
+
+fn protocol_validate_actions(ctx: Core, spec: Protocol, rows: String, states: String, finishes: String) -> String effects {} {
+    if same(rows, "") {
+        if !linear_subset(spec.terminals, finishes) { return error_at(spec.name.start, "E_PROTOCOL_SHAPE: terminal state is missing a finish operation"); }
+        return "";
+    }
+    let action = protocol_action(rows);
+    let is_finish = same(action.to_state, "");
+    if is_finish && !has_word(spec.terminals, action.from_state) { let issue = error_at(spec.name.start, "E_PROTOCOL_SHAPE: finish requires a terminal state"); }
+    if !is_finish && !has_word(spec.states, action.to_state) { let issue = error_at(spec.name.start, "E_PROTOCOL_SHAPE: unknown transition target"); }
+    if !is_finish && !same(action.from_state, "") && (!has_word(spec.states, action.from_state) || has_word(spec.terminals, action.from_state)) {
+        let issue = error_at(spec.name.start, "E_PROTOCOL_SHAPE: transition requires a known nonterminal source");
+    }
+    let signature = protocol_signature(ctx, spec, action, states);
+    if is_finish { return protocol_validate_actions(ctx, spec, action.rest, states, three(finishes, action.from_state, " ")); }
+    return protocol_validate_actions(ctx, spec, action.rest, states, finishes);
+}
+
+fn protocol_successors(rows: String, name: String) -> String effects {} {
+    if same(rows, "") { return ""; }
+    let edge = protocol_action(rows);
+    let tail = protocol_successors(edge.rest, name);
+    if !same(edge.from_state, name) || same(edge.to_state, "") { return tail; }
+    return three(edge.to_state, " ", tail);
+}
+
+fn protocol_reach(spec: Protocol, name: String, path: String, done: String) -> String effects {} {
+    if has_word(path, name) { return error_at(spec.name.start, pair("E_PROTOCOL_LIVENESS: reachable cycle through ", name)); }
+    if has_word(done, name) { return done; }
+    if has_word(spec.forbidden, name) { return error_at(spec.name.start, pair("E_PROTOCOL_SAFETY: reachable forbidden state ", name)); }
+    let successors = protocol_successors(spec.actions, name);
+    if !has_word(spec.terminals, name) && same(successors, "") {
+        return error_at(spec.name.start, pair("E_PROTOCOL_DEADLOCK: reachable nonterminal state without transitions: ", name));
+    }
+    let visited = protocol_visit(spec, successors, three(path, name, " "), done);
+    return three(name, " ", visited);
+}
+
+fn protocol_visit(spec: Protocol, choices: String, path: String, done: String) -> String effects {} {
+    if same(choices, "") { return done; }
+    let current = protocol_reach(spec, first_word(choices), path, done);
+    return protocol_visit(spec, other_words(choices), path, current);
+}
+
+fn protocol_quantified_inputs(ctx: Core, kinds: String, index: Int) -> String effects {} {
+    if same(kinds, "") { return ""; }
+    let one = three("(", comparison_symbol(index), three(" ", smt_sort(ctx, first_word(kinds)), ") "));
+    return pair(one, protocol_quantified_inputs(ctx, other_words(kinds), step(index)));
+}
+
+fn protocol_enabled(ctx: Core, spec: Protocol, action: ProtocolAction) -> ProtocolGuard effects {} {
+    let source = ctx.source;
+    let id = declaration(ctx, ctx.declarations, "fn", symbol_in(source, spec.owner, action.name));
+    let view = comparison_view(ctx, id);
+    let pre = both(view.args.domain, view.pre);
+    let binding = protocol_quantified_inputs(ctx, other_words(view.args.kinds), 1);
+    if same(binding, "") { return new ProtocolGuard(pre, view.storage); }
+    let quantified = three("(exists (", binding, three(") ", pre, ")"));
+    return new ProtocolGuard(quantified, view.storage);
+}
+
+fn protocol_available(ctx: Core, spec: Protocol, state: String, rows: String) -> ProtocolGuard effects {} {
+    if same(rows, "") { return new ProtocolGuard("false", false); }
+    let action = protocol_action(rows);
+    let remainder = protocol_available(ctx, spec, state, action.rest);
+    if !same(action.from_state, state) { return remainder; }
+    let enabled = protocol_enabled(ctx, spec, action);
+    return new ProtocolGuard(smt_binary("or", enabled.formula, remainder.formula), enabled.storage || remainder.storage);
+}
+
+fn protocol_availability(ctx: Core, spec: Protocol, states: String) -> String effects {} {
+    if same(states, "") { return ""; }
+    let name = first_word(states);
+    let kind = symbol_in(ctx.source, spec.owner, name);
+    let symbol = comparison_symbol(0);
+    let ready = protocol_available(ctx, spec, name, spec.actions);
+    let space = pair(store_smt(ready.storage), declare_value(symbol, smt_sort(ctx, kind)));
+    let value = plain_term("", symbol, kind, "true", spec.name);
+    let obligation = both(domain(ctx, kind, value), smt_unary("not", ready.formula));
+    let checked = establish(ctx, spec.name.start, space, obligation, "unsat", pair("E_PROTOCOL_DISABLED: no action enabled for some values of ", name));
+    return protocol_availability(ctx, spec, other_words(states));
+}
+
+fn protocol_selected(states: String, allowed: String) -> String effects {} {
+    if same(states, "") { return ""; }
+    let name = first_word(states);
+    let tail = protocol_selected(other_words(states), allowed);
+    if !has_word(allowed, name) { return tail; }
+    return three(name, " ", tail);
+}
+
+fn protocol_name_before(left: String, right: String, at: Int) -> Bool effects {} {
+    let a = text.byte(left, at);
+    let b = text.byte(right, at);
+    if a != b { return a < b; }
+    if a < 0 { return false; }
+    return protocol_name_before(left, right, step(at));
+}
+
+fn protocol_insert(names: String, name: String) -> String effects {} {
+    if same(names, "") || protocol_name_before(name, first_word(names), 0) { return three(name, " ", names); }
+    return three(first_word(names), " ", protocol_insert(other_words(names), name));
+}
+
+fn protocol_sorted(names: String, ordered: String) -> String effects {} {
+    if same(names, "") { return ordered; }
+    return protocol_sorted(other_words(names), protocol_insert(ordered, first_word(names)));
+}
+
+fn protocol_edges(spec: Protocol, rows: String) -> String effects {} {
+    if same(rows, "") { return ""; }
+    let edge = protocol_action(rows);
+    let tail = protocol_edges(spec, edge.rest);
+    if same(edge.from_state, "") || same(edge.to_state, "") { return tail; }
+    let action = pair(",\"action\":", text.quote(protocol_label(spec.owner, edge.name)));
+    let endpoints = three("{\"from\":", text.quote(edge.from_state), action);
+    return append_json(three(endpoints, ",\"to\":", pair(text.quote(edge.to_state), "}")), tail);
+}
+
+fn protocol_finishes(spec: Protocol, rows: String) -> String effects {} {
+    if same(rows, "") { return ""; }
+    let edge = protocol_action(rows);
+    let tail = protocol_finishes(spec, edge.rest);
+    if !same(edge.to_state, "") { return tail; }
+    return append_json(three(text.quote(protocol_label(spec.owner, edge.name)), ":", text.quote(edge.from_state)), tail);
+}
+
+fn protocol_json(ctx: Core, spec: Protocol, catalog: ProtocolCatalog) -> String effects {} {
+    if same(spec.terminals, "") || !has_word(spec.states, spec.initial) || !linear_subset(spec.terminals, spec.states) || !linear_subset(spec.forbidden, spec.states) {
+        let issue = error_at(spec.name.start, "E_PROTOCOL_SHAPE: invalid initial, terminal or forbidden states");
+    }
+    let payloads = protocol_payloads(ctx, spec, spec.states, catalog.states);
+    let actions = protocol_validate_actions(ctx, spec, spec.actions, catalog.states, "");
+    let reached = protocol_reach(spec, spec.initial, "", "");
+    let start = three("{\"initial\":", text.quote(spec.initial), pair(",\"start\":", text.quote(protocol_label(spec.owner, protocol_action(spec.actions).name))));
+    let success = three(",\"reachable\":[", names_json(protocol_sorted(reached, "")), "]");
+    let terminal = three(",\"terminals\":[", names_json(protocol_sorted(protocol_selected(spec.terminals, reached), "")), "]");
+    let forbidden = three(",\"forbidden\":[", names_json(protocol_sorted(spec.forbidden, "")), "]");
+    let edges = three(",\"transitions\":[", protocol_edges(spec, spec.actions), "]");
+    let finishes = three(",\"finishes\":{", protocol_finishes(spec, spec.actions), "}}");
+    return three(start, three(success, terminal, forbidden), pair(edges, finishes));
+}
+
+fn protocol_report(ctx: Core, at: Token, catalog: ProtocolCatalog) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    if !same(at.spelling, "protocol") { return protocol_report(ctx, scan(ctx.source, at.end), catalog); }
+    let spec = read_protocol(ctx.source, at);
+    let key = text.quote(protocol_label(spec.owner, spec.name.spelling));
+    let item = three(key, ":", protocol_json(ctx, spec, catalog));
+    return append_json(item, protocol_report(ctx, spec.next, catalog));
+}
+
+fn protocol_checks(ctx: Core) -> String effects {} {
+    let catalog = protocol_catalog(ctx, ctx.declarations, new ProtocolCatalog("", "", ""));
+    return protocol_report(ctx, ctx.declarations, catalog);
+}
+
+fn protocol_enclosing_function(source: String, at: Token, position: Int) -> String effects {} {
+    if at.kind == 0 || at.start >= position || module_boundary(at) || test_boundary(at) { return ""; }
+    let next = scan(source, at.end);
+    if same(at.spelling, "fn") {
+        let effects_at = patch_effects(source, scan(source, next.end));
+        let effects_end = patch_block_end(source, take(source, effects_at, "effects"));
+        let body = patch_after_contracts(source, scan(source, effects_end.end));
+        let end = patch_block_end(source, body);
+        if position >= body.start && position < end.end { return next.spelling; }
+        return protocol_enclosing_function(source, scan(source, end.end), position);
+    }
+    return protocol_enclosing_function(source, next, position);
+}
+
+fn protocol_allows(rows: String, name: String, state: String, construct: Bool) -> Bool effects {} {
+    if same(rows, "") { return false; }
+    let action = protocol_action(rows);
+    if same(action.name, name) {
+        if construct { return same(action.to_state, state); }
+        return same(action.from_state, state);
+    }
+    return protocol_allows(action.rest, name, state, construct);
+}
+
+fn protocol_state_name(source: String, owner: String, names: String, kind: String) -> String effects {} {
+    if same(names, "") { return ""; }
+    let name = first_word(names);
+    if same(symbol_in(source, owner, name), kind) { return name; }
+    return protocol_state_name(source, owner, other_words(names), kind);
+}
+
+fn protocol_access_from(ctx: Core, at: Token, kind: String, where_at: Token, construct: Bool) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    let source = ctx.source;
+    if !same(at.spelling, "protocol") { return protocol_access_from(ctx, scan(source, at.end), kind, where_at, construct); }
+    let spec = read_protocol(source, at);
+    let name = protocol_state_name(source, spec.owner, spec.states, kind);
+    if same(name, "") { return protocol_access_from(ctx, spec.next, kind, where_at, construct); }
+    let owner = source_owner(source, where_at.start);
+    let enclosing = protocol_enclosing_function(source, owner.body, where_at.start);
+    if !same(owner.name.spelling, spec.owner) || !protocol_allows(spec.actions, enclosing, name, construct) {
+        let qualified = protocol_label(spec.owner, name);
+        if construct { return error_at(where_at.start, pair("E_PROTOCOL_ACTION: cannot construct protocol state ", qualified)); }
+        return error_at(where_at.start, pair("E_PROTOCOL_ACTION: cannot destructure protocol state ", qualified));
+    }
+    return "";
+}
+
+fn protocol_access(ctx: Core, kind: String, at: Token, construct: Bool) -> String effects {} {
+    if !ctx.calls || !linear_type(ctx, kind) { return ""; }
+    return protocol_access_from(ctx, ctx.declarations, kind, at, construct);
+}
+
+fn protocol_command(source: String, unused: String) -> String effects {} {
+    let start = module_start(source);
+    let ctx = verification_context(source, start);
+    let program = verified_declarations(ctx, start);
+    return three("{\"protocols\":{", protocol_checks(ctx), "}}\n");
+}

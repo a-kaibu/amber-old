@@ -1,0 +1,213 @@
+fn is_index(kind: String) -> Bool effects {} {
+    return text.length(kind) > 6 && same(text.slice(kind, 0, 6), "Index$");
+}
+
+fn index_escape(value: String, offset: Int) -> String effects {} {
+    let byte = text.byte(value, offset);
+    if byte < 0 { return ""; }
+    let remaining = index_escape(value, step(offset));
+    if byte == 32 { return pair("~s", remaining); }
+    if byte == 10 { return pair("~n", remaining); }
+    if byte == 9 { return pair("~t", remaining); }
+    if byte == 36 { return pair("~d", remaining); }
+    if byte == 126 { return pair("~~", remaining); }
+    return pair(text.slice(value, offset, step(offset)), remaining);
+}
+
+fn index_unescape(value: String, offset: Int, end: Int) -> String effects {} {
+    if offset == end { return ""; }
+    if text.byte(value, offset) != 126 {
+        return pair(text.slice(value, offset, step(offset)), index_unescape(value, step(offset), end));
+    }
+    let escaped = text.byte(value, step(offset));
+    let rest = index_unescape(value, offset + 2, end);
+    if escaped == 115 { return pair(" ", rest); }
+    if escaped == 110 { return pair("\n", rest); }
+    if escaped == 116 { return pair("\t", rest); }
+    if escaped == 100 { return pair("$", rest); }
+    return pair("~", rest);
+}
+
+fn parameter_type(ctx: Core, token: Token) -> Parsed effects {} {
+    let source = ctx.source;
+    let next = scan(source, token.end);
+    if !same(token.spelling, "Index") || !same(next.spelling, "<") { return recognized_type(ctx, token); }
+    let at = scan(source, next.end);
+    let scope = contract_context(ctx, ctx.bindings, "");
+    let bound = core_expression_as(scope, at, 5, "Int");
+    let checked = coerce(ctx, bound, "Int");
+    let code = three("Index$", index_escape(bound.smt, 0), pair("$", index_escape(bound.go_code, 0)));
+    let safe = pair("$", index_escape(bound.safe, 0));
+    return new Parsed(pair(code, safe), take(source, bound.next, ">"));
+}
+
+fn index_smt_domain(kind: String, value: String) -> String effects {} {
+    let bound_end = until_byte(kind, 6, 36);
+    let safe_start = step(until_byte(kind, step(bound_end), 36));
+    let bounds = both(smt_binary("<=", "0", value), smt_binary("<", value, index_unescape(kind, 6, bound_end)));
+    return both(index_unescape(kind, safe_start, text.length(kind)), bounds);
+}
+
+fn index_go_domain(kind: String, value: String) -> String effects {} {
+    let start = step(until_byte(kind, 6, 36));
+    let end = until_byte(kind, start, 36);
+    let lower = three("amber.LessEqual(amber.Integer(\"0\"), ", value, ")");
+    let upper = three(pair("amber.Less(", value), ", ", pair(index_unescape(kind, start, end), ")"));
+    return go_and(pair(value, " != nil"), go_and(lower, upper));
+}
+
+struct VectorLength {
+    value: Int,
+    next: Token,
+}
+
+fn vector_constant(source: String, at: Token, priority: Int) -> VectorLength effects {} {
+    return vector_constant_infix(source, vector_constant_prefix(source, at), priority);
+}
+
+fn vector_constant_prefix(source: String, at: Token) -> VectorLength effects {} {
+    let next = scan(source, at.end);
+    if at.kind == 2 { return new VectorLength(amber_number(at.spelling), next); }
+    if same(at.spelling, "-") {
+        let operand = vector_constant_prefix(source, next);
+        return new VectorLength(-operand.value, operand.next);
+    }
+    if same(at.spelling, "(") {
+        let nested = vector_constant(source, next, 5);
+        return new VectorLength(nested.value, take(source, nested.next, ")"));
+    }
+    let issue = error_at(at.start, "E_VECTOR_LENGTH: expected a closed integer expression");
+    return new VectorLength(0, next);
+}
+
+fn vector_constant_infix(source: String, left: VectorLength, minimum: Int) -> VectorLength effects {} {
+    let op = left.next.spelling;
+    let priority = precedence(op);
+    if priority < minimum { return left; }
+    let right = vector_constant(source, scan(source, left.next.end), step(priority));
+    let value = if_vector_constant(op, left.value, right.value);
+    return vector_constant_infix(source, new VectorLength(value, right.next), minimum);
+}
+
+fn if_vector_constant(op: String, left: Int, right: Int) -> Int effects {} {
+    if same(op, "+") { return left + right; }
+    if same(op, "-") { return left - right; }
+    return left * right;
+}
+
+fn vector_type(element: String, length: Int, at: Token) -> String effects {} {
+    if length < 0 || length > 256 { return error_at(at.start, "E_VECTOR_LENGTH: length must be between 0 and 256"); }
+    return binary_type("Vector", element, num.format(length));
+}
+
+fn vector_type_arguments(ctx: Core, at: Token) -> Parsed effects {} {
+    let source = ctx.source;
+    let item = recognized_type(ctx, take(source, at, "<"));
+    let start = take(source, item.next, ",");
+    let length = vector_constant(source, start, 5);
+    return new Parsed(vector_type(item.code, length.value, start), take(source, length.next, ">"));
+}
+
+fn is_vector(kind: String) -> Bool effects {} {
+    return text.length(kind) > 8 && same(text.slice(kind, 0, 8), "Vector$<");
+}
+
+fn vector_item(kind: String) -> String effects {} { return binary_left(kind, 8); }
+fn vector_size(kind: String) -> Int effects {} { return amber_number(binary_right(kind, 8)); }
+
+fn vector_fields(item: String, length: Int) -> String effects {} {
+    if length == 0 { return ""; }
+    return three(item, " ", vector_fields(item, length - 1));
+}
+
+fn vector_arguments(ctx: Core, fields: String, token: Token) -> VariantArgument effects {} {
+    if same(fields, "") {
+        return new VariantArgument("", "false", "true", take(ctx.source, token, ")"), ctx.state, "");
+    }
+    let item = first_word(fields);
+    let head = core_expression_as(ctx, token, 1, item);
+    let checked = coerce(ctx, head, item);
+    if !ctx.calls && same(head.kind, "Int") && !same(item, "Int") {
+        let issue = error_at(token.start, "refinement conversion in a specification");
+    }
+    let rest = vector_arguments(after_term(ctx, head), other_words(fields), after_comma(ctx.source, head.next));
+    let guard = both(head.safe, both(domain(ctx, item, head), rest.safe));
+    let moves = linear_sequence(head.moves, rest.moves, token, "E_LINEAR_USED");
+    return new VariantArgument(pair(pair(", ", head.go_code), rest.go_code), smt_binary("amber_both", head.smt, rest.smt), guard, rest.next, rest.state_after, moves);
+}
+
+fn vector_go_decoder(ctx: Core, kind: String) -> String effects {} {
+    let head = three("amber.VectorDecoder(", text.quote(kind), ", ");
+    return three(head, num.format(vector_size(kind)), three(", ", decoder(ctx, vector_item(kind)), ")"));
+}
+
+fn vector_go_validator(ctx: Core, kind: String, name: String) -> String effects {} {
+    let tag = three("value.Is(", text.quote(kind), ", \"Items\")");
+    let size = pair("value.Arity() == ", num.format(vector_size(kind)));
+    let checks = enum_valid_fields(ctx, vector_fields(vector_item(kind), vector_size(kind)), 0);
+    return three("func(value amber.Variant) bool { return ", go_and(tag, go_and(size, checks)), three(" }(", name, ")"));
+}
+
+fn vector_smt_sort(item: String, length: Int) -> String effects {} {
+    if length == 0 { return "Bool"; }
+    return three(three("(AmberPair ", item, " "), vector_smt_sort(item, length - 1), ")");
+}
+
+fn vector_smt_tail(value: String, remaining: Int) -> String effects {} {
+    if remaining == 0 { return value; }
+    return vector_smt_tail(smt_unary("amber_right", value), remaining - 1);
+}
+
+fn vector_smt_field(value: String, index: Int) -> String effects {} {
+    return smt_unary("amber_left", vector_smt_tail(value, index));
+}
+
+fn vector_smt_concat(left: String, right: String, count: Int) -> String effects {} {
+    if count == 0 { return right; }
+    return smt_binary("amber_both", smt_unary("amber_left", left), vector_smt_concat(smt_unary("amber_right", left), right, count - 1));
+}
+
+fn vector_smt_at(value: String, index: String, position: Int, count: Int) -> String effects {} {
+    let field = smt_unary("amber_left", value);
+    if count == 1 { return field; }
+    let selected = smt_binary("=", index, num.format(position));
+    let rest = vector_smt_at(smt_unary("amber_right", value), index, step(position), count - 1);
+    return smt_choose(selected, field, rest);
+}
+
+fn vector_at(ctx: Core, at: Token, vector: Term, index: Term) -> Term effects {} {
+    let count = vector_size(vector.kind);
+    if count == 0 { let issue = error_at(at.start, "E_INDEX: cannot index an empty vector"); }
+    if linear_type(ctx, vector.kind) { let issue = error_at(at.start, "E_LINEAR_INDEX: destructure a linear vector to consume its items"); }
+    let check = coerce(ctx, index, "Int");
+    let in_range = both(smt_binary("<=", "0", index.smt), smt_binary("<", index.smt, num.format(count)));
+    let kind = vector_item(vector.kind);
+    let args = three(vector.go_code, ", ", index.go_code);
+    let code = three(pair("amber.VectorAt(", args), ").(amber.", pair(base(ctx, kind), ")"));
+    let formula = vector_smt_at(vector.smt, index.smt, 0, count);
+    let safe = both(vector.safe, both(index.safe, in_range));
+    let moves = linear_sequence(vector.moves, index.moves, at, "E_LINEAR_USED");
+    return new Term(code, formula, kind, safe, take(ctx.source, index.next, ")"), state_after(after_term(ctx, vector), index), moves);
+}
+
+fn vector_operation(ctx: Core, name: Token, at: Token) -> Term effects {} {
+    if !ctx.calls { let issue = error_at(name.start, "E_SPEC_CALL: vector operation requires an implementation"); }
+    let first = core_expression(ctx, at, 1);
+    if !is_vector(first.kind) { let issue = error_at(name.start, "E_TYPE: vector operation requires a Vector"); }
+    let after = after_term(ctx, first);
+    let next = take(ctx.source, first.next, ",");
+    if same(name.spelling, "at") {
+        return vector_at(ctx, name, first, core_expression_as(after, next, 1, "Int"));
+    }
+    let second = core_expression(after, next, 1);
+    let item = vector_item(first.kind);
+    if !is_vector(second.kind) || !same(item, vector_item(second.kind)) {
+        let issue = error_at(name.start, "E_TYPE: concat requires Vectors with the same item type");
+    }
+    let length = vector_size(first.kind);
+    let kind = vector_type(item, length + vector_size(second.kind), name);
+    let params = three(text.quote(kind), ", ", three(first.go_code, ", ", second.go_code));
+    let code = three("amber.ConcatVector(", params, ")");
+    let moves = linear_sequence(first.moves, second.moves, name, "E_LINEAR_USED");
+    return new Term(code, vector_smt_concat(first.smt, second.smt, length), kind, both(first.safe, second.safe), take(ctx.source, second.next, ")"), state_after(after, second), moves);
+}

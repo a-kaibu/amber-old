@@ -23,10 +23,15 @@ struct Term {
     safe: String,
     next: Token,
     state_after: String,
+    moves: String,
 }
 
 fn plain_term(code: String, smt: String, kind: String, safe: String, next: Token) -> Term effects {} {
-    return new Term(code, smt, kind, safe, next, "");
+    return new Term(code, smt, kind, safe, next, "", "");
+}
+
+fn move_term(term: Term, moves: String) -> Term effects {} {
+    return new Term(term.go_code, term.smt, term.kind, term.safe, term.next, term.state_after, moves);
 }
 
 fn state_after(ctx: Core, term: Term) -> String effects {} {
@@ -54,6 +59,8 @@ struct Parameters {
     next: Token,
     argument_next: Token,
     state_after: String,
+    moves: String,
+    abi: ForeignBindings,
 }
 
 fn base(ctx: Core, kind: String) -> String effects {} {
@@ -138,6 +145,7 @@ fn require_kind(value: Term, expected: String) -> String effects {} {
 
 fn coerce(ctx: Core, value: Term, expected: String) -> String effects {} {
     if same(value.kind, expected) { return ""; }
+    if is_index(value.kind) && is_index(expected) { return ""; }
     if same(base(ctx, value.kind), "Int") && same(base(ctx, expected), "Int") && (same(value.kind, "Int") || same(expected, "Int")) { return ""; }
     let wanted = format_type_name(ctx.source, expected);
     let actual = format_type_name(ctx.source, value.kind);
@@ -157,6 +165,7 @@ fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} 
 
 fn domain(ctx: Core, kind: String, value: Term) -> String effects {} {
     if same(kind, "Int") || same(kind, "Bool") || opaque_type(kind) { return "true"; }
+    if is_index(kind) { return index_smt_domain(kind, value.smt); }
     if is_enum(ctx, kind) { return enum_domain(ctx, kind, value.smt); }
     let id = declaration(ctx, ctx.declarations, "type", kind);
     return refinement_predicate(ctx, id, value.smt).smt;
@@ -164,6 +173,8 @@ fn domain(ctx: Core, kind: String, value: Term) -> String effects {} {
 
 fn go_domain(ctx: Core, kind: String, name: String) -> String effects {} {
     if same(kind, "Bool") || opaque_type(kind) { return "true"; }
+    if is_index(kind) { return index_go_domain(kind, name); }
+    if is_vector(kind) { return vector_go_validator(ctx, kind, name); }
     if is_pair(kind) { return pair_go_validator(ctx, kind, name); }
     if is_option(kind) { return option_go_validator(ctx, kind, name); }
     if is_result(kind) { return result_go_validator(ctx, kind, name); }
@@ -175,6 +186,9 @@ fn go_domain(ctx: Core, kind: String, name: String) -> String effects {} {
 }
 
 fn check_name(source: String, token: Token) -> Parsed effects {} {
+    if same(token.spelling, "at") || same(token.spelling, "concat") {
+        return new Parsed(error_at(token.start, "reserved vector operation"), token);
+    }
     if same(token.spelling, "property") || same(token.spelling, "cases") || same(token.spelling, "expect") || same(token.spelling, "private") || same(token.spelling, "state") || same(token.spelling, "old_state") || same(token.spelling, "sim") {
         return new Parsed(error_at(token.start, "reserved verified keyword"), token);
     }

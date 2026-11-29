@@ -184,6 +184,10 @@ fn write() -> Bool effects {Storage} { let saved = sim.save(1, status()); return
 	testParallel(t, root, compiler, invoke)
 	testDistributed(t, root, compiler, invoke)
 	testFileWorkflow(t, root, compiler, invoke)
+	indexedWorkflow(t, root, invoke)
+	linearWorkflow(t, root, invoke)
+	foreignWorkflow(t, root, compiler, invoke)
+	translationWorkflow(t, root, invoke)
 
 	t.Run("gate catches the review's fee regression and preserves its output", func(t *testing.T) {
 		source := filepath.Join(work, "fee.amber")

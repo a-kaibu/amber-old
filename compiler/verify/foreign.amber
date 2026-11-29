@@ -1,0 +1,263 @@
+struct ForeignDecl {
+    module_path: String,
+    symbol: String,
+    id: Token,
+}
+
+struct ForeignBindings {
+    go_arguments: String,
+    smt_arguments: String,
+    sorts: String,
+    quantified: String,
+    constraint: String,
+    go_constraint: String,
+}
+
+struct ForeignSignature {
+    output: String,
+    output_abi: String,
+    capabilities: String,
+    clauses_at: Token,
+}
+
+fn read_foreign(source: String, at: Token) -> ForeignDecl effects {} {
+    let go_at = take(source, scan(source, at.end), "go");
+    let package_at = take(source, go_at, "checked");
+    if package_at.kind != 3 { let issue = error_at(package_at.start, "E_FOREIGN_IMPORT: expected a Go package string"); }
+    let path = text.slice(package_at.spelling, 1, text.length(package_at.spelling) - 1);
+    if same(path, "C") || !foreign_path(path, 0, true) {
+        let issue = error_at(package_at.start, "E_FOREIGN_IMPORT: invalid Go import path");
+    }
+    let symbol = scan(source, package_at.end);
+    let initial = text.byte(symbol.spelling, 0);
+    if symbol.kind != 1 || initial < 65 || initial > 90 {
+        let issue = error_at(symbol.start, "E_FOREIGN_IMPORT: expected an exported Go symbol");
+    }
+    let id = take(source, scan(source, symbol.end), "fn");
+    let name = check_name(source, id);
+    return new ForeignDecl(path, symbol.spelling, id);
+}
+
+fn foreign_path(path: String, at: Int, first: Bool) -> Bool effects {} {
+    let byte = text.byte(path, at);
+    if byte < 0 { return !first; }
+    let alphanumeric = digit(byte) || (letter(byte) && byte != 95);
+    if first { return alphanumeric && foreign_path(path, step(at), false); }
+    if byte == 47 { return foreign_path(path, step(at), true); }
+    return (alphanumeric || byte == 95 || byte == 46 || byte == 45 || byte == 126) && foreign_path(path, step(at), false);
+}
+
+fn foreign_before(source: String, at: Token, id: Token) -> ForeignDecl effects {} {
+    if at.kind == 0 || at.start >= id.start { return new ForeignDecl("", "", new Token(0, "", id.start, id.start)); }
+    if same(at.spelling, "extern") {
+        let decl = read_foreign(source, at);
+        if decl.id.start == id.start { return decl; }
+        return foreign_before(source, scan(source, decl.id.end), id);
+    }
+    return foreign_before(source, scan(source, at.end), id);
+}
+
+fn foreign_alias(path: String, offset: Int) -> String effects {} {
+    let byte = text.byte(path, offset);
+    if byte < 0 { return ""; }
+    return three("_", num.format(byte), foreign_alias(path, step(offset)));
+}
+
+fn foreign_imports(source: String, at: Token, seen: String) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    if !same(at.spelling, "extern") { return foreign_imports(source, scan(source, at.end), seen); }
+    let decl = read_foreign(source, at);
+    let next = scan(source, decl.id.end);
+    if has_word(seen, decl.module_path) { return foreign_imports(source, next, seen); }
+    let alias = pair("amber_host", foreign_alias(decl.module_path, 0));
+    let line = three(three("import ", alias, " "), text.quote(decl.module_path), "\n");
+    return pair(line, foreign_imports(source, next, three(seen, decl.module_path, " ")));
+}
+
+fn empty_foreign_bindings() -> ForeignBindings effects {} {
+    return new ForeignBindings("", "", "", "", "true", "true");
+}
+
+fn foreign_abi(ctx: Core, annotation: Parsed, enabled: Bool) -> Parsed effects {} {
+    if !enabled { return new Parsed("", annotation.next); }
+    let at = take(ctx.source, annotation.next, "as");
+    let abi = at.spelling;
+    let actual = base(ctx, annotation.code);
+    let integer = same(abi, "int") || same(abi, "int64") || same(abi, "uint64");
+    if (same(abi, "bool") && same(actual, "Bool")) || (integer && same(actual, "Int")) {
+        return new Parsed(abi, scan(ctx.source, at.end));
+    }
+    return new Parsed(error_at(at.start, three("E_FOREIGN_ABI: cannot map ", format_type_name(ctx.source, annotation.code), pair(" to Go ", abi))), at);
+}
+
+fn foreign_minimum(abi: String, input: Bool) -> String effects {} {
+    if same(abi, "uint64") { return "0"; }
+    if same(abi, "int") && input { return "-2147483648"; }
+    return "-9223372036854775808";
+}
+
+fn foreign_maximum(abi: String, input: Bool) -> String effects {} {
+    if same(abi, "uint64") { return "18446744073709551615"; }
+    if same(abi, "int") && input { return "2147483647"; }
+    return "9223372036854775807";
+}
+
+fn foreign_bound(abi: String, symbol: String, input: Bool) -> String effects {} {
+    if same(abi, "bool") { return "true"; }
+    return both(smt_binary("<=", foreign_minimum(abi, input), symbol), smt_binary("<=", symbol, foreign_maximum(abi, input)));
+}
+
+fn foreign_go_bound(abi: String, value: String, input: Bool) -> String effects {} {
+    if same(abi, "bool") { return "true"; }
+    let minimum = three("amber.Integer(", text.quote(foreign_minimum(abi, input)), ")");
+    let maximum = three("amber.Integer(", text.quote(foreign_maximum(abi, input)), ")");
+    let lower = three(pair("amber.LessEqual(", minimum), ", ", pair(value, ")"));
+    let upper = three(pair("amber.LessEqual(", value), ", ", pair(maximum, ")"));
+    return go_and(pair(value, " != nil"), go_and(lower, upper));
+}
+
+fn foreign_go_input(abi: String, value: String) -> String effects {} {
+    if same(abi, "bool") { return value; }
+    if same(abi, "uint64") { return pair(value, ".Uint64()"); }
+    if same(abi, "int64") { return pair(value, ".Int64()"); }
+    return three("int(", value, ".Int64())");
+}
+
+fn foreign_go_output(abi: String, value: String) -> String effects {} {
+    if same(abi, "bool") { return value; }
+    if same(abi, "uint64") { return three("amber.ForeignUnsigned(", value, ")"); }
+    return three("amber.ForeignSigned(int64(", value, "))");
+}
+
+fn foreign_argument(ctx: Core, abi: String, kind: String, value: Term, name: String, rest: ForeignBindings) -> ForeignBindings effects {} {
+    if same(abi, "") { return rest; }
+    let sort_name = smt_sort(ctx, kind);
+    let binds = three(three("(", name, " "), sort_name, ") ");
+    return new ForeignBindings(join_comma(foreign_go_input(abi, name), rest.go_arguments), three(" ", value.smt, rest.smt_arguments), three(" ", sort_name, rest.sorts), pair(binds, rest.quantified), both(foreign_bound(abi, value.smt, true), rest.constraint), go_and(foreign_go_bound(abi, name, true), rest.go_constraint));
+}
+
+fn foreign_signature(ctx: Core, params: Parameters) -> ForeignSignature effects {} {
+    let shape = contract_context(ctx, params.bindings, "");
+    let output = parameter_type(shape, take(ctx.source, params.next, "->"));
+    let abi = foreign_abi(shape, output, true);
+    let capabilities = function_effects(ctx.source, abi.next);
+    if !has_word(capabilities.code, "Foreign") || has_word(capabilities.code, "Storage") {
+        let issue = error_at(abi.next.start, "E_EFFECT: external Go bindings require Foreign and cannot access Amber Storage");
+    }
+    return new ForeignSignature(output.code, abi.code, capabilities.code, take(ctx.source, capabilities.next, "{"));
+}
+
+fn foreign_params(ctx: Core, decl: ForeignDecl, actual: Token, bind: Bool) -> Parameters effects {} {
+    let source = ctx.source;
+    let begin = scan(source, decl.id.end);
+    if same(begin.spelling, "<") { let issue = error_at(begin.start, "E_FOREIGN_ABI: Go declarations cannot be generic"); }
+    return typed_parameters(ctx, contract_context(ctx, "", ""), take(source, begin, "("), actual, bind, 0, true);
+}
+
+fn foreign_result(ctx: Core, params: Parameters, signature: ForeignSignature, symbol: String) -> Clauses effects {} {
+    let scope = pair_name("result", signature.output, symbol, params.bindings);
+    let context = contract_context(ctx, scope, "");
+    return clauses(context, signature.clauses_at, "ensures");
+}
+
+fn foreign_guarantee(ctx: Core, name: Token, signature: ForeignSignature, symbol: String, post: Clauses) -> String effects {} {
+    let value = plain_term("a_result", symbol, signature.output, "true", name);
+    return both(foreign_bound(signature.output_abi, symbol, false), both(domain(ctx, signature.output, value), post.post));
+}
+
+fn foreign_pre(ctx: Core, params: Parameters, signature: ForeignSignature) -> Clauses effects {} {
+    return clauses(contract_context(ctx, params.bindings, ""), signature.clauses_at, "requires");
+}
+
+fn foreign_smt_application(key: String, site: String, arguments: String) -> String effects {} {
+    return three(three("(amber_foreign_", key, " "), site, pair(arguments, ")"));
+}
+
+fn core_foreign_call(ctx: Core, ref: Token, actual: Token, decl: ForeignDecl, key: String) -> Term effects {} {
+    let params = foreign_params(ctx, decl, actual, true);
+    let signature = foreign_signature(ctx, params);
+    let allowed = check_call_effects(ctx, ref, signature.capabilities);
+    let pre = foreign_pre(ctx, params, signature);
+    let safe = both(params.domain, both(pre.pre, params.abi.constraint));
+    let call = three(pair("a_", key), "(", pair(join_comma("amber_sim", params.go_args), ")"));
+    let value = foreign_smt_application(key, text.quote(effect_site(ctx, ref)), params.abi.smt_arguments);
+    return new Term(call, value, signature.output, safe, params.argument_next, params.state_after, params.moves);
+}
+
+fn foreign_axiom(ctx: Core, decl: ForeignDecl) -> String effects {} {
+    let params = foreign_params(ctx, decl, decl.id, false);
+    let signature = foreign_signature(ctx, params);
+    let pre = foreign_pre(ctx, params, signature);
+    let key = local_symbol(ctx.source, decl.id);
+    let value = foreign_smt_application(key, "amber_foreign_site", params.abi.smt_arguments);
+    let post = foreign_result(ctx, params, signature, value);
+    let guarantee = foreign_guarantee(ctx, decl.id, signature, value, post);
+    let assumption = both(params.domain, both(pre.pre, params.abi.constraint));
+    let axiom = guarded(assumption, guarantee);
+    let sort_name = smt_sort(ctx, signature.output);
+    let declaration = three(three("(declare-fun amber_foreign_", key, " (String"), params.abi.sorts, three(") ", sort_name, ")\n"));
+    if same(axiom, "true") { return declaration; }
+    let quant = three("(assert (forall ((amber_foreign_site String) ", params.abi.quantified, ") (! ");
+    let annotated = three(axiom, " :pattern (", pair(value, "))))\n"));
+    return three(declaration, quant, annotated);
+}
+
+fn foreign_axioms(ctx: Core, at: Token) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    if !same(at.spelling, "extern") { return foreign_axioms(ctx, scan(ctx.source, at.end)); }
+    let decl = read_foreign(ctx.source, at);
+    return pair(foreign_axiom(ctx, decl), foreign_axioms(ctx, scan(ctx.source, decl.id.end)));
+}
+
+fn foreign_query(ctx: Core, obligation: String) -> String effects {} {
+    if !name_contains(obligation, "amber_foreign_", 0) { return ""; }
+    return foreign_axioms(ctx, ctx.declarations);
+}
+
+fn foreign_verify_contract(ctx: Core, decl: ForeignDecl, params: Parameters, signature: ForeignSignature, pre: Clauses, post: Clauses) -> String effects {} {
+    let label = public_symbol(ctx.source, decl.id);
+    let valid = both(params.domain, pre.pre);
+    let declarations = params.smt_declarations;
+    let witness = establish(ctx, decl.id.start, declarations, valid, "sat", pair("impossible precondition for ", label));
+    let input = both(valid, smt_unary("not", params.abi.constraint));
+    let checked = establish(ctx, decl.id.start, declarations, input, "unsat", pair("E_FOREIGN_RANGE: Go ABI may reject arguments of ", label));
+    let guarantee = foreign_guarantee(ctx, decl.id, signature, "a_result", post);
+    let binder = three("(exists ((a_result ", smt_sort(ctx, signature.output), ")) ");
+    let possible = three(binder, guarantee, ")");
+    return establish(ctx, decl.id.start, declarations, both(valid, smt_unary("not", possible)), "unsat", pair("E_FOREIGN_CONTRACT: no valid Go result for ", label));
+}
+
+fn verified_foreign(ctx: Core, decl: ForeignDecl) -> VerifiedFunction effects {} {
+    let source = ctx.source;
+    let id = decl.id;
+    let unique = unique_declaration(ctx, "fn", id);
+    let distinct = no_other_callable(ctx, "simulation", id);
+    let params = foreign_params(ctx, decl, id, false);
+    let signature = foreign_signature(ctx, params);
+    let pre = foreign_pre(ctx, params, signature);
+    let post = foreign_result(ctx, params, signature, "a_result");
+    let next = take(source, pre.next, "}");
+    let proof = foreign_verify_contract(ctx, decl, params, signature, pre, post);
+    let key = local_symbol(source, id);
+    let label = public_symbol(source, id);
+    let name = pair("a_", key);
+    let kind = base(ctx, signature.output);
+    let arguments = join_comma("amber_sim *amber.Simulation", params.go_code);
+    let values = join_comma("amber_sim", params.go_args);
+    let valid = go_and(params.go_check, pre.go_pre);
+    let runtime_guard = three("if !(", go_and(valid, params.abi.go_constraint), ") { amber.Fail(\"E_FOREIGN_RANGE: argument violates Go precondition or ABI\") }\n");
+    let link = three(pair("amber_host", foreign_alias(decl.module_path, 0)), ".", decl.symbol);
+    let imported = three(link, "(", pair(params.abi.go_arguments, ")"));
+    let handler = three(pair("func() amber.", kind), " { return ", pair(foreign_go_output(signature.output_abi, imported), " }, "));
+    let output_checks = go_and(foreign_go_bound(signature.output_abi, "a_result", false), go_and(go_domain(ctx, signature.output, "a_result"), post.go_pre));
+    let validate = three(three("func(a_result amber.", kind, ") bool { return "), output_checks, " })\n}\n");
+    let begin = three(three("func ", name, "("), arguments, three(") amber.", kind, " {\n"));
+    let invoke = three(three("return amber.ForeignCall(amber_sim, ", text.quote(label), ", []any{"), params.go_args, "}, ");
+    let code = three(pair(begin, runtime_guard), pair(invoke, handler), three(decoder(ctx, signature.output), ", ", validate));
+    let entry_head = pair(text.quote(label), ": func(values amber.Arguments, amber_sim *amber.Simulation) any {\n");
+    let arity = three("amber.CheckArity(values, ", num.format(params.count), ")\n");
+    let call = three(pair("return ", name), "(", pair(values, ")\n},\n"));
+    let entry = three(entry_head, pair(arity, params.go_decode), call);
+    let exported = go_public(key, name, arguments, values, kind, valid, false, true);
+    return new VerifiedFunction(code, entry, exported, boolean_run_entry(label, signature.output), next, next);
+}

@@ -18,13 +18,14 @@ struct EnumSchema {
 }
 
 fn is_enum(ctx: Core, kind: String) -> Bool effects {} {
-    if is_pair(kind) || is_option(kind) || is_result(kind) { return true; }
-    if same(kind, "Int") || same(kind, "Bool") || same(kind, "") { return false; }
+    if is_pair(kind) || is_option(kind) || is_result(kind) || is_vector(kind) { return true; }
+    if same(kind, "Int") || same(kind, "Bool") || same(kind, "") || is_index(kind) { return false; }
     return declaration(ctx, ctx.declarations, "enum", kind).kind != 0;
 }
 
 fn smt_sort(ctx: Core, kind: String) -> String effects {} {
     if opaque_type(kind) { return kind; }
+    if is_vector(kind) { return vector_smt_sort(smt_sort(ctx, vector_item(kind)), vector_size(kind)); }
     if is_pair(kind) { return pair_smt_sort(ctx, kind); }
     if is_option(kind) { return three("(AmberOption ", smt_sort(ctx, option_item(kind)), ")"); }
     if is_result(kind) {
@@ -62,7 +63,7 @@ fn enum_field_symbol(kind: String, tag: String, index: Int) -> String effects {}
 }
 
 fn enum_test(ctx: Core, kind: String, tag: String, value: String) -> String effects {} {
-    if is_pair(kind) { return "true"; }
+    if is_pair(kind) || is_vector(kind) { return "true"; }
     if is_result(kind) || is_option(kind) {
         let field = smt_unary(enum_field_symbol(kind, tag, 0), value);
         let reconstructed = enum_construct_smt(ctx, kind, tag, pair(" ", field));
@@ -131,6 +132,10 @@ fn find_variant(ctx: Core, at: Token, name: Token) -> VariantSpec effects {} {
 }
 
 fn find_typed_variant(ctx: Core, kind: String, name: Token) -> VariantSpec effects {} {
+    if is_vector(kind) {
+        if !same(name.spelling, "Items") { let issue = error_at(name.start, "Vector has the Items constructor"); }
+        return new VariantSpec(name, vector_fields(vector_item(kind), vector_size(kind)), name);
+    }
     if is_result(kind) {
         if !same(name.spelling, "Ok") && !same(name.spelling, "Err") {
             let issue = error_at(name.start, pair("unknown Result variant ", name.spelling));
@@ -153,6 +158,7 @@ fn find_typed_variant(ctx: Core, kind: String, name: Token) -> VariantSpec effec
 }
 
 fn enum_tags(ctx: Core, kind: String) -> String effects {} {
+    if is_vector(kind) { return "Items "; }
     if is_result(kind) { return "Ok Err "; }
     if is_pair(kind) { return "Both "; }
     if is_option(kind) { return "None Some "; }
@@ -234,6 +240,10 @@ fn enum_layout(ctx: Core, id: Token) -> Parsed effects {} {
 fn enum_acyclic_fields(ctx: Core, fields: String, path: String, at: Token) -> String effects {} {
     if same(fields, "") { return ""; }
     let kind = first_word(fields);
+    if is_vector(kind) {
+        if vector_size(kind) != 0 { let checked = enum_acyclic_fields(ctx, pair(vector_item(kind), " "), path, at); }
+        return enum_acyclic_fields(ctx, other_words(fields), path, at);
+    }
     if is_result(kind) {
         let children = pair(result_fields(kind, "Ok"), result_fields(kind, "Err"));
         let checked = enum_acyclic_fields(ctx, children, path, at);
@@ -296,7 +306,7 @@ fn schema_preamble(ctx: Core) -> String effects {} {
 
 fn enum_payload_domain(ctx: Core, kind: String, spec: VariantSpec, value: String, fields: String, index: Int) -> String effects {} {
     if same(fields, "") { return "true"; }
-    let selected = smt_unary(enum_field_symbol(kind, spec.tag.spelling, index), value);
+    let selected = enum_smt_field(kind, spec.tag.spelling, index, value);
     let component = first_word(fields);
     let rule = domain(ctx, component, plain_term("", selected, component, "true", spec.tag));
     return both(rule, enum_payload_domain(ctx, kind, spec, value, other_words(fields), step(index)));
@@ -311,6 +321,10 @@ fn enum_domain_cases(ctx: Core, kind: String, at: Token, value: String) -> Strin
 }
 
 fn enum_domain(ctx: Core, kind: String, value: String) -> String effects {} {
+    if is_vector(kind) {
+        let payload = builtin_arm_domain(ctx, kind, "Items", value);
+        return both(payload, smt_binary("=", vector_smt_tail(value, vector_size(kind)), "false"));
+    }
     if is_result(kind) {
         return both(builtin_arm_domain(ctx, kind, "Ok", value), builtin_arm_domain(ctx, kind, "Err", value));
     }
@@ -323,6 +337,11 @@ fn enum_domain(ctx: Core, kind: String, value: String) -> String effects {} {
         return enum_payload_domain(ctx, kind, spec, value, spec.fields, 0);
     }
     return enum_domain_cases(ctx, kind, enum_first(ctx, kind), value);
+}
+
+fn enum_smt_field(kind: String, tag: String, index: Int, value: String) -> String effects {} {
+    if is_vector(kind) { return vector_smt_field(value, index); }
+    return smt_unary(enum_field_symbol(kind, tag, index), value);
 }
 
 fn builtin_arm_domain(ctx: Core, kind: String, label: String, value: String) -> String effects {} {

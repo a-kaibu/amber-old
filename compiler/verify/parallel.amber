@@ -51,7 +51,9 @@ fn lane_body(ctx: Core, at: Token, expected: String, interleaved: Bool) -> Paral
         let tail_scope = new Core(source, ctx.declarations, scope, ctx.call_depth, ctx.calls, resolved, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings);
         let tail = lane_body(tail_scope, take(source, term.next, ";"), expected, interleaved);
         let output = tail.output;
-        let all = plain_term("", output.smt, output.kind, both(term.safe, output.safe), output.next);
+        let remaining = linear_binding(ctx, output.moves, id.spelling, term.kind, id);
+        let moves = linear_sequence(term.moves, remaining, id, "E_LINEAR_USED");
+        let all = move_term(plain_term("", output.smt, output.kind, both(term.safe, output.safe), output.next), moves);
         let setup = three(pair("var ", local.code), pair(" amber.", base(ctx, term.kind)), "\n");
         let discard = three("; _ = ", local.code, "; return nil },\n");
         let step_code = three(three("func() any { ", local.code, " = "), term.go_code, pair(discard, tail.steps));
@@ -65,7 +67,7 @@ fn lane_body(ctx: Core, at: Token, expected: String, interleaved: Bool) -> Paral
     let next = take(source, take(source, term.next, ";"), "}");
     let code = three("func() any { return ", term.go_code, " },\n");
     let changed = !same(state_after(step_scope, term), step_scope.state);
-    return new ParallelLane("", code, plain_term("", term.smt, kind, safe, next), changed);
+    return new ParallelLane("", code, move_term(plain_term("", term.smt, kind, safe, next), term.moves), changed);
 }
 
 fn lane_code(branch: ParallelLane) -> String effects {} {
@@ -89,8 +91,9 @@ fn parallel_result(ctx: Core, at: Token, lowered: ParallelBody) -> Term effects 
     let code = three(pair("amber_sim.Parallel(", text.quote(kind)), ", ", three(lane_code(lowered.left), ", ", pair(lane_code(lowered.right), ")")));
     let both_values = smt_binary("amber_both", left.smt, right.smt);
     let safe = both(left.safe, right.safe);
+    let moves = linear_sequence(left.moves, right.moves, at, "E_LINEAR_PARALLEL");
     if lowered.left.writes || lowered.right.writes {
-        return new Term(code, both_values, kind, safe, right.next, scheduler_store(ctx, at, "_join"));
+        return new Term(code, both_values, kind, safe, right.next, scheduler_store(ctx, at, "_join"), moves);
     }
-    return plain_term(code, both_values, kind, safe, right.next);
+    return move_term(plain_term(code, both_values, kind, safe, right.next), moves);
 }

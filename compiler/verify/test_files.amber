@@ -30,13 +30,20 @@ fn selected_test(kind: String, label: String, selection: String) -> Bool effects
     if !same(wanted, "") && !same(wanted, kind) { return false; }
     let filter_end = until_byte(selection, step(end), 10);
     let filter = text.slice(selection, step(end), filter_end);
-    if filter_end < text.length(selection) { return same(label, filter); }
+    if same(test_selection_action(selection), "replay") { return same(label, filter); }
     return name_contains(label, filter, 0);
 }
 
 fn replay_test_selection(selection: String) -> Bool effects {} {
+    return same(test_selection_action(selection), "replay");
+}
+
+fn test_selection_action(selection: String) -> String effects {} {
     let first = until_byte(selection, 0, 10);
-    return first < text.length(selection) && until_byte(selection, step(first), 10) < text.length(selection);
+    if first == text.length(selection) { return ""; }
+    let second = until_byte(selection, step(first), 10);
+    if second == text.length(selection) { return ""; }
+    return text.slice(selection, step(second), text.length(selection));
 }
 
 fn name_contains(label: String, filter: String, offset: Int) -> Bool effects {} {

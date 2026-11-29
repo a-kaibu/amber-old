@@ -36,7 +36,7 @@ fn scenario_predicate(ctx: Core, at: Token) -> Term effects {} {
     let value = core_expression_as(ctx, take(ctx.source, at, "invariant"), 1, "Bool");
     let checked = require_kind(value, "Bool");
     let next = take(ctx.source, take(ctx.source, value.next, ";"), "}");
-    return new Term(value.go_code, value.smt, "Bool", value.safe, next, value.state_after);
+    return new Term(value.go_code, value.smt, "Bool", value.safe, next, value.state_after, value.moves);
 }
 
 fn verified_scenario(ctx: Core, id: Token) -> VerifiedScenario effects {} {
@@ -83,5 +83,5 @@ fn core_scenario_call(ctx: Core, ref: Token, actual: Token, id: Token, key: Stri
     let value = scenario_predicate(scope, decl.next);
     let args = callable_arguments(decl.capabilities, "");
     let state = call_state(storage, state_after(scope, value), ctx.state);
-    return new Term(three(pair("a_", key), "(", pair(args, ")")), value.smt, "Bool", value.safe, next, state);
+    return new Term(three(pair("a_", key), "(", pair(args, ")")), value.smt, "Bool", value.safe, next, state, "");
 }

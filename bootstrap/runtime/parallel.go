@@ -22,7 +22,7 @@ func (s *Simulation) Parallel(kind string, left, right []func() any) Variant {
 		step := steps[lane]
 		s.trace = append(s.trace, SimulationEvent{
 			Call:      "sim.schedule",
-			Arguments: []Int{new(big.Int).SetUint64(group), big.NewInt(int64(step))},
+			Arguments: []any{new(big.Int).SetUint64(group), big.NewInt(int64(step))},
 			Value:     lane,
 		})
 		s.mu.Unlock()

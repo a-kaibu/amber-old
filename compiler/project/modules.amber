@@ -81,6 +81,10 @@ fn symbol_in(source: String, module_name: String, name: String) -> String effect
 }
 
 fn format_type_name(source: String, key: String) -> String effects {} {
+    if is_index(key) { return "Index"; }
+    if is_vector(key) {
+        return three(pair("Vector<", format_type_name(source, vector_item(key))), ", ", pair(num.format(vector_size(key)), ">"));
+    }
     if is_result(key) {
         let names = join_comma(format_type_name(source, binary_left(key, 8)), format_type_name(source, binary_right(key, 8)));
         return three("Result<", names, ">");

@@ -1,0 +1,104 @@
+fn translation_scalars(ctx: Core, bindings: String, offset: Int) -> Bool effects {} {
+    if offset == text.length(bindings) { return true; }
+    let name_end = until_byte(bindings, offset, 9);
+    let kind_start = step(name_end);
+    let kind_end = until_byte(bindings, kind_start, 9);
+    let entry_end = until_byte(bindings, step(kind_end), 10);
+    let kind = base(ctx, text.slice(bindings, kind_start, kind_end));
+    return (same(kind, "Int") || same(kind, "Bool")) && translation_scalars(ctx, bindings, step(entry_end));
+}
+
+fn translation_layout_fields(ctx: Core, fields: String) -> String effects {} {
+    if same(fields, "") { return ""; }
+    return append_json(translation_layout(ctx, first_word(fields)), translation_layout_fields(ctx, other_words(fields)));
+}
+
+fn translation_layout_arms(ctx: Core, kind: String, tags: String) -> String effects {} {
+    if same(tags, "") { return ""; }
+    let tag = first_word(tags);
+    let variant = find_typed_variant(ctx, kind, new Token(1, tag, 0, 0));
+    let symbol = text.quote(enum_symbol(kind, tag));
+    let fields = translation_layout_fields(ctx, variant.fields);
+    let entry = three(text.quote(tag), ":{\"symbol\":", three(symbol, ",\"fields\":[", pair(fields, "]}")));
+    return append_json(entry, translation_layout_arms(ctx, kind, other_words(tags)));
+}
+
+fn translation_layout(ctx: Core, kind: String) -> String effects {} {
+    if is_vector(kind) {
+        let count = num.format(vector_size(kind));
+        return three(three("{\"length\":", count, ",\"item\":"), translation_layout(ctx, vector_item(kind)), "}");
+    }
+    if is_enum(ctx, kind) { return three("{\"variants\":{", translation_layout_arms(ctx, kind, enum_tags(ctx, kind)), "}}"); }
+    return text.quote(base(ctx, kind));
+}
+
+fn translation_parameters(ctx: Core, bindings: String, offset: Int, portable: Bool) -> String effects {} {
+    if offset == text.length(bindings) { return ""; }
+    let name_end = until_byte(bindings, offset, 9);
+    let kind_start = step(name_end);
+    let kind_end = until_byte(bindings, kind_start, 9);
+    let entry_end = until_byte(bindings, step(kind_end), 10);
+    let label = text.quote(pair("a_", text.slice(bindings, offset, name_end)));
+    let kind = text.slice(bindings, kind_start, kind_end);
+    let sort_name = text.quote(base(ctx, kind));
+    let field = three("{\"name\":", label, pair(",\"sort\":", sort_name));
+    let item = pair(field, translation_layout_field(ctx, kind, portable, "}"));
+    return append_json(item, translation_parameters(ctx, bindings, step(entry_end), portable));
+}
+
+fn translation_layout_field(ctx: Core, kind: String, portable: Bool, tail: String) -> String effects {} {
+    if !portable { return tail; }
+    return three(",\"layout\":", translation_layout(ctx, kind), tail);
+}
+
+fn translation_function(ctx: Core, id: Token, portable: Bool) -> String effects {} {
+    let source = ctx.source;
+    let key = text.quote(pair("a_", local_symbol(source, id)));
+    let first = scan(source, id.end);
+    let external = foreign_before(source, source_owner(source, id.start).body, id);
+    if external.id.kind != 0 { return pair(key, ":null"); }
+    if same(first.spelling, "<") { return ""; }
+    let params = parameters(ctx, take(source, first, "("), id, false, 0);
+    let output = parameter_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
+    let effects_decl = function_effects(source, output.next);
+    let kind = base(ctx, output.code);
+    if !same(effects_decl.code, "") {
+        return pair(key, ":null");
+    }
+    if !portable && ((!same(kind, "Int") && !same(kind, "Bool")) || !translation_scalars(ctx, params.bindings, 0)) { return pair(key, ":null"); }
+    if portable && (linear_type(ctx, output.code) || signature_linear(ctx, params.bindings)) { return pair(key, ":null"); }
+    let scope = pure_context(source, ctx.declarations, params.bindings, true, "", ctx.schema);
+    let pre = clauses(contract_context(scope, params.bindings, ""), effects_decl.next, "requires");
+    let body = body_expression(scope, take(source, pre.next, "{"), output.code);
+    let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, portable), "]");
+    let condition = three(",\"assumptions\":", text.quote(both(params.domain, pre.pre)), pair(",\"sort\":", text.quote(kind)));
+    let formula = pair(",\"result\":", text.quote(body.value.smt));
+    let label = translation_layout_field(ctx, output.code, portable, translation_visibility(ctx, id));
+    return three(key, input, three(condition, formula, label));
+}
+
+fn translation_visibility(ctx: Core, id: Token) -> String effects {} {
+    if private_function_at(ctx.source, ctx.declarations, id) { return "}"; }
+    return three(",\"label\":", text.quote(public_symbol(ctx.source, id)), "}");
+}
+
+fn translation_functions(ctx: Core, at: Token, portable: Bool) -> String effects {} {
+    if at.kind == 0 { return ""; }
+    let next = scan(ctx.source, at.end);
+    if same(at.spelling, "fn") {
+        return append_json(translation_function(ctx, next, portable), translation_functions(ctx, scan(ctx.source, next.end), portable));
+    }
+    if same(at.spelling, "simulation") {
+        let key = text.quote(pair("a_", local_symbol(ctx.source, next)));
+        return append_json(pair(key, ":null"), translation_functions(ctx, scan(ctx.source, next.end), portable));
+    }
+    return translation_functions(ctx, next, portable);
+}
+
+fn verified_scalar_module(source: String, mode: String) -> String effects {} {
+    let start = module_start(source);
+    let ctx = verification_context(source, start);
+    let checked = verified_declarations(ctx, start);
+    let schema = three("{\"schema\":", text.quote(ctx.schema), ",\"functions\":{");
+    return three(schema, translation_functions(ctx, start, same(mode, "portable")), "}}");
+}

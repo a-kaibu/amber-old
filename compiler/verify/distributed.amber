@@ -23,7 +23,7 @@ fn distributed_expression(ctx: Core, name: Token, op: DistributedOperation) -> T
     let code = three(three("amber_sim.", op.method, "("), values, ")");
     let solver_op = distributed_solver_operation(op.output);
     let formula = smt_unary(solver_op, text.quote(effect_site(ctx, name)));
-    return new Term(code, formula, op.output, args.safe, args.next, args.state_after);
+    return new Term(code, formula, op.output, args.safe, args.next, args.state_after, args.moves);
 }
 
 fn distributed_solver_operation(kind: String) -> String effects {} {

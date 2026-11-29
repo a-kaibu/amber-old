@@ -128,3 +128,33 @@ func ResultDecoder[T, E any](kind string, ok func(Arguments, int) T, failed func
 		})
 	}
 }
+
+func VectorDecoder[T any](kind string, count int, element func(Arguments, int) T) func(Arguments, int) Variant {
+	return func(values Arguments, index int) Variant {
+		return ReadVariant(values, index, kind, func(tag string, items Arguments) Variant {
+			if tag != "Items" {
+				Fail(fmt.Sprintf("unknown vector variant for %s: %s", kind, tag))
+			}
+			CheckArity(items, count)
+			fields := make([]any, count)
+			for i := range count {
+				fields[i] = element(items, i)
+			}
+			return Variant{kind: kind, tag: "Items", fields: fields}
+		})
+	}
+}
+
+func VectorAt(vector Variant, index Int) any {
+	if index == nil || !index.IsUint64() || index.Uint64() >= uint64(len(vector.fields)) {
+		Fail("E_INDEX: vector index is out of bounds")
+	}
+	return vector.fields[index.Uint64()]
+}
+
+func ConcatVector(kind string, left, right Variant) Variant {
+	fields := make([]any, 0, len(left.fields)+len(right.fields))
+	fields = append(fields, left.fields...)
+	fields = append(fields, right.fields...)
+	return Variant{kind: kind, tag: "Items", fields: fields}
+}

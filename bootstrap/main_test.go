@@ -47,7 +47,7 @@ extern go`
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err == nil || stdout.Len() > 0 ||
-			!strings.Contains(stderr.String(), `expected a struct or fn declaration, found "extern"`) {
+			!strings.Contains(stderr.String(), `expected "checked"`) {
 			t.Fatalf("stdout %q, stderr %q, error %v", stdout.String(), stderr.String(), err)
 		}
 	})

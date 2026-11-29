@@ -37,7 +37,8 @@ fn solved(answer: String, expected: String) -> Bool effects {} {
 }
 
 fn establish(ctx: Core, position: Int, declarations_code: String, formula: String, expected: String, description: String) -> String effects {} {
-    let query = solver_preamble(pair(ctx.schema, declarations_code), formula);
+    let theory = foreign_query(ctx, formula);
+    let query = solver_preamble(three(ctx.schema, declarations_code, theory), formula);
     let answer = text.solve(query);
     if solved(answer, expected) { return ""; }
     if solved(answer, "sat") {

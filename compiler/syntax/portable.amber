@@ -7,10 +7,11 @@ fn ir_node(tag: String, fields: String) -> String effects {} {
 }
 
 fn compile_portable(source: String) -> String effects {} {
+    if text.length(source) > 1048576 { return text.fail("compiler source exceeds 1048576 bytes"); }
     let initial = scan(source, 0);
     let header = read_module_header(source, initial);
     let compiler_module = same(header.name.spelling, "compiler") && same(header.layer_token.spelling, "bootstrap");
-    if text.length(source) > 262144 || (!compiler_module && text.length(source) > 65536) {
+    if !compiler_module && text.length(source) > 65536 {
         return text.fail("source exceeds the compiler size limit");
     }
     let identity = join_comma(text.quote(header.name.spelling), text.quote(header.layer_token.spelling));

@@ -130,6 +130,15 @@ fuzz never_positive(stock: Stock) requires stock > 0; {
 `)
 		run(0, "test", project, "--filter", "reserve_success")
 		invoke(t, "property failed: incorrect", "test", project, "--kind", "property")
+		propertyRecord := filepath.Join(out, "recordings", "incorrect.json")
+		propertyFailure := run(1, "test", project, "--kind", "property", "--filter", "incorrect", "--record", propertyRecord)
+		if !strings.Contains(propertyFailure, `"arguments":[0]`) || run(1, "test", project, "--replay", propertyRecord) != propertyFailure {
+			t.Fatalf("property counterexample was not replayed: %s", propertyFailure)
+		}
+		writeFile(t, sidecar, strings.Replace(readFile(t, sidecar), "assert stock < 0;", "assert stock >= 0;", 1))
+		if repaired := run(0, "test", project, "--replay", propertyRecord); !strings.Contains(repaired, `"kind":"property","ok":true,"tested":1`) {
+			t.Fatalf("replaying the repaired property did not pass: %s", repaired)
+		}
 		recording := filepath.Join(out, "recordings", "never_positive.json")
 		fuzz := run(1, "test", project, "--filter", "never_positive", "--kind", "fuzz", "--record", recording)
 		var report struct {

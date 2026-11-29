@@ -61,11 +61,12 @@ fn pair_go_decoder(ctx: Core, kind: String) -> String effects {} {
 }
 
 fn builtin_enum_name(name: String) -> Bool effects {} {
-    return same(name, "Pair") || same(name, "Option") || same(name, "Result");
+    return same(name, "Pair") || same(name, "Option") || same(name, "Result") || same(name, "Vector");
 }
 
 fn builtin_type_arguments(ctx: Core, name: String, at: Token) -> Parsed effects {} {
     if same(name, "Option") { return option_type_arguments(ctx, at); }
+    if same(name, "Vector") { return vector_type_arguments(ctx, at); }
     return binary_type_arguments(ctx, name, at);
 }
 
