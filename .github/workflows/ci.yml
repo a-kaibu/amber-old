@@ -109,6 +109,10 @@ jobs:
             fi
             cmp "build/gate-smoke/$kind-replay.json" "build/gate-smoke/$kind-wasi.json"
           done
+          PATH= "$amber" test examples/verified/inventory > build/inventory-tests.json
+          grep -q '"inventory.stock_never_increases","kind":"fuzz","ok":true,"tested":12' build/inventory-tests.json
+          PATH= "$amber" snapshot examples/verified/inventory build/inventory.approved
+          PATH= "$amber" gate examples/verified/inventory build/inventory.approved
       - name: Prove Go translation equivalence without the Go toolchain
         run: |
           set -eu
