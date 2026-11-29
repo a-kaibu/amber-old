@@ -78,6 +78,9 @@ send("textDocument/formatting", {"textDocument": {"uri": scratch_uri}, "options"
 send("textDocument/didClose", {"textDocument": {"uri": scratch_uri}})
 change(math_uri, 6, source + "enum Flag { On, Off }\r\n")
 send("textDocument/documentSymbol", {"textDocument": {"uri": math_uri}}, 8)
+change(math_uri, 7, source.replace("ensures result", "requires x >= 0; ensures result"))
+change(math_uri, 8, source)
+at(2, call_at, "textDocument/definition", 10)
 send("textDocument/didClose", {"textDocument": {"uri": math_uri}})
 single_uri = (root / "build" / "solo.amber").as_uri()
 opened(single_uri, "module solo layer app;\r\nfn answer() -> Int effects {} ensures result == 42; { return 42; }\r\n")
@@ -122,6 +125,7 @@ assert responses[9] == [{
     "kind": 12,
     "location": {"uri": single_uri, "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 9}}},
 }], frames
+assert responses[10] == responses[3], frames
 diagnostics = [frame["params"] for frame in frames if frame.get("method") == "textDocument/publishDiagnostics"]
 math_reports = [report for report in diagnostics if report["uri"] == math_uri]
 failed, = [report for report in math_reports if report.get("version") == 2]
@@ -131,6 +135,9 @@ assert error["range"]["start"] == {"line": 1, "character": source.splitlines()[1
 assert not [report for report in math_reports if report.get("version") == 3 and report["diagnostics"]]
 mismatch, = [report for report in math_reports if report.get("version") == 4]
 assert isinstance(mismatch["diagnostics"][0]["data"]["counterexample"]["a_x"], int)
+caller_diagnostics = [report["diagnostics"] for report in diagnostics if report["uri"] == use_uri]
+assert any("counterexample" in item.get("data", {}) for report in caller_diagnostics for item in report), diagnostics
+assert caller_diagnostics[-1] == [], diagnostics
 assert math_reports[-1] == {"uri": math_uri, "diagnostics": []}
 assert math.read_bytes() == source.encode()
 assert not scratch.exists()

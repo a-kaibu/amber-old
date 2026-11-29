@@ -1,7 +1,8 @@
 use crate::filesystem::containing_directory;
 use crate::ir::{Answer, Program};
 use crate::project::{self, SourceFile};
-use crate::{read, solver};
+use crate::read;
+use crate::value::Solver;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -28,10 +29,15 @@ pub(super) struct SymbolCache {
 }
 
 impl SymbolCache {
-    pub fn get(&mut self, compiler: &Program, source: &[u8]) -> Option<&Api> {
+    pub fn get(
+        &mut self,
+        compiler: &Program,
+        source: &[u8],
+        solve: &mut Solver<'_>,
+    ) -> Option<&Api> {
         if self.last.as_ref().is_none_or(|(bytes, _)| bytes != source) {
             let report = compiler
-                .text_entry("a_semantic_api", &[source, b""], &mut solver::solve)
+                .text_entry("a_semantic_api", &[source, b""], solve)
                 .ok()
                 .and_then(|report| serde_json::from_slice(&report).ok());
             self.last = Some((source.to_vec(), report));

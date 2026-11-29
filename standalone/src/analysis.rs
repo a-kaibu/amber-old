@@ -68,12 +68,18 @@ pub fn check(source: &Path, options: &[PathBuf], mut json_output: bool) -> Answe
 fn verify(source: &Path, cache: Option<&Path>) -> Answer<()> {
     let compiler = seed::compiler()?;
     let input = project::verification_source(source)?;
-    verify_source(&compiler, &input, cache)
+    verify_source(&compiler, &input, || {
+        proof::verify(&compiler, &input, cache)
+    })
 }
 
-pub fn verify_source(compiler: &Program, input: &[u8], cache: Option<&Path>) -> Answer<()> {
+pub fn verify_source(
+    compiler: &Program,
+    input: &[u8],
+    verify: impl FnOnce() -> Answer<()>,
+) -> Answer<()> {
     if project::is_verified(compiler, input)? {
-        proof::verify(compiler, input, cache)
+        verify()
     } else {
         Program::read(&compile(compiler, input)?).map(|_| ())
     }

@@ -58,6 +58,47 @@ struct ProofCache<'a> {
     pending: BTreeMap<String, Evidence>,
 }
 
+#[derive(Default)]
+pub(crate) struct SessionProofs {
+    checked: BTreeMap<String, Evidence>,
+}
+
+impl SessionProofs {
+    pub fn solve(&mut self, input: &[u8]) -> Answer<Vec<u8>> {
+        if input.len() > 16 * 1024 || !input.ends_with(b"(check-sat)\n") {
+            return crate::solver::solve(input);
+        }
+        self.prove(input)
+            .or_else(|error| crate::solver::fallback(input, error))
+    }
+
+    fn prove(&mut self, input: &[u8]) -> Answer<Vec<u8>> {
+        let query = query::read(input)?;
+        let key = normalized_hash(&query);
+        if let Some(evidence) = self.checked.get(&key)
+            && let Ok(answer) = check(&query, evidence)
+        {
+            return Ok(answer);
+        }
+        let evidence = search::prove(&query)?;
+        let answer = check(&query, &evidence)?;
+        if let Evidence::Unsat { contradictions } = &evidence
+            && contradictions
+                .iter()
+                .flat_map(|branch| branch.iter())
+                .map(|(_, weight)| weight.len().saturating_add(32))
+                .sum::<usize>()
+                <= 16 * 1024
+        {
+            if self.checked.len() >= 512 {
+                self.checked.clear();
+            }
+            self.checked.insert(key, evidence);
+        }
+        Ok(answer)
+    }
+}
+
 impl<'a> ProofCache<'a> {
     fn new(directory: Option<&'a Path>) -> Self {
         Self {
@@ -203,7 +244,7 @@ pub fn audit(program: &Program, source: &[u8], bytes: &[u8]) -> Answer<usize> {
     Ok(certificate.obligations.len())
 }
 
-fn verify_source(
+pub(crate) fn verify_source(
     program: &Program,
     source: &[u8],
     solver: &mut crate::value::Solver<'_>,

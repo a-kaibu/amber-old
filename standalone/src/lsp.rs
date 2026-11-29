@@ -17,6 +17,7 @@ pub fn run() -> Answer<bool> {
         compiler: seed::compiler()?,
         documents: Documents::new(),
         symbols: SymbolCache::default(),
+        proofs: proof::SessionProofs::default(),
         initialized: false,
         shutdown: false,
     };
@@ -37,6 +38,7 @@ struct Server {
     compiler: Program,
     documents: Documents,
     symbols: SymbolCache,
+    proofs: proof::SessionProofs,
     initialized: bool,
     shutdown: bool,
 }
@@ -173,12 +175,13 @@ impl Server {
                 if let Some(closed) = self.documents.remove(uri) {
                     publish(output, uri, None, &[])?;
                     let context = document::context(&closed.path);
-                    if let Some((remaining, _)) = self
+                    if let Some(remaining) = self
                         .documents
                         .iter()
                         .find(|(_, document)| document::context(&document.path) == context)
+                        .map(|(uri, _)| uri.clone())
                     {
-                        return self.diagnose(remaining, output);
+                        return self.diagnose(&remaining, output);
                     }
                 }
                 return Ok(());
@@ -191,14 +194,22 @@ impl Server {
     fn symbol(&mut self, uri: &str, position: Position, definition: bool) -> Option<Json> {
         let document = self.documents.get(uri)?;
         let snapshot = Snapshot::read(document, &self.documents).ok()?;
-        let api = self.symbols.get(&self.compiler, &snapshot.source)?;
+        let api = self
+            .symbols
+            .get(&self.compiler, &snapshot.source, &mut |input| {
+                self.proofs.solve(input)
+            })?;
         snapshot.symbol(api, document, position, definition)
     }
 
     fn outline(&mut self, uri: &str) -> Option<Json> {
         let document = self.documents.get(uri)?;
         let snapshot = Snapshot::read(document, &self.documents).ok()?;
-        let api = self.symbols.get(&self.compiler, &snapshot.source)?;
+        let api = self
+            .symbols
+            .get(&self.compiler, &snapshot.source, &mut |input| {
+                self.proofs.solve(input)
+            })?;
         Some(snapshot.outline(api, document))
     }
 
@@ -216,17 +227,22 @@ impl Server {
         }]))
     }
 
-    fn diagnose(&self, uri: &str, output: &mut impl Write) -> Answer<()> {
+    fn diagnose(&mut self, uri: &str, output: &mut impl Write) -> Answer<()> {
         let Some(document) = self.documents.get(uri) else {
             return Ok(());
         };
         let context = document::context(&document.path);
         let diagnostic = match Snapshot::read(document, &self.documents) {
             Ok(snapshot) => {
+                let mut verify = || {
+                    proof::verify_source(&self.compiler, &snapshot.source, &mut |input| {
+                        self.proofs.solve(input)
+                    })
+                };
                 let result = if snapshot.tests {
-                    proof::verify(&self.compiler, &snapshot.source, None)
+                    verify()
                 } else {
-                    analysis::verify_source(&self.compiler, &snapshot.source, None)
+                    analysis::verify_source(&self.compiler, &snapshot.source, verify)
                 };
                 result
                     .err()
