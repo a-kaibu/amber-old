@@ -1,5 +1,5 @@
 use crate::ir::{Answer, ApplicationEntry, Program};
-use crate::proof::{Clock, EffectSources, Executable, FaultPlan, Random, Run};
+use crate::proof::{Clock, EffectSources, Executable, FaultPlan, Random, Recording, Run};
 use crate::{compile, no_solver, project, seed, storage};
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -21,6 +21,7 @@ pub struct Execution {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options<'a> {
     storage: Option<&'a Path>,
+    replay: Option<&'a Path>,
     sources: EffectSources<'a>,
 }
 
@@ -31,6 +32,8 @@ impl<'a> Options<'a> {
         while let Some(argument) = arguments.next() {
             if argument == Path::new("--storage") && options.storage.is_none() {
                 options.storage = Some(arguments.next().ok_or("missing --storage file")?.as_path());
+            } else if argument == Path::new("--replay") && options.replay.is_none() {
+                options.replay = Some(arguments.next().ok_or("missing --replay file")?.as_path());
             } else if argument == Path::new("--network") && options.sources.udp.is_none() {
                 options.sources.udp =
                     Some(arguments.next().ok_or("missing --network file")?.as_path());
@@ -127,6 +130,11 @@ impl Image {
 }
 
 fn run_verified(program: &Executable, input: &[u8], options: Options<'_>) -> Answer<Execution> {
+    let replay = options
+        .replay
+        .map(|path| Recording::parse(&crate::read(path)?))
+        .transpose()?;
+    let replay = replay.as_ref();
     let run = |entry, request| match options.storage {
         Some(path) => storage::run(program, entry, request, path),
         None => program.run(entry, request),
@@ -136,9 +144,10 @@ fn run_verified(program: &Executable, input: &[u8], options: Options<'_>) -> Ans
             entry,
             Run {
                 args: Vec::new(),
-                seed: 1,
-                faults: FaultPlan::default(),
-                replay: None,
+                seed: replay.map_or(1, |recording| recording.seed),
+                faults: replay
+                    .map_or_else(FaultPlan::default, |recording| recording.faults.clone()),
+                replay,
                 sources: options.sources,
             },
         )?;
@@ -155,13 +164,17 @@ fn run_verified(program: &Executable, input: &[u8], options: Options<'_>) -> Ans
         &request.function,
         Run {
             args: request.args.unwrap_or_default(),
-            seed: request.seed.unwrap_or(1),
+            seed: request
+                .seed
+                .or_else(|| replay.map(|recording| recording.seed))
+                .unwrap_or(1),
             faults: request
                 .faults
                 .map(FaultPlan::parse)
                 .transpose()?
+                .or_else(|| replay.map(|recording| recording.faults.clone()))
                 .unwrap_or_default(),
-            replay: None,
+            replay,
             sources: options.sources,
         },
     )?;

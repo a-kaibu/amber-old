@@ -128,6 +128,8 @@ printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run bui
 
 `--system-random` を指定すると、ネイティブ実行器と Preview 3 の `sim.roll()` はホストの乱数源から 0〜99 を一様に選びます。ほかのエフェクトと同じ順序で記録し、`--replay` で再現できます。
 
+検証済み実行器を組み込んだアプリは、記録を `APPLICATION --replay FILE` で直接再生できます。標準入力で元の関数名と引数を渡します。シードと障害計画を省略すると記録の値を使います。`run-ir IMAGE --replay FILE` も同じ形式で再生できます。
+
 `run PROJECT FUNCTION --network FILE` と `APPLICATION --network FILE` は `sim.send` と `sim.receive` に UDP を使います。設定の `id` は 32 ビット符号なし整数です。`bind` を有効にしたノードだけがその実行プロセスでソケットを開きます。別プロセスのノードも同じアドレスで記載します。
 
 ```json

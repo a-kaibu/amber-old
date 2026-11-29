@@ -89,7 +89,7 @@ recorded = build / "udp-record.json"
 for live, offline in ((native, wasi), (wasi_live, native)):
     with socket.socket(type=socket.SOCK_DGRAM) as first, socket.socket(type=socket.SOCK_DGRAM) as second:
         write_config(config, reserve(first), reserve(second), True)
-    trace = round_trip(lambda: run(live, "round_trip", *args, "--network", config))
+    trace = round_trip(lambda: run(live, "round_trip", *args, "--seed", "23", "--network", config))
     record = json.loads(trace)
     config.unlink()
     recorded.write_bytes(trace)
@@ -119,20 +119,22 @@ for live, offline in ((native, wasi), (wasi_live, native)):
 
 assert "network" not in json.loads(run(native, "round_trip", *args))
 
-for target, output, command in (
-    (None, build / "udp-app", [build / "udp-app"]),
-    ("wasm32-wasip3", build / "udp-app.wasm", [
-        wasmtime, "run", "--dir", ".", "-S", "inherit-network=y", build / "udp-app.wasm"
+applications = []
+for target, output, host, host_live in (
+    (None, build / "udp-app", [], []),
+    ("wasm32-wasip3", build / "udp-app.wasm", [wasmtime, "run", "--dir", "."], [
+        wasmtime, "run", "--dir", ".", "-S", "inherit-network=y"
     ]),
 ):
     options = ["--target", target, "--runtime-template", component] if target else []
     subprocess.run([amber, "build", source, "-o", output, *options], env=env, check=True, timeout=30)
     with socket.socket(type=socket.SOCK_DGRAM) as first, socket.socket(type=socket.SOCK_DGRAM) as second:
         write_config(config, reserve(first), reserve(second), True)
+    request = {"function": "round_trip", "args": [value], "seed": 23, "trace": True}
     application_trace = round_trip(
         lambda: subprocess.run(
-            [*command, "--network", config],
-            input=json.dumps({"function": "round_trip", "args": [value], "trace": True}).encode(),
+            [*host_live, output, "--network", config],
+            input=json.dumps(request).encode(),
             env=env,
             check=True,
             capture_output=True,
@@ -140,3 +142,42 @@ for target, output, command in (
         ).stdout
     )
     assert application_trace == trace, (application_trace, trace)
+    config.unlink()
+    applications.append(([*host, output], application_trace))
+
+for (command, _), (_, other_trace) in zip(applications, reversed(applications)):
+    request = {"function": "round_trip", "args": [value], "trace": True}
+    recorded.write_bytes(other_trace)
+    replay_app = [*command, "--replay", recorded]
+    replayed = subprocess.run(
+        replay_app,
+        input=json.dumps(request).encode(),
+        env=env,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert replayed.stdout == other_trace
+    request["args"] = [value + 1]
+    rejected = subprocess.run(
+        replay_app,
+        input=json.dumps(request).encode(),
+        env=env,
+        capture_output=True,
+        timeout=30,
+    )
+    assert rejected.returncode != 0 and b"E_REPLAY_NETWORK" in rejected.stderr
+
+plan = build / "udp.ir"
+subprocess.run(
+    [amber, "emit-core", source, plan], env=env, check=True, capture_output=True, timeout=30
+)
+replayed_plan = subprocess.run(
+    [*wasi, "run-ir", plan, "--replay", recorded],
+    input=json.dumps({"function": "round_trip", "args": [value], "trace": True}).encode(),
+    env=env,
+    check=True,
+    capture_output=True,
+    timeout=30,
+)
+assert replayed_plan.stdout == recorded.read_bytes()
