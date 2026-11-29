@@ -40,14 +40,14 @@ func TestSelfHost(t *testing.T) {
 
 	t.Run("reject unsupported declarations before emitting code", func(t *testing.T) {
 		source := `module demo layer core;
-enum State { Open, Closed }`
+extern go`
 		cmd := exec.Command(compiler)
 		cmd.Stdin = strings.NewReader(source)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err == nil || stdout.Len() > 0 ||
-			!strings.Contains(stderr.String(), `expected a struct or fn declaration, found "enum"`) {
+			!strings.Contains(stderr.String(), `expected a struct or fn declaration, found "extern"`) {
 			t.Fatalf("stdout %q, stderr %q, error %v", stdout.String(), stderr.String(), err)
 		}
 	})

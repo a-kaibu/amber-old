@@ -13,14 +13,17 @@ async function listAmber(directory) {
   return paths.flat().sort();
 }
 
+const verifiedBilling = 'examples/billing/ledger.amber';
+
 export const sourceGroups = [
   { title: 'コンパイラ', files: await listAmber('compiler') },
   { title: '実行できるサンプル', files: [
     ...await listAmber('examples/bootstrap'),
     ...await listAmber('examples/verified'),
+    verifiedBilling,
   ] },
   { title: '0.18の設計サンプル', files: [
-    ...await listAmber('examples/billing'),
+    ...(await listAmber('examples/billing')).filter((file) => file !== verifiedBilling),
     ...await listAmber('examples/indexed'),
     ...await listAmber('examples/linear'),
   ] },

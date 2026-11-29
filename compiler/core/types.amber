@@ -5,6 +5,7 @@ struct Core {
     call_depth: Int,
     calls: Bool,
     state: String,
+    schema: String,
 }
 
 struct Term {
@@ -28,8 +29,9 @@ struct Parameters {
     argument_next: Token,
 }
 
-fn base(kind: String) -> String effects {} {
+fn base(ctx: Core, kind: String) -> String effects {} {
     if same(kind, "Bool") { return "Bool"; }
+    if is_enum(ctx, kind) { return "Variant"; }
     return "Int";
 }
 
@@ -68,8 +70,8 @@ fn declaration(ctx: Core, token: Token, keyword: String, name: String) -> Token 
 fn recognized_type(ctx: Core, token: Token) -> Token effects {} {
     if same(token.spelling, "Int") || same(token.spelling, "Bool") { return scan(ctx.source, token.end); }
     let found = declaration(ctx, ctx.declarations, "type", token.spelling);
-    if token.kind != 1 || found.kind == 0 {
-        let issue = error_at(token.start, pair("unknown scalar type ", token.spelling));
+    if token.kind != 1 || (found.kind == 0 && !is_enum(ctx, token.spelling)) {
+        let issue = error_at(token.start, pair("unknown type ", token.spelling));
     }
     return scan(ctx.source, token.end);
 }
@@ -79,9 +81,9 @@ fn require_kind(value: Term, expected: String) -> String effects {} {
     return error_at(value.next.start, three(pair("expected ", expected), ", got ", value.kind));
 }
 
-fn coerce(value: Term, expected: String) -> String effects {} {
+fn coerce(ctx: Core, value: Term, expected: String) -> String effects {} {
     if same(value.kind, expected) { return ""; }
-    if same(base(value.kind), "Int") && same(base(expected), "Int") && (same(value.kind, "Int") || same(expected, "Int")) { return ""; }
+    if same(base(ctx, value.kind), "Int") && same(base(ctx, expected), "Int") && (same(value.kind, "Int") || same(expected, "Int")) { return ""; }
     return require_kind(value, expected);
 }
 
@@ -90,7 +92,7 @@ fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} 
     let integer_token = take(ctx.source, equal_token, "=");
     let where_token = take(ctx.source, integer_token, "Int");
     let formal = pair_name("self", "Int", value, "");
-    let pure = new Core(ctx.source, ctx.declarations, formal, ctx.call_depth, false, "");
+    let pure = new Core(ctx.source, ctx.declarations, formal, ctx.call_depth, false, "", ctx.schema);
     let pred = core_expression(pure, take(ctx.source, where_token, "where"), 1);
     let check = require_kind(pred, "Bool");
     return new Term(pred.go_code, pred.smt, pred.kind, pred.safe, take(ctx.source, pred.next, ";"));
@@ -98,12 +100,14 @@ fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} 
 
 fn domain(ctx: Core, kind: String, value: Term) -> String effects {} {
     if same(kind, "Int") || same(kind, "Bool") { return "true"; }
+    if is_enum(ctx, kind) { return enum_domain(ctx, kind, value.smt); }
     let id = declaration(ctx, ctx.declarations, "type", kind);
     return refinement_predicate(ctx, id, value.smt).smt;
 }
 
-fn go_domain(kind: String, name: String) -> String effects {} {
+fn go_domain(ctx: Core, kind: String, name: String) -> String effects {} {
     if same(kind, "Bool") { return "true"; }
+    if is_enum(ctx, kind) { return three(pair("valid_", kind), "(", pair(name, ")")); }
     let present = pair(name, " != nil");
     if same(kind, "Int") { return present; }
     let predicate = three(pair("refine_", kind), "(", pair(name, ")"));

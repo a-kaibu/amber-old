@@ -60,6 +60,37 @@ func TestVerifiedCompiler(t *testing.T) {
 		invoke(t, "contract or call obligation failed for debit_or_keep", "check", badSource)
 	})
 
+	t.Run("enum proofs preserve nested refinements and runtime payloads", func(t *testing.T) {
+		example := filepath.Join(root, "examples", "verified", "outcome.amber")
+		invoke(t, "", "check", filepath.Join(root, "examples", "billing", "ledger.amber"))
+		generated := filepath.Join(work, "outcome.go")
+		invoke(t, "", example, generated)
+		binary := filepath.Join(work, executable("outcome"))
+		if err := command(root, "go", "build", "-o", binary, generated); err != nil {
+			t.Fatal(err)
+		}
+		call(t, binary, `{"function":"issue","args":[42]}`, `{"tag":"Paid","values":[{"tag":"Issued","values":[42,true]}]}`, false)
+		call(t, binary, `{"function":"credited","args":[{"tag":"Paid","values":[{"tag":"Issued","values":[42,true]}]}]}`, "42", false)
+		call(t, binary, `{"function":"credited","args":["Declined"]}`, "0", false)
+		call(t, binary, `{"function":"credited","args":[{"tag":"Paid","values":[{"tag":"Issued","values":[0,true]}]}]}`, "argument violates refinement", true)
+		call(t, binary, `{"function":"credited","args":[{"tag":"Paid","values":[{"tag":"Issued","values":[42]}]}]}`, "expected 2 arguments, got 1", true)
+
+		data := readFile(t, example)
+		mutant := filepath.Join(work, "bad-enum.amber")
+		writeFile(t, mutant, strings.Replace(data, "Declined => 0,", "", 1))
+		invoke(t, "non-exhaustive match, missing Declined", "check", mutant)
+		writeFile(t, mutant, strings.Replace(data, "Declined => 0,", "Declined => 0, Declined => 1,", 1))
+		invoke(t, "duplicate match arm Declined", "check", mutant)
+		writeFile(t, mutant, strings.Replace(data, "Issued(amount, active) =>", "Issued(amount) =>", 1))
+		invoke(t, "variant pattern arity mismatch", "check", mutant)
+		writeFile(t, mutant, strings.Replace(data, "return Outcome.Paid(Receipt.Issued(amount, true));", "return Outcome.Paid(Receipt.Issued(0, true));", 1))
+		invoke(t, "contract or call obligation failed for issue", "check", mutant)
+		writeFile(t, mutant, "module demo layer domain; enum Loop { Again(Loop), Done }")
+		invoke(t, "recursive enum payload type Loop", "check", mutant)
+		writeFile(t, mutant, "module demo layer domain; enum Left { A } enum Right { A } fn wrong() -> Left effects {} { return Right.A; }")
+		invoke(t, "expected Left, got Right", "check", mutant)
+	})
+
 	t.Run("gate catches the review's fee regression and preserves its output", func(t *testing.T) {
 		source := filepath.Join(work, "fee.amber")
 		baseline := filepath.Join(work, "fee.approved")

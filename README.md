@@ -26,6 +26,8 @@ go build -o build/ledger.exe build/ledger.go
 
 結果は `75` です。残高4から5を引く呼び出しは事前条件違反で終了します。[課金サンプル](examples/verified/ledger.amber)では、篩型、引き落としの事前・事後条件、分岐によって守られた関数呼び出しを検証します。[ストレージサンプル](examples/verified/storage.amber)では、書き込んだキーと書き換えなかったキーの両方を契約に記述しています。
 
+[列挙型サンプル](examples/verified/outcome.amber)では、ペイロード付きの列挙値を返し、入れ子の `match` で篩型の情報を使います。
+
 ## 変更を検査する
 
 ```powershell
@@ -45,7 +47,7 @@ go test ./build/ledgerpkg
 
 生成するパッケージは公開関数を `Amber_debit` のような名前で公開します。事前条件と篩型をGoとの境界で検査し、違反をGoの `error` として返します。外部のGoモジュールでは、ランタイムを依存関係に追加します。
 
-[現行の言語仕様](SPEC.md)に、受理する文法、状態の意味、検証の信頼範囲を記載しています。`examples/billing`、`examples/indexed`、`examples/linear` は0.18の設計例です。そこに含まれるADT、依存型、線形型、スケジューラは現行コンパイラの対象外です。
+[現行の言語仕様](SPEC.md)に、受理する文法、状態の意味、検証の信頼範囲を記載しています。`examples/billing/ledger.amber` も検証できるようになりました。ほかの0.18の設計例に含まれるジェネリクス、依存型、線形型、スケジューラは移植中です。
 
 ## ドキュメントサイト
 

@@ -6,7 +6,7 @@ fn is_verified(source: String, token: Token) -> Bool effects {} {
     if token.kind == 0 {
         return false;
     }
-    if same(token.spelling, "type") || same(token.spelling, "requires") || same(token.spelling, "ensures") || same(token.spelling, "property") || same(token.spelling, "private") {
+    if same(token.spelling, "type") || same(token.spelling, "enum") || same(token.spelling, "requires") || same(token.spelling, "ensures") || same(token.spelling, "property") || same(token.spelling, "private") {
         return true;
     }
     if same(token.spelling, "effects") {
@@ -21,8 +21,8 @@ fn is_verified(source: String, token: Token) -> Bool effects {} {
 fn verified_declarations(ctx: Core, token: Token) -> VerifiedModule effects {} {
     let source = ctx.source;
     if token.kind == 0 { return new VerifiedModule("", "", "", ""); }
-    if same(token.spelling, "type") {
-        let decl = verified_refinement(ctx, scan(source, token.end));
+    if same(token.spelling, "type") || same(token.spelling, "enum") {
+        let decl = verified_type_decl(ctx, token);
         let rest = verified_declarations(ctx, decl.next);
         let api = canonical(source, token, decl.next.start);
         return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, three(api, "\n", rest.api));
@@ -48,12 +48,20 @@ fn verified_declarations(ctx: Core, token: Token) -> VerifiedModule effects {} {
     return new VerifiedModule(error_at(token.start, pair("unsupported declaration in verified core: ", token.spelling)), "", "", "");
 }
 
+fn verified_type_decl(ctx: Core, token: Token) -> Parsed effects {} {
+    let id = scan(ctx.source, token.end);
+    if same(token.spelling, "enum") { return enum_layout(ctx, id); }
+    return verified_refinement(ctx, id);
+}
+
 fn verified_module(source: String, start: Token) -> String effects {} {
     return verified_executable(verified_program(source, start));
 }
 
 fn verified_program(source: String, start: Token) -> VerifiedModule effects {} {
-    let ctx = new Core(source, start, "", 0, false, "");
+    let initial = new Core(source, start, "", 0, false, "", "");
+    let schema = schema_preamble(initial);
+    let ctx = new Core(source, start, "", 0, false, "", schema);
     return verified_declarations(ctx, start);
 }
 

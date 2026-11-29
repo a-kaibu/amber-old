@@ -1,0 +1,235 @@
+struct VariantSpec {
+    tag: Token,
+    fields: String,
+    next: Token,
+}
+
+struct VariantList {
+    tags: String,
+    smt: String,
+    decoder: String,
+    validator: String,
+    next: Token,
+}
+
+struct EnumSchema {
+    sorts: String,
+    bodies: String,
+}
+
+fn is_enum(ctx: Core, kind: String) -> Bool effects {} {
+    if same(kind, "Int") || same(kind, "Bool") || same(kind, "") { return false; }
+    return declaration(ctx, ctx.declarations, "enum", kind).kind != 0;
+}
+
+fn smt_sort(ctx: Core, kind: String) -> String effects {} {
+    if is_enum(ctx, kind) { return pair("type$", kind); }
+    return base(ctx, kind);
+}
+
+fn enum_symbol(kind: String, tag: String) -> String effects {} {
+    return three(pair("variant$", kind), "$", tag);
+}
+
+fn enum_field_symbol(kind: String, tag: String, index: Int) -> String effects {} {
+    return three(pair("field$", kind), pair("$", tag), pair("$", num.format(index)));
+}
+
+fn enum_test(kind: String, tag: String, value: String) -> String effects {} {
+    return smt_unary(three("(_ is ", enum_symbol(kind, tag), ")"), value);
+}
+
+fn word_end(names: String) -> Int effects {} {
+    return until_byte(names, 0, 32);
+}
+
+fn first_word(names: String) -> String effects {} {
+    return text.slice(names, 0, word_end(names));
+}
+
+fn other_words(names: String) -> String effects {} {
+    return text.slice(names, step(word_end(names)), text.length(names));
+}
+
+fn has_word(names: String, wanted: String) -> Bool effects {} {
+    if same(names, "") { return false; }
+    if same(first_word(names), wanted) { return true; }
+    return has_word(other_words(names), wanted);
+}
+
+fn enum_first(ctx: Core, kind: String) -> Token effects {} {
+    let id = declaration(ctx, ctx.declarations, "enum", kind);
+    return take(ctx.source, scan(ctx.source, id.end), "{");
+}
+
+fn enum_fields(ctx: Core, token: Token) -> Parsed effects {} {
+    let source = ctx.source;
+    if same(token.spelling, ")") {
+        return new Parsed("", scan(source, token.end));
+    }
+    let tail = enum_fields(ctx, after_comma(source, recognized_type(ctx, token)));
+    return new Parsed(three(token.spelling, " ", tail.code), tail.next);
+}
+
+fn variant_spec(ctx: Core, tag: Token) -> VariantSpec effects {} {
+    let id = check_name(ctx.source, tag);
+    if same(id.next.spelling, "(") {
+        let fields = enum_fields(ctx, scan(ctx.source, id.next.end));
+        return new VariantSpec(tag, fields.code, fields.next);
+    }
+    return new VariantSpec(tag, "", id.next);
+}
+
+fn enum_next(source: String, token: Token) -> Token effects {} {
+    if same(token.spelling, ",") { return scan(source, token.end); }
+    if !same(token.spelling, "}") {
+        let issue = error_at(token.start, "expected a comma or closing brace");
+    }
+    return token;
+}
+
+fn find_variant(ctx: Core, at: Token, name: Token) -> VariantSpec effects {} {
+    if same(at.spelling, "}") {
+        return new VariantSpec(name, error_at(name.start, pair("unknown variant ", name.spelling)), at);
+    }
+    let spec = variant_spec(ctx, at);
+    if same(at.spelling, name.spelling) { return spec; }
+    return find_variant(ctx, enum_next(ctx.source, spec.next), name);
+}
+
+fn enum_smt_fields(ctx: Core, kind: String, tag: String, fields: String, index: Int) -> String effects {} {
+    if same(fields, "") { return ""; }
+    let this = three(pair(" (", enum_field_symbol(kind, tag, index)), " ", pair(smt_sort(ctx, first_word(fields)), ")"));
+    return pair(this, enum_smt_fields(ctx, kind, tag, other_words(fields), step(index)));
+}
+
+fn enum_decode_fields(ctx: Core, fields: String, index: Int) -> String effects {} {
+    if same(fields, "") { return ""; }
+    let item = three(decoder(ctx, first_word(fields)), "(items, ", pair(num.format(index), ")"));
+    return pair(pair(", ", item), enum_decode_fields(ctx, other_words(fields), step(index)));
+}
+
+fn enum_field_count(fields: String) -> Int effects {} {
+    if same(fields, "") { return 0; }
+    return step(enum_field_count(other_words(fields)));
+}
+
+fn enum_valid_fields(ctx: Core, fields: String, index: Int) -> String effects {} {
+    if same(fields, "") { return "true"; }
+    let kind = first_word(fields);
+    let arg = three("value.Field(", num.format(index), ")");
+    let assert_type = three("amber.IsValue[amber.", base(ctx, kind), three("](", arg, ")"));
+    let converted = three(arg, ".(amber.", pair(base(ctx, kind), ")"));
+    let current = go_and(assert_type, go_domain(ctx, kind, converted));
+    return go_and(current, enum_valid_fields(ctx, other_words(fields), step(index)));
+}
+
+fn enum_go_construct(kind: String, tag: String, arguments: String) -> String effects {} {
+    return three("amber.NewVariant(", three(text.quote(kind), ", ", text.quote(tag)), pair(arguments, ")"));
+}
+
+fn enum_case_code(ctx: Core, kind: String, at: Token, seen: String) -> VariantList effects {} {
+    let source = ctx.source;
+    if same(at.spelling, "}") {
+        return new VariantList(seen, "", "", "", scan(source, at.end));
+    }
+    let tag = at.spelling;
+    if has_word(seen, tag) {
+        let issue = error_at(at.start, pair("duplicate variant ", tag));
+    }
+    let spec = variant_spec(ctx, at);
+    let rest = enum_case_code(ctx, kind, enum_next(source, spec.next), three(seen, tag, " "));
+    let smt = three(pair("(", enum_symbol(kind, tag)), enum_smt_fields(ctx, kind, tag, spec.fields, 0), ") ");
+    let count = num.format(enum_field_count(spec.fields));
+    let read = three("case ", text.quote(tag), ":\n");
+    let arity = three("amber.CheckArity(items, ", count, ")\n");
+    let result_code = three("return ", enum_go_construct(kind, tag, enum_decode_fields(ctx, spec.fields, 0)), "\n");
+    let validate_tag = three("value.Is(", three(text.quote(kind), ", ", text.quote(tag)), ")");
+    let validate_arity = pair("value.Arity() == ", count);
+    let all_checks = go_and(validate_tag, go_and(validate_arity, enum_valid_fields(ctx, spec.fields, 0)));
+    let validate = three("if ", all_checks, " { return true }\n");
+    return new VariantList(rest.tags, pair(smt, rest.smt), three(read, pair(arity, result_code), rest.decoder), pair(validate, rest.validator), rest.next);
+}
+
+fn enum_nonempty(ctx: Core, kind: String, start: Token) -> VariantList effects {} {
+    let variants = enum_case_code(ctx, kind, start, "");
+    if same(variants.tags, "") {
+        let issue = error_at(start.start, pair("enum must have a variant: ", kind));
+    }
+    return variants;
+}
+
+fn enum_layout(ctx: Core, id: Token) -> Parsed effects {} {
+    let kind = id.spelling;
+    let variants = enum_nonempty(ctx, kind, take(ctx.source, scan(ctx.source, id.end), "{"));
+    let guard = three(pair("func valid_", kind), "(value amber.Variant) bool {\n", pair(variants.validator, "return false\n}\n"));
+    let read = three(pair("func decode_", kind), "(values amber.Arguments, index int) amber.Variant {\nreturn amber.ReadVariant(values, index, ", text.quote(kind));
+    let cases = three(", func(tag string, items amber.Arguments) amber.Variant {\nswitch tag {\n", variants.decoder, "}\n");
+    let unknown = three("amber.Fail(", text.quote(pair("unknown variant for ", kind)), " + \": \" + tag)\nreturn amber.Variant{}\n})\n}\n");
+    return new Parsed(three(guard, pair(read, cases), unknown), variants.next);
+}
+
+fn enum_acyclic_fields(ctx: Core, fields: String, path: String, at: Token) -> String effects {} {
+    if same(fields, "") { return ""; }
+    let kind = first_word(fields);
+    if is_enum(ctx, kind) {
+        if has_word(path, kind) {
+            let issue = error_at(at.start, pair("recursive enum payload type ", kind));
+        }
+        let checked = enum_acyclic(ctx, enum_first(ctx, kind), three(path, kind, " "));
+    }
+    return enum_acyclic_fields(ctx, other_words(fields), path, at);
+}
+
+fn enum_acyclic(ctx: Core, at: Token, path: String) -> String effects {} {
+    if same(at.spelling, "}") { return ""; }
+    let spec = variant_spec(ctx, at);
+    let checked = enum_acyclic_fields(ctx, spec.fields, path, at);
+    return enum_acyclic(ctx, enum_next(ctx.source, spec.next), path);
+}
+
+fn enum_schema(ctx: Core, at: Token) -> EnumSchema effects {} {
+    let source = ctx.source;
+    if at.kind == 0 { return new EnumSchema("", ""); }
+    if same(at.spelling, "enum") {
+        let id = scan(source, at.end);
+        let name = check_name(source, id);
+        let kind = id.spelling;
+        let unique = unique_declaration(ctx, "enum", id);
+        if same(kind, "Int") || same(kind, "Bool") || same(kind, "String") || declaration(ctx, ctx.declarations, "type", kind).kind != 0 {
+            let issue = error_at(id.start, pair("duplicate or built-in type ", kind));
+        }
+        let start = take(source, name.next, "{");
+        let list = enum_nonempty(ctx, kind, start);
+        let acyclic = enum_acyclic(ctx, start, pair(kind, " "));
+        let tail = enum_schema(ctx, list.next);
+        return new EnumSchema(pair(three("(type$", kind, " 0) "), tail.sorts), three("(", list.smt, pair(") ", tail.bodies)));
+    }
+    return enum_schema(ctx, scan(source, at.end));
+}
+
+fn schema_preamble(ctx: Core) -> String effects {} {
+    let schema = enum_schema(ctx, ctx.declarations);
+    if same(schema.sorts, "") { return ""; }
+    return three(three("(declare-datatypes (", schema.sorts, ") ("), schema.bodies, "))\n");
+}
+
+fn enum_payload_domain(ctx: Core, kind: String, spec: VariantSpec, value: String, fields: String, index: Int) -> String effects {} {
+    if same(fields, "") { return "true"; }
+    let selected = smt_unary(enum_field_symbol(kind, spec.tag.spelling, index), value);
+    let component = first_word(fields);
+    let rule = domain(ctx, component, new Term("", selected, component, "true", spec.tag));
+    return both(rule, enum_payload_domain(ctx, kind, spec, value, other_words(fields), step(index)));
+}
+
+fn enum_domain_cases(ctx: Core, kind: String, at: Token, value: String) -> String effects {} {
+    if same(at.spelling, "}") { return "true"; }
+    let spec = variant_spec(ctx, at);
+    let test = enum_test(kind, at.spelling, value);
+    let rule = guarded(test, enum_payload_domain(ctx, kind, spec, value, spec.fields, 0));
+    return both(rule, enum_domain_cases(ctx, kind, enum_next(ctx.source, spec.next), value));
+}
+
+fn enum_domain(ctx: Core, kind: String, value: String) -> String effects {} {
+    return enum_domain_cases(ctx, kind, enum_first(ctx, kind), value);
+}

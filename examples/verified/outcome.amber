@@ -1,0 +1,28 @@
+module outcome layer domain;
+
+type Amount = Int where self > 0;
+
+enum Receipt { Issued(Amount, Bool), Missing }
+enum Outcome { Paid(Receipt), Declined }
+
+fn credited(value: Outcome) -> Int
+    effects {}
+    ensures result >= 0;
+{
+    return match value {
+        Paid(receipt) => match receipt {
+            Issued(amount, active) => if active { amount } else { 0 },
+            Missing => 0,
+        },
+        Declined => 0,
+    };
+}
+
+fn issue(amount: Amount) -> Outcome effects {}
+    ensures match result {
+        Paid(receipt) => receipt == Receipt.Issued(amount, true),
+        Declined => false,
+    };
+{
+    return Outcome.Paid(Receipt.Issued(amount, true));
+}

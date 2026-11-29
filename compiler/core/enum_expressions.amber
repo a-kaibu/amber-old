@@ -1,0 +1,138 @@
+struct VariantArgument {
+    go_code: String,
+    smt: String,
+    safe: String,
+    next: Token,
+}
+
+struct Pattern {
+    bindings: String,
+    go_code: String,
+    next: Token,
+}
+
+fn enum_arguments(ctx: Core, fields: String, token: Token) -> VariantArgument effects {} {
+    if same(fields, "") {
+        return new VariantArgument("", "", "true", take(ctx.source, token, ")"));
+    }
+    if same(token.spelling, ")") {
+        let issue = error_at(token.start, "variant payload arity mismatch");
+    }
+    let head = core_expression(ctx, token, 1);
+    let kind = first_word(fields);
+    let checked = coerce(ctx, head, kind);
+    if !ctx.calls && same(head.kind, "Int") && !same(kind, "Int") {
+        let issue = error_at(token.start, "refinement conversion in a specification");
+    }
+    let next = after_comma(ctx.source, head.next);
+    let tail = enum_arguments(ctx, other_words(fields), next);
+    return new VariantArgument(pair(pair(", ", head.go_code), tail.go_code), pair(pair(" ", head.smt), tail.smt), both(head.safe, both(domain(ctx, kind, head), tail.safe)), tail.next);
+}
+
+fn enum_constructor(ctx: Core, type_token: Token, tag: Token) -> Term effects {} {
+    let kind = type_token.spelling;
+    let spec = find_variant(ctx, enum_first(ctx, kind), tag);
+    let args_at = scan(ctx.source, tag.end);
+    if same(args_at.spelling, "(") {
+        let args = enum_arguments(ctx, spec.fields, scan(ctx.source, args_at.end));
+        let smt = enum_construct_smt(kind, tag.spelling, args.smt);
+        return new Term(enum_go_construct(kind, tag.spelling, args.go_code), smt, kind, args.safe, args.next);
+    }
+    if !same(spec.fields, "") {
+        let issue = error_at(args_at.start, "variant requires a payload");
+    }
+    return new Term(enum_go_construct(kind, tag.spelling, ""), enum_symbol(kind, tag.spelling), kind, "true", args_at);
+}
+
+fn enum_construct_smt(kind: String, tag: String, args: String) -> String effects {} {
+    let symbol = enum_symbol(kind, tag);
+    if same(args, "") { return symbol; }
+    return three(pair("(", symbol), args, ")");
+}
+
+fn enum_pattern_fields(ctx: Core, subject: Term, local: String, tag: String, fields: String, token: Token, index: Int, scope: String) -> Pattern effects {} {
+    if same(fields, "") {
+        return new Pattern(scope, "", take(ctx.source, token, ")"));
+    }
+    if same(token.spelling, ")") {
+        let issue = error_at(token.start, "variant pattern arity mismatch");
+    }
+    let id = check_name(ctx.source, token);
+    let duplicate = binding(scope, token.spelling, 0, token);
+    if !same(duplicate.kind, "") {
+        let issue = error_at(token.start, pair("duplicate pattern binding ", token.spelling));
+    }
+    let kind = first_word(fields);
+    let component = smt_unary(enum_field_symbol(subject.kind, tag, index), subject.smt);
+    let env = pair_name(token.spelling, kind, component, scope);
+    let rest = enum_pattern_fields(ctx, subject, local, tag, other_words(fields), after_comma(ctx.source, id.next), step(index), env);
+    let read = three(pair(local, ".Field("), num.format(index), three(").(amber.", base(ctx, kind), ")"));
+    let assignment = three(three(id.code, " := ", read), pair("\n_ = ", id.code), "\n");
+    return new Pattern(rest.bindings, pair(assignment, rest.go_code), rest.next);
+}
+
+fn enum_pattern(ctx: Core, subject: Term, local: String, spec: VariantSpec, after: Token) -> Pattern effects {} {
+    if same(after.spelling, "(") {
+        return enum_pattern_fields(ctx, subject, local, spec.tag.spelling, spec.fields, scan(ctx.source, after.end), 0, ctx.bindings);
+    }
+    if !same(spec.fields, "") {
+        let issue = error_at(after.start, "variant pattern requires payload bindings");
+    }
+    return new Pattern(ctx.bindings, "", after);
+}
+
+fn unmatched(tags: String, seen: String) -> String effects {} {
+    if same(tags, "") { return ""; }
+    let tag = first_word(tags);
+    if !has_word(seen, tag) { return tag; }
+    return unmatched(other_words(tags), seen);
+}
+
+fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, variants: Token, tags: String, seen: String) -> Term effects {} {
+    let source = ctx.source;
+    let tag = token.spelling;
+    if has_word(seen, tag) {
+        let issue = error_at(token.start, pair("duplicate match arm ", tag));
+    }
+    let spec = find_variant(ctx, variants, token);
+    let pattern = enum_pattern(ctx, subject, local, spec, scan(source, token.end));
+    let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema);
+    let value = core_expression(scope, take(source, pattern.next, "=>"), 1);
+    let next = enum_next(source, value.next);
+    let covered = three(seen, tag, " ");
+    let smt_when = enum_test(subject.kind, tag, subject.smt);
+    let safe = guarded(smt_when, value.safe);
+    let go_when = three(pair(local, ".Is("), three(text.quote(subject.kind), ", ", text.quote(tag)), ")");
+    let line = three(three("if ", go_when, " {\n"), pattern.go_code, three("return ", value.go_code, "\n}\n"));
+    if same(next.spelling, "}") {
+        let missing = unmatched(tags, covered);
+        if !same(missing, "") {
+            let issue = error_at(next.start, pair("non-exhaustive match, missing ", missing));
+        }
+        return new Term(line, value.smt, value.kind, safe, scan(source, next.end));
+    }
+    let rest = enum_arm(ctx, subject, local, next, variants, tags, covered);
+    let same_kind = coerce(ctx, value, rest.kind);
+    let result_kind = join_kind(value.kind, rest.kind);
+    let result_smt = three(three("(ite ", smt_when, " "), three(value.smt, " ", rest.smt), ")");
+    return new Term(pair(line, rest.go_code), result_smt, result_kind, both(safe, rest.safe), rest.next);
+}
+
+fn enum_match(ctx: Core, match_token: Token, after: Token) -> Term effects {} {
+    let subject = core_expression(ctx, after, 1);
+    if !is_enum(ctx, subject.kind) {
+        let issue = error_at(match_token.start, "match requires an enum value");
+    }
+    let start = take(ctx.source, subject.next, "{");
+    if same(start.spelling, "}") {
+        let issue = error_at(start.start, "match requires at least one arm");
+    }
+    let variants = enum_first(ctx, subject.kind);
+    let tags = enum_nonempty(ctx, subject.kind, variants).tags;
+    let local = pair("amber_match_", num.format(match_token.start));
+    let arms = enum_arm(ctx, subject, local, start, variants, tags, "");
+    let header_code = three("func() amber.", base(ctx, arms.kind), " {\n");
+    let set_local = three(pair(local, " := "), subject.go_code, "\n");
+    let code = three(pair(header_code, set_local), arms.go_code, "panic(\"unreachable enum match\")\n}()");
+    return new Term(code, arms.smt, arms.kind, both(subject.safe, arms.safe), arms.next);
+}

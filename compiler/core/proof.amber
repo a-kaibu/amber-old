@@ -31,8 +31,8 @@ fn solved(answer: String, expected: String) -> Bool effects {} {
     return text.length(answer) > length && same(text.slice(answer, 0, length), expected) && (text.byte(answer, length) == 10 || text.byte(answer, length) == 13);
 }
 
-fn establish(position: Int, declarations_code: String, formula: String, expected: String, description: String) -> String effects {} {
-    let query = solver_preamble(declarations_code, formula);
+fn establish(ctx: Core, position: Int, declarations_code: String, formula: String, expected: String, description: String) -> String effects {} {
+    let query = solver_preamble(pair(ctx.schema, declarations_code), formula);
     let answer = text.solve(query);
     if solved(answer, expected) { return ""; }
     if solved(answer, "sat") {

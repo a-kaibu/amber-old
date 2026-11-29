@@ -1,0 +1,83 @@
+package runtime
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+)
+
+type Variant struct {
+	kind   string
+	tag    string
+	fields []any
+}
+
+func NewVariant(kind, tag string, fields ...any) Variant {
+	return Variant{kind: kind, tag: tag, fields: append([]any(nil), fields...)}
+}
+
+func (v Variant) Is(kind, tag string) bool { return v.kind == kind && v.tag == tag }
+func (v Variant) Arity() int               { return len(v.fields) }
+func (v Variant) Field(index int) any      { return v.fields[index] }
+
+func IsValue[T any](value any) bool {
+	_, ok := value.(T)
+	return ok
+}
+
+func VariantEqual(a, b Variant) Bool {
+	if !a.Is(b.kind, b.tag) || a.Arity() != b.Arity() {
+		return false
+	}
+	for i, field := range a.fields {
+		switch left := field.(type) {
+		case Int:
+			right, ok := b.fields[i].(Int)
+			if !ok || left == nil || right == nil || left.Cmp(right) != 0 {
+				return false
+			}
+		case Bool:
+			right, ok := b.fields[i].(Bool)
+			if !ok || left != right {
+				return false
+			}
+		case Variant:
+			right, ok := b.fields[i].(Variant)
+			if !ok || !VariantEqual(left, right) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (v Variant) MarshalJSON() ([]byte, error) {
+	if len(v.fields) == 0 {
+		return json.Marshal(v.tag)
+	}
+	return json.Marshal(struct {
+		Tag    string `json:"tag"`
+		Values []any  `json:"values"`
+	}{v.tag, v.fields})
+}
+
+func ReadVariant(values Arguments, index int, kind string, decode func(string, Arguments) Variant) Variant {
+	raw := bytes.TrimSpace(values[index])
+	var tag string
+	if len(raw) != 0 && raw[0] == '"' && json.Unmarshal(raw, &tag) == nil {
+		return decode(tag, nil)
+	}
+	var value struct {
+		Tag    string    `json:"tag"`
+		Values Arguments `json:"values"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if len(raw) != 0 && raw[0] == '{' && decoder.Decode(&value) == nil && value.Tag != "" && len(value.Values) != 0 {
+		return decode(value.Tag, value.Values)
+	}
+	Fail(fmt.Sprintf("argument %d must be a %s variant", index+1, kind))
+	return Variant{}
+}

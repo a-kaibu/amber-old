@@ -1,12 +1,12 @@
 module compiler layer bootstrap;
 
 fn main(source: String) -> String effects {} {
+    if num.less(262144, text.length(source)) {
+        return text.fail("compiler source exceeds 262144 bytes");
+    }
     let module_keyword = take(source, scan(source, 0), "module");
     if num.less(65536, text.length(source)) && !same(module_keyword.spelling, "compiler") {
         return text.fail("source exceeds 65536 bytes");
-    }
-    if num.less(262144, text.length(source)) {
-        return text.fail("compiler source exceeds 262144 bytes");
     }
     let module_name = identifier(source, module_keyword);
     let layer_keyword = take(source, module_name.next, "layer");

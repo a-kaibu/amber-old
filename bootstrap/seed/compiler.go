@@ -6,13 +6,13 @@ package main
 import amber "github.com/a-kaibu/amber/bootstrap/runtime"
 
 func a_main(a_source amber.String) amber.String {
+	if amber.Less(amber.Integer("262144"), amber.Length(a_source)) {
+		return amber.Fail("compiler source exceeds 262144 bytes")
+	}
 	a_module_keyword := a_take(a_source, a_scan(a_source, amber.Integer("0")), "module")
 	_ = a_module_keyword
 	if amber.Less(amber.Integer("65536"), amber.Length(a_source)) && (!a_same(a_module_keyword.a_spelling, "compiler")) {
 		return amber.Fail("source exceeds 65536 bytes")
-	}
-	if amber.Less(amber.Integer("262144"), amber.Length(a_source)) {
-		return amber.Fail("compiler source exceeds 262144 bytes")
 	}
 	a_module_name := a_identifier(a_source, a_module_keyword)
 	_ = a_module_name
@@ -117,7 +117,7 @@ func a_verified_refinement(a_ctx a_Core, a_id a_Token) a_Parsed {
 	}
 	a_pred := a_refinement_predicate(a_ctx, a_id, "a_self")
 	_ = a_pred
-	a_nonempty := a_establish(a_id.a_start, "(declare-const a_self Int)\n", a_pred.a_smt, "sat", a_pair("empty refinement ", a_id.a_spelling))
+	a_nonempty := a_establish(a_ctx, a_id.a_start, "(declare-const a_self Int)\n", a_pred.a_smt, "sat", a_pair("empty refinement ", a_id.a_spelling))
 	_ = a_nonempty
 	a_head := a_three(a_pair("func refine_", a_id.a_spelling), "(a_self amber.Int) amber.Bool { return ", a_pred.a_go_code)
 	_ = a_head
@@ -138,19 +138,19 @@ func a_verified_function(a_ctx a_Core, a_id a_Token) a_VerifiedFunction {
 	_ = a_effects_decl
 	a_initial_state := a_initial_storage(a_effects_decl.a_storage)
 	_ = a_initial_state
-	a_pre_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, amber.Integer("0"), false, a_initial_state)
+	a_pre_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, amber.Integer("0"), false, a_initial_state, a_ctx.a_schema)
 	_ = a_pre_context
 	a_pre := a_clauses(a_pre_context, a_effects_decl.a_next, "requires")
 	_ = a_pre
-	a_body_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, amber.Integer("0"), true, a_initial_state)
+	a_body_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, amber.Integer("0"), true, a_initial_state, a_ctx.a_schema)
 	_ = a_body_context
 	a_implementation := a_body_expression(a_body_context, a_take(a_source, a_pre.a_next, "{"))
 	_ = a_implementation
 	a_value := a_implementation.a_value
 	_ = a_value
-	a_return_ok := a_coerce(a_value, a_output.a_spelling)
+	a_return_ok := a_coerce(a_ctx, a_value, a_output.a_spelling)
 	_ = a_return_ok
-	a_post_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_pair_name("result", a_output.a_spelling, a_value.a_smt, a_params.a_bindings), amber.Integer("0"), false, a_implementation.a_final_state)
+	a_post_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_pair_name("result", a_output.a_spelling, a_value.a_smt, a_params.a_bindings), amber.Integer("0"), false, a_implementation.a_final_state, a_ctx.a_schema)
 	_ = a_post_context
 	a_post := a_clauses(a_post_context, a_effects_decl.a_next, "ensures")
 	_ = a_post
@@ -160,15 +160,15 @@ func a_verified_function(a_ctx a_Core, a_id a_Token) a_VerifiedFunction {
 	_ = a_violation
 	a_proof_scope := a_pair(a_store_smt(a_effects_decl.a_storage), a_params.a_smt_declarations)
 	_ = a_proof_scope
-	a_possible := a_establish(a_id.a_start, a_proof_scope, a_assumptions, "sat", a_pair("impossible precondition for ", a_id.a_spelling))
+	a_possible := a_establish(a_ctx, a_id.a_start, a_proof_scope, a_assumptions, "sat", a_pair("impossible precondition for ", a_id.a_spelling))
 	_ = a_possible
-	a_checked := a_establish(a_id.a_start, a_proof_scope, a_both(a_assumptions, a_violation), "unsat", a_pair("contract or call obligation failed for ", a_id.a_spelling))
+	a_checked := a_establish(a_ctx, a_id.a_start, a_proof_scope, a_both(a_assumptions, a_violation), "unsat", a_pair("contract or call obligation failed for ", a_id.a_spelling))
 	_ = a_checked
 	a_go_params := a_store_prefix(a_effects_decl.a_storage, "amber_storage *amber.StorageState", a_params.a_go_code)
 	_ = a_go_params
 	a_go_values := a_store_prefix(a_effects_decl.a_storage, "amber_storage", a_params.a_go_args)
 	_ = a_go_values
-	a_head := a_three(a_pair("func ", a_name.a_code), a_pair("(", a_go_params), a_three(") amber.", a_base(a_output.a_spelling), " {\n"))
+	a_head := a_three(a_pair("func ", a_name.a_code), a_pair("(", a_go_params), a_three(") amber.", a_base(a_ctx, a_output.a_spelling), " {\n"))
 	_ = a_head
 	a_code := a_three(a_head, a_implementation.a_go_code, "}\n")
 	_ = a_code
@@ -186,7 +186,7 @@ func a_verified_function(a_ctx a_Core, a_id a_Token) a_VerifiedFunction {
 	_ = a_public_params
 	a_public_guard := a_go_and(a_params.a_go_check, a_pre.a_go_pre)
 	_ = a_public_guard
-	a_exported := a_go_public(a_id.a_spelling, a_name.a_code, a_public_params, a_go_values, a_base(a_output.a_spelling), a_public_guard, a_effects_decl.a_storage)
+	a_exported := a_go_public(a_id.a_spelling, a_name.a_code, a_public_params, a_go_values, a_base(a_ctx, a_output.a_spelling), a_public_guard, a_effects_decl.a_storage)
 	_ = a_exported
 	return ctor_a_VerifiedFunction(a_code, a_entry, a_exported, a_pre.a_next, a_value.a_next)
 }
@@ -241,7 +241,7 @@ func a_verified_property(a_ctx a_Core, a_id a_Token) a_Token {
 	_ = a_params
 	a_from := a_effects_end(a_source, a_params.a_next)
 	_ = a_from
-	a_pre_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, amber.Integer("0"), false, "")
+	a_pre_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, amber.Integer("0"), false, "", a_ctx.a_schema)
 	_ = a_pre_context
 	a_pre := a_clauses(a_pre_context, a_from, "property")
 	_ = a_pre
@@ -253,7 +253,7 @@ func a_verified_property(a_ctx a_Core, a_id a_Token) a_Token {
 	}
 	a_at := a_take(a_source, a_take(a_source, a_scan(a_source, a_case_count.a_end), ";"), "expect")
 	_ = a_at
-	a_body_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, amber.Integer("0"), true, "")
+	a_body_context := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, amber.Integer("0"), true, "", a_ctx.a_schema)
 	_ = a_body_context
 	a_predicate := a_core_expression(a_body_context, a_at, amber.Integer("1"))
 	_ = a_predicate
@@ -261,9 +261,9 @@ func a_verified_property(a_ctx a_Core, a_id a_Token) a_Token {
 	_ = a_checked_kind
 	a_assumptions := a_both(a_params.a_domain, a_pre.a_pre)
 	_ = a_assumptions
-	a_witness := a_establish(a_id.a_start, a_params.a_smt_declarations, a_assumptions, "sat", a_pair("impossible property precondition for ", a_id.a_spelling))
+	a_witness := a_establish(a_ctx, a_id.a_start, a_params.a_smt_declarations, a_assumptions, "sat", a_pair("impossible property precondition for ", a_id.a_spelling))
 	_ = a_witness
-	a_checked := a_establish(a_id.a_start, a_params.a_smt_declarations, a_both(a_assumptions, a_smt_unary("not", a_both(a_predicate.a_safe, a_predicate.a_smt))), "unsat", a_pair("property failed: ", a_id.a_spelling))
+	a_checked := a_establish(a_ctx, a_id.a_start, a_params.a_smt_declarations, a_both(a_assumptions, a_smt_unary("not", a_both(a_predicate.a_safe, a_predicate.a_smt))), "unsat", a_pair("property failed: ", a_id.a_spelling))
 	_ = a_checked
 	return a_take(a_source, a_take(a_source, a_predicate.a_next, ";"), "}")
 }
@@ -284,6 +284,516 @@ func a_decimal_digits(a_value amber.String, a_at amber.Int, a_number amber.Int) 
 	}
 	return a_decimal_digits(a_value, a_step(a_at), amber.Add(amber.Mul(a_number, amber.Integer("10")), (amber.Sub(amber.Byte(a_value, a_at), amber.Integer("48")))))
 }
+
+type a_VariantArgument struct {
+	a_go_code amber.String
+	a_smt     amber.String
+	a_safe    amber.String
+	a_next    a_Token
+}
+
+func ctor_a_VariantArgument(a_go_code amber.String, a_smt amber.String, a_safe amber.String, a_next a_Token) a_VariantArgument {
+	return a_VariantArgument{a_go_code, a_smt, a_safe, a_next}
+}
+
+type a_Pattern struct {
+	a_bindings amber.String
+	a_go_code  amber.String
+	a_next     a_Token
+}
+
+func ctor_a_Pattern(a_bindings amber.String, a_go_code amber.String, a_next a_Token) a_Pattern {
+	return a_Pattern{a_bindings, a_go_code, a_next}
+}
+func a_enum_arguments(a_ctx a_Core, a_fields amber.String, a_token a_Token) a_VariantArgument {
+	if a_same(a_fields, "") {
+		return ctor_a_VariantArgument("", "", "true", a_take(a_ctx.a_source, a_token, ")"))
+	}
+	if a_same(a_token.a_spelling, ")") {
+		a_issue := a_error_at(a_token.a_start, "variant payload arity mismatch")
+		_ = a_issue
+	}
+	a_head := a_core_expression(a_ctx, a_token, amber.Integer("1"))
+	_ = a_head
+	a_kind := a_first_word(a_fields)
+	_ = a_kind
+	a_checked := a_coerce(a_ctx, a_head, a_kind)
+	_ = a_checked
+	if ((!a_ctx.a_calls) && a_same(a_head.a_kind, "Int")) && (!a_same(a_kind, "Int")) {
+		a_issue := a_error_at(a_token.a_start, "refinement conversion in a specification")
+		_ = a_issue
+	}
+	a_next := a_after_comma(a_ctx.a_source, a_head.a_next)
+	_ = a_next
+	a_tail := a_enum_arguments(a_ctx, a_other_words(a_fields), a_next)
+	_ = a_tail
+	return ctor_a_VariantArgument(a_pair(a_pair(", ", a_head.a_go_code), a_tail.a_go_code), a_pair(a_pair(" ", a_head.a_smt), a_tail.a_smt), a_both(a_head.a_safe, a_both(a_domain(a_ctx, a_kind, a_head), a_tail.a_safe)), a_tail.a_next)
+}
+func a_enum_constructor(a_ctx a_Core, a_type_token a_Token, a_tag a_Token) a_Term {
+	a_kind := a_type_token.a_spelling
+	_ = a_kind
+	a_spec := a_find_variant(a_ctx, a_enum_first(a_ctx, a_kind), a_tag)
+	_ = a_spec
+	a_args_at := a_scan(a_ctx.a_source, a_tag.a_end)
+	_ = a_args_at
+	if a_same(a_args_at.a_spelling, "(") {
+		a_args := a_enum_arguments(a_ctx, a_spec.a_fields, a_scan(a_ctx.a_source, a_args_at.a_end))
+		_ = a_args
+		a_smt := a_enum_construct_smt(a_kind, a_tag.a_spelling, a_args.a_smt)
+		_ = a_smt
+		return ctor_a_Term(a_enum_go_construct(a_kind, a_tag.a_spelling, a_args.a_go_code), a_smt, a_kind, a_args.a_safe, a_args.a_next)
+	}
+	if !a_same(a_spec.a_fields, "") {
+		a_issue := a_error_at(a_args_at.a_start, "variant requires a payload")
+		_ = a_issue
+	}
+	return ctor_a_Term(a_enum_go_construct(a_kind, a_tag.a_spelling, ""), a_enum_symbol(a_kind, a_tag.a_spelling), a_kind, "true", a_args_at)
+}
+func a_enum_construct_smt(a_kind amber.String, a_tag amber.String, a_args amber.String) amber.String {
+	a_symbol := a_enum_symbol(a_kind, a_tag)
+	_ = a_symbol
+	if a_same(a_args, "") {
+		return a_symbol
+	}
+	return a_three(a_pair("(", a_symbol), a_args, ")")
+}
+func a_enum_pattern_fields(a_ctx a_Core, a_subject a_Term, a_local amber.String, a_tag amber.String, a_fields amber.String, a_token a_Token, a_index amber.Int, a_scope amber.String) a_Pattern {
+	if a_same(a_fields, "") {
+		return ctor_a_Pattern(a_scope, "", a_take(a_ctx.a_source, a_token, ")"))
+	}
+	if a_same(a_token.a_spelling, ")") {
+		a_issue := a_error_at(a_token.a_start, "variant pattern arity mismatch")
+		_ = a_issue
+	}
+	a_id := a_check_name(a_ctx.a_source, a_token)
+	_ = a_id
+	a_duplicate := a_binding(a_scope, a_token.a_spelling, amber.Integer("0"), a_token)
+	_ = a_duplicate
+	if !a_same(a_duplicate.a_kind, "") {
+		a_issue := a_error_at(a_token.a_start, a_pair("duplicate pattern binding ", a_token.a_spelling))
+		_ = a_issue
+	}
+	a_kind := a_first_word(a_fields)
+	_ = a_kind
+	a_component := a_smt_unary(a_enum_field_symbol(a_subject.a_kind, a_tag, a_index), a_subject.a_smt)
+	_ = a_component
+	a_env := a_pair_name(a_token.a_spelling, a_kind, a_component, a_scope)
+	_ = a_env
+	a_rest := a_enum_pattern_fields(a_ctx, a_subject, a_local, a_tag, a_other_words(a_fields), a_after_comma(a_ctx.a_source, a_id.a_next), a_step(a_index), a_env)
+	_ = a_rest
+	a_read := a_three(a_pair(a_local, ".Field("), amber.Format(a_index), a_three(").(amber.", a_base(a_ctx, a_kind), ")"))
+	_ = a_read
+	a_assignment := a_three(a_three(a_id.a_code, " := ", a_read), a_pair("\n_ = ", a_id.a_code), "\n")
+	_ = a_assignment
+	return ctor_a_Pattern(a_rest.a_bindings, a_pair(a_assignment, a_rest.a_go_code), a_rest.a_next)
+}
+func a_enum_pattern(a_ctx a_Core, a_subject a_Term, a_local amber.String, a_spec a_VariantSpec, a_after a_Token) a_Pattern {
+	if a_same(a_after.a_spelling, "(") {
+		return a_enum_pattern_fields(a_ctx, a_subject, a_local, a_spec.a_tag.a_spelling, a_spec.a_fields, a_scan(a_ctx.a_source, a_after.a_end), amber.Integer("0"), a_ctx.a_bindings)
+	}
+	if !a_same(a_spec.a_fields, "") {
+		a_issue := a_error_at(a_after.a_start, "variant pattern requires payload bindings")
+		_ = a_issue
+	}
+	return ctor_a_Pattern(a_ctx.a_bindings, "", a_after)
+}
+func a_unmatched(a_tags amber.String, a_seen amber.String) amber.String {
+	if a_same(a_tags, "") {
+		return ""
+	}
+	a_tag := a_first_word(a_tags)
+	_ = a_tag
+	if !a_has_word(a_seen, a_tag) {
+		return a_tag
+	}
+	return a_unmatched(a_other_words(a_tags), a_seen)
+}
+func a_enum_arm(a_ctx a_Core, a_subject a_Term, a_local amber.String, a_token a_Token, a_variants a_Token, a_tags amber.String, a_seen amber.String) a_Term {
+	a_source := a_ctx.a_source
+	_ = a_source
+	a_tag := a_token.a_spelling
+	_ = a_tag
+	if a_has_word(a_seen, a_tag) {
+		a_issue := a_error_at(a_token.a_start, a_pair("duplicate match arm ", a_tag))
+		_ = a_issue
+	}
+	a_spec := a_find_variant(a_ctx, a_variants, a_token)
+	_ = a_spec
+	a_pattern := a_enum_pattern(a_ctx, a_subject, a_local, a_spec, a_scan(a_source, a_token.a_end))
+	_ = a_pattern
+	a_scope := ctor_a_Core(a_source, a_ctx.a_declarations, a_pattern.a_bindings, a_ctx.a_call_depth, a_ctx.a_calls, a_ctx.a_state, a_ctx.a_schema)
+	_ = a_scope
+	a_value := a_core_expression(a_scope, a_take(a_source, a_pattern.a_next, "=>"), amber.Integer("1"))
+	_ = a_value
+	a_next := a_enum_next(a_source, a_value.a_next)
+	_ = a_next
+	a_covered := a_three(a_seen, a_tag, " ")
+	_ = a_covered
+	a_smt_when := a_enum_test(a_subject.a_kind, a_tag, a_subject.a_smt)
+	_ = a_smt_when
+	a_safe := a_guarded(a_smt_when, a_value.a_safe)
+	_ = a_safe
+	a_go_when := a_three(a_pair(a_local, ".Is("), a_three(amber.Quote(a_subject.a_kind), ", ", amber.Quote(a_tag)), ")")
+	_ = a_go_when
+	a_line := a_three(a_three("if ", a_go_when, " {\n"), a_pattern.a_go_code, a_three("return ", a_value.a_go_code, "\n}\n"))
+	_ = a_line
+	if a_same(a_next.a_spelling, "}") {
+		a_missing := a_unmatched(a_tags, a_covered)
+		_ = a_missing
+		if !a_same(a_missing, "") {
+			a_issue := a_error_at(a_next.a_start, a_pair("non-exhaustive match, missing ", a_missing))
+			_ = a_issue
+		}
+		return ctor_a_Term(a_line, a_value.a_smt, a_value.a_kind, a_safe, a_scan(a_source, a_next.a_end))
+	}
+	a_rest := a_enum_arm(a_ctx, a_subject, a_local, a_next, a_variants, a_tags, a_covered)
+	_ = a_rest
+	a_same_kind := a_coerce(a_ctx, a_value, a_rest.a_kind)
+	_ = a_same_kind
+	a_result_kind := a_join_kind(a_value.a_kind, a_rest.a_kind)
+	_ = a_result_kind
+	a_result_smt := a_three(a_three("(ite ", a_smt_when, " "), a_three(a_value.a_smt, " ", a_rest.a_smt), ")")
+	_ = a_result_smt
+	return ctor_a_Term(a_pair(a_line, a_rest.a_go_code), a_result_smt, a_result_kind, a_both(a_safe, a_rest.a_safe), a_rest.a_next)
+}
+func a_enum_match(a_ctx a_Core, a_match_token a_Token, a_after a_Token) a_Term {
+	a_subject := a_core_expression(a_ctx, a_after, amber.Integer("1"))
+	_ = a_subject
+	if !a_is_enum(a_ctx, a_subject.a_kind) {
+		a_issue := a_error_at(a_match_token.a_start, "match requires an enum value")
+		_ = a_issue
+	}
+	a_start := a_take(a_ctx.a_source, a_subject.a_next, "{")
+	_ = a_start
+	if a_same(a_start.a_spelling, "}") {
+		a_issue := a_error_at(a_start.a_start, "match requires at least one arm")
+		_ = a_issue
+	}
+	a_variants := a_enum_first(a_ctx, a_subject.a_kind)
+	_ = a_variants
+	a_tags := a_enum_nonempty(a_ctx, a_subject.a_kind, a_variants).a_tags
+	_ = a_tags
+	a_local := a_pair("amber_match_", amber.Format(a_match_token.a_start))
+	_ = a_local
+	a_arms := a_enum_arm(a_ctx, a_subject, a_local, a_start, a_variants, a_tags, "")
+	_ = a_arms
+	a_header_code := a_three("func() amber.", a_base(a_ctx, a_arms.a_kind), " {\n")
+	_ = a_header_code
+	a_set_local := a_three(a_pair(a_local, " := "), a_subject.a_go_code, "\n")
+	_ = a_set_local
+	a_code := a_three(a_pair(a_header_code, a_set_local), a_arms.a_go_code, "panic(\"unreachable enum match\")\n}()")
+	_ = a_code
+	return ctor_a_Term(a_code, a_arms.a_smt, a_arms.a_kind, a_both(a_subject.a_safe, a_arms.a_safe), a_arms.a_next)
+}
+
+type a_VariantSpec struct {
+	a_tag    a_Token
+	a_fields amber.String
+	a_next   a_Token
+}
+
+func ctor_a_VariantSpec(a_tag a_Token, a_fields amber.String, a_next a_Token) a_VariantSpec {
+	return a_VariantSpec{a_tag, a_fields, a_next}
+}
+
+type a_VariantList struct {
+	a_tags      amber.String
+	a_smt       amber.String
+	a_decoder   amber.String
+	a_validator amber.String
+	a_next      a_Token
+}
+
+func ctor_a_VariantList(a_tags amber.String, a_smt amber.String, a_decoder amber.String, a_validator amber.String, a_next a_Token) a_VariantList {
+	return a_VariantList{a_tags, a_smt, a_decoder, a_validator, a_next}
+}
+
+type a_EnumSchema struct {
+	a_sorts  amber.String
+	a_bodies amber.String
+}
+
+func ctor_a_EnumSchema(a_sorts amber.String, a_bodies amber.String) a_EnumSchema {
+	return a_EnumSchema{a_sorts, a_bodies}
+}
+func a_is_enum(a_ctx a_Core, a_kind amber.String) amber.Bool {
+	if (a_same(a_kind, "Int") || a_same(a_kind, "Bool")) || a_same(a_kind, "") {
+		return false
+	}
+	return (!amber.Equal(a_declaration(a_ctx, a_ctx.a_declarations, "enum", a_kind).a_kind, amber.Integer("0")))
+}
+func a_smt_sort(a_ctx a_Core, a_kind amber.String) amber.String {
+	if a_is_enum(a_ctx, a_kind) {
+		return a_pair("type$", a_kind)
+	}
+	return a_base(a_ctx, a_kind)
+}
+func a_enum_symbol(a_kind amber.String, a_tag amber.String) amber.String {
+	return a_three(a_pair("variant$", a_kind), "$", a_tag)
+}
+func a_enum_field_symbol(a_kind amber.String, a_tag amber.String, a_index amber.Int) amber.String {
+	return a_three(a_pair("field$", a_kind), a_pair("$", a_tag), a_pair("$", amber.Format(a_index)))
+}
+func a_enum_test(a_kind amber.String, a_tag amber.String, a_value amber.String) amber.String {
+	return a_smt_unary(a_three("(_ is ", a_enum_symbol(a_kind, a_tag), ")"), a_value)
+}
+func a_word_end(a_names amber.String) amber.Int {
+	return a_until_byte(a_names, amber.Integer("0"), amber.Integer("32"))
+}
+func a_first_word(a_names amber.String) amber.String {
+	return amber.Slice(a_names, amber.Integer("0"), a_word_end(a_names))
+}
+func a_other_words(a_names amber.String) amber.String {
+	return amber.Slice(a_names, a_step(a_word_end(a_names)), amber.Length(a_names))
+}
+func a_has_word(a_names amber.String, a_wanted amber.String) amber.Bool {
+	if a_same(a_names, "") {
+		return false
+	}
+	if a_same(a_first_word(a_names), a_wanted) {
+		return true
+	}
+	return a_has_word(a_other_words(a_names), a_wanted)
+}
+func a_enum_first(a_ctx a_Core, a_kind amber.String) a_Token {
+	a_id := a_declaration(a_ctx, a_ctx.a_declarations, "enum", a_kind)
+	_ = a_id
+	return a_take(a_ctx.a_source, a_scan(a_ctx.a_source, a_id.a_end), "{")
+}
+func a_enum_fields(a_ctx a_Core, a_token a_Token) a_Parsed {
+	a_source := a_ctx.a_source
+	_ = a_source
+	if a_same(a_token.a_spelling, ")") {
+		return ctor_a_Parsed("", a_scan(a_source, a_token.a_end))
+	}
+	a_tail := a_enum_fields(a_ctx, a_after_comma(a_source, a_recognized_type(a_ctx, a_token)))
+	_ = a_tail
+	return ctor_a_Parsed(a_three(a_token.a_spelling, " ", a_tail.a_code), a_tail.a_next)
+}
+func a_variant_spec(a_ctx a_Core, a_tag a_Token) a_VariantSpec {
+	a_id := a_check_name(a_ctx.a_source, a_tag)
+	_ = a_id
+	if a_same(a_id.a_next.a_spelling, "(") {
+		a_fields := a_enum_fields(a_ctx, a_scan(a_ctx.a_source, a_id.a_next.a_end))
+		_ = a_fields
+		return ctor_a_VariantSpec(a_tag, a_fields.a_code, a_fields.a_next)
+	}
+	return ctor_a_VariantSpec(a_tag, "", a_id.a_next)
+}
+func a_enum_next(a_source amber.String, a_token a_Token) a_Token {
+	if a_same(a_token.a_spelling, ",") {
+		return a_scan(a_source, a_token.a_end)
+	}
+	if !a_same(a_token.a_spelling, "}") {
+		a_issue := a_error_at(a_token.a_start, "expected a comma or closing brace")
+		_ = a_issue
+	}
+	return a_token
+}
+func a_find_variant(a_ctx a_Core, a_at a_Token, a_name a_Token) a_VariantSpec {
+	if a_same(a_at.a_spelling, "}") {
+		return ctor_a_VariantSpec(a_name, a_error_at(a_name.a_start, a_pair("unknown variant ", a_name.a_spelling)), a_at)
+	}
+	a_spec := a_variant_spec(a_ctx, a_at)
+	_ = a_spec
+	if a_same(a_at.a_spelling, a_name.a_spelling) {
+		return a_spec
+	}
+	return a_find_variant(a_ctx, a_enum_next(a_ctx.a_source, a_spec.a_next), a_name)
+}
+func a_enum_smt_fields(a_ctx a_Core, a_kind amber.String, a_tag amber.String, a_fields amber.String, a_index amber.Int) amber.String {
+	if a_same(a_fields, "") {
+		return ""
+	}
+	a_this := a_three(a_pair(" (", a_enum_field_symbol(a_kind, a_tag, a_index)), " ", a_pair(a_smt_sort(a_ctx, a_first_word(a_fields)), ")"))
+	_ = a_this
+	return a_pair(a_this, a_enum_smt_fields(a_ctx, a_kind, a_tag, a_other_words(a_fields), a_step(a_index)))
+}
+func a_enum_decode_fields(a_ctx a_Core, a_fields amber.String, a_index amber.Int) amber.String {
+	if a_same(a_fields, "") {
+		return ""
+	}
+	a_item := a_three(a_decoder(a_ctx, a_first_word(a_fields)), "(items, ", a_pair(amber.Format(a_index), ")"))
+	_ = a_item
+	return a_pair(a_pair(", ", a_item), a_enum_decode_fields(a_ctx, a_other_words(a_fields), a_step(a_index)))
+}
+func a_enum_field_count(a_fields amber.String) amber.Int {
+	if a_same(a_fields, "") {
+		return amber.Integer("0")
+	}
+	return a_step(a_enum_field_count(a_other_words(a_fields)))
+}
+func a_enum_valid_fields(a_ctx a_Core, a_fields amber.String, a_index amber.Int) amber.String {
+	if a_same(a_fields, "") {
+		return "true"
+	}
+	a_kind := a_first_word(a_fields)
+	_ = a_kind
+	a_arg := a_three("value.Field(", amber.Format(a_index), ")")
+	_ = a_arg
+	a_assert_type := a_three("amber.IsValue[amber.", a_base(a_ctx, a_kind), a_three("](", a_arg, ")"))
+	_ = a_assert_type
+	a_converted := a_three(a_arg, ".(amber.", a_pair(a_base(a_ctx, a_kind), ")"))
+	_ = a_converted
+	a_current := a_go_and(a_assert_type, a_go_domain(a_ctx, a_kind, a_converted))
+	_ = a_current
+	return a_go_and(a_current, a_enum_valid_fields(a_ctx, a_other_words(a_fields), a_step(a_index)))
+}
+func a_enum_go_construct(a_kind amber.String, a_tag amber.String, a_arguments amber.String) amber.String {
+	return a_three("amber.NewVariant(", a_three(amber.Quote(a_kind), ", ", amber.Quote(a_tag)), a_pair(a_arguments, ")"))
+}
+func a_enum_case_code(a_ctx a_Core, a_kind amber.String, a_at a_Token, a_seen amber.String) a_VariantList {
+	a_source := a_ctx.a_source
+	_ = a_source
+	if a_same(a_at.a_spelling, "}") {
+		return ctor_a_VariantList(a_seen, "", "", "", a_scan(a_source, a_at.a_end))
+	}
+	a_tag := a_at.a_spelling
+	_ = a_tag
+	if a_has_word(a_seen, a_tag) {
+		a_issue := a_error_at(a_at.a_start, a_pair("duplicate variant ", a_tag))
+		_ = a_issue
+	}
+	a_spec := a_variant_spec(a_ctx, a_at)
+	_ = a_spec
+	a_rest := a_enum_case_code(a_ctx, a_kind, a_enum_next(a_source, a_spec.a_next), a_three(a_seen, a_tag, " "))
+	_ = a_rest
+	a_smt := a_three(a_pair("(", a_enum_symbol(a_kind, a_tag)), a_enum_smt_fields(a_ctx, a_kind, a_tag, a_spec.a_fields, amber.Integer("0")), ") ")
+	_ = a_smt
+	a_count := amber.Format(a_enum_field_count(a_spec.a_fields))
+	_ = a_count
+	a_read := a_three("case ", amber.Quote(a_tag), ":\n")
+	_ = a_read
+	a_arity := a_three("amber.CheckArity(items, ", a_count, ")\n")
+	_ = a_arity
+	a_result_code := a_three("return ", a_enum_go_construct(a_kind, a_tag, a_enum_decode_fields(a_ctx, a_spec.a_fields, amber.Integer("0"))), "\n")
+	_ = a_result_code
+	a_validate_tag := a_three("value.Is(", a_three(amber.Quote(a_kind), ", ", amber.Quote(a_tag)), ")")
+	_ = a_validate_tag
+	a_validate_arity := a_pair("value.Arity() == ", a_count)
+	_ = a_validate_arity
+	a_all_checks := a_go_and(a_validate_tag, a_go_and(a_validate_arity, a_enum_valid_fields(a_ctx, a_spec.a_fields, amber.Integer("0"))))
+	_ = a_all_checks
+	a_validate := a_three("if ", a_all_checks, " { return true }\n")
+	_ = a_validate
+	return ctor_a_VariantList(a_rest.a_tags, a_pair(a_smt, a_rest.a_smt), a_three(a_read, a_pair(a_arity, a_result_code), a_rest.a_decoder), a_pair(a_validate, a_rest.a_validator), a_rest.a_next)
+}
+func a_enum_nonempty(a_ctx a_Core, a_kind amber.String, a_start a_Token) a_VariantList {
+	a_variants := a_enum_case_code(a_ctx, a_kind, a_start, "")
+	_ = a_variants
+	if a_same(a_variants.a_tags, "") {
+		a_issue := a_error_at(a_start.a_start, a_pair("enum must have a variant: ", a_kind))
+		_ = a_issue
+	}
+	return a_variants
+}
+func a_enum_layout(a_ctx a_Core, a_id a_Token) a_Parsed {
+	a_kind := a_id.a_spelling
+	_ = a_kind
+	a_variants := a_enum_nonempty(a_ctx, a_kind, a_take(a_ctx.a_source, a_scan(a_ctx.a_source, a_id.a_end), "{"))
+	_ = a_variants
+	a_guard := a_three(a_pair("func valid_", a_kind), "(value amber.Variant) bool {\n", a_pair(a_variants.a_validator, "return false\n}\n"))
+	_ = a_guard
+	a_read := a_three(a_pair("func decode_", a_kind), "(values amber.Arguments, index int) amber.Variant {\nreturn amber.ReadVariant(values, index, ", amber.Quote(a_kind))
+	_ = a_read
+	a_cases := a_three(", func(tag string, items amber.Arguments) amber.Variant {\nswitch tag {\n", a_variants.a_decoder, "}\n")
+	_ = a_cases
+	a_unknown := a_three("amber.Fail(", amber.Quote(a_pair("unknown variant for ", a_kind)), " + \": \" + tag)\nreturn amber.Variant{}\n})\n}\n")
+	_ = a_unknown
+	return ctor_a_Parsed(a_three(a_guard, a_pair(a_read, a_cases), a_unknown), a_variants.a_next)
+}
+func a_enum_acyclic_fields(a_ctx a_Core, a_fields amber.String, a_path amber.String, a_at a_Token) amber.String {
+	if a_same(a_fields, "") {
+		return ""
+	}
+	a_kind := a_first_word(a_fields)
+	_ = a_kind
+	if a_is_enum(a_ctx, a_kind) {
+		if a_has_word(a_path, a_kind) {
+			a_issue := a_error_at(a_at.a_start, a_pair("recursive enum payload type ", a_kind))
+			_ = a_issue
+		}
+		a_checked := a_enum_acyclic(a_ctx, a_enum_first(a_ctx, a_kind), a_three(a_path, a_kind, " "))
+		_ = a_checked
+	}
+	return a_enum_acyclic_fields(a_ctx, a_other_words(a_fields), a_path, a_at)
+}
+func a_enum_acyclic(a_ctx a_Core, a_at a_Token, a_path amber.String) amber.String {
+	if a_same(a_at.a_spelling, "}") {
+		return ""
+	}
+	a_spec := a_variant_spec(a_ctx, a_at)
+	_ = a_spec
+	a_checked := a_enum_acyclic_fields(a_ctx, a_spec.a_fields, a_path, a_at)
+	_ = a_checked
+	return a_enum_acyclic(a_ctx, a_enum_next(a_ctx.a_source, a_spec.a_next), a_path)
+}
+func a_enum_schema(a_ctx a_Core, a_at a_Token) a_EnumSchema {
+	a_source := a_ctx.a_source
+	_ = a_source
+	if amber.Equal(a_at.a_kind, amber.Integer("0")) {
+		return ctor_a_EnumSchema("", "")
+	}
+	if a_same(a_at.a_spelling, "enum") {
+		a_id := a_scan(a_source, a_at.a_end)
+		_ = a_id
+		a_name := a_check_name(a_source, a_id)
+		_ = a_name
+		a_kind := a_id.a_spelling
+		_ = a_kind
+		a_unique := a_unique_declaration(a_ctx, "enum", a_id)
+		_ = a_unique
+		if ((a_same(a_kind, "Int") || a_same(a_kind, "Bool")) || a_same(a_kind, "String")) || (!amber.Equal(a_declaration(a_ctx, a_ctx.a_declarations, "type", a_kind).a_kind, amber.Integer("0"))) {
+			a_issue := a_error_at(a_id.a_start, a_pair("duplicate or built-in type ", a_kind))
+			_ = a_issue
+		}
+		a_start := a_take(a_source, a_name.a_next, "{")
+		_ = a_start
+		a_list := a_enum_nonempty(a_ctx, a_kind, a_start)
+		_ = a_list
+		a_acyclic := a_enum_acyclic(a_ctx, a_start, a_pair(a_kind, " "))
+		_ = a_acyclic
+		a_tail := a_enum_schema(a_ctx, a_list.a_next)
+		_ = a_tail
+		return ctor_a_EnumSchema(a_pair(a_three("(type$", a_kind, " 0) "), a_tail.a_sorts), a_three("(", a_list.a_smt, a_pair(") ", a_tail.a_bodies)))
+	}
+	return a_enum_schema(a_ctx, a_scan(a_source, a_at.a_end))
+}
+func a_schema_preamble(a_ctx a_Core) amber.String {
+	a_schema := a_enum_schema(a_ctx, a_ctx.a_declarations)
+	_ = a_schema
+	if a_same(a_schema.a_sorts, "") {
+		return ""
+	}
+	return a_three(a_three("(declare-datatypes (", a_schema.a_sorts, ") ("), a_schema.a_bodies, "))\n")
+}
+func a_enum_payload_domain(a_ctx a_Core, a_kind amber.String, a_spec a_VariantSpec, a_value amber.String, a_fields amber.String, a_index amber.Int) amber.String {
+	if a_same(a_fields, "") {
+		return "true"
+	}
+	a_selected := a_smt_unary(a_enum_field_symbol(a_kind, a_spec.a_tag.a_spelling, a_index), a_value)
+	_ = a_selected
+	a_component := a_first_word(a_fields)
+	_ = a_component
+	a_rule := a_domain(a_ctx, a_component, ctor_a_Term("", a_selected, a_component, "true", a_spec.a_tag))
+	_ = a_rule
+	return a_both(a_rule, a_enum_payload_domain(a_ctx, a_kind, a_spec, a_value, a_other_words(a_fields), a_step(a_index)))
+}
+func a_enum_domain_cases(a_ctx a_Core, a_kind amber.String, a_at a_Token, a_value amber.String) amber.String {
+	if a_same(a_at.a_spelling, "}") {
+		return "true"
+	}
+	a_spec := a_variant_spec(a_ctx, a_at)
+	_ = a_spec
+	a_test := a_enum_test(a_kind, a_at.a_spelling, a_value)
+	_ = a_test
+	a_rule := a_guarded(a_test, a_enum_payload_domain(a_ctx, a_kind, a_spec, a_value, a_spec.a_fields, amber.Integer("0")))
+	_ = a_rule
+	return a_both(a_rule, a_enum_domain_cases(a_ctx, a_kind, a_enum_next(a_ctx.a_source, a_spec.a_next), a_value))
+}
+func a_enum_domain(a_ctx a_Core, a_kind amber.String, a_value amber.String) amber.String {
+	return a_enum_domain_cases(a_ctx, a_kind, a_enum_first(a_ctx, a_kind), a_value)
+}
 func a_core_primary(a_ctx a_Core, a_token a_Token) a_Term {
 	a_source := a_ctx.a_source
 	_ = a_source
@@ -297,6 +807,9 @@ func a_core_primary(a_ctx a_Core, a_token a_Token) a_Term {
 	if a_same(a_token.a_spelling, "true") || a_same(a_token.a_spelling, "false") {
 		return ctor_a_Term(a_token.a_spelling, a_token.a_spelling, "Bool", "true", a_after)
 	}
+	if a_same(a_token.a_spelling, "match") {
+		return a_enum_match(a_ctx, a_token, a_after)
+	}
 	if a_same(a_token.a_spelling, "if") {
 		a_condition := a_core_expression(a_ctx, a_after, amber.Integer("1"))
 		_ = a_condition
@@ -308,13 +821,13 @@ func a_core_primary(a_ctx a_Core, a_token a_Token) a_Term {
 		_ = a_opposite
 		a_no := a_core_expression(a_ctx, a_take(a_source, a_opposite, "{"), amber.Integer("1"))
 		_ = a_no
-		a_same_type := a_coerce(a_yes, a_no.a_kind)
+		a_same_type := a_coerce(a_ctx, a_yes, a_no.a_kind)
 		_ = a_same_type
 		a_selected_type := a_join_kind(a_yes.a_kind, a_no.a_kind)
 		_ = a_selected_type
 		a_go_yes := a_three(a_pair(" { return ", a_yes.a_go_code), " }; return ", a_no.a_go_code)
 		_ = a_go_yes
-		a_go_code := a_three(a_three("func() amber.", a_base(a_selected_type), " { if "), a_condition.a_go_code, a_pair(a_go_yes, " }()"))
+		a_go_code := a_three(a_three("func() amber.", a_base(a_ctx, a_selected_type), " { if "), a_condition.a_go_code, a_pair(a_go_yes, " }()"))
 		_ = a_go_code
 		a_smt := a_three(a_three("(ite ", a_condition.a_smt, " "), a_three(a_yes.a_smt, " ", a_no.a_smt), ")")
 		_ = a_smt
@@ -335,7 +848,7 @@ func a_core_primary(a_ctx a_Core, a_token a_Token) a_Term {
 			_ = a_bool_check
 			return ctor_a_Term(a_three("(!", a_operand.a_go_code, ")"), a_smt_unary("not", a_operand.a_smt), "Bool", a_operand.a_safe, a_operand.a_next)
 		}
-		a_int_check := a_coerce(a_operand, "Int")
+		a_int_check := a_coerce(a_ctx, a_operand, "Int")
 		_ = a_int_check
 		return ctor_a_Term(a_three("amber.Neg(", a_operand.a_go_code, ")"), a_smt_unary("-", a_operand.a_smt), "Int", a_operand.a_safe, a_operand.a_next)
 	}
@@ -365,10 +878,13 @@ func a_core_primary(a_ctx a_Core, a_token a_Token) a_Term {
 	if a_same(a_after.a_spelling, "(") && amber.Equal(a_token.a_kind, amber.Integer("1")) {
 		return a_core_call(a_ctx, a_token, a_scan(a_source, a_after.a_end))
 	}
+	if a_same(a_after.a_spelling, ".") && a_is_enum(a_ctx, a_token.a_spelling) {
+		return a_enum_constructor(a_ctx, a_token, a_scan(a_source, a_after.a_end))
+	}
 	a_local := a_binding(a_ctx.a_bindings, a_token.a_spelling, amber.Integer("0"), a_after)
 	_ = a_local
 	if a_same(a_local.a_kind, "") {
-		a_unknown := a_error_at(a_token.a_start, a_pair("unknown scalar value ", a_token.a_spelling))
+		a_unknown := a_error_at(a_token.a_start, a_pair("unknown value ", a_token.a_spelling))
 		_ = a_unknown
 	}
 	return a_local
@@ -380,7 +896,7 @@ func a_storage_read(a_ctx a_Core, a_at a_Token, a_current amber.String) a_Term {
 	}
 	a_key := a_core_expression(a_ctx, a_at, amber.Integer("1"))
 	_ = a_key
-	a_checked := a_coerce(a_key, "Int")
+	a_checked := a_coerce(a_ctx, a_key, "Int")
 	_ = a_checked
 	a_code := a_three("amber_storage.Load(", a_key.a_go_code, ")")
 	_ = a_code
@@ -409,9 +925,9 @@ func a_smt_op(a_op amber.String) amber.String {
 	}
 	return a_op
 }
-func a_operand_kind(a_op amber.String, a_left a_Term, a_right a_Term) amber.String {
+func a_operand_kind(a_ctx a_Core, a_op amber.String, a_left a_Term, a_right a_Term) amber.String {
 	if a_same(a_op, "==") || a_same(a_op, "!=") {
-		a_check := a_coerce(a_left, a_right.a_kind)
+		a_check := a_coerce(a_ctx, a_left, a_right.a_kind)
 		_ = a_check
 		return "Bool"
 	}
@@ -422,9 +938,9 @@ func a_operand_kind(a_op amber.String, a_left a_Term, a_right a_Term) amber.Stri
 		_ = a_rhs_ok
 		return "Bool"
 	}
-	a_left_int := a_coerce(a_left, "Int")
+	a_left_int := a_coerce(a_ctx, a_left, "Int")
 	_ = a_left_int
-	a_right_int := a_coerce(a_right, "Int")
+	a_right_int := a_coerce(a_ctx, a_right, "Int")
 	_ = a_right_int
 	if amber.Equal(a_precedence(a_op), amber.Integer("4")) {
 		return "Bool"
@@ -450,11 +966,22 @@ func a_core_infix(a_ctx a_Core, a_left a_Term, a_minimum amber.Int) a_Term {
 	}
 	a_right := a_core_expression(a_ctx, a_scan(a_ctx.a_source, a_left.a_next.a_end), a_step(a_priority))
 	_ = a_right
-	a_kind := a_operand_kind(a_op, a_left, a_right)
+	a_kind := a_operand_kind(a_ctx, a_op, a_left, a_right)
 	_ = a_kind
-	a_term := ctor_a_Term(a_binary(a_op, a_left.a_go_code, a_right.a_go_code), a_smt_binary(a_smt_op(a_op), a_left.a_smt, a_right.a_smt), a_kind, a_binary_safety(a_op, a_left, a_right), a_right.a_next)
+	a_term := ctor_a_Term(a_core_binary(a_ctx, a_op, a_left, a_right), a_smt_binary(a_smt_op(a_op), a_left.a_smt, a_right.a_smt), a_kind, a_binary_safety(a_op, a_left, a_right), a_right.a_next)
 	_ = a_term
 	return a_core_infix(a_ctx, a_term, a_minimum)
+}
+func a_core_binary(a_ctx a_Core, a_op amber.String, a_left a_Term, a_right a_Term) amber.String {
+	if a_is_enum(a_ctx, a_left.a_kind) {
+		a_eq := a_three("amber.VariantEqual(", a_three(a_left.a_go_code, ", ", a_right.a_go_code), ")")
+		_ = a_eq
+		if a_same(a_op, "!=") {
+			return a_three("(!", a_eq, ")")
+		}
+		return a_eq
+	}
+	return a_binary(a_op, a_left.a_go_code, a_right.a_go_code)
 }
 func a_core_expression(a_ctx a_Core, a_token a_Token, a_minimum amber.Int) a_Term {
 	return a_core_infix(a_ctx, a_core_primary(a_ctx, a_token), a_minimum)
@@ -521,9 +1048,12 @@ func a_join_comma(a_head amber.String, a_tail amber.String) amber.String {
 	}
 	return a_three(a_head, ", ", a_tail)
 }
-func a_decoder(a_kind amber.String) amber.String {
+func a_decoder(a_ctx a_Core, a_kind amber.String) amber.String {
 	if a_same(a_kind, "Bool") {
 		return "amber.ReadBool"
+	}
+	if a_is_enum(a_ctx, a_kind) {
+		return a_pair("decode_", a_kind)
 	}
 	return "amber.ReadInt"
 }
@@ -543,7 +1073,7 @@ func a_parameters(a_ctx a_Core, a_formal a_Token, a_actual a_Token, a_bind_actua
 	_ = a_next
 	a_value := a_param_value(a_ctx, a_type_token, a_formal, a_actual, a_bind_actual)
 	_ = a_value
-	a_convert := a_coerce(a_value, a_kind)
+	a_convert := a_coerce(a_ctx, a_value, a_kind)
 	_ = a_convert
 	a_arg_next := a_advance_argument(a_source, a_value.a_next, a_bind_actual, a_next)
 	_ = a_arg_next
@@ -559,13 +1089,13 @@ func a_parameters(a_ctx a_Core, a_formal a_Token, a_actual a_Token, a_bind_actua
 	_ = a_bindings
 	a_constraint := a_both(a_value.a_safe, a_both(a_domain(a_ctx, a_kind, a_value), a_tail.a_domain))
 	_ = a_constraint
-	a_go_params := a_join_comma(a_three(a_id.a_code, " amber.", a_base(a_kind)), a_tail.a_go_code)
+	a_go_params := a_join_comma(a_three(a_id.a_code, " amber.", a_base(a_ctx, a_kind)), a_tail.a_go_code)
 	_ = a_go_params
-	a_declares := a_pair(a_three(a_pair("(declare-const ", a_id.a_code), " ", a_base(a_kind)), ")\n")
+	a_declares := a_pair(a_three(a_pair("(declare-const ", a_id.a_code), " ", a_smt_sort(a_ctx, a_kind)), ")\n")
 	_ = a_declares
-	a_read := a_three(a_three(a_id.a_code, " := ", a_decoder(a_kind)), a_three("(values, ", amber.Format(a_index), ")\n"), a_tail.a_go_decode)
+	a_read := a_three(a_three(a_id.a_code, " := ", a_decoder(a_ctx, a_kind)), a_three("(values, ", amber.Format(a_index), ")\n"), a_tail.a_go_decode)
 	_ = a_read
-	a_go_constraints := a_go_and(a_go_domain(a_kind, a_id.a_code), a_tail.a_go_check)
+	a_go_constraints := a_go_and(a_go_domain(a_ctx, a_kind, a_id.a_code), a_tail.a_go_check)
 	_ = a_go_constraints
 	return ctor_a_Parameters(a_bindings, a_go_params, a_pair(a_declares, a_tail.a_smt_declarations), a_constraint, a_go_constraints, a_join_comma(a_value.a_go_code, a_tail.a_go_args), a_read, a_tail.a_count, a_tail.a_next, a_tail.a_argument_next)
 }
@@ -650,7 +1180,7 @@ func a_body_expression(a_ctx a_Core, a_token a_Token) a_CheckedBody {
 func a_continue_body(a_ctx a_Core, a_id a_Token, a_value a_Term, a_state_after amber.String) a_CheckedBody {
 	a_scope := a_pair_name(a_id.a_spelling, a_value.a_kind, a_value.a_smt, a_ctx.a_bindings)
 	_ = a_scope
-	a_inner := ctor_a_Core(a_ctx.a_source, a_ctx.a_declarations, a_scope, a_ctx.a_call_depth, a_ctx.a_calls, a_state_after)
+	a_inner := ctor_a_Core(a_ctx.a_source, a_ctx.a_declarations, a_scope, a_ctx.a_call_depth, a_ctx.a_calls, a_state_after, a_ctx.a_schema)
 	_ = a_inner
 	a_tail := a_body_expression(a_inner, a_take(a_ctx.a_source, a_value.a_next, ";"))
 	_ = a_tail
@@ -675,9 +1205,9 @@ func a_storage_save(a_ctx a_Core, a_id a_Token, a_save_token a_Token) a_CheckedB
 	_ = a_key
 	a_value := a_core_expression(a_ctx, a_take(a_source, a_key.a_next, ","), amber.Integer("1"))
 	_ = a_value
-	a_checked_key := a_coerce(a_key, "Int")
+	a_checked_key := a_coerce(a_ctx, a_key, "Int")
 	_ = a_checked_key
-	a_checked_value := a_coerce(a_value, "Int")
+	a_checked_value := a_coerce(a_ctx, a_value, "Int")
 	_ = a_checked_value
 	a_code := a_three("amber_storage.Save(", a_three(a_key.a_go_code, ", ", a_value.a_go_code), ")")
 	_ = a_code
@@ -716,17 +1246,17 @@ func a_core_call(a_ctx a_Core, a_token a_Token, a_actual a_Token) a_Term {
 	_ = a_output
 	a_from := a_effects_end(a_source, a_recognized_type(a_ctx, a_output))
 	_ = a_from
-	a_pure := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, a_step(a_ctx.a_call_depth), false, "")
+	a_pure := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, a_step(a_ctx.a_call_depth), false, "", a_ctx.a_schema)
 	_ = a_pure
 	a_pre := a_clauses(a_pure, a_from, "requires")
 	_ = a_pre
-	a_callee := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, a_step(a_ctx.a_call_depth), true, "")
+	a_callee := ctor_a_Core(a_source, a_ctx.a_declarations, a_params.a_bindings, a_step(a_ctx.a_call_depth), true, "", a_ctx.a_schema)
 	_ = a_callee
 	a_implementation := a_body_expression(a_callee, a_take(a_source, a_pre.a_next, "{"))
 	_ = a_implementation
 	a_value := a_implementation.a_value
 	_ = a_value
-	a_output_ok := a_coerce(a_value, a_output.a_spelling)
+	a_output_ok := a_coerce(a_ctx, a_value, a_output.a_spelling)
 	_ = a_output_ok
 	a_safe := a_both(a_params.a_domain, a_both(a_pre.a_pre, a_both(a_value.a_safe, a_domain(a_ctx, a_output.a_spelling, a_value))))
 	_ = a_safe
@@ -741,7 +1271,7 @@ func a_is_verified(a_source amber.String, a_token a_Token) amber.Bool {
 	if amber.Equal(a_token.a_kind, amber.Integer("0")) {
 		return false
 	}
-	if (((a_same(a_token.a_spelling, "type") || a_same(a_token.a_spelling, "requires")) || a_same(a_token.a_spelling, "ensures")) || a_same(a_token.a_spelling, "property")) || a_same(a_token.a_spelling, "private") {
+	if ((((a_same(a_token.a_spelling, "type") || a_same(a_token.a_spelling, "enum")) || a_same(a_token.a_spelling, "requires")) || a_same(a_token.a_spelling, "ensures")) || a_same(a_token.a_spelling, "property")) || a_same(a_token.a_spelling, "private") {
 		return true
 	}
 	if a_same(a_token.a_spelling, "effects") {
@@ -759,8 +1289,8 @@ func a_verified_declarations(a_ctx a_Core, a_token a_Token) a_VerifiedModule {
 	if amber.Equal(a_token.a_kind, amber.Integer("0")) {
 		return ctor_a_VerifiedModule("", "", "", "")
 	}
-	if a_same(a_token.a_spelling, "type") {
-		a_decl := a_verified_refinement(a_ctx, a_scan(a_source, a_token.a_end))
+	if a_same(a_token.a_spelling, "type") || a_same(a_token.a_spelling, "enum") {
+		a_decl := a_verified_type_decl(a_ctx, a_token)
 		_ = a_decl
 		a_rest := a_verified_declarations(a_ctx, a_decl.a_next)
 		_ = a_rest
@@ -797,11 +1327,23 @@ func a_verified_declarations(a_ctx a_Core, a_token a_Token) a_VerifiedModule {
 	}
 	return ctor_a_VerifiedModule(a_error_at(a_token.a_start, a_pair("unsupported declaration in verified core: ", a_token.a_spelling)), "", "", "")
 }
+func a_verified_type_decl(a_ctx a_Core, a_token a_Token) a_Parsed {
+	a_id := a_scan(a_ctx.a_source, a_token.a_end)
+	_ = a_id
+	if a_same(a_token.a_spelling, "enum") {
+		return a_enum_layout(a_ctx, a_id)
+	}
+	return a_verified_refinement(a_ctx, a_id)
+}
 func a_verified_module(a_source amber.String, a_start a_Token) amber.String {
 	return a_verified_executable(a_verified_program(a_source, a_start))
 }
 func a_verified_program(a_source amber.String, a_start a_Token) a_VerifiedModule {
-	a_ctx := ctor_a_Core(a_source, a_start, "", amber.Integer("0"), false, "")
+	a_initial := ctor_a_Core(a_source, a_start, "", amber.Integer("0"), false, "", "")
+	_ = a_initial
+	a_schema := a_schema_preamble(a_initial)
+	_ = a_schema
+	a_ctx := ctor_a_Core(a_source, a_start, "", amber.Integer("0"), false, "", a_schema)
 	_ = a_ctx
 	return a_verified_declarations(a_ctx, a_start)
 }
@@ -845,8 +1387,8 @@ func a_solved(a_answer amber.String, a_expected amber.String) amber.Bool {
 	_ = a_length
 	return ((amber.Greater(amber.Length(a_answer), a_length) && a_same(amber.Slice(a_answer, amber.Integer("0"), a_length), a_expected)) && (amber.Equal(amber.Byte(a_answer, a_length), amber.Integer("10")) || amber.Equal(amber.Byte(a_answer, a_length), amber.Integer("13"))))
 }
-func a_establish(a_position amber.Int, a_declarations_code amber.String, a_formula amber.String, a_expected amber.String, a_description amber.String) amber.String {
-	a_query := a_solver_preamble(a_declarations_code, a_formula)
+func a_establish(a_ctx a_Core, a_position amber.Int, a_declarations_code amber.String, a_formula amber.String, a_expected amber.String, a_description amber.String) amber.String {
+	a_query := a_solver_preamble(a_pair(a_ctx.a_schema, a_declarations_code), a_formula)
 	_ = a_query
 	a_answer := amber.Solve(a_query)
 	_ = a_answer
@@ -866,10 +1408,11 @@ type a_Core struct {
 	a_call_depth   amber.Int
 	a_calls        amber.Bool
 	a_state        amber.String
+	a_schema       amber.String
 }
 
-func ctor_a_Core(a_source amber.String, a_declarations a_Token, a_bindings amber.String, a_call_depth amber.Int, a_calls amber.Bool, a_state amber.String) a_Core {
-	return a_Core{a_source, a_declarations, a_bindings, a_call_depth, a_calls, a_state}
+func ctor_a_Core(a_source amber.String, a_declarations a_Token, a_bindings amber.String, a_call_depth amber.Int, a_calls amber.Bool, a_state amber.String, a_schema amber.String) a_Core {
+	return a_Core{a_source, a_declarations, a_bindings, a_call_depth, a_calls, a_state, a_schema}
 }
 
 type a_Term struct {
@@ -900,9 +1443,12 @@ type a_Parameters struct {
 func ctor_a_Parameters(a_bindings amber.String, a_go_code amber.String, a_smt_declarations amber.String, a_domain amber.String, a_go_check amber.String, a_go_args amber.String, a_go_decode amber.String, a_count amber.Int, a_next a_Token, a_argument_next a_Token) a_Parameters {
 	return a_Parameters{a_bindings, a_go_code, a_smt_declarations, a_domain, a_go_check, a_go_args, a_go_decode, a_count, a_next, a_argument_next}
 }
-func a_base(a_kind amber.String) amber.String {
+func a_base(a_ctx a_Core, a_kind amber.String) amber.String {
 	if a_same(a_kind, "Bool") {
 		return "Bool"
+	}
+	if a_is_enum(a_ctx, a_kind) {
+		return "Variant"
 	}
 	return "Int"
 }
@@ -951,8 +1497,8 @@ func a_recognized_type(a_ctx a_Core, a_token a_Token) a_Token {
 	}
 	a_found := a_declaration(a_ctx, a_ctx.a_declarations, "type", a_token.a_spelling)
 	_ = a_found
-	if (!amber.Equal(a_token.a_kind, amber.Integer("1"))) || amber.Equal(a_found.a_kind, amber.Integer("0")) {
-		a_issue := a_error_at(a_token.a_start, a_pair("unknown scalar type ", a_token.a_spelling))
+	if (!amber.Equal(a_token.a_kind, amber.Integer("1"))) || (amber.Equal(a_found.a_kind, amber.Integer("0")) && (!a_is_enum(a_ctx, a_token.a_spelling))) {
+		a_issue := a_error_at(a_token.a_start, a_pair("unknown type ", a_token.a_spelling))
 		_ = a_issue
 	}
 	return a_scan(a_ctx.a_source, a_token.a_end)
@@ -963,11 +1509,11 @@ func a_require_kind(a_value a_Term, a_expected amber.String) amber.String {
 	}
 	return a_error_at(a_value.a_next.a_start, a_three(a_pair("expected ", a_expected), ", got ", a_value.a_kind))
 }
-func a_coerce(a_value a_Term, a_expected amber.String) amber.String {
+func a_coerce(a_ctx a_Core, a_value a_Term, a_expected amber.String) amber.String {
 	if a_same(a_value.a_kind, a_expected) {
 		return ""
 	}
-	if (a_same(a_base(a_value.a_kind), "Int") && a_same(a_base(a_expected), "Int")) && (a_same(a_value.a_kind, "Int") || a_same(a_expected, "Int")) {
+	if (a_same(a_base(a_ctx, a_value.a_kind), "Int") && a_same(a_base(a_ctx, a_expected), "Int")) && (a_same(a_value.a_kind, "Int") || a_same(a_expected, "Int")) {
 		return ""
 	}
 	return a_require_kind(a_value, a_expected)
@@ -981,7 +1527,7 @@ func a_refinement_predicate(a_ctx a_Core, a_id a_Token, a_value amber.String) a_
 	_ = a_where_token
 	a_formal := a_pair_name("self", "Int", a_value, "")
 	_ = a_formal
-	a_pure := ctor_a_Core(a_ctx.a_source, a_ctx.a_declarations, a_formal, a_ctx.a_call_depth, false, "")
+	a_pure := ctor_a_Core(a_ctx.a_source, a_ctx.a_declarations, a_formal, a_ctx.a_call_depth, false, "", a_ctx.a_schema)
 	_ = a_pure
 	a_pred := a_core_expression(a_pure, a_take(a_ctx.a_source, a_where_token, "where"), amber.Integer("1"))
 	_ = a_pred
@@ -993,13 +1539,19 @@ func a_domain(a_ctx a_Core, a_kind amber.String, a_value a_Term) amber.String {
 	if a_same(a_kind, "Int") || a_same(a_kind, "Bool") {
 		return "true"
 	}
+	if a_is_enum(a_ctx, a_kind) {
+		return a_enum_domain(a_ctx, a_kind, a_value.a_smt)
+	}
 	a_id := a_declaration(a_ctx, a_ctx.a_declarations, "type", a_kind)
 	_ = a_id
 	return a_refinement_predicate(a_ctx, a_id, a_value.a_smt).a_smt
 }
-func a_go_domain(a_kind amber.String, a_name amber.String) amber.String {
+func a_go_domain(a_ctx a_Core, a_kind amber.String, a_name amber.String) amber.String {
 	if a_same(a_kind, "Bool") {
 		return "true"
+	}
+	if a_is_enum(a_ctx, a_kind) {
+		return a_three(a_pair("valid_", a_kind), "(", a_pair(a_name, ")"))
 	}
 	a_present := a_pair(a_name, " != nil")
 	_ = a_present
