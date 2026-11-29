@@ -58,6 +58,7 @@ fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> St
     let external = foreign_before(source, source_owner(source, id.start).body, id);
     if external.id.kind != 0 {
         if portable { return pair(key, portable_external(ctx, external)); }
+        if trace { return pair(key, translation_trace_external(ctx, external)); }
         return pair(key, ":null");
     }
     if same(first.spelling, "<") { return ""; }
@@ -81,7 +82,7 @@ fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> St
 fn translation_trace_effects(names: String) -> Bool effects {} {
     if same(names, "") { return true; }
     let first = first_word(names);
-    return (same(first, "Clock") || same(first, "Random") || same(first, "Storage")) && translation_trace_effects(other_words(names));
+    return (same(first, "Clock") || same(first, "Random") || same(first, "Storage") || same(first, "Foreign")) && translation_trace_effects(other_words(names));
 }
 
 fn translation_scope(ctx: Core, bindings: String, capabilities: String, trace: Bool) -> Core effects {} {
@@ -93,6 +94,25 @@ fn translation_trace_body(trace: Bool, names: String, code: String) -> String ef
     if !trace { return ""; }
     let capabilities = three(",\"effects\":[", names_json(names), "]");
     return three(capabilities, ",\"trace_body\":", ir_list(code));
+}
+
+fn translation_trace_external(ctx: Core, decl: ForeignDecl) -> String effects {} {
+    let params = foreign_params(ctx, decl, decl.id, false);
+    let signature = foreign_signature(ctx, params);
+    if !translation_trace_effects(signature.capabilities) || !translation_scalars(ctx, params.bindings, 0) {
+        return ":null";
+    }
+    let kind = base(ctx, signature.output);
+    if !same(kind, "Int") && !same(kind, "Bool") { return ":null"; }
+    let pre = foreign_pre(ctx, params, signature);
+    let post = foreign_result(ctx, params, signature, "a_result");
+    let allowed = both(params.domain, both(pre.pre, params.abi.constraint));
+    let guarantee = foreign_guarantee(ctx, decl.id, signature, "a_result", post);
+    let parameters = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, false), "]");
+    let assumptions = three(",\"assumptions\":", text.quote(allowed), pair(",\"sort\":", text.quote(kind)));
+    let capabilities = three(",\"effects\":[", names_json(signature.capabilities), "]");
+    let promises = three(",\"foreign_guarantee\":", text.quote(guarantee), "}");
+    return three(parameters, assumptions, pair(capabilities, promises));
 }
 
 fn portable_scope(ctx: Core, bindings: String, capabilities: String, calls: Bool) -> Core effects {} {

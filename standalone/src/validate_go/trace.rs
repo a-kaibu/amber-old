@@ -10,6 +10,8 @@ pub(super) const DECLARATIONS: &str = concat!(
     "(declare-fun amber_trace_roll (Int) Int)\n",
     "(declare-fun amber_trace_load (Int) Int)\n",
     "(declare-fun amber_trace_saved (Int) Bool)\n",
+    "(declare-fun amber_trace_foreign_int (Int) Int)\n",
+    "(declare-fun amber_trace_foreign_bool (Int) Bool)\n",
 );
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -17,6 +19,7 @@ pub(super) enum Capability {
     Clock,
     Random,
     Storage,
+    Foreign,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,8 +83,14 @@ impl Effect {
 }
 
 #[derive(PartialEq, Eq)]
+enum EventKind {
+    Builtin(Effect),
+    External(String),
+}
+
+#[derive(PartialEq, Eq)]
 struct Event {
-    effect: Effect,
+    kind: EventKind,
     position: String,
     guard: String,
     arguments: Vec<String>,
@@ -113,6 +122,7 @@ impl Cursor {
 pub(super) struct Trace {
     pub(super) cursor: Cursor,
     events: Vec<Event>,
+    guarantees: Vec<String>,
     bytes: usize,
 }
 
@@ -124,15 +134,52 @@ impl Trace {
                 guard: "true".into(),
             },
             events: Vec::new(),
+            guarantees: Vec::new(),
             bytes: 0,
         }
     }
 
     pub(super) fn record(&mut self, effect: Effect, arguments: Vec<String>) -> Answer<String> {
+        let response = effect.response(&self.cursor.position);
+        self.push(EventKind::Builtin(effect), arguments)?;
+        bounded(response)
+    }
+
+    pub(super) fn external(
+        &mut self,
+        name: &str,
+        sort: Sort,
+        arguments: Vec<String>,
+    ) -> Answer<String> {
+        let stream = match sort {
+            Sort::Int => "amber_trace_foreign_int",
+            Sort::Bool => "amber_trace_foreign_bool",
+        };
+        let response = format!("({stream} {})", self.cursor.position);
+        self.push(EventKind::External(name.to_owned()), arguments)?;
+        bounded(response)
+    }
+
+    pub(super) fn guarantee(&mut self, guard: &str, guarantee: &str) -> Answer<()> {
+        let guarantee = implies(&and(&self.cursor.guard, guard), guarantee);
+        if guarantee != "true" {
+            self.bytes += guarantee.len();
+            if self.bytes > MAX_TRACE_BYTES {
+                return Err("Go trace guarantees exceed the formula size limit".into());
+            }
+            self.guarantees.push(guarantee);
+        }
+        Ok(())
+    }
+
+    pub(super) fn assumptions(&self) -> String {
+        conjoin(&self.guarantees)
+    }
+
+    fn push(&mut self, kind: EventKind, arguments: Vec<String>) -> Answer<()> {
         let position = &self.cursor.position;
-        let response = effect.response(position);
         if self.cursor.guard == "false" {
-            return Ok(response);
+            return Ok(());
         }
         self.bytes += position.len() + self.cursor.guard.len();
         self.bytes += arguments.iter().map(String::len).sum::<usize>();
@@ -140,7 +187,7 @@ impl Trace {
             return Err("Go candidate trace exceeds the event or formula size limit".into());
         }
         self.events.push(Event {
-            effect,
+            kind,
             position: position.clone(),
             guard: self.cursor.guard.clone(),
             arguments,
@@ -150,7 +197,7 @@ impl Trace {
         } else {
             format!("(+ {position} 1)")
         };
-        bounded(response)
+        Ok(())
     }
 
     pub(super) fn equivalent(&self, other: &Self) -> Answer<String> {
@@ -164,11 +211,7 @@ impl Trace {
                     continue;
                 }
                 let mut any = "false".to_owned();
-                for candidate in right
-                    .events
-                    .iter()
-                    .filter(|other| other.effect == event.effect)
-                {
+                for candidate in right.events.iter().filter(|other| other.kind == event.kind) {
                     let mut matching = and(
                         &candidate.guard,
                         &equal(&event.position, &candidate.position),
@@ -191,11 +234,15 @@ impl Trace {
                 }
             }
         }
-        Ok(match conditions.as_slice() {
-            [] => "true".into(),
-            [only] => only.clone(),
-            _ => format!("(and {})", conditions.join(" ")),
-        })
+        Ok(conjoin(&conditions))
+    }
+}
+
+fn conjoin(terms: &[String]) -> String {
+    match terms {
+        [] => "true".into(),
+        [only] => only.clone(),
+        _ => format!("(and {})", terms.join(" ")),
     }
 }
 

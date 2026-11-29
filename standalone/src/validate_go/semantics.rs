@@ -118,10 +118,6 @@ impl<'a> Candidate<'a> {
                 "unsupported storage-dependent precondition of {name}"
             ));
         }
-        let code = self
-            .bodies
-            .get(name)
-            .ok_or_else(|| format!("unsupported body of {name}"))?;
         if function.parameters.len() != args.len() {
             return Err(format!("incorrect arguments for {name}"));
         }
@@ -143,6 +139,25 @@ impl<'a> Candidate<'a> {
             );
         }
         let precondition = proof::instantiate(&function.assumptions, &values)?;
+        if let Some(guarantee) = &function.foreign_guarantee {
+            let arguments = function
+                .parameters
+                .iter()
+                .map(|parameter| values[&parameter.name].clone())
+                .collect();
+            let trace = self.trace.as_mut().ok_or("foreign calls require a trace")?;
+            let term = trace.external(name, function.sort, arguments)?;
+            if self.dialect == Dialect::Amber {
+                values.insert("a_result".into(), term.clone());
+                let guarantee = proof::instantiate(guarantee, &values)?;
+                trace.guarantee(&precondition, &guarantee)?;
+            }
+            return Value::bounded(term, function.sort, and(safe, precondition));
+        }
+        let code = self
+            .bodies
+            .get(name)
+            .ok_or_else(|| format!("unsupported body of {name}"))?;
         let previous = std::mem::replace(&mut self.capabilities, &function.effects);
         let value = self.block(code, scope, depth)?;
         self.capabilities = previous;

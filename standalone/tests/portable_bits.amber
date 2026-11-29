@@ -20,3 +20,9 @@ extern go checked "math/bits" TrailingZeros64 fn trailing_zeros(mask: Mask as ui
 {
     ensures (result == 64) == (mask == 0);
 }
+
+fn any_bit(mask: Mask) -> Bool effects {Foreign}
+    ensures result == (mask != 0);
+{
+    return bit_length(mask) > 0;
+}

@@ -23,11 +23,19 @@ struct Function {
     parameters: Vec<Parameter>,
     assumptions: String,
     sort: Sort,
+    #[serde(default)]
     result: String,
     #[serde(default)]
     effects: Vec<trace::Capability>,
     #[serde(default)]
     trace_body: Json,
+    foreign_guarantee: Option<String>,
+}
+
+impl Function {
+    fn has_body(&self) -> bool {
+        self.foreign_guarantee.is_none()
+    }
 }
 
 #[derive(Deserialize)]
@@ -107,6 +115,7 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
     }
     let mut unverified = BTreeMap::new();
     let mut verified = Vec::new();
+    let mut externals = Vec::new();
     let mut bodies = BTreeMap::new();
     let mut amber_bodies = BTreeMap::new();
     for (name, function) in &reference.functions {
@@ -117,6 +126,10 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
             );
             continue;
         };
+        if !function.has_body() {
+            externals.push(name);
+            continue;
+        }
         if let Ok(body) = syntax::amber_body(&function.trace_body) {
             amber_bodies.insert(name.as_str(), body);
         }
@@ -139,6 +152,7 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
         .functions
         .iter()
         .filter_map(|(name, func)| func.as_ref().map(|func| (name, func)))
+        .filter(|(_, func)| func.has_body())
     {
         if unverified.contains_key(name.as_str()) {
             continue;
@@ -180,10 +194,11 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
     if strict && !unverified.is_empty() {
         return Err(format!("E_GO_UNVERIFIED: {}", json!(unverified)));
     }
-    println!(
-        "{}",
-        json!({"verified": verified, "unverified": unverified})
-    );
+    let mut result = json!({"verified": verified, "unverified": unverified});
+    if !externals.is_empty() {
+        result["checked_externals"] = json!(externals);
+    }
+    println!("{result}");
     Ok(())
 }
 
@@ -207,12 +222,13 @@ fn compare(
     let (candidate, proposed) =
         semantics::derive_trace(name, &reference.functions, go, semantics::Dialect::Go)?;
     let trace = expected.equivalent(&proposed)?;
+    let assumptions = expected.assumptions();
     obligation(
         &reference.schema,
         function,
         &candidate,
         &original.term,
-        Some(&trace),
+        Some((&trace, &assumptions)),
     )
 }
 
@@ -221,7 +237,7 @@ fn obligation(
     function: &Function,
     value: &semantics::Value,
     expected: &str,
-    trace: Option<&str>,
+    trace: Option<(&str, &str)>,
 ) -> Answer<String> {
     let mut query = format!("(set-option :timeout 5000)\n{schema}");
     if trace.is_some() {
@@ -236,14 +252,11 @@ fn obligation(
         )
         .map_err(|error| error.to_string())?;
     }
+    let (effect_equality, environment) = trace.unwrap_or(("true", "true"));
     writeln!(
         query,
-        "(assert (and {} (not (and {} (= {} {}) {}))))\n(check-sat)",
-        function.assumptions,
-        value.safe,
-        value.term,
-        expected,
-        trace.unwrap_or("true")
+        "(assert (and {} {} (not (and {} (= {} {}) {}))))\n(check-sat)",
+        function.assumptions, environment, value.safe, value.term, expected, effect_equality
     )
     .map_err(|error| error.to_string())?;
     Ok(query)
@@ -265,7 +278,10 @@ impl<'a> Layout<'a> {
             if token == "func"
                 && depth == 0
                 && let Some(&name) = tokens.get(position + 1)
-                && functions.get(name).is_some_and(Option::is_some)
+                && functions
+                    .get(name)
+                    .and_then(Option::as_ref)
+                    .is_some_and(Function::has_body)
             {
                 let open = tokens[position + 2..]
                     .iter()
@@ -295,7 +311,9 @@ impl<'a> Layout<'a> {
             return Err("E_GO_LAYOUT: unclosed block".into());
         }
         for (name, function) in functions {
-            if function.is_some() && !bodies.contains_key(name.as_str()) {
+            if function.as_ref().is_some_and(Function::has_body)
+                && !bodies.contains_key(name.as_str())
+            {
                 return Err(format!("E_GO_LAYOUT: missing generated function {name}"));
             }
         }

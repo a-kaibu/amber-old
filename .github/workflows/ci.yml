@@ -451,6 +451,22 @@ jobs:
             exit 1
           fi
           grep -q E_FOREIGN_ABI build/bits-error
+          PATH= "$amber" emit-go "$source" build/host-adapter.go
+          sed 's/return amber.Greater(a_bit_length(amber_sim, a_mask), amber.Integer("0"))/return !amber.Equal(a_bit_length(amber_sim, a_mask), amber.Integer("0"))/' build/host-adapter.go > build/host-equivalent.go
+          sed 's/return amber.Greater(a_bit_length(amber_sim, a_mask), amber.Integer("0"))/_ = a_bit_length(amber_sim, a_mask)\n&/' build/host-adapter.go > build/host-duplicate.go
+          sed 's/\.Len64(/.LeadingZeros64(/' build/host-adapter.go > build/host-rebound.go
+          PATH= "$amber" validate-go "$source" build/host-equivalent.go --strict > build/host-equivalent-native.json
+          PATH= build/wasmtime run --dir . "$wasm" validate-go "$source" build/host-equivalent.go --strict > build/host-equivalent-wasi.json
+          cmp build/host-equivalent-native.json build/host-equivalent-wasi.json
+          grep -q '"checked_externals"' build/host-equivalent-native.json
+          if PATH= "$amber" validate-go "$source" build/host-duplicate.go --strict 2> build/host-trace-error; then
+            exit 1
+          fi
+          grep -q E_GO_EQUIVALENCE build/host-trace-error
+          if PATH= "$amber" validate-go "$source" build/host-rebound.go --strict 2> build/host-wrapper-error; then
+            exit 1
+          fi
+          grep -q E_GO_LAYOUT build/host-wrapper-error
       - name: Package verified applications for native execution and Preview 3
         run: |
           set -eu
