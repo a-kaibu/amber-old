@@ -1,7 +1,7 @@
 mod document;
 
 use crate::ir::{Answer, Program};
-use crate::{analysis, proof, seed};
+use crate::{analysis, format, proof, seed};
 use document::{Document, Documents, Position, Snapshot, TextRange};
 use serde_json::{Value as Json, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -60,6 +60,7 @@ impl Server {
                             "textDocumentSync": {"openClose": true, "change": 1},
                             "hoverProvider": true,
                             "definitionProvider": true,
+                            "documentFormattingProvider": true,
                         },
                         "serverInfo": {"name": "Amber"},
                     })
@@ -84,6 +85,19 @@ impl Server {
                     };
                     self.symbol(uri, position, method == "textDocument/definition")
                         .unwrap_or(Json::Null)
+                }
+                "textDocument/formatting" => {
+                    let Some(uri) = uri(params) else {
+                        send_error(output, id, -32602, "Expected a document")?;
+                        return Ok(None);
+                    };
+                    match self.format(uri) {
+                        Ok(edits) => edits,
+                        Err(error) => {
+                            send_error(output, id, -32803, &error)?;
+                            return Ok(None);
+                        }
+                    }
                 }
                 _ => {
                     send_error(output, id, -32601, "Method not found")?;
@@ -168,6 +182,20 @@ impl Server {
         let document = self.documents.get(uri)?;
         let snapshot = Snapshot::read(document, &self.documents).ok()?;
         snapshot.symbol(&self.compiler, document, position, definition)
+    }
+
+    fn format(&self, uri: &str) -> Answer<Json> {
+        let Some(document) = self.documents.get(uri) else {
+            return Ok(json!([]));
+        };
+        let formatted = format::text(&document.text)?;
+        if formatted == document.text {
+            return Ok(json!([]));
+        }
+        Ok(json!([{
+            "range": TextRange::whole(&document.text),
+            "newText": formatted,
+        }]))
     }
 
     fn diagnose(&self, uri: &str, output: &mut impl Write) -> Answer<()> {

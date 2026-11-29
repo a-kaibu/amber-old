@@ -66,7 +66,14 @@ change(math_uri, 3, source)
 change(math_uri, 2, source.replace("return x + x", "return 1"))
 change(math_uri, 4, source + "fn wrong(x: Int) -> Int effects {} ensures result == x; { return x + 1; }")
 change(math_uri, 5, source)
-opened(scratch_uri, "module scratch layer app; fn draft() -> Int effects {} ensures result == 0; { return ?later; }")
+scratch_text = (
+    "module scratch layer app;\r\n"
+    "fn draft() -> Int effects {} ensures result == 0; {\r\n"
+    "\treturn ?later;  \r\n"
+    " }\r\n"
+)
+opened(scratch_uri, scratch_text)
+send("textDocument/formatting", {"textDocument": {"uri": scratch_uri}, "options": {"tabSize": 4, "insertSpaces": True}}, 6)
 send("textDocument/didClose", {"textDocument": {"uri": scratch_uri}})
 send("textDocument/didClose", {"textDocument": {"uri": math_uri}})
 send("shutdown", message_id=5)
@@ -93,6 +100,10 @@ assert responses[3] == {
 }, frames
 assert responses[4] is None
 assert responses[5] is None
+assert responses[6] == [{
+    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 4, "character": 0}},
+    "newText": scratch_text.replace("\treturn ?later;  ", "    return ?later;").replace(" }", "}"),
+}]
 diagnostics = [frame["params"] for frame in frames if frame.get("method") == "textDocument/publishDiagnostics"]
 math_reports = [report for report in diagnostics if report["uri"] == math_uri]
 failed, = [report for report in math_reports if report.get("version") == 2]

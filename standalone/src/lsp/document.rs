@@ -218,6 +218,12 @@ pub(super) struct TextRange {
     end: Position,
 }
 
+impl TextRange {
+    pub fn whole(text: &str) -> Self {
+        text_range(text, 0..text.len(), 0)
+    }
+}
+
 fn text_range(text: &str, bytes: Range<usize>, bom: usize) -> TextRange {
     TextRange {
         start: position_at(text, bytes.start, bom != 0),

@@ -35,14 +35,11 @@ pub fn run(path: &Path, check: bool) -> Answer<bool> {
     for file in files {
         regular_file(&file)?;
         let before = read(&file)?;
-        let source =
-            checked_source(&before).map_err(|error| format!("{}: {error}", file.display()))?;
-        let source = str::from_utf8(source)
+        let source = str::from_utf8(&before)
             .map_err(|_| format!("{}: E_FORMAT: expected UTF-8 source", file.display()))?;
-        let formatted =
-            format_source(source).map_err(|error| format!("{}: {error}", file.display()))?;
-        let mut after = before[..before.len() - source.len()].to_vec();
-        after.extend_from_slice(formatted.as_bytes());
+        let after = text(source)
+            .map_err(|error| format!("{}: {error}", file.display()))?
+            .into_bytes();
         if before != after {
             changes.push((file, before, after));
         }
@@ -61,6 +58,17 @@ pub fn run(path: &Path, check: bool) -> Answer<bool> {
         println!("{}", file.display());
     }
     Ok(!check || changes.is_empty())
+}
+
+pub fn text(source: &str) -> Answer<String> {
+    checked_source(source.as_bytes())?;
+    if let Some(body) = source.strip_prefix('\u{feff}') {
+        let mut formatted = String::from('\u{feff}');
+        formatted.push_str(&format_source(body)?);
+        Ok(formatted)
+    } else {
+        format_source(source)
+    }
 }
 
 fn metadata(path: &Path) -> Answer<Metadata> {
