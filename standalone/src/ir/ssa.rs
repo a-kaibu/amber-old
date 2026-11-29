@@ -7,6 +7,9 @@ use std::rc::Rc;
 
 pub(super) type Id = usize;
 
+const INLINE_LEAF_LIMIT: usize = 16;
+const INLINE_FUNCTION_BUDGET: usize = 64;
+
 pub(super) struct Module {
     pub(super) entry: usize,
     pub(super) functions: BTreeMap<usize, Function>,
@@ -140,6 +143,7 @@ impl Function {
             records,
             constants: BTreeMap::new(),
             primitives: vec![BTreeMap::new()],
+            inline_remaining: INLINE_FUNCTION_BUDGET,
         };
         for (local, parameter) in signature.inputs.iter().enumerate() {
             lower.locals[local] = Some(lower.allocate(parameter.kind)?);
@@ -278,6 +282,7 @@ struct Lower<'a> {
     records: &'a mut Records,
     constants: BTreeMap<ScalarConstant, Id>,
     primitives: Vec<BTreeMap<(Builtin, Vec<Id>), Id>>,
+    inline_remaining: usize,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -286,7 +291,7 @@ enum ScalarConstant {
     Int(Rc<BigInt>),
 }
 
-impl Lower<'_> {
+impl<'a> Lower<'a> {
     fn define(&mut self, kind: Kind, constant: Option<Value>) -> Id {
         let id = self.values.len();
         self.values.push(Definition { kind, constant });
@@ -376,13 +381,8 @@ impl Lower<'_> {
                     stack.push(self.primitive(*operation, arguments, &mut code)?);
                 }
                 Op::Call(callee, count) => {
-                    let arguments = arguments(&mut stack, *count)?
-                        .into_iter()
-                        .flat_map(|value| value.ids)
-                        .collect();
-                    let value = self.allocate(self.program.symbols.signatures[*callee].output)?;
-                    code.push(Instruction::Call(value.ids.clone(), *callee, arguments));
-                    stack.push(value);
+                    let args = arguments(&mut stack, *count)?;
+                    stack.push(self.call(*callee, args, &mut code)?);
                 }
                 Op::Branch {
                     when,
@@ -470,6 +470,42 @@ impl Lower<'_> {
         let block = self.block(range.start, range.end);
         self.primitives.pop();
         block
+    }
+
+    fn call(
+        &mut self,
+        callee: usize,
+        arguments: Vec<Operand>,
+        code: &mut Vec<Instruction>,
+    ) -> Answer<Operand> {
+        let function = &self.program.functions[callee];
+        let ops = &function.code;
+        if ops.len() <= INLINE_LEAF_LIMIT && ops.len() <= self.inline_remaining && inline_leaf(ops)
+        {
+            self.inline_remaining -= ops.len();
+            let mut locals = vec![None; function.locals.len()];
+            for (slot, operand) in locals.iter_mut().zip(arguments) {
+                *slot = Some(operand);
+            }
+            let caller_ops = std::mem::replace(&mut self.ops, ops);
+            let caller_locals = std::mem::replace(&mut self.locals, locals);
+            let body = self.block(0, ops.len());
+            self.ops = caller_ops;
+            self.locals = caller_locals;
+            let Block {
+                code: instructions,
+                exit: Exit::Return(value),
+            } = body?
+            else {
+                return Err("inlined SSA leaf did not return".into());
+            };
+            code.extend(instructions);
+            return Ok(value);
+        }
+        let args = arguments.into_iter().flat_map(|value| value.ids).collect();
+        let value = self.allocate(self.program.symbols.signatures[callee].output)?;
+        code.push(Instruction::Call(value.ids.clone(), callee, args));
+        Ok(value)
     }
 
     fn primitive(
@@ -561,6 +597,37 @@ impl Lower<'_> {
         }
         operation.run(&args, &mut crate::no_solver).map(Some)
     }
+}
+
+fn inline_leaf(ops: &[Op]) -> bool {
+    use Builtin::*;
+    let Some((Op::Return, body)) = ops.split_last() else {
+        return false;
+    };
+    body.iter().all(|op| {
+        matches!(
+            op,
+            Op::Local(_)
+                | Op::Bind(_)
+                | Op::Constant(Value::Int(_) | Value::Bool(_))
+                | Op::Record { .. }
+                | Op::Field(_)
+                | Op::Builtin(
+                    Add | Sub
+                        | Mul
+                        | Neg
+                        | Not
+                        | Equal
+                        | IntEqual
+                        | Different
+                        | Less
+                        | LessEqual
+                        | Greater
+                        | GreaterEqual,
+                    _
+                )
+        )
+    })
 }
 
 fn pop(stack: &mut Vec<Operand>) -> Answer<Operand> {

@@ -474,6 +474,24 @@ jobs:
           EOF
           PATH= "$amber" build --aot build/verified-app -o build/verified-ledger
           PATH= build/verified-ledger
+      - name: Fold constant arguments through small pure calls
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          cat > build/inline.amber <<'EOF'
+          module inlining layer application;
+          fn add(a: Int, b: Int) -> Int effects {} { return a + b; }
+          fn same(a: Int, b: Int) -> Bool effects {} { return a == b; }
+          fn main() -> Bool effects {} {
+              let large = 10000000000000000000000000000000000000000000000000000000000000000000000000000;
+              return same(add(large, 1), large + 1);
+          }
+          EOF
+          PATH= "$amber" build --aot --target x86_64-linux build/inline.amber -o build/inline
+          PATH= build/wasmtime run --dir . "$wasm" build --aot --target x86_64-linux build/inline.amber -o build/inline-wasi
+          cmp build/inline build/inline-wasi
+          PATH= build/inline
       - name: Generate the remaining native targets and WASI Component
         run: |
           set -eu
