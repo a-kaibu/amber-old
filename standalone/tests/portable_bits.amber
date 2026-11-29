@@ -1,0 +1,22 @@
+module bits_adapter layer infrastructure;
+
+type Mask = Int where self >= 0 && self <= 18446744073709551615;
+type Width = Int where self >= 0 && self <= 64;
+
+extern go checked "math/bits" Len64 fn bit_length(mask: Mask as uint64) -> Width as int
+    effects {Foreign}
+{
+    ensures (result == 0) == (mask == 0);
+}
+
+extern go checked "math/bits" LeadingZeros64 fn leading_zeros(mask: Mask as uint64) -> Width as int
+    effects {Foreign}
+{
+    ensures (result == 64) == (mask == 0);
+}
+
+extern go checked "math/bits" TrailingZeros64 fn trailing_zeros(mask: Mask as uint64) -> Width as int
+    effects {Foreign}
+{
+    ensures (result == 64) == (mask == 0);
+}

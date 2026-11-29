@@ -77,6 +77,22 @@ struct Foreign {
     ensures: Json,
 }
 
+impl Foreign {
+    fn portable_entry(&self) -> Answer<Option<&'static str>> {
+        let entry = crate::portable_host::math_bits(&self.module, &self.symbol);
+        if entry.is_some()
+            && (!matches!(self.inputs.as_slice(), [kind] if kind == "uint64")
+                || self.output != "int")
+        {
+            return Err(format!(
+                "E_FOREIGN_ABI: {}.{} expects (uint64) -> int",
+                self.module, self.symbol
+            ));
+        }
+        Ok(entry)
+    }
+}
+
 #[derive(Deserialize)]
 struct Parameter {
     name: String,
@@ -134,9 +150,17 @@ impl Executable {
     }
 
     pub fn read(bytes: &[u8]) -> Answer<Self> {
-        serde_json::from_slice(bytes)
-            .map(Self)
-            .map_err(|error| format!("invalid verified module: {error}"))
+        let module: Module = serde_json::from_slice(bytes)
+            .map_err(|error| format!("invalid verified module: {error}"))?;
+        for foreign in module
+            .functions
+            .values()
+            .flatten()
+            .filter_map(|function| function.foreign.as_ref())
+        {
+            foreign.portable_entry()?;
+        }
+        Ok(Self(module))
     }
 
     fn main_function(&self) -> Answer<Option<(&str, &Function)>> {
@@ -179,9 +203,7 @@ impl Executable {
             &[source, selection.as_bytes()],
             &mut solve,
         )?;
-        serde_json::from_slice(&bytes)
-            .map(Self)
-            .map_err(|error| format!("invalid verified test module: {error}"))
+        Self::read(&bytes)
     }
 
     fn entry(&self, name: &str) -> Answer<&Function> {

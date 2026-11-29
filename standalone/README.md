@@ -113,7 +113,13 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
   cargo build --manifest-path standalone/Cargo.toml --release --locked --features bundled-z3
 ```
 
-スタンドアロン版の実行器は `math/bits.OnesCount64` を内蔵しています。`extern go checked` のトレース再生では、記録した引数、ABI の範囲、結果の契約、トレース全体を照合します。外部シンボルのライブ実行には、対応するホスト実装が必要です。
+スタンドアロン版は Amber で実装した `math/bits` の `OnesCount64`、`Len64`、`LeadingZeros64`、`TrailingZeros64` を同梱しています。これらに結び付く宣言の ABI も読み込み時に照合します。`extern go checked` のトレース再生では、記録した引数、ABI の範囲、結果の契約、トレース全体を照合します。外部シンボルのライブ実行には、対応するホスト実装が必要です。
+
+ビット演算の実装を変更したら、同梱の IR を再生成します。
+
+```sh
+"$amber" emit-ir runtime/portable_bits.amber standalone/seed/portable_bits.ir
+```
 
 ## テストとパッチ
 

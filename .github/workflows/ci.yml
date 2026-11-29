@@ -426,6 +426,31 @@ jobs:
           PATH= "$amber" simulate "$source" > build/billing-scenarios.json
           grep -q '"concurrency.receipt_write_retry":{"ok":true,"tested":100}' build/billing-scenarios.json
           grep -q '"replication.recover_replica":{"ok":true,"tested":32}' build/billing-scenarios.json
+      - name: Rebuild and use the Amber foreign runtime
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=standalone/tests/portable_bits.amber
+          PATH= "$amber" emit-ir runtime/portable_bits.amber build/native-bits.ir
+          PATH= build/wasmtime run --dir . "$wasm" emit-ir runtime/portable_bits.amber build/wasi-bits.ir
+          cmp standalone/seed/portable_bits.ir build/native-bits.ir
+          cmp build/native-bits.ir build/wasi-bits.ir
+          check_bits() {
+            args="[$2]"
+            PATH= "$amber" run "$source" "$1" --args "$args" > build/native-bits.json
+            PATH= build/wasmtime run --dir . "$wasm" run "$source" "$1" --args "$args" > build/wasi-bits.json
+            cmp build/native-bits.json build/wasi-bits.json
+            grep -q "\"result\":$3," build/native-bits.json
+          }
+          check_bits bit_length 18446744073709551615 64
+          check_bits leading_zeros 0 64
+          check_bits trailing_zeros 9223372036854775808 63
+          sed 's/Width as int/Width as int64/' "$source" > build/invalid-bits.amber
+          if PATH= "$amber" run build/invalid-bits.amber bit_length --args '[1]' 2> build/bits-error; then
+            exit 1
+          fi
+          grep -q E_FOREIGN_ABI build/bits-error
       - name: Package verified applications for native execution and Preview 3
         run: |
           set -eu

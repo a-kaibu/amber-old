@@ -86,7 +86,19 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                     "E_FOREIGN_REPLAY: invalid recorded result for {name}"
                 ));
             }
-            None => portable_host(&foreign.module, &foreign.symbol, args)?,
+            None => {
+                let entry = foreign.portable_entry()?.ok_or_else(|| {
+                    format!(
+                        "E_FOREIGN_LINK: no portable implementation for {}.{}",
+                        foreign.module, foreign.symbol
+                    )
+                })?;
+                let arguments = args
+                    .into_iter()
+                    .map(Value::integer)
+                    .collect::<Answer<Vec<_>>>()?;
+                Value::Int(crate::portable_host::run(entry, arguments)?)
+            }
         };
         bindings.insert("a_result".into(), value.clone());
         if !fits_abi(&value, &foreign.output, false)
@@ -306,19 +318,6 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
             .map(|result| result.ok_or("parallel lane did not return".into()))
             .collect::<Answer<_>>()?;
         Ok(Value::Variant("amber_both".into(), values))
-    }
-}
-
-fn portable_host(module: &str, symbol: &str, args: Vec<Value>) -> Answer<Value> {
-    match (module, symbol, args.as_slice()) {
-        ("math/bits", "OnesCount64", [Value::Int(mask)]) => {
-            let mask =
-                u64::try_from(mask).map_err(|_| "E_FOREIGN_RANGE: OnesCount64 needs a uint64")?;
-            Ok(Value::Int(mask.count_ones().into()))
-        }
-        _ => Err(format!(
-            "E_FOREIGN_LINK: no portable implementation for {module}.{symbol}"
-        )),
     }
 }
 

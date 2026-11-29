@@ -7,6 +7,7 @@ mod filesystem;
 mod gate;
 mod ir;
 mod patch;
+mod portable_host;
 mod project;
 mod proof;
 mod seed;

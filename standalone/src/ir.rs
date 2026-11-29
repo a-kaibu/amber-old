@@ -23,6 +23,14 @@ struct Signature {
     output: Kind,
 }
 
+impl Signature {
+    fn accepts(&self, arity: usize, kind: Kind) -> bool {
+        self.inputs.len() == arity
+            && self.inputs.iter().all(|input| input.kind == kind)
+            && self.output == kind
+    }
+}
+
 struct Symbols {
     records: HashMap<String, usize>,
     fields: Vec<Vec<Binding>>,
@@ -173,18 +181,32 @@ impl Program {
     pub fn check_text_entry(&self, name: &str, arity: usize) -> Answer<()> {
         let index = self.symbols.lookup_function(name)?;
         let signature = &self.symbols.signatures[index];
-        if signature.inputs.len() != arity
-            || signature
-                .inputs
-                .iter()
-                .any(|input| input.kind != Kind::Text)
-            || signature.output != Kind::Text
-        {
+        if !signature.accepts(arity, Kind::Text) {
             return Err(format!(
                 "{name} must accept {arity} String arguments and return String"
             ));
         }
         Ok(())
+    }
+
+    pub fn integer_entry(
+        &self,
+        name: &str,
+        arguments: Vec<num_bigint::BigInt>,
+    ) -> Answer<num_bigint::BigInt> {
+        let entry = self.symbols.lookup_function(name)?;
+        if !self.symbols.signatures[entry].accepts(arguments.len(), Kind::Int) {
+            return Err(format!("invalid integer signature for {name}"));
+        }
+        let arguments = arguments.into_iter().map(Value::integer).collect();
+        let mut invocation = Invocation {
+            stack: Vec::new(),
+            frames: vec![self.frame(entry, arguments)],
+        };
+        match self.run(&mut invocation, &mut crate::no_solver)? {
+            Value::Int(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
+            _ => Err(format!("invalid integer result for {name}")),
+        }
     }
 
     pub fn application_entry(&self) -> Answer<ApplicationEntry> {

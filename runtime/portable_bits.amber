@@ -1,0 +1,35 @@
+module portable_bits layer runtime;
+
+struct BitCounts {
+    remaining: Int,
+    ones: Int,
+    trailing: Int,
+}
+
+fn scan_bits(value: Int, place: Int, position: Int) -> BitCounts effects {} {
+    if value < place { return new BitCounts(value, 0, 64); }
+    let upper = scan_bits(value, place * 2, position + 1);
+    if upper.remaining < place { return upper; }
+    return new BitCounts(upper.remaining - place, upper.ones + 1, position);
+}
+
+fn ones_count_64(value: Int) -> Int effects {} {
+    return scan_bits(value, 1, 0).ones;
+}
+
+fn trailing_zeros_64(value: Int) -> Int effects {} {
+    return scan_bits(value, 1, 0).trailing;
+}
+
+fn bit_length(value: Int, place: Int, count: Int) -> Int effects {} {
+    if value < place { return count; }
+    return bit_length(value, place * 2, count + 1);
+}
+
+fn len_64(value: Int) -> Int effects {} {
+    return bit_length(value, 1, 0);
+}
+
+fn leading_zeros_64(value: Int) -> Int effects {} {
+    return 64 - len_64(value);
+}
