@@ -1,19 +1,14 @@
-use super::{Answer, BTreeSet, Builtin, Program, Value, ssa};
+use super::{Answer, Builtin, Value, ssa};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
+use std::collections::BTreeMap;
 
-pub(super) fn emit(
-    program: &Program,
-    entry: usize,
-    reachable: &BTreeSet<usize>,
-    startup: &[u8],
-) -> Answer<Vec<u8>> {
+pub(super) fn emit(module: &ssa::Module, startup: &[u8]) -> Answer<Vec<u8>> {
     let mut code = vec![0xe8]; // call the entry function
-    let mut calls = vec![(relocation(&mut code), entry)];
+    let mut calls = vec![(relocation(&mut code), module.entry)];
     code.extend_from_slice(startup);
-    let mut labels = vec![0; program.functions.len()];
-    for &index in reachable {
-        labels[index] = code.len();
-        let function = Function::lower(program, index, true)?;
+    let mut labels = BTreeMap::new();
+    for (&index, function) in &module.functions {
+        labels.insert(index, code.len());
         let slots = function.slots();
         code.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp; mov rbp, rsp
         reserve_frame(&mut code, slots.count);
@@ -34,7 +29,7 @@ pub(super) fn emit(
         lowering.block(&function.body, None)?;
     }
     for (offset, target) in calls {
-        relocate(&mut code, offset, labels[target])?;
+        relocate(&mut code, offset, labels[&target])?;
     }
     Ok(code)
 }

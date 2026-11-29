@@ -1,40 +1,34 @@
-use super::{Answer, BTreeSet, Builtin, Program, Value, elf_executable, ssa};
+use super::{Answer, Builtin, Value, elf_executable, ssa};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
+use std::collections::BTreeMap;
 
 const FRAME: u32 = 29;
 const STACK: u32 = 31;
 const SCRATCH: u32 = 9;
 
-pub(in crate::ir) fn elf(
-    program: &Program,
-    entry: usize,
-    reachable: &BTreeSet<usize>,
-) -> Answer<Vec<u8>> {
+pub(in crate::ir) fn elf(module: &ssa::Module) -> Answer<Vec<u8>> {
     let mut startup = Vec::new();
     invert(&mut startup);
     movz(&mut startup, 8, 93); // Linux SYS_exit
     startup.push(0xd4000001); // svc #0
-    let code = machine_code(program, entry, reachable, &[], &startup)?;
+    let code = machine_code(module, &[], &startup)?;
     let machine_code: Vec<u8> = code.into_iter().flat_map(u32::to_le_bytes).collect();
     Ok(elf_executable(&machine_code, 183, 65536))
 }
 
 pub(super) fn machine_code(
-    program: &Program,
-    entry: usize,
-    reachable: &BTreeSet<usize>,
+    module: &ssa::Module,
     prologue: &[u32],
     startup: &[u32],
 ) -> Answer<Vec<u32>> {
     let mut code = prologue.to_vec();
-    let mut calls = vec![(code.len(), entry)];
+    let mut calls = vec![(code.len(), module.entry)];
     code.push(0x94000000); // bl the entry function
     code.extend_from_slice(startup);
 
-    let mut labels = vec![0; program.functions.len()];
-    for &index in reachable {
-        labels[index] = code.len();
-        let function = Function::lower(program, index, true)?;
+    let mut labels = BTreeMap::new();
+    for (&index, function) in &module.functions {
+        labels.insert(index, code.len());
         let slots = function.slots();
         let params = function.parameters;
         code.extend([0xa9bf7bfd, 0x910003fd]); // stp fp, lr, [sp, #-16]!; mov fp, sp
@@ -58,7 +52,7 @@ pub(super) fn machine_code(
         lowering.block(&function.body, None)?;
     }
     for (at, target) in calls {
-        relocate(&mut code, at, labels[target], false)?;
+        relocate(&mut code, at, labels[&target], false)?;
     }
     Ok(code)
 }

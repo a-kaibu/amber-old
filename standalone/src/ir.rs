@@ -279,29 +279,24 @@ impl Program {
         if !signature.inputs.is_empty() || signature.output != Kind::Bool {
             return Err("the AOT entry must be main() -> Bool".into());
         }
-        let reachable = self.aot_functions(entry)?;
-        let bounded = aot::bounds::check(self, entry, &reachable);
+        self.aot_functions(entry)?;
+        let module = ssa::Module::lower(self, entry)?;
+        let bounded = aot::bounds::check(self, &module);
         if matches!(target, "wasm32-browser" | "wasm32-wasi" | "wasm32-wasip3") {
-            return aot::wasm(
-                self,
-                entry,
-                &reachable,
-                target != "wasm32-browser",
-                bounded.is_err(),
-            );
+            return aot::wasm(&module, target != "wasm32-browser", bounded.is_err());
         }
         bounded?;
         match target {
-            "x86_64-linux" => aot::elf(self, entry, &reachable),
-            "aarch64-linux" => aot::aarch64::elf(self, entry, &reachable),
-            "x86_64-windows" => aot::pe::x86_64(self, entry, &reachable),
-            "aarch64-windows" => aot::pe::aarch64(self, entry, &reachable),
-            "aarch64-macos" => aot::macho::executable(self, entry, &reachable),
+            "x86_64-linux" => aot::elf(&module),
+            "aarch64-linux" => aot::aarch64::elf(&module),
+            "x86_64-windows" => aot::pe::x86_64(&module),
+            "aarch64-windows" => aot::pe::aarch64(&module),
+            "aarch64-macos" => aot::macho::executable(&module),
             _ => Err(format!("unsupported AOT target {target}")),
         }
     }
 
-    fn aot_functions(&self, entry: usize) -> Answer<BTreeSet<usize>> {
+    fn aot_functions(&self, entry: usize) -> Answer<()> {
         let mut reachable = BTreeSet::new();
         let mut work = vec![entry];
         while let Some(index) = work.pop() {
@@ -348,7 +343,7 @@ impl Program {
                 }
             }
         }
-        Ok(reachable)
+        Ok(())
     }
 }
 

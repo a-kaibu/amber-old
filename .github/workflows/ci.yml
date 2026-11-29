@@ -195,11 +195,14 @@ jobs:
             const {instance} = await WebAssembly.instantiate(readFileSync("build/truth.wasm"));
             if (instance.exports.main() !== 1) process.exit(1);
           '
-          printf 'module overflow layer app; fn main() -> Bool effects {} { return 9223372036854775807 + 1 > 0; }\n' > build/overflow.amber
+          printf 'module overflow layer app; fn increase(x: Int) -> Int effects {} { return x + 1; } fn main() -> Bool effects {} { return increase(9223372036854775807) > 0; }\n' > build/overflow.amber
           if PATH= "$amber" build --aot --target x86_64-linux build/overflow.amber -o build/overflow 2> build/overflow-error; then
             exit 1
           fi
           grep -q E_AOT_RANGE build/overflow-error
+          printf 'module folded layer app; fn unused() -> Int effects {} { return 340282366920938463463374607431768211455; } fn main() -> Bool effects {} { return ((9223372036854775807 + 1) * 9223372036854775807 > 0) && (true || unused() == 0); }\n' > build/folded.amber
+          PATH= "$amber" build --aot --target x86_64-linux build/folded.amber -o build/folded
+          PATH= build/folded
       - name: Run arbitrary-precision code on WASI Preview 3 and browser Wasm
         run: |
           set -eu

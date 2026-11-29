@@ -1,9 +1,30 @@
 use super::{Answer, Builtin, Kind, Op, Program, Value};
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::ops::Range;
 
 pub(super) type Id = usize;
+
+pub(super) struct Module {
+    pub(super) entry: usize,
+    pub(super) functions: BTreeMap<usize, Function>,
+}
+
+impl Module {
+    pub(super) fn lower(program: &Program, entry: usize) -> Answer<Self> {
+        let mut functions = BTreeMap::new();
+        let mut pending = BTreeSet::from([entry]);
+        while let Some(index) = pending.pop_first() {
+            if functions.contains_key(&index) {
+                continue;
+            }
+            let function = Function::lower(program, index)?;
+            function.body.callees(&mut pending);
+            functions.insert(index, function);
+        }
+        Ok(Self { entry, functions })
+    }
+}
 
 pub(super) struct Function {
     pub(super) parameters: usize,
@@ -19,6 +40,23 @@ pub(super) struct Definition {
 pub(super) struct Block {
     pub(super) code: Vec<Instruction>,
     pub(super) exit: Exit,
+}
+
+impl Block {
+    fn callees(&self, functions: &mut BTreeSet<usize>) {
+        for instruction in &self.code {
+            match instruction {
+                Instruction::Call(_, index, _) => {
+                    functions.insert(*index);
+                }
+                Instruction::If { yes, no, .. } => {
+                    yes.callees(functions);
+                    no.callees(functions);
+                }
+                Instruction::Primitive(..) => {}
+            }
+        }
+    }
 }
 
 pub(super) enum Instruction {
@@ -40,7 +78,7 @@ pub(super) enum Exit {
 }
 
 impl Function {
-    pub(super) fn lower(program: &Program, index: usize, bounded: bool) -> Answer<Self> {
+    fn lower(program: &Program, index: usize) -> Answer<Self> {
         let function = &program.functions[index];
         let signature = &program.symbols.signatures[index];
         let mut lower = Lower {
@@ -48,7 +86,6 @@ impl Function {
             ops: &function.code,
             locals: vec![None; function.locals.len()],
             values: Vec::new(),
-            bounded,
         };
         for (local, parameter) in signature.inputs.iter().enumerate() {
             lower.locals[local] = Some(lower.define(parameter.kind, None));
@@ -170,7 +207,6 @@ struct Lower<'a> {
     ops: &'a [Op],
     locals: Vec<Option<Id>>,
     values: Vec<Definition>,
-    bounded: bool,
 }
 
 impl Lower<'_> {
@@ -339,13 +375,7 @@ impl Lower<'_> {
         {
             return Ok(None);
         }
-        let value = operation.run(&args, &mut crate::no_solver)?;
-        if self.bounded
-            && matches!(&value, Value::Int(number) if i64::try_from(number.as_ref()).is_err())
-        {
-            return Ok(None);
-        }
-        Ok(Some(value))
+        operation.run(&args, &mut crate::no_solver).map(Some)
     }
 }
 

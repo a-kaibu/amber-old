@@ -1,4 +1,4 @@
-use super::{Answer, BTreeSet, Program, aarch64 as arm, x86_64 as x86};
+use super::{Answer, aarch64 as arm, ssa, x86_64 as x86};
 
 const TEXT_RVA: u32 = 0x1000;
 const PAGE_ALIGNMENT: u32 = 0x1000;
@@ -6,11 +6,7 @@ const FILE_ALIGNMENT: u32 = 0x200;
 const IAT_OFFSET: u32 = 56;
 const IMAGE_BASE: u64 = 0x0000_0001_4000_0000;
 
-pub(in crate::ir) fn x86_64(
-    program: &Program,
-    entry: usize,
-    reachable: &BTreeSet<usize>,
-) -> Answer<Vec<u8>> {
+pub(in crate::ir) fn x86_64(module: &ssa::Module) -> Answer<Vec<u8>> {
     let startup = [
         0x89, 0xc1, // mov ecx, eax
         0x83, 0xf1, 0x01, // xor ecx, 1
@@ -18,18 +14,14 @@ pub(in crate::ir) fn x86_64(
         0xff, 0x15, 0, 0, 0, 0, // call qword [rip + IAT displacement]
         0x0f, 0x0b, // ud2 if ExitProcess returns
     ];
-    let mut code = x86(program, entry, reachable, &startup)?;
+    let mut code = x86(module, &startup)?;
     let data_rva = import_rva(code.len());
     let displacement = (data_rva + IAT_OFFSET) as i32 - (TEXT_RVA + 20) as i32;
     code[16..20].copy_from_slice(&displacement.to_le_bytes());
     Ok(image(0x8664, &code, data_rva))
 }
 
-pub(in crate::ir) fn aarch64(
-    program: &Program,
-    entry: usize,
-    reachable: &BTreeSet<usize>,
-) -> Answer<Vec<u8>> {
+pub(in crate::ir) fn aarch64(module: &ssa::Module) -> Answer<Vec<u8>> {
     let startup = [
         0xd2800021, // mov x1, #1
         0xca010000, // eor x0, x0, x1
@@ -38,7 +30,7 @@ pub(in crate::ir) fn aarch64(
         0xd63f0200, // blr x16
         0xd4200000, // brk if ExitProcess returns
     ];
-    let mut code = arm::machine_code(program, entry, reachable, &[], &startup)?;
+    let mut code = arm::machine_code(module, &[], &startup)?;
     let data_rva = import_rva(code.len() * 4);
     let pages = (data_rva - TEXT_RVA) / PAGE_ALIGNMENT;
     code[3] |= ((pages & 3) << 29) | ((pages >> 2) << 5);
@@ -117,12 +109,7 @@ fn image(machine: u16, code: &[u8], data_rva: u32) -> Vec<u8> {
     for field in [6u16, 2, 0, 0, 6, 2] {
         file.extend(field.to_le_bytes());
     }
-    for value in [
-        0,
-        reloc_rva + PAGE_ALIGNMENT,
-        header_size,
-        0,
-    ] {
+    for value in [0, reloc_rva + PAGE_ALIGNMENT, header_size, 0] {
         file.extend(value.to_le_bytes());
     }
     file.extend(3u16.to_le_bytes()); // IMAGE_SUBSYSTEM_WINDOWS_CUI

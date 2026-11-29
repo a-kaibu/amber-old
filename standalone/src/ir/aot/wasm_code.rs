@@ -1,9 +1,10 @@
 use super::{Answer, Value, sleb, ssa, uleb, wasm_scalar, wide::Wide};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
+use std::collections::BTreeMap;
 
 pub(super) fn emit(
     function: &Function,
-    functions: &[usize],
+    functions: &BTreeMap<usize, usize>,
     runtime: &mut Option<Wide>,
 ) -> Answer<Vec<u8>> {
     let slots = function.slots();
@@ -29,7 +30,7 @@ pub(super) fn emit(
 
 struct Lowering<'a, 'runtime> {
     function: &'a Function,
-    functions: &'a [usize],
+    functions: &'a BTreeMap<usize, usize>,
     slots: Slots,
     runtime: &'runtime mut Option<Wide>,
 }
@@ -50,7 +51,7 @@ impl Lowering<'_, '_> {
                 Instruction::Call(result, function, arguments) => {
                     self.arguments(code, arguments)?;
                     code.push(0x10); // call
-                    uleb(code, self.functions[*function]);
+                    uleb(code, self.functions[function]);
                     Some(*result)
                 }
                 Instruction::If {

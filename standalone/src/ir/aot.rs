@@ -1,4 +1,5 @@
-use super::{Answer, BTreeSet, Builtin, Program, Value, ssa};
+use super::{Answer, Builtin, Value, ssa};
+use std::collections::BTreeMap;
 
 pub(in crate::ir) mod aarch64;
 pub(super) mod bounds;
@@ -10,14 +11,14 @@ mod x86_code;
 
 use x86_code::emit as x86_64;
 
-pub(super) fn elf(program: &Program, entry: usize, reachable: &BTreeSet<usize>) -> Answer<Vec<u8>> {
+pub(super) fn elf(module: &ssa::Module) -> Answer<Vec<u8>> {
     let startup = [
         0x89, 0xc7, // mov edi, eax
         0x83, 0xf7, 0x01, // xor edi, 1 (true exits with status zero)
         0xb8, 60, 0, 0, 0, // mov eax, SYS_exit
         0x0f, 0x05, // syscall
     ];
-    let code = x86_64(program, entry, reachable, &startup)?;
+    let code = x86_64(module, &startup)?;
     Ok(elf_executable(&code, 62, 4096))
 }
 
@@ -55,24 +56,18 @@ fn elf_executable(code: &[u8], machine: u16, page_alignment: u64) -> Vec<u8> {
     elf
 }
 
-pub(super) fn wasm(
-    program: &Program,
-    entry: usize,
-    reachable: &BTreeSet<usize>,
-    component: bool,
-    arbitrary: bool,
-) -> Answer<Vec<u8>> {
+pub(super) fn wasm(module: &ssa::Module, component: bool, arbitrary: bool) -> Answer<Vec<u8>> {
     let mut runtime = arbitrary.then(wide::Wide::load).transpose()?;
     let function_base = runtime
         .as_ref()
         .map_or(0, |runtime| runtime.functions.count);
     let type_base = runtime.as_ref().map_or(0, |runtime| runtime.types.count);
-    let mut function_indexes = vec![0; program.functions.len()];
+    let mut function_indexes = BTreeMap::new();
     let mut types = Vec::new();
     let mut functions = Vec::new();
     let mut bodies = Vec::new();
-    let count = reachable.len() + 1 + function_base;
-    uleb(&mut types, reachable.len() + 1 + type_base);
+    let count = module.functions.len() + 1 + function_base;
+    uleb(&mut types, module.functions.len() + 1 + type_base);
     uleb(&mut functions, count);
     uleb(&mut bodies, count);
     if let Some(runtime) = &runtime {
@@ -80,30 +75,29 @@ pub(super) fn wasm(
         functions.extend(runtime.functions.data);
         bodies.extend(runtime.bodies.data);
     }
-    for (number, &source_index) in reachable.iter().enumerate() {
-        function_indexes[source_index] = function_base + number;
-        let arity = program.symbols.signatures[source_index].inputs.len();
+    for (number, (&source_index, function)) in module.functions.iter().enumerate() {
+        function_indexes.insert(source_index, function_base + number);
+        let arity = function.parameters;
         types.push(0x60); // function type
         uleb(&mut types, arity);
         types.extend(std::iter::repeat_n(0x7e, arity)); // one i64 per scalar
         types.extend([1, 0x7e]);
         uleb(&mut functions, type_base + number);
     }
-    for &index in reachable {
-        let function = ssa::Function::lower(program, index, !arbitrary)?;
-        let body = wasm_code::emit(&function, &function_indexes, &mut runtime)?;
+    for function in module.functions.values() {
+        let body = wasm_code::emit(function, &function_indexes, &mut runtime)?;
         uleb(&mut bodies, body.len());
         bodies.extend(body);
     }
-    let exported = function_base + reachable.len();
+    let exported = function_base + module.functions.len();
     types.extend([0x60, 0, 1, 0x7f]); // exported () -> i32
-    uleb(&mut functions, type_base + reachable.len());
+    uleb(&mut functions, type_base + module.functions.len());
     let mut wrapper = vec![0]; // zero locals
     if let Some(runtime) = &runtime {
         runtime.reset(&mut wrapper);
     }
     wrapper.push(0x10); // call
-    uleb(&mut wrapper, function_indexes[entry]);
+    uleb(&mut wrapper, function_indexes[&module.entry]);
     // The component ABI uses zero for success. The browser API exposes the Bool.
     wrapper.extend([if component { 0x50 } else { 0xa7 }, 0x0b]); // i64.eqz or i32.wrap_i64; end
     uleb(&mut bodies, wrapper.len());

@@ -1,6 +1,7 @@
-use super::{Answer, Builtin, Program, Value};
-use crate::ir::Op;
+use super::{Answer, Builtin, Value, ssa};
+use crate::ir::Program;
 use crate::value::Kind;
+use ssa::{Block, Exit, Function, Id, Instruction};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,55 +40,69 @@ impl Range {
     }
 }
 
-#[derive(Clone)]
-struct State {
-    locals: Vec<Option<Range>>,
-    stack: Vec<Range>,
-}
-
-impl State {
-    fn pop(&mut self) -> Range {
-        self.stack.pop().expect("verified operand stack")
-    }
-
-    fn take(&mut self, count: usize) -> Vec<Range> {
-        self.stack.split_off(self.stack.len() - count)
-    }
-}
-
 type Invocation = (usize, Vec<Range>);
 
 struct Bounds<'a> {
     program: &'a Program,
+    module: &'a ssa::Module,
     active: BTreeSet<Invocation>,
     computed: BTreeMap<Invocation, Range>,
     fuel: usize,
 }
 
-pub(in crate::ir) fn check(
-    program: &Program,
-    entry: usize,
-    reachable: &BTreeSet<usize>,
-) -> Answer<()> {
-    for index in reachable {
-        for op in &program.functions[*index].code {
-            if let Op::Constant(Value::Int(value)) = op {
-                i64::try_from(value.as_ref()).map_err(|_| {
-                    format!(
-                        "E_AOT_RANGE: integer constant exceeds signed 64-bit range in {}",
-                        program.symbols.signatures[*index].name
-                    )
-                })?;
-            }
-        }
+enum Outcome {
+    Continue,
+    Yield(Range),
+    Finished,
+}
+
+pub(in crate::ir) fn check(program: &Program, module: &ssa::Module) -> Answer<()> {
+    for (&index, function) in &module.functions {
+        check_constants(function, &function.body).map_err(|error| {
+            format!(
+                "E_AOT_RANGE: {error} in {}",
+                program.symbols.signatures[index].name
+            )
+        })?;
     }
     let mut bounds = Bounds {
         program,
+        module,
         active: BTreeSet::new(),
         computed: BTreeMap::new(),
         fuel: 1_000_000,
     };
-    bounds.call(entry, Vec::new(), 0)?;
+    bounds.call(module.entry, Vec::new(), 0)?;
+    Ok(())
+}
+
+fn check_constants(function: &Function, block: &Block) -> Answer<()> {
+    let check = |id: Id| {
+        if let Some(Value::Int(value)) = &function.values[id].constant {
+            i64::try_from(value.as_ref())
+                .map_err(|_| "integer constant exceeds signed 64-bit range")?;
+        }
+        Ok::<_, String>(())
+    };
+    for instruction in &block.code {
+        match instruction {
+            Instruction::Primitive(_, _, arguments) | Instruction::Call(_, _, arguments) => {
+                for id in arguments {
+                    check(*id)?;
+                }
+            }
+            Instruction::If {
+                condition, yes, no, ..
+            } => {
+                check(*condition)?;
+                check_constants(function, yes)?;
+                check_constants(function, no)?;
+            }
+        }
+    }
+    if let Exit::Return(id) | Exit::Yield(id) = block.exit {
+        check(id)?;
+    }
     Ok(())
 }
 
@@ -98,8 +113,8 @@ impl Bounds<'_> {
         if let Some(&result) = self.computed.get(&invocation) {
             return Ok(result);
         }
-        // A repeated call enters with the same proven input ranges. On a returning
-        // path its result fits the supported representation, with unknown value.
+        // Recursive invocations are analyzed for each distinct input range.
+        // On a returning path a repeated invocation has its declared range.
         if self.active.contains(&invocation) {
             return Ok(result_range(signature.output));
         }
@@ -110,80 +125,115 @@ impl Bounds<'_> {
             ));
         }
         self.active.insert(invocation.clone());
-        let result = self
-            .function(index, &invocation.1, depth)
-            .map_err(|error| format!("E_AOT_RANGE: {error} in {}", signature.name))?;
+        let function = &self.module.functions[&index];
+        let mut values = invocation.1.iter().copied().map(Some).collect::<Vec<_>>();
+        values.resize(function.values.len(), None);
+        let mut frame = Frame {
+            function,
+            values,
+            returned: None,
+            depth,
+        };
+        let outcome = self
+            .block(&function.body, &mut frame)
+            .map_err(|error| {
+                if error.starts_with("E_AOT_RANGE:") {
+                    error
+                } else {
+                    format!("E_AOT_RANGE: {error} in {}", signature.name)
+                }
+            })?;
+        if !matches!(outcome, Outcome::Finished) {
+            return Err(format!(
+                "E_AOT_RANGE: SSA range analysis falls through in {}",
+                signature.name
+            ));
+        }
+        let result = frame
+            .returned
+            .unwrap_or_else(|| result_range(signature.output));
         self.active.remove(&invocation);
         self.computed.insert(invocation, result);
         Ok(result)
     }
 
-    fn function(&mut self, index: usize, arguments: &[Range], depth: usize) -> Answer<Range> {
-        let function = &self.program.functions[index];
-        let mut paths = vec![None; function.code.len() + 1];
-        let mut locals = arguments.iter().copied().map(Some).collect::<Vec<_>>();
-        locals.resize(function.locals.len(), None);
-        paths[0] = Some(State {
-            locals,
-            stack: Vec::new(),
-        });
-        let mut result: Option<Range> = None;
-        for (address, op) in function.code.iter().enumerate() {
-            let Some(mut state) = paths[address].take() else {
-                continue;
-            };
+    fn block(&mut self, block: &Block, frame: &mut Frame<'_>) -> Answer<Outcome> {
+        for instruction in &block.code {
             self.fuel = self
                 .fuel
                 .checked_sub(1)
                 .ok_or("AOT range analysis exceeded its instruction budget")?;
-            match op {
-                Op::Constant(Value::Bool(value)) => {
-                    state.stack.push(Range::exact(i64::from(*value)))
+            match instruction {
+                Instruction::Primitive(id, operation, arguments) => {
+                    frame.values[*id] = Some(builtin(*operation, &frame.arguments(arguments)?)?);
                 }
-                Op::Constant(Value::Int(value)) => {
-                    let value = i64::try_from(value.as_ref())
-                        .map_err(|_| "Int constant exceeds signed 64-bit range")?;
-                    state.stack.push(Range::exact(value));
+                Instruction::Call(id, callee, arguments) => {
+                    frame.values[*id] =
+                        Some(self.call(*callee, frame.arguments(arguments)?, frame.depth + 1)?);
                 }
-                Op::Local(slot) => state
-                    .stack
-                    .push(state.locals[*slot].ok_or("unbound local in AOT path")?),
-                Op::Bind(slot) => state.locals[*slot] = Some(state.pop()),
-                Op::Call(callee, arity) => {
-                    let args = state.take(*arity);
-                    state.stack.push(self.call(*callee, args, depth + 1)?);
-                }
-                Op::Builtin(op, arity) => {
-                    let args = state.take(*arity);
-                    state.stack.push(builtin(*op, &args)?);
-                }
-                Op::Jump(target) => {
-                    propagate(&mut paths[*target], state);
-                    continue;
-                }
-                Op::Branch { when, to, .. } => {
-                    let condition = state.pop();
-                    let selected = i64::from(*when);
-                    if (condition.low..=condition.high).contains(&selected) {
-                        propagate(&mut paths[*to], state.clone());
+                Instruction::If {
+                    condition,
+                    yes,
+                    no,
+                    result,
+                } => {
+                    let condition = frame.value(*condition)?;
+                    let mut yielded = None;
+                    let mut continues = false;
+                    for (possible, branch) in [(condition.high == 1, yes), (condition.low == 0, no)]
+                    {
+                        if !possible {
+                            continue;
+                        }
+                        match self.block(branch, frame)? {
+                            Outcome::Continue => continues = true,
+                            Outcome::Yield(range) => join(&mut yielded, range),
+                            Outcome::Finished => {}
+                        }
                     }
-                    if condition.low == selected && condition.high == selected {
-                        continue;
+                    if let Some(id) = result {
+                        frame.values[*id] =
+                            Some(yielded.ok_or("missing range of an SSA branch value")?);
+                    } else if !continues {
+                        return Ok(Outcome::Finished);
                     }
                 }
-                Op::Return => {
-                    let value = state.pop();
-                    result = Some(result.map_or(value, |previous| previous.join(value)));
-                    continue;
-                }
-                _ => unreachable!("validated scalar AOT operation"),
             }
-            propagate(&mut paths[address + 1], state);
         }
-        if paths.last().is_some_and(Option::is_some) {
-            return Err("AOT path reached the end of a function without returning".into());
+        Ok(match block.exit {
+            Exit::Continue => Outcome::Continue,
+            Exit::Yield(id) => Outcome::Yield(frame.value(id)?),
+            Exit::Return(id) => {
+                let value = frame.value(id)?;
+                join(&mut frame.returned, value);
+                Outcome::Finished
+            }
+            Exit::Unreachable => Outcome::Finished,
+        })
+    }
+}
+
+struct Frame<'a> {
+    function: &'a Function,
+    values: Vec<Option<Range>>,
+    returned: Option<Range>,
+    depth: usize,
+}
+
+impl Frame<'_> {
+    fn value(&self, id: Id) -> Answer<Range> {
+        match &self.function.values[id].constant {
+            Some(Value::Bool(value)) => Ok(Range::exact(i64::from(*value))),
+            Some(Value::Int(value)) => i64::try_from(value.as_ref())
+                .map(Range::exact)
+                .map_err(|_| "integer constant exceeds signed 64-bit range".into()),
+            Some(_) => Err("unsupported constant in SSA range analysis".into()),
+            None => self.values[id].ok_or_else(|| "unbound SSA value in range analysis".into()),
         }
-        Ok(result.unwrap_or_else(|| result_range(self.program.symbols.signatures[index].output)))
+    }
+
+    fn arguments(&self, values: &[Id]) -> Answer<Vec<Range>> {
+        values.iter().map(|id| self.value(*id)).collect()
     }
 }
 
@@ -195,18 +245,8 @@ fn result_range(kind: Kind) -> Range {
     }
 }
 
-fn propagate(path: &mut Option<State>, incoming: State) {
-    let Some(old) = path.as_mut() else {
-        *path = Some(incoming);
-        return;
-    };
-    debug_assert_eq!(old.stack.len(), incoming.stack.len());
-    for (old, incoming) in old.stack.iter_mut().zip(incoming.stack) {
-        *old = old.join(incoming);
-    }
-    for (old, incoming) in old.locals.iter_mut().zip(incoming.locals) {
-        *old = old.zip(incoming).map(|(old, incoming)| old.join(incoming));
-    }
+fn join(range: &mut Option<Range>, additional: Range) {
+    *range = Some(range.map_or(additional, |previous| previous.join(additional)));
 }
 
 fn builtin(op: Builtin, args: &[Range]) -> Answer<Range> {
