@@ -24,3 +24,7 @@ fn order() -> Int effects {Clock, Random} {
     let roll = sim.roll();
     return 0;
 }
+
+fn deliver(sender: Int, receiver: Int, value: Int) -> Bool effects {Network, Process} {
+    return sim.alive(receiver) && sim.put_local(sender, 0, value) && sim.send(sender, receiver, value);
+}

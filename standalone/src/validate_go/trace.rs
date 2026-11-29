@@ -10,6 +10,9 @@ pub(super) const DECLARATIONS: &str = concat!(
     "(declare-fun amber_trace_roll (Int) Int)\n",
     "(declare-fun amber_trace_load (Int) Int)\n",
     "(declare-fun amber_trace_saved (Int) Bool)\n",
+    "(declare-fun amber_trace_sent (Int) Bool)\n",
+    "(declare-fun amber_trace_alive (Int) Bool)\n",
+    "(declare-fun amber_trace_local_saved (Int) Bool)\n",
     "(declare-fun amber_trace_foreign_int (Int) Int)\n",
     "(declare-fun amber_trace_foreign_bool (Int) Bool)\n",
 );
@@ -19,6 +22,8 @@ pub(super) enum Capability {
     Clock,
     Random,
     Storage,
+    Network,
+    Process,
     Foreign,
 }
 
@@ -28,6 +33,9 @@ pub(super) enum Effect {
     Roll,
     Load,
     Save,
+    Send,
+    Alive,
+    PutLocal,
 }
 
 impl Effect {
@@ -37,6 +45,9 @@ impl Effect {
             "sim.roll" => Ok(Self::Roll),
             "sim.load" => Ok(Self::Load),
             "sim.save" => Ok(Self::Save),
+            "sim.send" => Ok(Self::Send),
+            "sim.alive" => Ok(Self::Alive),
+            "sim.put_local" => Ok(Self::PutLocal),
             _ => Err(format!("unsupported Amber trace operation {label}")),
         }
     }
@@ -47,6 +58,9 @@ impl Effect {
             ("amber_sim", "Roll") => Ok(Self::Roll),
             ("amber_storage", "Load") => Ok(Self::Load),
             ("amber_storage", "Save") => Ok(Self::Save),
+            ("amber_sim", "Send") => Ok(Self::Send),
+            ("amber_sim", "Alive") => Ok(Self::Alive),
+            ("amber_sim", "PutLocal") => Ok(Self::PutLocal),
             _ => Err(format!("unsupported Go effect {receiver}.{method}")),
         }
     }
@@ -56,6 +70,8 @@ impl Effect {
             Self::Now => Capability::Clock,
             Self::Roll => Capability::Random,
             Self::Load | Self::Save => Capability::Storage,
+            Self::Send => Capability::Network,
+            Self::Alive | Self::PutLocal => Capability::Process,
         }
     }
 
@@ -64,6 +80,8 @@ impl Effect {
             Self::Now | Self::Roll => (0, Sort::Int),
             Self::Load => (1, Sort::Int),
             Self::Save => (2, Sort::Bool),
+            Self::Alive => (1, Sort::Bool),
+            Self::Send | Self::PutLocal => (3, Sort::Bool),
         }
     }
 
@@ -78,6 +96,9 @@ impl Effect {
             Self::Roll => format!("(mod (amber_trace_roll {position}) 100)"),
             Self::Load => format!("(amber_trace_load {position})"),
             Self::Save => format!("(amber_trace_saved {position})"),
+            Self::Send => format!("(amber_trace_sent {position})"),
+            Self::Alive => format!("(amber_trace_alive {position})"),
+            Self::PutLocal => format!("(amber_trace_local_saved {position})"),
         }
     }
 }

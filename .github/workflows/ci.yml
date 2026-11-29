@@ -146,7 +146,9 @@ jobs:
           cmp build/effects-native.json build/effects-wasi.json
           sed '/^func a_order(/,/^}/ { s/amber_sim.Now()/swap/; s/amber_sim.Roll()/amber_sim.Now()/; s/swap/amber_sim.Roll()/; }' build/effects.go > build/effects-reordered.go
           sed '/^func a_store_audit(/,/^}/ s/Save(a_key, a_value)/Save(a_value, a_key)/' build/effects.go > build/effects-args.go
-          for candidate in build/effects-reordered.go build/effects-args.go; do
+          sed '/^func a_deliver(/,/^}/ s/Send(a_sender, a_receiver, a_value)/Send(a_receiver, a_sender, a_value)/' build/effects.go > build/effects-network-route.go
+          sed '/^func a_deliver(/,/^}/ s/Alive(a_receiver)/Alive(a_sender)/' build/effects.go > build/effects-process-node.go
+          for candidate in build/effects-reordered.go build/effects-args.go build/effects-network-route.go build/effects-process-node.go; do
             if PATH= "$amber" validate-go "$source" "$candidate" --strict 2> build/effects-error; then
               exit 1
             fi
