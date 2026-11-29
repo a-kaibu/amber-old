@@ -407,3 +407,76 @@ jobs:
           PATH= build/amber-next build examples/bootstrap/receipt.amber -o build/receipt
           codesign --verify --strict build/receipt
           test "$(printf 'balance=' | PATH= build/receipt)" = balance=75
+          cp build/amber-next build/amber-standalone
+          tar -czf build/amber-standalone-aarch64-macos.tar.gz -C build amber-standalone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-standalone-aarch64-macos
+          path: build/amber-standalone-aarch64-macos.tar.gz
+          if-no-files-found: error
+
+  standalone-linux-arm-bootstrap:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-unknown-linux-musl
+      - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --target aarch64-unknown-linux-musl
+      - name: Run and package the static ARM64 compiler
+        run: |
+          set -eu
+          amber=standalone/target/aarch64-unknown-linux-musl/release/amber-standalone
+          mkdir -p build
+          readelf -W -l -d "$amber" > build/static-elf.txt
+          if grep -Eq 'INTERP|NEEDED' build/static-elf.txt; then
+            exit 1
+          fi
+          PATH= "$amber" assemble compiler build/compiler.amber
+          PATH= "$amber" link-compiler build/compiler.amber "$amber" build/amber-standalone
+          PATH= build/amber-standalone run examples/indexed series.final_sample | grep -q '"result":30'
+          tar -czf build/amber-standalone-aarch64-linux.tar.gz -C build amber-standalone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-standalone-aarch64-linux
+          path: build/amber-standalone-aarch64-linux.tar.gz
+          if-no-files-found: error
+
+  standalone-windows-bootstrap:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            artifact: amber-standalone-x86_64-windows
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            artifact: amber-standalone-aarch64-windows
+    runs-on: ${{ matrix.runner }}
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --target ${{ matrix.target }}
+      - name: Link the next Windows compiler and build an application without tools on PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $amber = (Resolve-Path 'standalone/target/${{ matrix.target }}/release/amber-standalone.exe').Path
+          $env:Path = ''
+          New-Item -ItemType Directory -Force build | Out-Null
+          & $amber assemble compiler build/compiler.amber
+          & $amber link-compiler build/compiler.amber $amber build/amber-standalone.exe
+          & ./build/amber-standalone.exe build examples/certified -o build/ledger.exe
+          $result = '{"function":"ledger.debit","args":[100,25]}' | & ./build/ledger.exe
+          if (($result | ConvertFrom-Json) -ne 75) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: build/amber-standalone.exe
+          if-no-files-found: error
