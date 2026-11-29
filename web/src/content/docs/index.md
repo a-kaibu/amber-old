@@ -30,6 +30,9 @@ hero:
     - text: 言語仕様
       link: /amber/reference/specification/
       variant: secondary
+    - text: Playground
+      link: /amber/playground/
+      variant: minimal
 ---
 
 <div class="amber-links">

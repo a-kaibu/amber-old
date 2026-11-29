@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,24 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 )
-
-// Solve submits SMT-LIB supplied by the Amber verifier.
-func Solve(query String) String {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "z3", "-in", "-smt2")
-	cmd.Stdin = strings.NewReader(query)
-	output, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		return Fail("SMT solver timed out")
-	}
-	if err != nil {
-		return Fail(fmt.Sprintf("SMT solver failed: %v\n%s", err, output))
-	}
-	return string(output)
-}
 
 type CheckedEntry func([]json.RawMessage) any
 type Arguments = []json.RawMessage
@@ -84,39 +66,6 @@ func (s *StorageState) Save(key, value Int) Bool {
 	}
 	s.entries[key.String()] = new(big.Int).Set(value)
 	return true
-}
-
-// CompilerMain handles process I/O for the Amber compiler. Amber owns the
-// baseline format, the comparison, compilation, and package generation.
-func CompilerMain(compile, snapshot func(String) String, gate, emitPackage func(String, String) String) {
-	switch {
-	case len(os.Args) == 3 && os.Args[1] == "check":
-		runEntry(func() {
-			validateGenerated(compile(load(os.Args[2])))
-			fmt.Println("Amber source checked")
-		})
-	case len(os.Args) == 4 && os.Args[1] == "snapshot":
-		runEntry(func() {
-			save(os.Args[3], snapshot(load(os.Args[2])))
-		})
-	case (len(os.Args) == 4 || len(os.Args) == 5) && os.Args[1] == "gate":
-		runEntry(func() {
-			code := gate(load(os.Args[2]), load(os.Args[3]))
-			validateGenerated(code)
-			if len(os.Args) == 5 {
-				save(os.Args[4], code)
-			}
-			fmt.Println("Amber gate passed")
-		})
-	case len(os.Args) == 5 && os.Args[1] == "package":
-		runEntry(func() {
-			code := emitPackage(load(os.Args[2]), os.Args[3])
-			validateGenerated(code)
-			save(os.Args[4], code)
-		})
-	default:
-		Main(compile)
-	}
 }
 
 func validateGenerated(code string) {

@@ -13,20 +13,28 @@ import (
 
 func main() {
 	output := flag.String("o", filepath.Join("build", executable("amber")), "path for the self-hosted compiler")
+	wasm := flag.String("wasm", "", "build the self-hosted compiler for js/wasm at this path")
+	program := flag.String("program", "", "compile this Amber program to the path passed to -wasm")
 	flag.Parse()
-	if flag.NArg() != 0 {
+	if flag.NArg() != 0 || (*program != "" && *wasm == "") {
 		flag.Usage()
 		os.Exit(2)
 	}
 	root, err := os.Getwd()
-	if err == nil {
+	if err == nil && *wasm != "" {
+		err = bootstrapWasm(root, *wasm, *program)
+	} else if err == nil {
 		err = bootstrap(root, *output)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bootstrap:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("Built %s. Stage 2 and stage 3 Go sources match.\n", *output)
+	destination := *output
+	if *wasm != "" {
+		destination = *wasm
+	}
+	fmt.Printf("Built %s. Stage 2 and stage 3 Go sources match.\n", destination)
 }
 
 func executable(name string) string {
@@ -47,6 +55,14 @@ func command(dir, program string, args ...string) error {
 }
 
 func bootstrap(root, destination string) error {
+	return build(root, destination, false, "")
+}
+
+func bootstrapWasm(root, destination, program string) error {
+	return build(root, destination, true, program)
+}
+
+func build(root, destination string, wasm bool, program string) error {
 	destination, err := filepath.Abs(destination)
 	if err != nil {
 		return err
@@ -99,6 +115,23 @@ func bootstrap(root, destination string) error {
 	}
 	if !bytes.Equal(a, b) {
 		return fmt.Errorf("Go output changed between stage 2 and stage 3")
+	}
+	if wasm {
+		target := secondGo
+		if program != "" {
+			target = filepath.Join(work, "program.go")
+			if err := command(root, second, program, target); err != nil {
+				return fmt.Errorf("compile program: %w", err)
+			}
+		}
+		artifact := filepath.Join(work, "amber.wasm")
+		cmd := exec.Command("go", "build", "-trimpath", "-o", artifact, target)
+		cmd.Dir = root
+		cmd.Env = append(cmd.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("build js/wasm: %w\n%s", err, output)
+		}
+		return os.Rename(artifact, destination)
 	}
 	return os.Rename(second, destination)
 }

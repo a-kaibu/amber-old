@@ -1,0 +1,152 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import ledger from '../../../examples/verified/ledger.amber?raw';
+import outcome from '../../../examples/verified/outcome.amber?raw';
+
+const worker = import.meta.env.BASE_URL.replace(/\/$/, '') + '/amber-playground-worker.mjs';
+---
+
+<StarlightPage frontmatter={{ title: 'Amber Playground', template: 'splash', tableOfContents: false }}>
+  <amber-playground class="not-content" data-worker={worker}>
+    <p class="intro">コードを編集して、型と契約を検証したうえで式を実行できます。処理はブラウザ内で完結します。</p>
+    <div class="toolbar">
+      <label>サンプル
+        <select data-example>
+          <option value="ledger">残高と事前条件</option>
+          <option value="outcome">列挙型とパターンマッチ</option>
+        </select>
+      </label>
+      <button type="button" data-command="compile">Goを生成</button>
+      <button type="button" data-command="run" class="primary">検証して実行</button>
+      <button type="button" data-cancel hidden>中止</button>
+    </div>
+    <div class="panels">
+      <label class="panel">
+        <span class="panel-heading">ソース <small>.amber</small></span>
+        <textarea data-source spellcheck="false" autocapitalize="off" autocomplete="off">{ledger}</textarea>
+      </label>
+      <div class="panel result">
+        <label class="expression">
+          <span class="panel-heading">実行する式</span>
+          <input data-expression value="debit(100, 25)" spellcheck="false" autocomplete="off" />
+        </label>
+        <section class="result-body" aria-labelledby="output-title">
+          <h2 class="panel-heading" id="output-title">結果 <small data-status role="status">未実行</small></h2>
+          <pre data-output tabindex="0">実行結果、コンパイラの診断、生成したGoコードをここに表示します。</pre>
+        </section>
+      </div>
+    </div>
+    <p class="hint">実行には検証コアの純粋な式を使います。実行例 <code>debit(100, 25)</code>。ショートカット <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd>。</p>
+    <template data-preset="ledger" data-expression="debit(100, 25)">{ledger}</template>
+    <template data-preset="outcome" data-expression="credited(issue(42))">{outcome}</template>
+  </amber-playground>
+</StarlightPage>
+
+<script>
+  class AmberPlayground extends HTMLElement {
+    connectedCallback() {
+      const source = this.querySelector<HTMLTextAreaElement>('[data-source]')!;
+      const expression = this.querySelector<HTMLInputElement>('[data-expression]')!;
+      const examples = this.querySelector<HTMLSelectElement>('[data-example]')!;
+      const output = this.querySelector<HTMLElement>('[data-output]')!;
+      const status = this.querySelector<HTMLElement>('[data-status]')!;
+      const cancel = this.querySelector<HTMLButtonElement>('[data-cancel]')!;
+      const buttons = [...this.querySelectorAll<HTMLButtonElement>('[data-command]')];
+      let worker: Worker | undefined;
+      let timer: number | undefined;
+
+      const finish = (message: string, detail: string, error = false) => {
+        window.clearTimeout(timer);
+        status.textContent = message;
+        output.textContent = detail;
+        output.dataset.error = String(error);
+        buttons.forEach((button) => { button.disabled = false; });
+        cancel.hidden = true;
+      };
+
+      const stop = (message: string, detail: string) => {
+        worker?.terminate();
+        worker = undefined;
+        finish(message, detail);
+      };
+
+      const start = (mode: string) => {
+        if (!cancel.hidden) return;
+        if (mode === 'run' && !expression.value.trim()) {
+          finish('入力エラー', '実行する式を入力してください。', true);
+          expression.focus();
+          return;
+        }
+        if (!worker) {
+          worker = new Worker(this.dataset.worker!, { type: 'module' });
+          worker.onmessage = ({ data }) => {
+            if (typeof data.error === 'string') finish('エラー', data.error, true);
+            else finish('完了', data.output.trimEnd());
+          };
+          worker.onerror = () => stop('エラー', 'Wasmの実行環境を読み込めませんでした。再実行で初期化します。');
+        }
+        buttons.forEach((button) => { button.disabled = true; });
+        cancel.hidden = false;
+        status.textContent = '処理中';
+        output.textContent = 'コンパイラを実行しています…。';
+        output.dataset.error = 'false';
+        timer = window.setTimeout(() => stop('時間切れ', '処理が30秒を超えました。'), 30_000);
+        worker.postMessage({ mode, source: source.value, expression: expression.value });
+      };
+
+      buttons.forEach((button) => button.addEventListener('click', () => start(button.dataset.command!)));
+      cancel.addEventListener('click', () => stop('中止', '処理を中止しました。'));
+      examples.addEventListener('change', () => {
+        if (!cancel.hidden) stop('中止', '処理を中止しました。');
+        const preset = [...this.querySelectorAll<HTMLTemplateElement>('template[data-preset]')]
+          .find((candidate) => candidate.dataset.preset === examples.value)!;
+        source.value = preset.content.textContent ?? '';
+        expression.value = preset.dataset.expression!;
+        finish('未実行', 'サンプルを読み込みました。');
+      });
+      this.addEventListener('keydown', (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+          event.preventDefault();
+          start('run');
+        }
+      });
+    }
+  }
+
+  customElements.define('amber-playground', AmberPlayground);
+</script>
+
+<style>
+  amber-playground { display: block; }
+  .intro, .hint { color: var(--sl-color-gray-2); }
+  .toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: .65rem; margin: 1.25rem 0; }
+  .toolbar label { display: grid; gap: .25rem; margin-inline-end: auto; font-size: .85rem; color: var(--sl-color-gray-2); }
+  .toolbar button, .toolbar select, .expression input {
+    font: inherit;
+    color: var(--sl-color-white);
+    border: 1px solid var(--sl-color-gray-5);
+    background: var(--sl-color-bg-nav);
+    border-radius: .5rem;
+    padding: .5rem .8rem;
+  }
+  .toolbar button { cursor: pointer; }
+  .toolbar button:disabled { opacity: .55; cursor: wait; }
+  .toolbar .primary { background: var(--sl-color-accent-high); border-color: transparent; color: var(--sl-color-black); font-weight: 650; }
+  .panels { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: .85rem; }
+  .panel { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--sl-color-gray-5); border-radius: .75rem; background: var(--sl-color-bg-nav); overflow: hidden; }
+  .panel-heading { display: flex; justify-content: space-between; align-items: baseline; font-weight: 650; font-size: .875rem; padding: .65rem .9rem; margin: 0; }
+  small { color: var(--sl-color-gray-2); font-weight: 400; }
+  .panel textarea, .result-body pre, .expression input { font: .85rem/1.6 var(--sl-font-mono, ui-monospace), monospace; }
+  .panel textarea, .result-body pre { background: var(--sl-color-bg); color: var(--sl-color-white); padding: .85rem; margin: 0; border: 0; border-top: 1px solid var(--sl-color-gray-5); }
+  .panel textarea { width: 100%; min-height: 27rem; display: block; flex: 1; resize: vertical; white-space: pre; }
+  .expression { display: block; padding-bottom: .75rem; border-bottom: 1px solid var(--sl-color-gray-5); }
+  .expression input { display: block; margin-inline: .8rem; width: calc(100% - 1.6rem); }
+  .result-body { margin: 0; display: flex; flex-direction: column; flex: 1; }
+  .result-body pre { flex: 1; min-height: 10rem; max-height: 23rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .result-body pre[data-error='true'] { color: var(--sl-color-red-high); }
+  .hint { font-size: .85rem; margin-top: .85rem; }
+  @media (max-width: 45rem) {
+    .panels { grid-template-columns: minmax(0, 1fr); }
+    .panel textarea { min-height: 18rem; }
+  }
+</style>

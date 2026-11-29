@@ -1,0 +1,25 @@
+fn playground_evaluate(source: String, expression_text: String) -> String effects {} {
+    let start = module_start(source);
+    let verified = verified_program(source, start);
+    if text.length(expression_text) > 4096 {
+        return text.fail("expression exceeds 4096 bytes");
+    }
+    let offset = text.length(source) + 1;
+    let combined = three(source, "\n", expression_text);
+    let expression_token = scan(combined, offset);
+    let module_context = new Core(source, start, "", 0, false, "", "");
+    let schema = schema_preamble(module_context);
+    let ctx = new Core(combined, start, "", 0, true, "", schema);
+    let value = core_expression(ctx, expression_token, 1);
+    if value.next.kind != 0 {
+        return error_at(value.next.start - offset, "expected the end of the expression");
+    }
+    let safe = establish(ctx, expression_token.start, "", smt_unary("not", value.safe), "unsat", "evaluation violates a precondition or refinement");
+    let query = pair(solver_preamble(schema, "true"), three("(eval ", value.smt, ")\n"));
+    let answer = text.solve(query);
+    if !solved(answer, "sat") {
+        return text.fail(pair("evaluation failed: ", answer));
+    }
+    let end = until_byte(answer, 0, 10);
+    return text.slice(answer, end + 1, text.length(answer));
+}

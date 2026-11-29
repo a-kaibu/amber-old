@@ -1,0 +1,9 @@
+{
+  "name": "amber-playground-build",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.9.1",
+  "dependencies": {
+    "z3-josh": "0.1.2"
+  }
+}
