@@ -2,12 +2,13 @@ use crate::ir::{Answer, Program};
 use std::hint::black_box;
 
 pub(crate) mod codesign;
+mod runtime_bundle;
+mod slots;
 mod target;
 
-const COMPILER_PREFIX: &[u8] = b"\0amber-compiler-image:v1\x1e\r\n";
-const APPLICATION_PREFIX: &[u8] = b"\0amber-application-slot:v1\x1e\r\n";
-const SUFFIX: &[u8] = b"\r\n\x1fend-amber-compiler-image\0";
-const CAPACITY: usize = 4 * 1024 * 1024;
+pub use runtime_bundle::embedded_template;
+use slots::{APPLICATION_PREFIX, CAPACITY, COMPILER_PREFIX, SUFFIX, slot_size};
+
 const SLOT_PREFIX: &[u8] = if cfg!(feature = "application-runtime") {
     APPLICATION_PREFIX
 } else {
@@ -17,14 +18,10 @@ const SLOT_SIZE: usize = slot_size(SLOT_PREFIX);
 #[cfg(not(feature = "application-runtime"))]
 const SEED: &[u8] = include_bytes!("../seed/compiler.ir");
 #[cfg(feature = "application-runtime")]
-const SEED: &[u8] = b"amber-unlinked-application\n";
+const SEED: &[u8] = slots::UNLINKED_APPLICATION;
 
 #[used]
 static LINKED_IMAGE: [u8; SLOT_SIZE] = initial_template();
-
-const fn slot_size(prefix: &[u8]) -> usize {
-    prefix.len() + 4 + CAPACITY + SUFFIX.len()
-}
 
 const fn initial_template() -> [u8; SLOT_SIZE] {
     assert!(SEED.len() <= CAPACITY);
@@ -95,6 +92,13 @@ pub fn link_application(template: Vec<u8>, image: &[u8], target: &str) -> Answer
         ));
     }
     install(template, image, &[APPLICATION_PREFIX, COMPILER_PREFIX])
+}
+
+pub fn template_name(target: &str) -> Answer<&'static str> {
+    slots::RUNTIMES
+        .iter()
+        .find_map(|&(name, file)| (name == target).then_some(file))
+        .ok_or_else(|| format!("E_RUNTIME_TEMPLATE: unknown runtime target {target}"))
 }
 
 fn image(block: &[u8], prefix_size: usize) -> Answer<&[u8]> {

@@ -5,7 +5,7 @@ description: スタンドアロンの Amber を使い、契約付きプログラ
 
 ## Amber を用意する
 
-[GitHub Actions の CI](https://github.com/a-kaibu/amber/actions/workflows/ci.yml) の Artifacts から、使用する OS と CPU に合った `amber-standalone-<arch>-<os>` を取得します。Linux と Windows は x86-64 と ARM64、macOS は ARM64 に対応します。展開した実行ファイルは、Windows では `amber-standalone.exe`、ほかの OS では `amber-standalone` です。
+CI の Artifacts から、使用する OS と CPU に合った `amber-portable-<arch>-<os>` を取得します。Linux と Windows は x86-64 と ARM64、macOS は ARM64 に対応します。単一ファイルに 7 ターゲットのアプリケーション実行器が含まれます。Linux と macOS では展開後に `chmod +x amber-standalone` を実行します。Windows のファイル名は `amber-standalone.exe` です。 [GitHub Actions の CI](https://github.com/a-kaibu/amber/actions/workflows/ci.yml)
 
 リポジトリには、このページで使うサンプルが入っています。
 

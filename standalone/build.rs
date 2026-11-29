@@ -1,8 +1,13 @@
 use std::env;
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+
+#[allow(dead_code)]
+#[path = "src/seed/slots.rs"]
+mod slots;
 
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
@@ -24,6 +29,7 @@ fn main() {
         hash.update(bytes);
     }
     println!("cargo:rustc-env=AMBER_CODEGEN_ID={:x}", hash.finalize());
+    runtime_bundle(&PathBuf::from(env::var_os("OUT_DIR").unwrap()));
     println!("cargo:rerun-if-env-changed=AMBER_Z3_STATIC_DIR");
     if env::var_os("CARGO_FEATURE_BUNDLED_Z3").is_none() {
         return;
@@ -43,6 +49,67 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", directory.display());
     println!("cargo:rustc-link-lib=static=z3");
     println!("cargo:rustc-link-lib=dylib=stdc++");
+}
+
+fn runtime_bundle(output: &Path) {
+    println!("cargo:rerun-if-env-changed=AMBER_RUNTIME_BUNDLE_DIR");
+    let mut source = String::from("static EMBEDDED: &[Embedded] = &[\n");
+    if env::var_os("CARGO_FEATURE_APPLICATION_RUNTIME").is_none()
+        && let Some(directory) = env::var_os("AMBER_RUNTIME_BUNDLE_DIR")
+    {
+        let directory = PathBuf::from(directory);
+        for (index, &(target, name)) in slots::RUNTIMES.iter().enumerate() {
+            let template = directory.join(name);
+            println!("cargo:rerun-if-changed={}", template.display());
+            let bytes = fs::read(&template)
+                .unwrap_or_else(|error| panic!("{}: {error}", template.display()));
+            let slot = application_slot(&bytes).unwrap_or_else(|| {
+                panic!(
+                    "{}: expected one blank Amber application slot",
+                    template.display()
+                )
+            });
+            fs::write(
+                output.join(format!("runtime-{index}.before")),
+                &bytes[..slot.start],
+            )
+            .unwrap();
+            fs::write(
+                output.join(format!("runtime-{index}.after")),
+                &bytes[slot.end..],
+            )
+            .unwrap();
+            writeln!(source, "({target:?}, include_bytes!(\"runtime-{index}.before\"), include_bytes!(\"runtime-{index}.after\")),").unwrap();
+        }
+    }
+    source.push_str("];\n");
+    fs::write(output.join("runtime_bundle.rs"), source).unwrap();
+}
+
+fn application_slot(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+    use slots::{APPLICATION_PREFIX, CAPACITY, SUFFIX, UNLINKED_APPLICATION, slot_size};
+    let mut starts = bytes
+        .windows(APPLICATION_PREFIX.len())
+        .enumerate()
+        .filter_map(|(start, marker)| {
+            if marker != APPLICATION_PREFIX {
+                return None;
+            }
+            let end = start.checked_add(slot_size(APPLICATION_PREFIX))?;
+            let slot = bytes.get(start..end)?;
+            let payload = APPLICATION_PREFIX.len() + 4;
+            let initial = payload + UNLINKED_APPLICATION.len();
+            let valid = slot[payload - 4..payload]
+                == (UNLINKED_APPLICATION.len() as u32).to_le_bytes()
+                && &slot[payload..initial] == UNLINKED_APPLICATION
+                && slot.ends_with(SUFFIX)
+                && slot[initial..payload + CAPACITY]
+                    .iter()
+                    .all(|byte| *byte == 0xff);
+            valid.then_some(start..end)
+        });
+    let range = starts.next()?;
+    starts.next().is_none().then_some(range)
 }
 
 fn sources(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) {

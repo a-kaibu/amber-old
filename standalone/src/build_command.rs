@@ -106,14 +106,14 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
         if jobs.iter().any(|job: &Job| job.target == target) {
             return Err(format!("duplicate build target {target}"));
         }
-        let runtime = runtime_name(target)?;
+        let runtime = seed::template_name(target)?;
         let output = if let Some(directory) = out_dir {
             directory.join(runtime)
         } else if let Some(output) = output {
             output.to_owned()
         } else {
             let mut path = PathBuf::from("build/amber-program");
-            if let Some(extension) = Path::new(&runtime).extension() {
+            if let Some(extension) = Path::new(runtime).extension() {
                 path.set_extension(extension);
             }
             path
@@ -244,7 +244,7 @@ impl Codegen<'_> {
             Build::Unsupported(error) => {
                 let template = match (self.template, self.runtime_dir) {
                     (Some(path), _) => read(path)?,
-                    (None, Some(directory)) => read(&directory.join(runtime_name(target)?))?,
+                    (None, Some(directory)) => read(&directory.join(seed::template_name(target)?))?,
                     (None, None) => discover_template(target, self.host)
                         .map_err(|diagnostic| format!("{error}\n{diagnostic}"))?,
                 };
@@ -266,30 +266,17 @@ impl Codegen<'_> {
     }
 }
 
-fn runtime_name(target: &str) -> Answer<String> {
-    Ok(match target {
-        "x86_64-linux" | "aarch64-linux" | "aarch64-macos" => target.to_owned(),
-        "x86_64-windows" | "aarch64-windows" => format!("{target}.exe"),
-        "wasm32-wasip3" | "wasm32-browser" => format!("{target}.wasm"),
-        _ => {
-            return Err(format!(
-                "E_RUNTIME_TEMPLATE: unknown runtime target {target}"
-            ));
-        }
-    })
-}
-
 fn discover_template(target: &str, host: &str) -> Answer<Vec<u8>> {
-    let name = runtime_name(target)?;
+    let name = seed::template_name(target)?;
     // WASI does not provide a /proc-style executable lookup. A command host
     // can name the module in argv[0] and grant access through a preopen.
     let executable = std::env::current_exe()
         .ok()
         .or_else(|| std::env::args_os().next().map(PathBuf::from));
-    if let Some(executable) = executable {
-        let installed = containing_directory(&executable)
+    if let Some(executable) = &executable {
+        let installed = containing_directory(executable)
             .join("amber-runtimes")
-            .join(&name);
+            .join(name);
         match fs::read(&installed) {
             Ok(template) => return Ok(template),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -300,11 +287,15 @@ fn discover_template(target: &str, host: &str) -> Answer<Vec<u8>> {
                 ));
             }
         }
-        if target == host
-            && let Ok(template) = fs::read(&executable)
-        {
-            return Ok(template);
-        }
+    }
+    if let Some(template) = seed::embedded_template(target) {
+        return Ok(template);
+    }
+    if target == host
+        && let Some(executable) = executable
+        && let Ok(template) = fs::read(executable)
+    {
+        return Ok(template);
     }
     Err(format!(
         "E_RUNTIME_TEMPLATE: install amber-runtimes/{name} next to the compiler or pass --runtime-dir or --runtime-template"

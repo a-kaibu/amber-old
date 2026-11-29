@@ -16,13 +16,13 @@ wasmtime run --dir . "$wasm" self-compile build/compiler.amber build/wasi.ir
 cmp build/native.ir build/wasi.ir
 ```
 
-WASI 版の作成には Rust 1.100 以降を使います。コンパイラは Wasmtime 51 で実行できます。ビルド済みコンポーネントは GitHub Actions の `amber-standalone-wasip3` 成果物に入っています。
+WASI 版の作成には Rust 1.100 以降を使います。コンパイラは Wasmtime 51 で実行できます。7 ターゲットの実行器を内蔵したビルド済みコンポーネントは、GitHub Actions の `amber-portable-wasip3` 成果物に入っています。
 
 各 `self-compile` は同梱のシードから三世代の IR を生成し、第2世代と第3世代が一致した場合に出力を保存します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
 
 `emit-core PROJECT OUTPUT` は型、契約、エフェクトを含む検証済みの実行 IR を JSON で保存します。`gate PROJECT BASELINE OUTPUT` が保存する IR も同形式です。`run-ir IMAGE` は実行ファイルと同じ引数形式でこの IR を実行できます。
 
-GitHub Actions の `amber-standalone-<arch>-<os>` 成果物から Linux と Windows の x86-64・ARM64 版、macOS の ARM64 版を取得できます。Linux 版は外部共有ライブラリを必要としません。Linux x86-64 版をソースから作る場合は `rustup target add x86_64-unknown-linux-musl` を実行し、Cargo に `--target x86_64-unknown-linux-musl` を指定します。
+GitHub Actions の `amber-portable-<arch>-<os>` 成果物から Linux と Windows の x86-64・ARM64 版、macOS の ARM64 版を取得できます。Linux 版は外部共有ライブラリを必要としません。Linux x86-64 版をソースから作る場合は `rustup target add x86_64-unknown-linux-musl` を実行し、Cargo に `--target x86_64-unknown-linux-musl` を指定します。
 
 `link-compiler SOURCE TEMPLATE OUTPUT` は、先ほどの IR を既存のネイティブまたは WASI 実行器に組み込み、次世代のコンパイラ実行ファイルを生成します。生成時に外部コンパイラやリンカーを起動しません。テンプレートのランタイムが組み込まれ、Amber のコンパイラ部分はその中で IR として動きます。
 
@@ -69,9 +69,9 @@ Wasm の任意精度演算を変更したら、同梱するバイトコードも
 wasm-tools parse standalone/src/ir/aot/wide/integers.wat -o standalone/src/ir/aot/wide/integers.wasm
 ```
 
-請求プロジェクトは、標準入力から公開関数名と引数を受け取る実行ファイルとして生成できます。GitHub Actions の `amber-runtime-bundle` を展開し、`amber-runtimes` をコンパイラと同じ場所に配置すると、7 ターゲット向けのアプリケーション専用実行器が使われます。専用実行器はアプリケーションの実行に必要なコードを含みます。別の場所にある実行器は `--runtime-template` で指定できます。
+請求プロジェクトは、標準入力から公開関数名と引数を受け取る実行ファイルとして生成できます。`amber-portable` の各成果物には 7 ターゲット向けのアプリケーション専用実行器が含まれます。ソースから同じ構成を作る場合は、`amber-runtime-bundle` を展開し、`AMBER_RUNTIME_BUNDLE_DIR` に `amber-runtimes` の絶対パスを設定して Cargo でビルドします。実行器のファイルを個別に指定する場合は `--runtime-template` を使います。
 
-Preview 3 のコンパイラでビルドするには、コンパイラと `amber-runtimes` をカレントディレクトリに置き、`wasmtime run --dir . amber.wasm build PROJECT` を実行します。同じターゲットにビルドする場合は、専用実行器が見つからなければコンパイラ自身のランタイムを使います。
+Preview 3 のコンパイラは `wasmtime run --dir . ./amber-standalone.wasm build PROJECT` で動きます。`amber-standalone-<arch>-<os>` などの実行器を外付けする成果物では、コンパイラの隣に `amber-runtimes` を置くか、`--runtime-dir` でディレクトリを指定できます。同じターゲットの専用実行器が見つからない場合は、コンパイラ自身のランタイムを使います。
 
 ```sh
 "$amber" build examples/billing -o build/billing

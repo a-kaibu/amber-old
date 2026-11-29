@@ -6,7 +6,7 @@ Amberは、関数の型、契約、プロパティをソースに記述できる
 
 ## インストール
 
-[GitHub Actions の CI](https://github.com/a-kaibu/amber/actions/workflows/ci.yml) で対象コミットの実行を開き、Artifacts から OS と CPU に合う `amber-standalone-<arch>-<os>` をダウンロードします。Linux と Windows は x86-64 と ARM64、macOS は ARM64 を配布しています。展開した `amber-standalone` をそのまま実行できます。Windows では `amber-standalone.exe` です。
+CI の Artifacts から、OS と CPU に合う `amber-portable-<arch>-<os>` をダウンロードします。Linux と Windows は x86-64 と ARM64、macOS は ARM64 に対応しています。展開した単一ファイルに、7 ターゲットのアプリケーション実行器が含まれます。Linux と macOS では `chmod +x amber-standalone` を実行します。Windows のファイル名は `amber-standalone.exe` です。 [GitHub Actions の CI](https://github.com/a-kaibu/amber/actions/workflows/ci.yml)
 
 以下の例はリポジトリのルートで実行します。`amber` には展開したバイナリのパスを指定します。
 
@@ -28,7 +28,7 @@ $amber = 'C:\path\to\amber-standalone.exe'
 
 ### WebAssembly
 
-CLI 向けの `wasm32-wasi` は WASI Preview 3 の Component を生成します。ブラウザ向けには `wasm32-browser` を指定します。クロスビルドで実行器が必要なプログラムには、CI の `amber-runtime-bundle` に入っている `amber-runtimes` をコンパイラの隣に置きます。
+CLI 向けの `wasm32-wasi` は WASI Preview 3 の Component を生成します。ブラウザ向けには `wasm32-browser` を指定します。`amber-portable-wasip3` には WASI Preview 3 上で動くコンパイラが入っています。
 
 ```sh
 "$amber" build standalone/tests/truth.amber --target wasm32-wasip3 -o build/truth.component.wasm

@@ -1386,3 +1386,97 @@ jobs:
           name: amber-runtime-bundle
           path: amber-runtimes.tar.gz
           if-no-files-found: error
+
+  standalone-portable-compilers:
+    needs: standalone-runtime-bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            platform: x86_64-linux
+            application: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            platform: aarch64-linux
+            application: aarch64-linux
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            platform: aarch64-macos
+            application: aarch64-macos
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            platform: x86_64-windows
+            suffix: .exe
+            application: x86_64-windows.exe
+            rustflags: '-C target-feature=+crt-static'
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            platform: aarch64-windows
+            suffix: .exe
+            application: aarch64-windows.exe
+            rustflags: '-C target-feature=+crt-static'
+          - runner: ubuntu-24.04
+            target: wasm32-wasip3
+            platform: wasip3
+            suffix: .wasm
+            application: wasm32-wasip3.wasm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: amber-application-runtime-*
+          merge-multiple: true
+          path: runtime-inputs
+      - run: rustup toolchain install 1.100.0 --profile minimal --target ${{ matrix.target }}
+      - run: cargo +1.100.0 build --manifest-path standalone/Cargo.toml --release --locked --target ${{ matrix.target }}
+        env:
+          AMBER_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/runtime-inputs
+          RUSTFLAGS: ${{ matrix.rustflags }}
+      - name: Self-compile with bundled runtimes and build all seven targets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force build/portable | Out-Null
+          $seed = 'standalone/target/${{ matrix.target }}/release/amber-standalone${{ matrix.suffix }}'
+          $next = 'build/portable/amber-standalone${{ matrix.suffix }}'
+          $tool = "./$seed"
+          $start = @()
+          if ('${{ matrix.target }}' -eq 'wasm32-wasip3') {
+            curl -fsSL --retry 3 https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz -o build/wasmtime.tar.xz
+            tar -xJf build/wasmtime.tar.xz -C build
+            $tool = './build/wasmtime-v51.0.0-x86_64-linux/wasmtime'
+            $start = @('run', '--dir', '.', $seed)
+          }
+          $env:Path = ''
+          & $tool @start assemble compiler build/compiler.amber
+          & $tool @start link-compiler build/compiler.amber $seed $next
+          if ($start.Count -eq 0) {
+            $tool = "./$next"
+          } else {
+            $start[-1] = $next
+          }
+          & $tool @start build examples/certified --target x86_64-linux --target aarch64-linux --target aarch64-macos --target x86_64-windows --target aarch64-windows --target wasm32-wasip3 --target wasm32-browser --out-dir build/portable-apps
+          if (@(Get-ChildItem build/portable-apps -File).Count -ne 7) { exit 1 }
+          $application = './build/portable-apps/${{ matrix.application }}'
+          $request = '{"function":"ledger.debit","args":[100,25]}'
+          if ($start.Count -eq 0) {
+            $result = $request | & $application
+          } else {
+            $result = $request | & $tool run $application
+          }
+          if ($result -ne '75') { exit 1 }
+          if ('${{ matrix.platform }}' -eq 'aarch64-macos') {
+            & /usr/bin/codesign --verify --strict $next
+            & /usr/bin/codesign --verify --strict $application
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-portable-${{ matrix.platform }}
+          path: build/portable/
+          if-no-files-found: error
