@@ -166,6 +166,14 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 {"stdlib":["math"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}
 ```
 
+## ローカルパッケージ
+
+依存パッケージはプロジェクトの `vendor/名前` に置き、`amber package hash DIRECTORY` が出力する SHA-256 指紋を `policy.json` の `packages` に登録します。パッケージのモジュールもプロジェクトのレイヤー規則で検証します。`gate` は承認された指紋も検査します。
+
+```json
+{"packages":{"fees":"sha256:ここに package hash が返した値のハッシュ部分を指定"}}
+```
+
 ```sh
 "$amber" api examples/billing checkout.attempt
 "$amber" api examples/linear transaction.Payment

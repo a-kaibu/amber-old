@@ -8,6 +8,7 @@ mod format;
 mod gate;
 mod ir;
 mod lsp;
+mod package;
 mod patch;
 mod portable_host;
 mod project;
@@ -158,6 +159,9 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
         [mode, project, output] if mode == Path::new("emit-go") => {
             validate_go::emit(project, output)
         }
+        [mode, operation, directory] if mode == Path::new("package") && operation == Path::new("hash") => {
+            package::hash(directory)
+        }
         [mode, project, package, output] if mode == Path::new("package") => {
             validate_go::emit_package(project, package, output)
         }
@@ -198,7 +202,7 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 

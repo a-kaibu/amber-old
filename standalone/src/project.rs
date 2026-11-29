@@ -1,6 +1,6 @@
 use crate::filesystem::new_file;
 use crate::ir::{Answer, Program};
-use crate::{checked_source, no_solver, read};
+use crate::{checked_source, no_solver, package, read};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +19,8 @@ struct Policy {
     extern_go: BTreeMap<String, String>,
     #[serde(default)]
     stdlib: Vec<String>,
+    #[serde(default, deserialize_with = "unique_policy_map")]
+    packages: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +161,7 @@ fn pack_sources(
     let mut policy: Policy = serde_json::from_slice(&read(&policy_path)?)
         .map_err(|error| format!("{}: invalid policy: {error}", policy_path.display()))?;
     let libraries = standard_modules(&mut policy)?;
+    let dependencies = package::locked(path, &policy.packages, read)?;
     let mut source = vec![30];
     source.extend(policy_header(&policy)?.bytes());
     source.push(31);
@@ -218,6 +221,13 @@ fn pack_sources(
         if tests {
             append_tests(&mut source, module, virtual_files, read, on_file)?;
         }
+    }
+    for module in dependencies {
+        source.push(29);
+        let start = source.len();
+        source.extend_from_slice(module.source.as_bytes());
+        on_file(&module.path, start..source.len(), module.bom_bytes);
+        source.push(b'\n');
     }
     for module in libraries {
         source.push(29);
@@ -353,6 +363,9 @@ fn policy_header(policy: &Policy) -> Answer<String> {
         }
         output.push_str(&format!("@extern_go\t{external}\t{implementation}\n"));
     }
+    for (name, hash) in &policy.packages {
+        output.push_str(&format!("@package\t{name}\t{hash}\n"));
+    }
     Ok(output)
 }
 
@@ -366,7 +379,7 @@ fn policy_items(items: &[String], valid: impl Fn(&str) -> bool) -> Answer<String
     Ok(ordered.into_iter().flat_map(|item| [item, " "]).collect())
 }
 
-fn identifier(value: &str) -> bool {
+pub fn identifier(value: &str) -> bool {
     let mut bytes = value.bytes();
     bytes
         .next()

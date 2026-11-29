@@ -274,6 +274,30 @@ jobs:
             exit 1
           fi
           grep -q E_ARCHITECTURE build/math-architecture
+      - name: Pin offline Amber packages to their source digest
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          project=build/locked-package
+          vendor="$project/vendor/fees"
+          mkdir -p "$vendor"
+          printf '%s\r\n' 'module fees layer domain;' 'fn add_fee(amount: Int) -> Int effects {} ensures result == amount + 3; { return amount + 3; }' > "$vendor/fees.amber"
+          printf '%s\n' 'module main layer app;' 'fn main() -> Bool effects {} { return fees.add_fee(39) == 42; }' > "$project/main.amber"
+          hash="$(PATH= "$amber" package hash "$vendor")"
+          test "$hash" = "$(PATH= build/wasmtime run --dir . "$wasm" package hash "$vendor")"
+          printf '{"layers":{"app":{"depends_on":["domain"],"effects":[]},"domain":{"depends_on":[],"effects":[]}},"packages":{"fees":"%s"}}\n' "$hash" > "$project/policy.json"
+          PATH= "$amber" snapshot "$project"
+          PATH= build/wasmtime run --dir . "$wasm" gate "$project"
+          PATH= "$amber" build --aot "$project" -o build/locked-app
+          PATH= build/locked-app
+          sed -i 's/\r$//' "$vendor/fees.amber"
+          test "$hash" = "$(PATH= "$amber" package hash "$vendor")"
+          printf '\n' >> "$vendor/fees.amber"
+          if PATH= "$amber" check "$project" 2> build/package-drift; then
+            exit 1
+          fi
+          grep -q E_PACKAGE build/package-drift
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu
