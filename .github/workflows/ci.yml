@@ -253,15 +253,25 @@ jobs:
           set -eu
           python3 standalone/tests/lsp.py standalone/target/release/amber-standalone
           python3 standalone/tests/lsp.py build/wasmtime run --dir "$PWD" standalone/target/wasm32-wasip3/release/amber-standalone.wasm
-      - name: Verify and compile the bundled Amber math module
+      - name: Verify and compile bundled Amber math and collection modules
         run: |
           set -eu
           amber=standalone/target/release/amber-standalone
           wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           project=build/stdlib-math
           mkdir -p "$project"
-          printf '%s\n' '{"layers":{"app":{"depends_on":["stdlib"],"effects":[]}},"stdlib":["math"]}' > "$project/policy.json"
-          printf '%s\n' 'module main layer app;' 'fn main() -> Bool effects {} { return math.abs(-15) == 15 && math.min(5, 9) == 5 && math.max(5, 9) == 9 && math.clamp(50, 0, 40) == 40; }' > "$project/main.amber"
+          printf '%s\n' '{"layers":{"app":{"depends_on":["stdlib"],"effects":[]}},"stdlib":["math","collections"]}' > "$project/policy.json"
+          cat > "$project/main.amber" <<'EOF'
+          module main layer app;
+          fn main() -> Bool effects {} {
+              let ordered = collections.ordered_pair(9, 4);
+              let reversed = collections.swap::<Int>(ordered);
+              let flags = collections.swap::<Bool>(Vector::<Bool, 2>.Items(false, true));
+              return math.abs(-15) == 15 && math.min(5, 9) == 5 && math.max(5, 9) == 9
+                  && math.clamp(50, 0, 40) == 40 && collections.first::<Int>(reversed) == 9
+                  && collections.second::<Int>(reversed) == 4 && collections.first::<Bool>(flags);
+          }
+          EOF
           PATH= "$amber" certify "$project" build/math-native.proof.json
           PATH= build/wasmtime run --dir . "$wasm" certify "$project" build/math-wasi.proof.json
           cmp build/math-native.proof.json build/math-wasi.proof.json
@@ -269,7 +279,7 @@ jobs:
           PATH= build/math-native
           PATH= build/wasmtime run --dir . "$wasm" build --aot "$project" -o build/math.wasm
           PATH= build/wasmtime run build/math.wasm
-          printf '%s\n' '{"layers":{"app":{"depends_on":[],"effects":[]}},"stdlib":["math"]}' > "$project/policy.json"
+          printf '%s\n' '{"layers":{"app":{"depends_on":[],"effects":[]}},"stdlib":["math","collections"]}' > "$project/policy.json"
           if PATH= "$amber" check "$project" 2> build/math-architecture; then
             exit 1
           fi

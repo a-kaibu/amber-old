@@ -1,0 +1,28 @@
+module collections layer stdlib;
+
+fn first<T>(pair: Vector<T, 2>) -> T effects {}
+    ensures match pair { Items(left, right) => result == left, };
+{
+    return at(pair, 0);
+}
+
+fn second<T>(pair: Vector<T, 2>) -> T effects {}
+    ensures match pair { Items(left, right) => result == right, };
+{
+    return at(pair, 1);
+}
+
+fn swap<T>(pair: Vector<T, 2>) -> Vector<T, 2> effects {}
+    ensures match pair { Items(left, right) => result == Vector::<T, 2>.Items(right, left), };
+{
+    return Vector::<T, 2>.Items(at(pair, 1), at(pair, 0));
+}
+
+fn ordered_pair(left: Int, right: Int) -> Vector<Int, 2> effects {}
+    ensures match result { Items(first, second) => first <= second, };
+    ensures result == Vector::<Int, 2>.Items(left, right)
+        || result == Vector::<Int, 2>.Items(right, left);
+{
+    return if left <= right { Vector::<Int, 2>.Items(left, right) }
+        else { Vector::<Int, 2>.Items(right, left) };
+}

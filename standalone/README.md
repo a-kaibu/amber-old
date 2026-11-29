@@ -164,6 +164,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `policy.json` の `stdlib` で同梱モジュールを選びます。利用するレイヤーは `stdlib` への依存を宣言します。`math` は Amber で実装した `abs`、`min`、`max`、`clamp` を提供します。呼び出し元とライブラリの契約は同じ検査器で検証されます。
 
+`collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
+
 ```json
 {"stdlib":["math"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}
 ```
