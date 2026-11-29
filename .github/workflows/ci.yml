@@ -387,7 +387,7 @@ jobs:
             const {instance} = await WebAssembly.instantiate(readFileSync("build/truth.wasm"));
             if (instance.exports.main() !== 1) process.exit(1);
           '
-          printf 'module overflow layer app; fn increase(x: Int) -> Int effects {} { return x + 1; } fn main() -> Bool effects {} { return increase(170141183460469231731687303715884105727) > 0; }\n' > build/overflow.amber
+          printf 'module overflow layer app; fn increase(x: Int) -> Int effects {} { if x < 0 { return 0; } return x + 1; } fn main() -> Bool effects {} { return increase(170141183460469231731687303715884105727) > 0; }\n' > build/overflow.amber
           if PATH= "$amber" build --aot --target x86_64-linux build/overflow.amber -o build/overflow 2> build/overflow-error; then
             exit 1
           fi
