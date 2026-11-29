@@ -57,6 +57,11 @@ struct Frame {
     locals: Vec<Value>,
 }
 
+pub struct Invocation {
+    stack: Vec<Value>,
+    frames: Vec<Frame>,
+}
+
 impl Layout {
     fn parse(input: &[u8]) -> Answer<Self> {
         let value: Json =
@@ -133,10 +138,26 @@ impl Program {
         arguments: &[&[u8]],
         solve: &mut Solver<'_>,
     ) -> Answer<Vec<u8>> {
+        let mut invocation = self.start_text(name, arguments)?;
+        self.resume_text(&mut invocation, solve)
+    }
+
+    pub fn start_text(&self, name: &str, arguments: &[&[u8]]) -> Answer<Invocation> {
         let index = self.symbols.lookup_function(name)?;
         self.check_text_entry(name, arguments.len())?;
         let arguments = arguments.iter().map(Value::text).collect();
-        self.run(index, arguments, solve)
+        Ok(Invocation {
+            stack: Vec::new(),
+            frames: vec![self.frame(index, arguments)],
+        })
+    }
+
+    pub fn resume_text(
+        &self,
+        invocation: &mut Invocation,
+        solve: &mut Solver<'_>,
+    ) -> Answer<Vec<u8>> {
+        self.run(invocation, solve)
             .map(|value| value.bytes().to_vec())
     }
 
@@ -166,9 +187,11 @@ impl Program {
         }
     }
 
-    fn run(&self, function: usize, input: Vec<Value>, solve: &mut Solver<'_>) -> Answer<Value> {
-        let mut stack = Vec::new();
-        let mut frames = vec![self.frame(function, input)];
+    fn run(&self, invocation: &mut Invocation, solve: &mut Solver<'_>) -> Answer<Value> {
+        let Invocation { stack, frames } = invocation;
+        if frames.is_empty() {
+            return Err("Amber invocation has already returned".into());
+        }
         loop {
             let frame = frames.last_mut().expect("active call frame");
             let instruction = &self.functions[frame.function].code[frame.instruction];
@@ -176,9 +199,9 @@ impl Program {
             match instruction {
                 Op::Constant(value) => stack.push(value.clone()),
                 Op::Local(index) => stack.push(frame.locals[*index].clone()),
-                Op::Bind(index) => frame.locals[*index] = pop(&mut stack),
+                Op::Bind(index) => frame.locals[*index] = pop(stack),
                 Op::Field(index) => {
-                    let Value::Record(values) = pop(&mut stack) else {
+                    let Value::Record(values) = pop(stack) else {
                         unreachable!("verified field access")
                     };
                     stack.push(values[*index].clone());
@@ -189,7 +212,13 @@ impl Program {
                 }
                 Op::Builtin(builtin, arity) => {
                     let base = stack.len() - arity;
-                    let value = builtin.run(&stack[base..], solve)?;
+                    let value = match builtin.run(&stack[base..], solve) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            frame.instruction -= 1;
+                            return Err(error);
+                        }
+                    };
                     stack.truncate(base);
                     stack.push(value);
                 }
@@ -199,14 +228,14 @@ impl Program {
                 }
                 Op::Jump(to) => frame.instruction = *to,
                 Op::Branch { when, to, .. } => {
-                    if pop(&mut stack).boolean() == *when {
+                    if pop(stack).boolean() == *when {
                         frame.instruction = *to;
                     }
                 }
                 Op::Return => {
                     frames.pop();
                     if frames.is_empty() {
-                        return Ok(pop(&mut stack));
+                        return Ok(pop(stack));
                     }
                 }
             }

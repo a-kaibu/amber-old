@@ -5,6 +5,7 @@ edition = "2024"
 
 [features]
 bundled-z3 = []
+browser = []
 
 [dependencies]
 num-bigint = "0.4"

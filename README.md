@@ -2,11 +2,25 @@
 
 [日本語ドキュメント](https://a-kaibu.github.io/amber/) · [Amberソースを読む](https://a-kaibu.github.io/amber/source/)
 
-Amberは、関数の型、契約、プロパティをソースに記述できるプログラミング言語です。コンパイラは [Amber自身](compiler/compiler.amber) で実装し、Goを生成します。
+Amberは、関数の型、契約、プロパティをソースに記述できるプログラミング言語です。構文解析器と検証器は [Amber 自身](compiler/compiler.amber) で実装しています。
 
-## ビルド
+## スタンドアロン版
 
-Go 1.27を用意し、リポジトリのルートで実行します。篩型や契約を含むプログラムの検証には、別途 `z3` をPATHに置きます。
+Rust で初期の実行器を作ります。実行器は配布されたバイナリだけで、対応する Amber プログラムの検証・実行、ネイティブと Wasm のビルド、コンパイラの再コンパイルができます。
+
+```sh
+cargo build --manifest-path standalone/Cargo.toml --release --locked
+amber=standalone/target/release/amber-standalone
+"$amber" check examples/certified
+"$amber" run examples/certified ledger.debit --args '[100,25]'
+"$amber" build standalone/tests/truth.amber --target wasm32-browser -o build/truth.wasm
+```
+
+[スタンドアロン版の手順](standalone/README.md)に、対応する入出力とターゲット、証明書、変更承認、ネイティブ・WASI・ブラウザ版の自己コンパイルを記載しています。
+
+## Go 互換ブートストラップ
+
+Go バックエンドを検査する場合は Go 1.27 を用意し、リポジトリのルートで実行します。篩型や契約を含むプログラムの検証には、別途 `z3` を PATH に置きます。
 
 ```powershell
 go run ./bootstrap
@@ -15,9 +29,7 @@ go test ./bootstrap/...
 
 ブートストラップは同梱のGoシードからコンパイラを作り、自身のAmberソースを再コンパイルします。第2世代と第3世代のGo出力が一致したときに、`build/amber.exe` を保存します。LinuxとmacOSの実行ファイルには拡張子が付きません。
 
-[検証器の実装](compiler/verify)は型検査、SMTの証明義務生成、検証済みプログラムのコード生成を担当します。現行のブートストラップと実行ファイル生成はGoツールチェーンを使います。
-
-[独立ブートストラップ](standalone/README.md)でも、コンパイラのIR再生成、対応する純粋関数の検証・実行、Linux ELF とブラウザ用 Wasm の直接生成を試せます。
+[検証器の実装](compiler/verify)は型検査、SMT の証明義務生成、検証済みプログラムのコード生成を担当します。以下の `build/amber.exe` の例は Go 互換ブートストラップで作った実行ファイルを使います。
 
 ## 契約付きプログラムを実行する
 
@@ -123,9 +135,10 @@ go test ./build/ledgerpkg
 
 ## ドキュメントサイト
 
-Node.js 26とpnpmを使います。サイトの仕様ページはリポジトリの仕様書から、ソース閲覧ページは `.amber` ファイルから生成します。
+Node.js 26 と pnpm を使います。サイトの仕様ページはリポジトリの仕様書から、ソース閲覧ページは `.amber` ファイルから生成します。
 
 ```sh
+rustup target add wasm32-unknown-unknown
 cd web
 pnpm install --frozen-lockfile
 pnpm --dir playground install --frozen-lockfile
@@ -134,7 +147,7 @@ pnpm dev
 
 `pnpm build` で静的サイトとPlayground用のWasmを生成し、`pnpm test` でリンクと構文ハイライトを検査します。`node playground/test-wasm.mjs` でビルド済みのブラウザ用ワーカーを検査できます。
 
-### Wasmにビルドする
+### Go 互換の Wasm を生成する
 
 リポジトリのルートで実行します。契約付きのプログラムをビルドするにはZ3が必要です。
 

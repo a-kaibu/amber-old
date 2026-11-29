@@ -1,19 +1,20 @@
 ---
 title: はじめる
-description: Go 1.27でAmberをビルドし、契約付きプログラムを実行する。
+description: スタンドアロンの Amber コンパイラをビルドし、契約付きプログラムを実行する。
 ---
 
 ## 処理系のビルド
 
-Go 1.27を用意します。契約を検証する場合は `z3` がPATHから実行できるようにします。
+初期の実行器をソースから作るには Rust を用意します。
 
 ```sh
 git clone https://github.com/a-kaibu/amber.git
 cd amber
-go run ./bootstrap
+cargo build --manifest-path standalone/Cargo.toml --release --locked
+amber=standalone/target/release/amber-standalone
 ```
 
-初期シードからコンパイラを作り、そのコンパイラで自身のAmberソースを再コンパイルします。第2世代と第3世代のGo出力が一致すると `build/amber` が生成されます。Windowsでは `build/amber.exe` です。
+この実行器は、Go を起動せずに Amber ソースを検証して実行できます。Windows の実行ファイル名は `amber-standalone.exe` です。
 
 ## 課金サンプルを試す
 
@@ -31,12 +32,10 @@ fn debit(balance: Balance, amount: Amount) -> Balance
 ```
 
 ```sh
-./build/amber check examples/verified/ledger.amber
-./build/amber examples/verified/ledger.amber build/ledger.go
-go build -o build/ledger build/ledger.go
-echo '{"function":"debit","args":[100,25]}' | ./build/ledger
+"$amber" check examples/verified/ledger.amber
+"$amber" run examples/verified/ledger.amber debit --args '[100,25]'
 ```
 
-結果は `75` です。Windows PowerShellでは実行ファイルに `.exe` を付けます。残高を4、金額を5に変えると、入力境界で事前条件違反になります。
+結果の JSON に `"result":75` が含まれます。残高を 4、金額を 5 に変えると、入力境界で事前条件違反になります。
 
 [サンプル全体を読む](../source/examples/verified/ledger/)

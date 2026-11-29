@@ -92,3 +92,14 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 "$amber" emit-go examples/certified build/ledger.go
 "$amber" validate-go examples/certified build/ledger.go --strict
 ```
+
+## ブラウザ版のコンパイラ
+
+`wasm32-unknown-unknown` 向けの実行器は、ブラウザの WebAssembly API で動作します。Go のランタイムと WASI のホスト機能を必要としません。同じ Amber コンパイラを搭載し、Playground での式の評価、Go ソースの出力、コンパイラ IR の再生成に使えます。内蔵の検証器で扱えない問い合わせは、Playground が同梱する Z3 の Wasm へ引き渡します。
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --manifest-path standalone/Cargo.toml --release --locked --target wasm32-unknown-unknown --features browser
+```
+
+ビルド済み Wasm を Web サイトのビルドで使う場合は、`AMBER_BROWSER_WASM` にそのファイルのパスを指定します。

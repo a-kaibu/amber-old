@@ -6,7 +6,11 @@ const sources = [
     slug: 'specification',
     title: '言語仕様',
     description: 'Amberの型、式、状態、契約、検証規則。',
-    links: { 'compiler/SPEC.md': '../bootstrap/' },
+    links: {
+      'compiler/SPEC.md': '../bootstrap/',
+      'examples/linear/transaction.amber': '../../source/examples/linear/transaction/',
+      'examples/billing/adapter.amber': '../../source/examples/billing/adapter/',
+    },
   },
   {
     source: '../../compiler/SPEC.md',

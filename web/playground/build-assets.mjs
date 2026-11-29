@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,6 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const output = fileURLToPath(new URL('../public/playground-runtime/', import.meta.url));
 const require = createRequire(import.meta.url);
 const solver = join(dirname(require.resolve('z3-josh/package.json')), 'dist');
-const go = (args, options = {}) => execFileSync('go', args, { cwd: root, ...options });
 
 function copyAsset(source, filename) {
   const destination = join(output, filename);
@@ -21,10 +20,20 @@ function copyAsset(source, filename) {
 }
 
 mkdirSync(output, { recursive: true });
-go(['run', './bootstrap', '-wasm', join(output, 'amber.wasm'), '-verify-wasm'], { stdio: 'inherit' });
-const goroot = go(['env', 'GOROOT'], { encoding: 'utf8' }).trim();
-copyAsset(join(goroot, 'lib', 'wasm', 'wasm_exec.js'), 'wasm_exec.js');
-copyAsset(join(goroot, 'LICENSE'), 'go-license.txt');
+let browser = process.env.AMBER_BROWSER_WASM;
+if (!browser) {
+  const targetDirectory = join(root, 'build', 'browser');
+  execFileSync('cargo', [
+    'build', '--manifest-path', join(root, 'standalone', 'Cargo.toml'), '--release', '--locked',
+    '--target-dir', targetDirectory, '--target', 'wasm32-unknown-unknown', '--features', 'browser',
+  ], { cwd: root, stdio: 'inherit' });
+  browser = join(targetDirectory, 'wasm32-unknown-unknown', 'release', 'amber-standalone.wasm');
+}
+copyAsset(browser, 'amber.wasm');
+copyAsset(join(root, 'standalone', 'browser.mjs'), 'amber-browser.mjs');
+for (const legacy of ['wasm_exec.js', 'go-license.txt']) {
+  rmSync(join(output, legacy), { force: true });
+}
 for (const name of ['z3-built.wasm', 'z3-worker.js']) {
   copyAsset(join(solver, name), name);
 }

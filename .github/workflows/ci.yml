@@ -251,3 +251,31 @@ jobs:
           $env:Path = ''
           & (Join-Path $PWD 'build/targets/${{ matrix.artifact }}')
           exit $LASTEXITCODE
+
+  standalone-browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@v1
+        with:
+          runtime: node@26
+          package-json-file: web/playground/package.json
+          install: false
+      - run: pnpm --dir web/playground install --frozen-lockfile
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo build --manifest-path standalone/Cargo.toml --release --locked
+      - run: node web/playground/build-assets.mjs
+      - run: node web/playground/test-wasm.mjs ../public/amber-playground-worker.mjs
+      - name: Self-compile from a linked browser module without tools on PATH
+        run: |
+          set -eu
+          host="$(command -v node)"
+          amber=standalone/target/release/amber-standalone
+          browser=web/public/playground-runtime/amber.wasm
+          mkdir -p build/browser-test
+          PATH= "$amber" assemble compiler build/browser-test/compiler.amber
+          PATH= "$amber" self-compile build/browser-test/compiler.amber build/browser-test/native.ir
+          PATH= "$amber" link-compiler build/browser-test/compiler.amber "$browser" build/browser-test/linked.wasm
+          PATH= "$host" standalone/tests/browser.mjs build/browser-test/linked.wasm build/browser-test/compiler.amber build/browser-test/native.ir

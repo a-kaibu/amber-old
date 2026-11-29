@@ -1,3 +1,5 @@
+#[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
+mod browser;
 mod build_command;
 mod filesystem;
 mod gate;

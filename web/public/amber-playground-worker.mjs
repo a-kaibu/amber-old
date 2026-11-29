@@ -2,10 +2,10 @@ let ready;
 
 async function initialize() {
   const assets = new URL('./playground-runtime/', import.meta.url);
-  await import(new URL('wasm_exec.js', assets));
-  const { init } = await import(new URL('z3.js', assets));
-  const { Z3 } = await init();
-  globalThis.amberSolve = async (query) => {
+  const { createBrowserCompiler } = await import(new URL('amber-browser.mjs', assets));
+  let initializedSolver;
+  async function solve(query) {
+    const { Z3 } = await (initializedSolver ??= import(new URL('z3.js', assets)).then(({ init }) => init()));
     const config = Z3.mk_config();
     const context = Z3.mk_context_rc(config);
     Z3.del_config(config);
@@ -16,22 +16,17 @@ async function initialize() {
     } finally {
       Z3.del_context(context);
     }
-  };
+  }
 
-  const go = new globalThis.Go();
   const response = await fetch(new URL('amber.wasm', assets));
   if (!response.ok) throw new Error(`Wasmの読み込みに失敗しました (${response.status})。`);
-  const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), go.importObject);
-  go.run(instance).catch(() => self.close());
-  if (!globalThis.amberEvaluate) throw new Error('Amberの実行機能を初期化できませんでした。');
+  return createBrowserCompiler(await response.arrayBuffer(), solve);
 }
 
 self.addEventListener('message', async ({ data }) => {
   try {
-    await (ready ??= initialize());
-    const output = data.mode === 'run'
-      ? await globalThis.amberEvaluate(data.source, data.expression)
-      : await globalThis.amberCompile(data.source);
+    const compile = await (ready ??= initialize());
+    const output = await compile(data.mode === 'run' ? 'run' : 'compile', data.source, data.expression);
     self.postMessage({ output });
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : String(error) });
