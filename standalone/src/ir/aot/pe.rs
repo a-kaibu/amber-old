@@ -4,6 +4,7 @@ const TEXT_RVA: u32 = 0x1000;
 const PAGE_ALIGNMENT: u32 = 0x1000;
 const FILE_ALIGNMENT: u32 = 0x200;
 const IAT_OFFSET: u32 = 56;
+const IMAGE_BASE: u64 = 0x0000_0001_4000_0000;
 
 pub(in crate::ir) fn x86_64(
     program: &Program,
@@ -75,44 +76,57 @@ fn import_data(rva: u32) -> Vec<u8> {
 }
 
 fn image(machine: u16, code: &[u8], data_rva: u32) -> Vec<u8> {
-    let data = import_data(data_rva);
+    let mut data = import_data(data_rva);
+    data.resize(aligned(data.len() as u32, 8) as usize, 0);
+    let pointer_offset = data.len() as u16;
+    data.extend((IMAGE_BASE + u64::from(TEXT_RVA)).to_le_bytes());
+
+    let reloc_rva = data_rva + aligned(data.len() as u32, PAGE_ALIGNMENT);
+    let mut relocations = Vec::new();
+    relocations.extend(data_rva.to_le_bytes()); // page of the image-base pointer
+    relocations.extend(12u32.to_le_bytes());
+    relocations.extend((0xa000 | pointer_offset).to_le_bytes()); // IMAGE_REL_BASED_DIR64
+    relocations.extend(0u16.to_le_bytes()); // IMAGE_REL_BASED_ABSOLUTE alignment
+
     let text_size = aligned(code.len() as u32, FILE_ALIGNMENT);
     let data_size = aligned(data.len() as u32, FILE_ALIGNMENT);
+    let reloc_size = aligned(relocations.len() as u32, FILE_ALIGNMENT);
     let header_size = FILE_ALIGNMENT;
     let data_file = header_size + text_size;
+    let reloc_file = data_file + data_size;
     let mut file = vec![0; 128];
     file[..2].copy_from_slice(b"MZ");
     file[60..64].copy_from_slice(&128u32.to_le_bytes());
 
     file.extend(b"PE\0\0");
     file.extend(machine.to_le_bytes());
-    file.extend(2u16.to_le_bytes()); // NumberOfSections
+    file.extend(3u16.to_le_bytes()); // NumberOfSections
     file.extend([0; 12]); // timestamp and COFF symbol table
     file.extend(240u16.to_le_bytes()); // SizeOfOptionalHeader (PE32+)
-    file.extend(0x0023u16.to_le_bytes()); // executable, large-address aware, no base relocations
+    file.extend(0x0022u16.to_le_bytes()); // executable, large-address aware
 
     let optional = file.len();
     file.extend(0x020bu16.to_le_bytes());
     file.extend([0; 2]); // linker version
-    for value in [text_size, data_size, 0, TEXT_RVA, TEXT_RVA] {
+    for value in [text_size, data_size + reloc_size, 0, TEXT_RVA, TEXT_RVA] {
         file.extend(value.to_le_bytes());
     }
-    file.extend(0x0000_0001_4000_0000u64.to_le_bytes());
+    file.extend(IMAGE_BASE.to_le_bytes());
     file.extend(PAGE_ALIGNMENT.to_le_bytes());
     file.extend(FILE_ALIGNMENT.to_le_bytes());
-    for field in [6u16, 0, 0, 0, 6, 0] {
+    for field in [6u16, 2, 0, 0, 6, 2] {
         file.extend(field.to_le_bytes());
     }
     for value in [
         0,
-        data_rva + aligned(data.len() as u32, PAGE_ALIGNMENT),
+        reloc_rva + PAGE_ALIGNMENT,
         header_size,
         0,
     ] {
         file.extend(value.to_le_bytes());
     }
     file.extend(3u16.to_le_bytes()); // IMAGE_SUBSYSTEM_WINDOWS_CUI
-    file.extend(0x0100u16.to_le_bytes()); // NX compatible
+    file.extend(0x8160u16.to_le_bytes()); // ASLR, NX compatible, terminal server aware
     for size in [0x100000u64, 0x1000, 0x100000, 0x1000] {
         file.extend(size.to_le_bytes());
     }
@@ -121,6 +135,7 @@ fn image(machine: u16, code: &[u8], data_rva: u32) -> Vec<u8> {
     for index in 0..16 {
         let (base, size): (u32, u32) = match index {
             1 => (data_rva, 40), // imports
+            5 => (reloc_rva, relocations.len() as u32),
             12 => (data_rva + IAT_OFFSET, 16),
             _ => (0, 0),
         };
@@ -146,11 +161,23 @@ fn image(machine: u16, code: &[u8], data_rva: u32) -> Vec<u8> {
         data_file,
         0xc0000040,
     );
+    section(
+        &mut file,
+        *b".reloc\0\0",
+        relocations.len() as u32,
+        reloc_rva,
+        reloc_size,
+        reloc_file,
+        0x42000040,
+    );
+    debug_assert!(file.len() <= header_size as usize);
     file.resize(header_size as usize, 0);
     file.extend(code);
     file.resize(data_file as usize, 0);
     file.extend(data);
-    file.resize((data_file + data_size) as usize, 0);
+    file.resize(reloc_file as usize, 0);
+    file.extend(relocations);
+    file.resize((reloc_file + reloc_size) as usize, 0);
     file
 }
 
