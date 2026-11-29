@@ -181,7 +181,7 @@ jobs:
           PATH= "$amber" build --target wasm32-wasi "$source" -o build/targets/wasi.wasm
           grep -aq 'wasi:cli/run@0.3.0' build/targets/wasi.wasm
           PATH= build/wasmtime run build/targets/wasi.wasm
-          PATH= build/wasmtime run --dir . standalone/target/wasm32-wasip3/release/amber-standalone.wasm +            build --target wasm32-wasip3 "$source" -o build/wasi-built.wasm
+          PATH= build/wasmtime run --dir . standalone/target/wasm32-wasip3/release/amber-standalone.wasm build --target wasm32-wasip3 "$source" -o build/wasi-built.wasm
           cmp build/targets/wasi.wasm build/wasi-built.wasm
           printf 'module status layer app; fn main() -> Bool effects {} { return false; }\n' > build/false.amber
           PATH= "$amber" build --target wasm32-wasi build/false.amber -o build/false.wasm
