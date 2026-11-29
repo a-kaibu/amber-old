@@ -179,10 +179,24 @@ pub fn instantiate(formula: &str, bindings: &BTreeMap<String, String>) -> Answer
 }
 
 pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
-    if let Some(marker) = input
-        .windows(b"\n(get-value ".len())
-        .rposition(|window| window == b"\n(get-value ")
-    {
+    if let Some(marker) = final_form(input, b"\n(eval ") {
+        let query = query::read(&input[..=marker])?;
+        if !query.variables.is_empty() {
+            return Err("evaluation requires a closed Amber proof term".into());
+        }
+        let answer = check(&query, &search::prove(&query)?)?;
+        if answer != b"sat\n" {
+            return Ok(answer);
+        }
+        let request = std::str::from_utf8(&input[marker + 1..])
+            .map_err(|_| "evaluation request is not UTF-8")?;
+        let request = query::parse_term(request)?;
+        let ("eval", [term]) = request.prefix()? else {
+            return Err("invalid evaluation request".into());
+        };
+        return Ok(format!("sat\n{}\n", execute::ground_term(term)?).into_bytes());
+    }
+    if let Some(marker) = final_form(input, b"\n(get-value ") {
         let query = query::read(&input[..=marker])?;
         let request =
             std::str::from_utf8(&input[marker + 1..]).map_err(|_| "model request is not UTF-8")?;
@@ -229,6 +243,12 @@ pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
     }
     let query = query::read(input)?;
     check(&query, &search::prove(&query)?)
+}
+
+fn final_form(input: &[u8], prefix: &[u8]) -> Option<usize> {
+    input
+        .windows(prefix.len())
+        .rposition(|window| window == prefix)
 }
 
 fn digest(bytes: &[u8]) -> String {

@@ -72,6 +72,7 @@ printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run bui
 ```sh
 "$amber" check examples/certified
 "$amber" run examples/certified ledger.debit --args '[100,25]'
+"$amber" eval examples/verified/outcome.amber 'credited(issue(42))'
 "$amber" simulate examples/verified/sampling.amber
 "$amber" sweep examples/verified/sampling.amber below_limit --args '[0]' --start-seed 7 --record build/failure.json
 "$amber" run examples/verified/sampling.amber below_limit --args '[0]' --replay build/failure.json

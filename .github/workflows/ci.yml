@@ -97,6 +97,9 @@ jobs:
           cmp build/trace-native.json build/trace-wasi.json
           PATH= "$amber" simulate "$source" > build/scenarios.json
           grep -q '"starts_at_epoch":{"ok":true,"tested":3}' build/scenarios.json
+          source=examples/verified/outcome.amber
+          evaluation="$(PATH= build/wasmtime run --dir . "$wasm" eval "$source" 'credited(issue(42))')"
+          test "$evaluation" = 42
       - name: Verify approved tests and patches without Go
         run: |
           set -eu

@@ -152,8 +152,7 @@ impl Executable {
     }
 
     pub fn status_entry(&self) -> Option<&str> {
-        self
-            .main_function()
+        self.main_function()
             .ok()
             .flatten()
             .and_then(|(_, function)| {
@@ -458,6 +457,32 @@ fn constructor_of<'a>(term: &'a Expr<'a>) -> Option<&'a str> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+pub(super) fn ground_term(term: &Expr<'_>) -> Answer<String> {
+    evaluate(term, &BTreeMap::new()).map(model_term)
+}
+
+fn model_term(value: Value) -> String {
+    match value {
+        Value::Bool(value) => value.to_string(),
+        Value::Int(value) => {
+            let value = value.to_string();
+            value
+                .strip_prefix('-')
+                .map(|absolute| format!("(- {absolute})"))
+                .unwrap_or(value)
+        }
+        Value::Variant(symbol, fields) if fields.is_empty() => symbol,
+        Value::Variant(symbol, fields) => {
+            let fields = fields
+                .into_iter()
+                .map(model_term)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("({symbol} {fields})")
+        }
     }
 }
 
