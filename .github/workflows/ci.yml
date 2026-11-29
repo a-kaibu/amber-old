@@ -232,6 +232,25 @@ jobs:
           printf 'module sample layer application; fn roll() -> Int effects {Random} ensures result >= 0 && result < 100; { return sim.roll(); }\n' > build/roll.amber
           PATH= "$amber" certify build/roll.amber build/roll.proof.json
           PATH= "$host" standalone/run-wasi.mjs "$wasm" audit build/roll.amber build/roll.proof.json
+      - name: Package the static Linux compiler and exercise its next generation
+        run: |
+          set -eu
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --manifest-path standalone/Cargo.toml --release --locked --target x86_64-unknown-linux-musl
+          amber=standalone/target/x86_64-unknown-linux-musl/release/amber-standalone
+          readelf -W -l -d "$amber" > build/static-elf.txt
+          if grep -Eq 'INTERP|NEEDED' build/static-elf.txt; then
+            exit 1
+          fi
+          PATH= "$amber" link-compiler build/compiler.amber "$amber" build/amber-standalone
+          PATH= build/amber-standalone self-compile build/compiler.amber build/static-native.ir
+          cmp build/native.ir build/static-native.ir
+          tar -czf build/amber-standalone-x86_64-linux.tar.gz -C build amber-standalone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-standalone-x86_64-linux
+          path: build/amber-standalone-x86_64-linux.tar.gz
+          if-no-files-found: error
 
   standalone-native-targets:
     needs: standalone-bootstrap

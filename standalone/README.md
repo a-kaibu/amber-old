@@ -18,6 +18,8 @@ cmp build/native.ir build/wasi.ir
 
 各 `self-compile` は同梱のシードから三世代の IR を生成し、第2世代と第3世代が一致した場合に出力を保存します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
 
+GitHub Actions の `amber-standalone-x86_64-linux` 成果物には、外部共有ライブラリを必要としない Linux x86-64 用実行器が入っています。ソースから同じターゲットを作る場合は `rustup target add x86_64-unknown-linux-musl` を実行し、Cargo に `--target x86_64-unknown-linux-musl` を指定します。
+
 `link-compiler SOURCE TEMPLATE OUTPUT` は、先ほどの IR を既存のネイティブまたは WASI 実行器に組み込み、次世代のコンパイラ実行ファイルを生成します。生成時に外部コンパイラやリンカーを起動しません。テンプレートのランタイムが組み込まれ、Amber のコンパイラ部分はその中で IR として動きます。
 
 ```sh
