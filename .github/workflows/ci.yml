@@ -776,7 +776,8 @@ jobs:
           set -eu
           work="$PWD/build/toolchain-free"
           mkdir -p "$work/amber-runtimes"
-          cp -R compiler examples/billing "$work"
+          cp -R compiler examples/billing examples/indexed examples/linear examples/certified "$work"
+          cp standalone/tests/gate.sh "$work/"
           install standalone/target/x86_64-unknown-linux-musl/release/amber-standalone "$work/amber"
           install build/wasmtime "$work/wasmtime"
           cp standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$work/amber.wasm"
@@ -806,6 +807,23 @@ jobs:
           printf '%s' "$request" | PATH= ./wasmtime run billing.wasm > billing-wasi.json
           cmp billing-native.json billing-wasi.json
           grep -q '"result":64' billing-native.json
+          PATH= ./amber-next certify billing billing-proof.json
+          PATH= ./wasmtime run --dir . amber-next.wasm audit billing billing-proof.json
+          PATH= ./amber-next run indexed series.final_sample > indexed-native.json
+          PATH= ./wasmtime run --dir . amber-next.wasm run indexed series.final_sample > indexed-wasi.json
+          cmp indexed-native.json indexed-wasi.json
+          grep -q '"result":30' indexed-native.json
+          PATH= ./amber-next run linear checkout.pay --args '[42]' > linear-native.json
+          PATH= ./wasmtime run --dir . amber-next.wasm run linear checkout.pay --args '[42]' > linear-wasi.json
+          cmp linear-native.json linear-wasi.json
+          grep -q '"result":42' linear-native.json
+          /bin/sh gate.sh ./amber-next
+          if PATH= ./wasmtime run --dir . amber-next.wasm test build/gate-smoke/counter.amber --replay build/gate-smoke/fuzz.json > fuzz-wasi.json; then
+            exit 1
+          fi
+          cmp build/gate-smoke/fuzz-replay.json fuzz-wasi.json
+          PATH= ./amber-next emit-go certified ledger.go
+          PATH= ./wasmtime run --dir . amber-next.wasm validate-go certified ledger.go --strict
           EOF
       - uses: actions/upload-artifact@v4
         with:
