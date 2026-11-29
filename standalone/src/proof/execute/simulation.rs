@@ -1,9 +1,13 @@
 use super::{Json, Value};
 use crate::ir::Answer;
 use num_bigint::BigInt;
+use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod storage;
+pub use storage::Storage;
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -78,6 +82,8 @@ pub struct Recording {
     trace: Vec<Event>,
     #[serde(default, skip_serializing_if = "FaultPlan::is_empty")]
     pub faults: FaultPlan,
+    #[serde(default, skip_serializing_if = "Storage::is_empty")]
+    initial_storage: Storage,
 }
 
 impl Recording {
@@ -151,7 +157,9 @@ pub(super) struct Simulation<'a> {
     trace: Vec<Event>,
     faults: FaultPlan,
     writes: u64,
-    storage: BTreeMap<BigInt, BigInt>,
+    storage: Storage,
+    observed_storage: Storage,
+    overwritten: Option<BTreeSet<BigInt>>,
     nodes: Nodes,
     expected: Option<&'a Recording>,
     replay: Option<&'a [Event]>,
@@ -164,7 +172,10 @@ impl<'a> Simulation<'a> {
         faults: FaultPlan,
         expected: Option<&'a Recording>,
         foreign: Option<&'a [Event]>,
+        storage: Storage,
     ) -> Self {
+        let storage = expected.map_or(storage, |recording| recording.initial_storage.clone());
+        let overwritten = (!storage.is_empty()).then(BTreeSet::new);
         Self {
             time: 1_700_000_000.into(),
             random: seed,
@@ -173,7 +184,9 @@ impl<'a> Simulation<'a> {
             trace: Vec::new(),
             faults,
             writes: 0,
-            storage: BTreeMap::new(),
+            storage,
+            observed_storage: Storage::default(),
+            overwritten,
             nodes: Nodes::default(),
             expected,
             replay: expected
@@ -183,12 +196,13 @@ impl<'a> Simulation<'a> {
         }
     }
 
-    pub(super) fn finish(self, seed: u32, result: Json) -> Answer<Recording> {
+    pub(super) fn finish(self, seed: u32, result: Json) -> Answer<(Recording, Storage)> {
         let recording = Recording {
             result,
             seed,
             trace: self.trace,
             faults: self.faults,
+            initial_storage: self.observed_storage,
         };
         if let Some(replay) = self.replay {
             if replay[self.replay_cursor..].iter().any(Event::foreign) {
@@ -198,7 +212,7 @@ impl<'a> Simulation<'a> {
         if self.expected.is_some_and(|expected| &recording != expected) {
             return Err("E_REPLAY_MISMATCH: result, seed, faults or effect trace differs".into());
         }
-        Ok(recording)
+        Ok((recording, self.storage))
     }
 
     pub(super) fn replayed_call(&mut self, name: &str, arguments: &[Json]) -> Answer<Option<Json>> {
@@ -244,8 +258,17 @@ impl<'a> Simulation<'a> {
         lane
     }
 
-    pub(super) fn stored(&self, key: &BigInt) -> BigInt {
-        self.storage.get(key).cloned().unwrap_or_default()
+    pub(super) fn stored(&mut self, key: &BigInt) -> BigInt {
+        let value = self.storage.get(key);
+        if !value.is_zero()
+            && self
+                .overwritten
+                .as_ref()
+                .is_some_and(|keys| !keys.contains(key))
+        {
+            self.observed_storage.set(key.clone(), value.clone());
+        }
+        value
     }
 
     pub(super) fn effect(&mut self, name: &str, args: Vec<Value>) -> Answer<Value> {
@@ -271,7 +294,10 @@ impl<'a> Simulation<'a> {
                     .ok()
                     .is_none_or(|call| self.faults.write.binary_search(&call).is_err());
                 if wrote {
-                    self.storage.insert(key.clone(), value.clone());
+                    if let Some(keys) = &mut self.overwritten {
+                        keys.insert(key.clone());
+                    }
+                    self.storage.set(key.clone(), value.clone());
                 }
                 Value::Bool(wrote)
             }

@@ -1,4 +1,4 @@
-use crate::filesystem::{ProjectLock, atomic_write, containing_directory};
+use crate::filesystem::{FileLock, atomic_write, containing_directory};
 use crate::ir::Answer;
 use crate::{checked_source, read};
 use std::fs::{self, Metadata};
@@ -8,7 +8,7 @@ pub fn run(path: &Path, check: bool) -> Answer<bool> {
     let directory = metadata(path)?.is_dir();
     let _lock = (!check)
         .then(|| {
-            ProjectLock::acquire(if directory {
+            FileLock::project(if directory {
                 path
             } else {
                 containing_directory(path)

@@ -128,7 +128,12 @@ impl Executable {
             faults: record.faults.clone(),
             replay: None,
         };
-        let result = self.execute_inner(function, run, Some(&record.foreign_replay))?;
+        let (result, _) = self.execute_inner(
+            function,
+            run,
+            Some(&record.foreign_replay),
+            super::Storage::default(),
+        )?;
         let mut outcome = Outcome::new(target);
         outcome.checked(args, result);
         Ok(outcome)

@@ -52,15 +52,18 @@ pub fn containing_directory(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-pub struct ProjectLock(PathBuf);
+pub struct FileLock(PathBuf);
 
-impl ProjectLock {
-    pub fn acquire(directory: &Path) -> Answer<Self> {
-        let path = directory.join(".amber-patch.lock");
+impl FileLock {
+    pub fn project(directory: &Path) -> Answer<Self> {
+        Self::acquire(directory.join(".amber-patch.lock"))
+    }
+
+    pub fn acquire(path: PathBuf) -> Answer<Self> {
         match new_file().open(&path) {
             Ok(_) => Ok(Self(path)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(format!(
-                "E_CONCURRENT: project write lock already exists at {}",
+                "E_CONCURRENT: write lock already exists at {}",
                 path.display()
             )),
             Err(error) => Err(format!("{}: {error}", path.display())),
@@ -68,7 +71,7 @@ impl ProjectLock {
     }
 }
 
-impl Drop for ProjectLock {
+impl Drop for FileLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }

@@ -98,6 +98,8 @@ printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run bui
 "$amber" run examples/verified/sampling.amber below_limit --args '[0]' --replay build/failure.json
 ```
 
+`run PROJECT FUNCTION --storage FILE` と `APPLICATION --storage FILE` は、検証済みプログラムの `Storage` をローカルファイルに保存します。Preview 3 ではファイルのあるディレクトリを Wasmtime の `--dir` で公開します。実行がエラーなく完了した時点で書き込みを反映します。トレースには実行が参照した初期値が含まれるため、`--replay` ではファイルを指定せずに再現できます。
+
 請求、線形型、添字型のサンプルは内蔵の検査器で検証・実行できます。
 
 ```sh

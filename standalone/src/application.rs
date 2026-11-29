@@ -1,10 +1,10 @@
 use crate::ir::{Answer, ApplicationEntry, Program};
 use crate::proof::{Executable, FaultPlan, Run};
-use crate::{compile, no_solver, project, seed};
+use crate::{compile, no_solver, project, seed, storage};
 use serde::Deserialize;
 use serde_json::Value as Json;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8] = b"amber-application-v1\n";
 
@@ -71,7 +71,14 @@ impl Image {
     }
 
     pub fn execute(&self, input: &[u8]) -> Answer<Execution> {
+        self.execute_at(input, None)
+    }
+
+    fn execute_at(&self, input: &[u8], storage: Option<&Path>) -> Answer<Execution> {
         match self {
+            Self::Basic(_) if storage.is_some() => {
+                Err("E_STORAGE: persistent storage requires a verified application".into())
+            }
             Self::Basic(program) => match program.application_entry()? {
                 ApplicationEntry::Status => Ok(status(program.status_entry()?)),
                 ApplicationEntry::Text => Ok(Execution {
@@ -79,14 +86,18 @@ impl Image {
                     success: true,
                 }),
             },
-            Self::Verified(program) => run_verified(program, input),
+            Self::Verified(program) => run_verified(program, input, storage),
         }
     }
 }
 
-fn run_verified(program: &Executable, input: &[u8]) -> Answer<Execution> {
+fn run_verified(program: &Executable, input: &[u8], storage: Option<&Path>) -> Answer<Execution> {
+    let run = |entry, request| match storage {
+        Some(path) => storage::run(program, entry, request, path),
+        None => program.run(entry, request),
+    };
     if let Some(entry) = program.status_entry() {
-        let result = program.run(
+        let result = run(
             entry,
             Run {
                 args: Vec::new(),
@@ -104,7 +115,7 @@ fn run_verified(program: &Executable, input: &[u8]) -> Answer<Execution> {
     }
     let request: Request = serde_json::from_slice(input)
         .map_err(|error| format!("E_INPUT: invalid application request: {error}"))?;
-    let output = program.run(
+    let output = run(
         &request.function,
         Run {
             args: request.args.unwrap_or_default(),
@@ -138,10 +149,19 @@ fn status(success: bool) -> Execution {
 }
 
 pub fn installed(bytes: &[u8]) -> Answer<bool> {
-    run(Image::read(bytes)?)
+    let args = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    let storage = match args.as_slice() {
+        [] => None,
+        [flag, path] if flag == Path::new("--storage") => Some(path.as_path()),
+        _ => return Err("usage: APPLICATION [--storage FILE]".into()),
+    };
+    run(Image::read(bytes)?, storage)
 }
 
-pub fn run_project(path: &Path) -> Answer<bool> {
+pub fn run_project(path: &Path, storage: Option<&Path>) -> Answer<bool> {
     let compiler = seed::compiler()?;
     let source = project::verification_source(path)?;
     let image = if project::is_verified(&compiler, &source)? {
@@ -149,17 +169,21 @@ pub fn run_project(path: &Path) -> Answer<bool> {
     } else {
         Image::Basic(Program::read(&compile(&compiler, &source)?)?)
     };
-    run(image)
+    run(image, storage)
 }
 
-fn run(program: Image) -> Answer<bool> {
+fn run(program: Image, storage: Option<&Path>) -> Answer<bool> {
     let mut input = Vec::new();
     if program.needs_input()? {
         io::stdin()
             .read_to_end(&mut input)
             .map_err(|error| error.to_string())?;
     }
-    let result = program.execute(&input)?;
+    let result = if storage.is_some() {
+        program.execute_at(&input, storage)?
+    } else {
+        program.execute(&input)?
+    };
     io::stdout()
         .write_all(&result.output)
         .map_err(|error| error.to_string())?;

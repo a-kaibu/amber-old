@@ -415,6 +415,39 @@ jobs:
           printf 'module sample layer application; fn roll() -> Int effects {Random} ensures result >= 0 && result < 100; { return sim.roll(); }\n' > build/roll.amber
           PATH= "$amber" certify build/roll.amber build/roll.proof.json
           PATH= build/wasmtime run --dir . "$wasm" audit build/roll.amber build/roll.proof.json
+      - name: Persist verified storage across native and Preview 3 applications
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=build/persistent-store.amber
+          storage=build/persistent-store.json
+          cat > "$source" <<'EOF'
+          module state layer app;
+          fn put(key: Int, value: Int) -> Bool effects {Storage} { return sim.save(key, value); }
+          fn get(key: Int) -> Int effects {Storage} { return sim.load(key); }
+          extern go checked "example.invalid/host" Missing fn unavailable() -> Bool as bool effects {Foreign} {
+              ensures result == true;
+          }
+          fn reject() -> Bool effects {Storage, Foreign} {
+              let saved = sim.save(-9, 0);
+              return unavailable();
+          }
+          EOF
+          PATH= "$amber" build "$source" -o build/persistent-app
+          PATH= "$amber" build "$source" --target wasm32-wasip3 --runtime-template "$wasm" -o build/persistent-app.wasm
+          printf '%s' '{"function":"put","args":[-9,123456789012345678901234567890]}' | PATH= build/persistent-app --storage "$storage" > build/persistent-put.json
+          PATH= "$amber" run "$source" put --args '[73,42]' --storage "$storage"
+          printf '%s' '{"function":"get","args":[-9],"trace":true}' | PATH= build/wasmtime run --dir . build/persistent-app.wasm --storage "$storage" > build/persistent-trace.json
+          grep -Fq '"initial_storage":[["-9","123456789012345678901234567890"]]' build/persistent-trace.json
+          PATH= "$amber" run "$source" get --args '[-9]' --replay build/persistent-trace.json > build/persistent-replay.json
+          cmp build/persistent-trace.json build/persistent-replay.json
+          cp "$storage" build/persistent-before.json
+          if PATH= "$amber" run "$source" reject --storage "$storage" 2> build/persistent-error; then
+            exit 1
+          fi
+          grep -q E_FOREIGN_LINK build/persistent-error
+          cmp "$storage" build/persistent-before.json
       - name: Certify nonlinear integer signs with the independent checker
         run: |
           set -eu

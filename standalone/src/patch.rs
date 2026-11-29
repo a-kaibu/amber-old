@@ -1,4 +1,4 @@
-use crate::filesystem::{ProjectLock, atomic_write, containing_directory};
+use crate::filesystem::{FileLock, atomic_write, containing_directory};
 use crate::ir::{Answer, Program};
 use crate::{checked_source, gate, no_solver, project, read, seed};
 use serde::Deserialize;
@@ -176,7 +176,7 @@ fn span(reply: &[u8], source: &[u8]) -> Answer<Span> {
     })
 }
 
-fn lock_project(project: &Path) -> Answer<ProjectLock> {
+fn lock_project(project: &Path) -> Answer<FileLock> {
     let metadata =
         fs::symlink_metadata(project).map_err(|error| format!("{}: {error}", project.display()))?;
     let directory = if metadata.is_dir() {
@@ -186,5 +186,5 @@ fn lock_project(project: &Path) -> Answer<ProjectLock> {
     } else {
         return Err("E_PATCH: expected a regular implementation file or project directory".into());
     };
-    ProjectLock::acquire(directory)
+    FileLock::project(directory)
 }

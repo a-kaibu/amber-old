@@ -11,7 +11,7 @@ mod direct;
 mod plan;
 mod simulation;
 mod tests;
-pub use simulation::{FaultPlan, Recording};
+pub use simulation::{FaultPlan, Recording, Storage};
 pub use tests::{TestRecording, TestReport};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -242,6 +242,15 @@ impl Executable {
         self.execute(self.entry(name)?, run)
     }
 
+    pub fn run_with_storage(
+        &self,
+        name: &str,
+        run: Run<'_>,
+        storage: Storage,
+    ) -> Answer<(Recording, Storage)> {
+        self.execute_inner(self.entry(name)?, run, None, storage)
+    }
+
     pub fn sweep(
         &self,
         name: &str,
@@ -339,7 +348,8 @@ impl Executable {
     }
 
     fn execute(&self, function: &Function, run: Run<'_>) -> Answer<Recording> {
-        self.execute_inner(function, run, None)
+        self.execute_inner(function, run, None, Storage::default())
+            .map(|(recording, _)| recording)
     }
 
     fn execute_inner(
@@ -347,7 +357,8 @@ impl Executable {
         function: &Function,
         run: Run<'_>,
         foreign: Option<&[simulation::Event]>,
-    ) -> Answer<Recording> {
+        storage: Storage,
+    ) -> Answer<(Recording, Storage)> {
         if run.args.len() != function.parameters.len() {
             return Err(format!(
                 "expected {} arguments, got {}",
@@ -368,7 +379,8 @@ impl Executable {
                     .map_err(|error| format!("argument {}: {error}", index + 1))
             })
             .collect::<Answer<_>>()?;
-        let mut simulation = simulation::Simulation::new(run.seed, run.faults, run.replay, foreign);
+        let mut simulation =
+            simulation::Simulation::new(run.seed, run.faults, run.replay, foreign, storage);
         let value = plan::Interpreter::new(&self.0, &mut simulation).invoke(function, args, 0)?;
         simulation.finish(run.seed, encode(value, &function.layout)?)
     }

@@ -14,6 +14,7 @@ mod proof;
 mod seed;
 mod simulate;
 mod solver;
+mod storage;
 mod test_command;
 mod text;
 mod validate_go;
@@ -57,10 +58,16 @@ fn command(args: &[PathBuf]) -> Answer<bool> {
         }
         _ => {}
     }
-    if let [mode, project] = args
-        && mode == Path::new("run")
-    {
-        return application::run_project(project);
+    match args {
+        [mode, project] if mode == Path::new("run") => {
+            return application::run_project(project, None);
+        }
+        [mode, project, option, path]
+            if mode == Path::new("run") && option == Path::new("--storage") =>
+        {
+            return application::run_project(project, Some(path));
+        }
+        _ => {}
     }
     let (report, json_output) = match args {
         [flag, rest @ ..] if flag == Path::new("--json") => (rest, true),
@@ -179,7 +186,7 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone init [DIRECTORY] | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE] [--tests]] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT OUTPUT | gate PROJECT BASELINE [OUTPUT] | patch PROJECT CANDIDATE --baseline FILE [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT OUTPUT | gate PROJECT BASELINE [OUTPUT] | patch PROJECT CANDIDATE --baseline FILE [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 
@@ -190,6 +197,7 @@ fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
     let mut faults = None;
     let mut include_tests = false;
     let mut replay: Option<proof::Recording> = None;
+    let mut storage_file = None;
     let mut options = options.iter();
     while let Some(flag) = options.next() {
         let option = flag.to_str().ok_or("run flag is not UTF-8")?;
@@ -202,6 +210,10 @@ fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
             .ok_or_else(|| format!("missing value for {option}"))?;
         if matches!(option, "--replay" | "--foreign-trace") {
             replay = Some(proof::Recording::parse(&read(value)?)?);
+            continue;
+        }
+        if option == "--storage" {
+            storage_file = Some(value.as_path());
             continue;
         }
         let value = value.to_str().ok_or("run flag value is not UTF-8")?;
@@ -225,15 +237,17 @@ fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
         .or_else(|| replay.as_ref().map(|input| input.faults.clone()))
         .unwrap_or_default();
     let source = project::pack(source, include_tests, &read)?;
-    let recording = proof::Executable::load(&seed::compiler()?, &source)?.run(
-        entry,
-        proof::Run {
-            args,
-            seed,
-            faults,
-            replay: replay.as_ref(),
-        },
-    )?;
+    let program = proof::Executable::load(&seed::compiler()?, &source)?;
+    let request = proof::Run {
+        args,
+        seed,
+        faults,
+        replay: replay.as_ref(),
+    };
+    let recording = match storage_file {
+        Some(path) => storage::run(&program, entry, request, path)?,
+        None => program.run(entry, request)?,
+    };
     let result = serde_json::to_string(&recording).map_err(|error| error.to_string())?;
     println!("{result}");
     Ok(())
