@@ -21,7 +21,7 @@ function copyAsset(source, filename) {
 }
 
 mkdirSync(output, { recursive: true });
-go(['run', './bootstrap', '-wasm', join(output, 'amber.wasm')], { stdio: 'inherit' });
+go(['run', './bootstrap', '-wasm', join(output, 'amber.wasm'), '-verify-wasm'], { stdio: 'inherit' });
 const goroot = go(['env', 'GOROOT'], { encoding: 'utf8' }).trim();
 copyAsset(join(goroot, 'lib', 'wasm', 'wasm_exec.js'), 'wasm_exec.js');
 copyAsset(join(goroot, 'LICENSE'), 'go-license.txt');

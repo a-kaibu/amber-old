@@ -58,7 +58,7 @@ for (const path of pagesWithAmber) {
 }
 
 for (const [path, symbol] of [
-  ['compiler/core/enum_layout', 'VariantSpec'],
+  ['compiler/verify/enum_layout', 'VariantSpec'],
   ['examples/billing/adapter', 'count_flags'],
   ['examples/indexed/series', 'nth'],
   ['examples/linear/transaction', 'Payment'],
@@ -66,4 +66,6 @@ for (const [path, symbol] of [
   const html = await readFile(htmlPath(`source/${path}/`), 'utf8');
   assert(html.includes(`class="source-symbol-name">${symbol}</span>`), `${path}: missing outline entry ${symbol}`);
 }
+const legacySource = await readFile(htmlPath('source/compiler/core/enum_layout/'), 'utf8');
+assert(legacySource.includes('href="/amber/source/compiler/verify/enum_layout/"'), 'legacy source link has no destination');
 console.log(`Verified deployment links and Amber syntax highlighting on ${pagesWithAmber.length} pages.`);

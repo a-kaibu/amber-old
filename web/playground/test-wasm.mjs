@@ -42,4 +42,9 @@ assert.match((await execute(ledger, 'debit(5, 10)')).error ?? '', /violates a pr
 assert.match((await execute(ledger.replace('return balance - amount;', 'return balance + amount;'), 'debit(100, 25)')).error ?? '', /contract or call obligation failed/);
 assert.equal((await execute(outcome, 'credited(issue(42))')).output?.trim(), '42');
 assert.match((await execute(ledger, '', 'compile')).output ?? '', /func a_debit\(/);
+const manyDeclarations = [
+  'module many layer application;',
+  ...Array.from({ length: 320 }, (_, index) => `fn f${index}() -> Int effects {} { return ${index}; }`),
+].join('\n');
+assert.match((await execute(manyDeclarations, '', 'compile')).output ?? '', /func a_f319\(/);
 console.log('Wasm: evaluation, precondition failures, contract checks, enums and Go emission passed.');

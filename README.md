@@ -15,6 +15,8 @@ go test ./bootstrap/...
 
 ブートストラップは同梱のGoシードからコンパイラを作り、自身のAmberソースを再コンパイルします。第2世代と第3世代のGo出力が一致したときに、`build/amber.exe` を保存します。LinuxとmacOSの実行ファイルには拡張子が付きません。
 
+[検証器の実装](compiler/verify)は型検査、SMTの証明義務生成、検証済みプログラムのコード生成を担当します。現行のブートストラップと実行ファイル生成はGoツールチェーンを使います。
+
 ## 契約付きプログラムを実行する
 
 ```powershell
@@ -89,10 +91,12 @@ pnpm dev
 リポジトリのルートで実行します。契約付きのプログラムをビルドするにはZ3が必要です。
 
 ```sh
-go run ./bootstrap -wasm build/amber.wasm
+go run ./bootstrap -wasm build/amber.wasm -verify-wasm
 go run ./bootstrap -wasm build/ledger.wasm -program examples/verified/ledger.amber
 ```
 
-生成物はGoの `js/wasm` ターゲットを使います。同じGoツールチェーンの `lib/wasm/wasm_exec.js` で初期化すると、プログラムは `amberRun(input)` を公開します。上の台帳なら `await amberRun('{"function":"debit","args":[100,25]}')` が `75` を返します。
+生成物はGoの `js/wasm` ターゲットを使います。コンパイラは `amberCompile(source)` を公開します。`-verify-wasm` を付けると Node.js でコンパイラ自身のソースを再コンパイルし、ネイティブ版の出力とバイト単位で比較してから成果物を保存します。
+
+生成したプログラムは同じGoツールチェーンの `lib/wasm/wasm_exec.js` で初期化すると `amberRun(input)` を公開します。上の台帳なら `await amberRun('{"function":"debit","args":[100,25]}')` が `75` を返します。
 
 Playgroundは `/amber/playground/` にあります。検証コアの純粋な式を評価し、契約違反や生成したGoコードを表示できます。コンパイラとSMTソルバーはWeb Worker内で動きます。

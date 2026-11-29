@@ -14,15 +14,16 @@ import (
 func main() {
 	output := flag.String("o", filepath.Join("build", executable("amber")), "path for the self-hosted compiler")
 	wasm := flag.String("wasm", "", "build the self-hosted compiler for js/wasm at this path")
+	verifyWasm := flag.Bool("verify-wasm", false, "run the Wasm compiler with Node and compare its self-compilation with native output")
 	program := flag.String("program", "", "compile this Amber program to the path passed to -wasm")
 	flag.Parse()
-	if flag.NArg() != 0 || (*program != "" && *wasm == "") {
+	if flag.NArg() != 0 || (*program != "" && *wasm == "") || (*verifyWasm && (*wasm == "" || *program != "")) {
 		flag.Usage()
 		os.Exit(2)
 	}
 	root, err := os.Getwd()
 	if err == nil && *wasm != "" {
-		err = bootstrapWasm(root, *wasm, *program)
+		err = build(root, *wasm, true, *program, *verifyWasm)
 	} else if err == nil {
 		err = bootstrap(root, *output)
 	}
@@ -35,6 +36,9 @@ func main() {
 		destination = *wasm
 	}
 	fmt.Printf("Built %s. Stage 2 and stage 3 Go sources match.\n", destination)
+	if *verifyWasm {
+		fmt.Println("Wasm self-compilation matches native output.")
+	}
 }
 
 func executable(name string) string {
@@ -55,14 +59,10 @@ func command(dir, program string, args ...string) error {
 }
 
 func bootstrap(root, destination string) error {
-	return build(root, destination, false, "")
+	return build(root, destination, false, "", false)
 }
 
-func bootstrapWasm(root, destination, program string) error {
-	return build(root, destination, true, program)
-}
-
-func build(root, destination string, wasm bool, program string) error {
+func build(root, destination string, wasm bool, program string, verifyWasm bool) error {
 	destination, err := filepath.Abs(destination)
 	if err != nil {
 		return err
@@ -130,6 +130,16 @@ func build(root, destination string, wasm bool, program string) error {
 		cmd.Env = append(cmd.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
 		if output, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("build js/wasm: %w\n%s", err, output)
+		}
+		if verifyWasm {
+			output, err := exec.Command("go", "env", "GOROOT").Output()
+			if err != nil {
+				return fmt.Errorf("locate Wasm runtime: %w", err)
+			}
+			host := filepath.Join(string(bytes.TrimSpace(output)), "lib", "wasm", "wasm_exec.js")
+			if err := command(root, "node", "bootstrap/verify-wasm.mjs", host, artifact, source, thirdGo); err != nil {
+				return fmt.Errorf("verify Wasm self-compilation: %w", err)
+			}
 		}
 		return os.Rename(artifact, destination)
 	}

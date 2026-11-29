@@ -12,11 +12,11 @@ fn main(source: String) -> String effects {} {
     let layer_keyword = take(source, module_name.next, "layer");
     let layer_name = identifier(source, layer_keyword);
     let body = take(source, layer_name.next, ";");
+    if same(module_keyword.spelling, "compiler") && same(layer_keyword.spelling, "bootstrap") {
+        return pair(header(), three(basic_declarations(source, body), "\n", "func main() { if !amber.HandleContractAnalysis(a_compare_versions, a_analyze_contracts) && !amber.HandleSimulation(a_compile_execution) { amber.CompilerMain(a_main, a_snapshot, a_gate, a_emit_package, a_playground_evaluate) } }\n"));
+    }
     if is_verified(source, body) {
         return verified_module(source, body);
-    }
-    if same(module_keyword.spelling, "compiler") {
-        return pair(header(), three(basic_declarations(source, body), "\n", "func main() { if !amber.HandleContractAnalysis(a_compare_versions, a_analyze_contracts) && !amber.HandleSimulation(a_compile_execution) { amber.CompilerMain(a_main, a_snapshot, a_gate, a_emit_package, a_playground_evaluate) } }\n"));
     }
     return pair(header(), declarations(source, body));
 }
