@@ -1,0 +1,43 @@
+module ledger layer domain;
+
+type Balance = Int where self >= 0;
+type Amount = Int where self > 0;
+
+enum PaymentStatus {
+    Settled,
+    InsufficientFunds,
+}
+
+fn debit(balance: Balance, amount: Amount) -> Balance
+    effects {}
+    requires balance >= amount;
+    ensures result == balance - amount;
+{
+    return balance - amount;
+}
+
+fn status(balance: Balance, amount: Amount) -> PaymentStatus
+    effects {}
+    ensures (result == PaymentStatus.Settled) == (balance >= amount);
+{
+    return if balance >= amount { PaymentStatus.Settled }
+           else { PaymentStatus.InsufficientFunds };
+}
+
+fn settle(balance: Balance, amount: Amount) -> Balance
+    effects {}
+    ensures result == if balance >= amount { balance - amount } else { balance + 0 };
+{
+    return match status(balance, amount) {
+        Settled => debit(balance, amount),
+        InsufficientFunds => balance,
+    };
+}
+
+property debit_conserves_amount(balance: Balance, amount: Amount)
+    effects {}
+    requires balance >= amount;
+{
+    cases 64;
+    expect debit(balance, amount) + amount == balance;
+}

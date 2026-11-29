@@ -1,0 +1,38 @@
+module concurrency layer application;
+
+// Each transaction reads and writes in different scheduler steps.
+fn racy_receipts() -> Bool effects {Schedule, Storage} {
+    let completed = parallel {
+        let count = sim.load(1);
+        return sim.save(1, count + 1);
+    } and {
+        let count = sim.load(1);
+        return sim.save(1, count + 1);
+    };
+    return match completed {
+        Both(left, right) => left && right && sim.load(1) == 2,
+    };
+}
+
+// Cooperating tasks call this in a single step. Retry one injected failure.
+fn add_receipt() -> Bool effects {Storage} {
+    let count = sim.load(1);
+    return if sim.save(1, count + 1) { true } else { sim.save(1, count + 1) };
+}
+
+fn safe_receipts() -> Bool effects {Schedule, Storage} {
+    let completed = parallel {
+        return add_receipt();
+    } and {
+        return add_receipt();
+    };
+    return match completed {
+        Both(left, right) => left && right && sim.load(1) == 2,
+    };
+}
+
+simulation receipt_write_retry effects {Schedule, Storage} {
+    seeds 100;
+    fail_writes {1}
+    invariant safe_receipts();
+}

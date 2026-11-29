@@ -1,0 +1,32 @@
+module series layer domain;
+
+fn last_index(length: Int) -> Index<length> effects {}
+    requires length > 0;
+    ensures result == length - 1;
+{
+    return length - 1;
+}
+
+fn nth<T>(values: Vector<T, 3>, index: Index<3>) -> T effects {}
+    ensures match values {
+        Items(first, second, third) => result == if index == 0 { first }
+                                                else { if index == 1 { second } else { third } },
+    };
+{
+    return at(values, index);
+}
+
+fn concatenate<T>(first: Vector<T, 2>, last: Vector<T, 1>) -> Vector<T, 2 + 1> effects {} {
+    return concat(first, last);
+}
+
+fn sample(index: Index<3>) -> Int effects {} {
+    let first = Vector::<Int, 2>.Items(10, 20);
+    let last = Vector::<Int, 1>.Items(30);
+    let values = concatenate::<Int>(first, last);
+    return nth::<Int>(values, index);
+}
+
+fn final_sample() -> Int effects {} {
+    return sample(last_index(3));
+}

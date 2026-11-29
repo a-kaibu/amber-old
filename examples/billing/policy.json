@@ -1,0 +1,7 @@
+{
+  "layers": {
+    "domain": {"depends_on": [], "effects": []},
+    "application": {"depends_on": ["domain"], "effects": ["Clock", "Random", "Schedule", "Storage", "Network", "Process"]},
+    "infrastructure": {"depends_on": ["domain"], "effects": ["Clock", "Random", "Foreign"]}
+  }
+}

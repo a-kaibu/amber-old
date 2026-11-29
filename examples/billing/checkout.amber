@@ -1,0 +1,94 @@
+module checkout layer application;
+
+fn pay(balance: ledger.Balance, amount: ledger.Amount) -> ledger.Balance
+    effects {Clock, Random}
+    ensures result == if balance >= amount { balance - amount } else { balance + 0 };
+{
+    let status = ledger.status(balance, amount);
+    return match status {
+        Settled => record(balance, amount),
+        InsufficientFunds => balance,
+    };
+}
+
+fn record(balance: ledger.Balance, amount: ledger.Amount) -> ledger.Balance
+    effects {Clock, Random}
+    requires balance >= amount;
+    ensures result == balance - amount;
+{
+    let receipt_time = sim.now();
+    let audit_sample = sim.roll();
+    return ledger.debit(balance, amount);
+}
+
+enum Receipt {
+    Issued(ledger.Balance, Int, Int),
+}
+
+enum Payment {
+    Paid(Receipt),
+    Declined(ledger.Balance),
+}
+
+fn issue(balance: ledger.Balance, amount: ledger.Amount) -> Payment
+    effects {Clock, Random}
+    requires balance >= amount;
+    ensures match result {
+        Paid(receipt) => match receipt {
+            Issued(remaining, timestamp, sample) => remaining == balance - amount,
+        },
+        Declined(original) => false,
+    };
+{
+    let remaining = ledger.debit(balance, amount);
+    return Payment.Paid(Receipt.Issued(remaining, sim.now(), sim.roll()));
+}
+
+fn attempt(balance: ledger.Balance, amount: ledger.Amount) -> Payment
+    effects {Clock, Random}
+    ensures match result {
+        Paid(receipt) => match receipt {
+            Issued(remaining, timestamp, sample) => balance >= amount && remaining == balance - amount,
+        },
+        Declined(original) => balance < amount && original == balance,
+    };
+{
+    return if balance >= amount { issue(balance, amount) } else { Payment.Declined(balance) };
+}
+
+fn remaining(payment: Payment) -> ledger.Balance effects {} {
+    return match payment {
+        Paid(receipt) => match receipt {
+            Issued(net, timestamp, sample) => net,
+        },
+        Declined(original) => original,
+    };
+}
+
+fn authorize(payment: Payment) -> Result<Receipt, ledger.Balance> effects {}
+    ensures match payment {
+        Paid(receipt) => result == Result::<Receipt, ledger.Balance>.Ok(receipt),
+        Declined(original) => result == Result::<Receipt, ledger.Balance>.Err(original),
+    };
+{
+    return match payment {
+        Paid(receipt) => Result::<Receipt, ledger.Balance>.Ok(receipt),
+        Declined(original) => Result::<Receipt, ledger.Balance>.Err(original),
+    };
+}
+
+fn forget_error<T, E>(authorization: Result<T, E>) -> Option<T> effects {}
+    ensures result == match authorization {
+        Ok(value) => Option::<T>.Some(value),
+        Err(error) => Option::<T>.None,
+    };
+{
+    return match authorization {
+        Ok(value) => Option::<T>.Some(value),
+        Err(error) => Option::<T>.None,
+    };
+}
+
+fn successful_receipt(authorization: Result<Receipt, ledger.Balance>) -> Option<Receipt> effects {} {
+    return forget_error::<Receipt, ledger.Balance>(authorization);
+}

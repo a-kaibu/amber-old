@@ -1,0 +1,17 @@
+module checkout layer application;
+
+fn pay(id: Int) -> Int effects {}
+    ensures result == id;
+{
+    let opened = transaction.begin(id);
+    let completed = transaction.commit(opened);
+    return transaction.consume(completed);
+}
+
+fn cancel_payment(id: Int) -> Int effects {}
+    ensures result == id;
+{
+    let opened = transaction.begin(id);
+    let cancelled = transaction.cancel(opened);
+    return transaction.release_cancelled(cancelled);
+}

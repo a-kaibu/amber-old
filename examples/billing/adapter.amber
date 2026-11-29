@@ -1,0 +1,20 @@
+module adapter layer infrastructure;
+
+fn default_limit() -> Int effects {} ensures result == 500; {
+    return 500;
+}
+
+type FlagMask = Int where self >= 0 && self <= 18446744073709551615;
+type FlagCount = Int where self >= 0 && self <= 64;
+
+extern go checked "math/bits" OnesCount64 fn count_flags(mask: FlagMask as uint64) -> FlagCount as int
+    effects {Foreign}
+{
+    ensures (result == 0) == (mask == 0);
+}
+
+fn enabled_flags(mask: FlagMask) -> Bool effects {Foreign}
+    ensures result == (mask != 0);
+{
+    return count_flags(mask) > 0;
+}

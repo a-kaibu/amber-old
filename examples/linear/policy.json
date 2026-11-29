@@ -1,0 +1,6 @@
+{
+  "layers": {
+    "domain": {"depends_on": [], "effects": []},
+    "application": {"depends_on": ["domain"], "effects": []}
+  }
+}

@@ -1,0 +1,51 @@
+module transaction layer domain;
+
+linear enum Open { Pending(Int) }
+linear enum Committed { Receipt(Int) }
+linear enum Cancelled { Cancellation(Int) }
+linear enum Invalid { Broken(Int) }
+
+protocol Payment {
+    states { Open, Committed, Cancelled, Invalid }
+    initial Open via begin;
+    terminal { Committed, Cancelled }
+    forbid { Invalid }
+    transition commit: Open -> Committed;
+    transition cancel: Open -> Cancelled;
+    finish consume: Committed;
+    finish release_cancelled: Cancelled;
+}
+
+fn begin(id: Int) -> Open effects {}
+    ensures match result { Pending(pending_id) => pending_id == id };
+{
+    return Open.Pending(id);
+}
+
+fn commit(ticket: Open) -> Committed effects {}
+    ensures match ticket {
+        Pending(id) => match result { Receipt(receipt_id) => receipt_id == id },
+    };
+{
+    return match ticket { Pending(id) => Committed.Receipt(id) };
+}
+
+fn consume(receipt: Committed) -> Int effects {}
+    ensures match receipt { Receipt(id) => result == id };
+{
+    return match receipt { Receipt(id) => id };
+}
+
+fn cancel(ticket: Open) -> Cancelled effects {}
+    ensures match ticket {
+        Pending(id) => match result { Cancellation(cancelled_id) => cancelled_id == id },
+    };
+{
+    return match ticket { Pending(id) => Cancelled.Cancellation(id) };
+}
+
+fn release_cancelled(ticket: Cancelled) -> Int effects {}
+    ensures match ticket { Cancellation(id) => result == id };
+{
+    return match ticket { Cancellation(id) => id };
+}
