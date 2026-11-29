@@ -185,6 +185,16 @@ jobs:
           PATH= build/wasmtime run --dir . "$wasm" api "$source" adapter.adjust > build/api-wasi.json
           cmp build/api-native.json build/api-wasi.json
           grep -q '"amber_implementation":"arithmetic.double"' build/api-native.json
+          printf '%s\n' 'module draft layer app;' 'fn draft(values: Vector<Int, 2>, flag: Bool) -> Int effects {Clock} ensures result >= 0; { return ?finish; }' > build/typed-hole.amber
+          status=0
+          PATH= "$amber" check build/typed-hole.amber --json > build/hole-native.json || status=$?
+          test "$status" = 1
+          status=0
+          PATH= build/wasmtime run --dir . "$wasm" --json lint build/typed-hole.amber > build/hole-wasi.json || status=$?
+          test "$status" = 1
+          cmp build/hole-native.json build/hole-wasi.json
+          grep -q '"code":"E_HOLE"' build/hole-native.json
+          grep -q '"hole":{"allowed_effects":\["Clock"\],"expected_type":"Int","name":"finish","scope":{"flag":"Bool","values":"Vector<Int, 2>"}}' build/hole-native.json
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu

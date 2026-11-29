@@ -140,6 +140,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `api PROJECT [SYMBOL]` は検証済みモジュール、レイヤーの依存関係、宣言、型、契約、エフェクトを `amber-api-v1` の JSON で出力します。`name_bytes` は各モジュールの先頭から数えた宣言名の UTF-8 バイト範囲です。契約式には引数ごとの `contract_symbol` と戻り値の `compat_result` を使います。対応する Amber 実装を割り当てた外部関数は、その修飾名も含みます。
 
+`lint PROJECT --json` と `check PROJECT --json` は同じ検査を行い、成否と診断を標準出力に返します。型付きホールの診断には名前、期待する型、スコープ内の束縛、利用できるエフェクトが含まれます。検査に失敗した場合の終了ステータスは 1 です。
+
 ```sh
 "$amber" api examples/billing checkout.attempt
 "$amber" api examples/linear transaction.Payment
