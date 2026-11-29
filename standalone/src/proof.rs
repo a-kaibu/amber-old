@@ -3,7 +3,8 @@ mod query;
 mod search;
 
 pub use execute::{
-    Clock, Executable, FaultPlan, Recording, Run, Storage, TestRecording, TestReport,
+    Clock, EffectSources, Executable, FaultPlan, Random, Recording, Run, Storage, TestRecording,
+    TestReport,
 };
 
 use crate::ir::{Answer, Program};

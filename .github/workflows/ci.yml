@@ -100,7 +100,7 @@ jobs:
           source=examples/verified/outcome.amber
           evaluation="$(PATH= build/wasmtime run --dir . "$wasm" eval "$source" 'credited(issue(42))')"
           test "$evaluation" = 42
-      - name: Read the platform clock and replay its readings across hosts
+      - name: Record and replay platform clock and random effects across hosts
         run: |
           set -eu
           amber=standalone/target/release/amber-standalone
@@ -122,6 +122,20 @@ jobs:
                   record = json.load(stream)
               assert record["clock"] == "wall" and start <= record["result"] <= end
               assert record["trace"] == [{"call": "sim.now", "value": record["result"]}]
+          PY
+          printf '%s\n' 'fn draw() -> Int effects {Clock, Random} ensures result >= 0 && result < 100; { let now = sim.now(); return sim.roll(); }' >> "$source"
+          PATH= build/wasmtime run --dir . "$wasm" run "$source" draw --wall-clock --system-random > build/system-random.json
+          PATH= "$amber" run "$source" draw --replay build/system-random.json > build/system-random-replay.json
+          cmp build/system-random.json build/system-random-replay.json
+          python3 - <<'PY'
+          import json
+          with open("build/system-random.json") as stream:
+              record = json.load(stream)
+          assert record["clock"] == "wall" and record["random"] == "system"
+          clock, draw = record["trace"]
+          assert clock["call"] == "sim.now" and clock["value"] >= 1700000000
+          assert draw["call"] == "sim.roll" and 0 <= draw["value"] < 100
+          assert record["result"] == draw["value"]
           PY
       - name: Verify approved tests and patches without Go
         run: |

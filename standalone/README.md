@@ -104,6 +104,8 @@ printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run bui
 
 `--wall-clock` を指定すると、ネイティブ実行器と Preview 3 の `Clock` はホストの Unix 時刻を秒単位で読みます。時刻の下限は既存の契約どおり 1700000000 秒です。`--replay` はトレースから時刻を復元します。
 
+`--system-random` を指定すると、ネイティブ実行器と Preview 3 の `sim.roll()` はホストの乱数源から 0〜99 を一様に選びます。ほかのエフェクトと同じ順序で記録し、`--replay` で再現できます。
+
 請求、線形型、添字型のサンプルは内蔵の検査器で検証・実行できます。
 
 ```sh

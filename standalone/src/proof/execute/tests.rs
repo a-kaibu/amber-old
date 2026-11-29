@@ -1,5 +1,5 @@
 use super::simulation::{Event, parse_record};
-use super::{Clock, Executable, FaultPlan, Function, Json, Recording, Run};
+use super::{EffectSources, Executable, FaultPlan, Function, Json, Recording, Run};
 use crate::ir::Answer;
 use crate::project::qualified_name;
 use serde::{Deserialize, Serialize};
@@ -127,7 +127,7 @@ impl Executable {
             seed: record.seed,
             faults: record.faults.clone(),
             replay: None,
-            clock: Clock::Simulated,
+            sources: EffectSources::default(),
         };
         let (result, _) = self.execute_inner(
             function,
@@ -183,7 +183,7 @@ impl Executable {
                 seed,
                 faults: FaultPlan::default(),
                 replay: None,
-                clock: Clock::Simulated,
+                sources: EffectSources::default(),
             };
             let result = self.execute(function, run)?;
             if target.kind == "property" && result.passed() {

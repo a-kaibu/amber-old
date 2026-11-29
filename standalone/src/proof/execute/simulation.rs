@@ -25,6 +25,26 @@ impl Clock {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Random {
+    #[default]
+    Simulated,
+    System,
+}
+
+impl Random {
+    fn simulated(&self) -> bool {
+        *self == Self::Simulated
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct EffectSources {
+    pub clock: Clock,
+    pub random: Random,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct FaultPlan {
@@ -102,6 +122,8 @@ pub struct Recording {
     initial_storage: Storage,
     #[serde(default, skip_serializing_if = "Clock::simulated")]
     clock: Clock,
+    #[serde(default, skip_serializing_if = "Random::simulated")]
+    random: Random,
 }
 
 impl Recording {
@@ -168,7 +190,7 @@ struct Nodes {
 }
 
 pub(super) struct Simulation<'a> {
-    clock: Clock,
+    sources: EffectSources,
     time: BigInt,
     random: u32,
     scheduler: u32,
@@ -192,12 +214,15 @@ impl<'a> Simulation<'a> {
         expected: Option<&'a Recording>,
         foreign: Option<&'a [Event]>,
         storage: Storage,
-        clock: Clock,
+        sources: EffectSources,
     ) -> Self {
         let storage = expected.map_or(storage, |recording| recording.initial_storage.clone());
         let overwritten = (!storage.is_empty()).then(BTreeSet::new);
         Self {
-            clock: expected.map_or(clock, |recording| recording.clock),
+            sources: expected.map_or(sources, |recording| EffectSources {
+                clock: recording.clock,
+                random: recording.random,
+            }),
             time: CLOCK_EPOCH.into(),
             random: seed,
             scheduler: seed ^ 0x9e3779b9,
@@ -224,7 +249,8 @@ impl<'a> Simulation<'a> {
             trace: self.trace,
             faults: self.faults,
             initial_storage: self.observed_storage,
-            clock: self.clock,
+            clock: self.sources.clock,
+            random: self.sources.random,
         };
         if let Some(replay) = self.replay {
             if replay[self.replay_cursor..].iter().any(Event::foreign) {
@@ -294,22 +320,42 @@ impl<'a> Simulation<'a> {
     }
 
     fn clock(&mut self) -> Answer<BigInt> {
-        if self.clock == Clock::Simulated {
+        if self.sources.clock == Clock::Simulated {
             let value = self.time.clone();
             self.time += 1;
             return Ok(value);
         }
-        if let Some(expected) = self.expected {
-            return expected
-                .trace
-                .get(self.trace.len())
-                .filter(|event| event.call == "sim.now" && event.arguments.is_empty())
-                .and_then(|event| event.value.as_u64())
+        if self.expected.is_some() {
+            return self
+                .recorded_reading("sim.now")
                 .filter(|time| *time >= CLOCK_EPOCH)
                 .map(BigInt::from)
                 .ok_or("E_REPLAY_CLOCK: missing or invalid wall-clock reading".into());
         }
         wall_seconds().map(|seconds| BigInt::from(seconds.max(CLOCK_EPOCH)))
+    }
+
+    fn random(&mut self) -> Answer<BigInt> {
+        if self.sources.random == Random::Simulated {
+            self.random = step_random(self.random);
+            return Ok(BigInt::from(self.random % 100));
+        }
+        if self.expected.is_some() {
+            return self
+                .recorded_reading("sim.roll")
+                .filter(|value| *value < 100)
+                .map(BigInt::from)
+                .ok_or("E_REPLAY_RANDOM: missing or invalid system random draw".into());
+        }
+        system_roll().map(BigInt::from)
+    }
+
+    fn recorded_reading(&self, call: &str) -> Option<u64> {
+        self.expected?
+            .trace
+            .get(self.trace.len())
+            .filter(|event| event.call == call && event.arguments.is_empty())
+            .and_then(|event| event.value.as_u64())
     }
 
     pub(super) fn effect(&mut self, name: &str, args: Vec<Value>) -> Answer<Value> {
@@ -320,10 +366,7 @@ impl<'a> Simulation<'a> {
             .collect::<Answer<Vec<_>>>()?;
         let result = match (name, ints.as_slice()) {
             ("sim.now", []) => Value::Int(self.clock()?),
-            ("sim.roll", []) => {
-                self.random = step_random(self.random);
-                Value::Int((self.random % 100).into())
-            }
+            ("sim.roll", []) => Value::Int(self.random()?),
             ("sim.load", [key]) => Value::Int(self.stored(key)),
             ("sim.save", [key, value]) => {
                 self.writes += 1;
@@ -474,6 +517,22 @@ fn wall_seconds() -> Answer<u64> {
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn wall_seconds() -> Answer<u64> {
     Err("E_CLOCK: browser runtime has no wall-clock adapter".into())
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn system_roll() -> Answer<u32> {
+    const LIMIT: u32 = u32::MAX - u32::MAX % 100;
+    loop {
+        let draw = getrandom::u32().map_err(|error| format!("E_RANDOM: {error}"))?;
+        if draw < LIMIT {
+            return Ok(draw % 100);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn system_roll() -> Answer<u32> {
+    Err("E_RANDOM: browser runtime has no system random adapter".into())
 }
 
 impl Nodes {

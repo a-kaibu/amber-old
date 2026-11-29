@@ -1,5 +1,5 @@
 use crate::ir::{Answer, ApplicationEntry, Program};
-use crate::proof::{Clock, Executable, FaultPlan, Run};
+use crate::proof::{Clock, EffectSources, Executable, FaultPlan, Random, Run};
 use crate::{compile, no_solver, project, seed, storage};
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -18,10 +18,10 @@ pub struct Execution {
     pub success: bool,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options<'a> {
     storage: Option<&'a Path>,
-    clock: Clock,
+    sources: EffectSources,
 }
 
 impl<'a> Options<'a> {
@@ -31,8 +31,14 @@ impl<'a> Options<'a> {
         while let Some(argument) = arguments.next() {
             if argument == Path::new("--storage") && options.storage.is_none() {
                 options.storage = Some(arguments.next().ok_or("missing --storage file")?.as_path());
-            } else if argument == Path::new("--wall-clock") && options.clock == Clock::Simulated {
-                options.clock = Clock::Wall;
+            } else if argument == Path::new("--wall-clock")
+                && options.sources.clock == Clock::Simulated
+            {
+                options.sources.clock = Clock::Wall;
+            } else if argument == Path::new("--system-random")
+                && options.sources.random == Random::Simulated
+            {
+                options.sources.random = Random::System;
             } else {
                 return Err(format!(
                     "unexpected application option {}",
@@ -102,7 +108,7 @@ impl Image {
 
     fn execute_at(&self, input: &[u8], options: Options<'_>) -> Answer<Execution> {
         match self {
-            Self::Basic(_) if options.storage.is_some() || options.clock == Clock::Wall => {
+            Self::Basic(_) if options != Options::default() => {
                 Err("E_EFFECT: runtime adapters require a verified application".into())
             }
             Self::Basic(program) => match program.application_entry()? {
@@ -130,7 +136,7 @@ fn run_verified(program: &Executable, input: &[u8], options: Options<'_>) -> Ans
                 seed: 1,
                 faults: FaultPlan::default(),
                 replay: None,
-                clock: options.clock,
+                sources: options.sources,
             },
         )?;
         return Ok(status(
@@ -153,7 +159,7 @@ fn run_verified(program: &Executable, input: &[u8], options: Options<'_>) -> Ans
                 .transpose()?
                 .unwrap_or_default(),
             replay: None,
-            clock: options.clock,
+            sources: options.sources,
         },
     )?;
     let result = if request.trace {
@@ -202,7 +208,7 @@ fn run(program: Image, options: Options<'_>) -> Answer<bool> {
             .read_to_end(&mut input)
             .map_err(|error| error.to_string())?;
     }
-    let result = if options.storage.is_some() || options.clock == Clock::Wall {
+    let result = if options != Options::default() {
         program.execute_at(&input, options)?
     } else {
         program.execute(&input)?
