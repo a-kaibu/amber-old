@@ -1,0 +1,100 @@
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+)
+
+func main() {
+	output := flag.String("o", filepath.Join("build", executable("amber")), "path for the self-hosted compiler")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	root, err := os.Getwd()
+	if err == nil {
+		err = bootstrap(root, *output)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bootstrap:", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Built %s. Stage 2 and stage 3 Go sources match.\n", *output)
+}
+
+func executable(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
+func command(dir, program string, args ...string) error {
+	cmd := exec.Command(program, args...)
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w\n%s", filepath.Base(program), err, output)
+	}
+	return nil
+}
+
+func bootstrap(root, destination string) error {
+	destination, err := filepath.Abs(destination)
+	if err != nil {
+		return err
+	}
+	outDir := filepath.Dir(destination)
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp(outDir, ".amber-bootstrap-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+
+	source := filepath.Join(root, "compiler", "compiler.amber")
+	seed := filepath.Join(work, executable("seed"))
+	first := filepath.Join(work, executable("stage1"))
+	second := filepath.Join(work, executable("stage2"))
+	firstGo := filepath.Join(work, "stage1.go")
+	secondGo := filepath.Join(work, "stage2.go")
+	thirdGo := filepath.Join(work, "stage3.go")
+	if err := command(root, "go", "build", "-o", seed, "./bootstrap/seed/compiler.go"); err != nil {
+		return fmt.Errorf("build seed: %w", err)
+	}
+	if err := command(root, seed, source, firstGo); err != nil {
+		return fmt.Errorf("seed generation: %w", err)
+	}
+	if err := command(root, "go", "build", "-o", first, firstGo); err != nil {
+		return fmt.Errorf("build stage 1: %w", err)
+	}
+	if err := command(root, first, source, secondGo); err != nil {
+		return fmt.Errorf("stage 1 generation: %w", err)
+	}
+	if err := command(root, "go", "build", "-o", second, secondGo); err != nil {
+		return fmt.Errorf("build stage 2: %w", err)
+	}
+	if err := command(root, second, source, thirdGo); err != nil {
+		return fmt.Errorf("stage 2 generation: %w", err)
+	}
+	a, err := os.ReadFile(secondGo)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(thirdGo)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(a, b) {
+		return fmt.Errorf("Go output changed between stage 2 and stage 3")
+	}
+	return os.Rename(second, destination)
+}

@@ -1,5 +1,28 @@
 # Amber
 
+Amber は、型と契約をソースに記述するプログラミング言語です。現在のセルフホスト処理系は [Amber のソース](compiler/compiler.amber) からビルドでき、[ブートストラップ仕様](compiler/SPEC.md) のプログラムを Go に変換します。
+
+## セルフホスト版をビルドして使う
+
+Go 1.18 以降があれば、リポジトリのルートで次を実行できます。Windows PowerShell での例です。
+
+```powershell
+go run ./bootstrap
+.\build\amber.exe examples/bootstrap/receipt.amber build/receipt.go
+go build -o build/receipt.exe build/receipt.go
+[IO.File]::WriteAllText("$PWD/build/receipt.in", "balance=")
+.\build\receipt.exe build/receipt.in build/receipt.out
+Get-Content build/receipt.out
+```
+
+課金サンプルは残高 100 から 25 を引き、`balance=75` を出力します。macOS と Linux では、ビルドした実行ファイルの拡張子を省きます。Amber の実行ファイルと、そこから生成した実行ファイルは、引数なしなら標準入出力を使います。入力パスと出力パスを渡して実行することもできます。
+
+`go run ./bootstrap` は、同梱の初期シードから Amber コンパイラを作り、そのコンパイラで同じソースを再コンパイルします。第2世代と第3世代のGo出力がバイト単位で一致すると、第2世代の実行ファイルを保存します。この手順に必要な言語ツールチェーンはGoです。`go test ./bootstrap/...` で再コンパイルと生成プログラムの実行を検査できます。
+
+## Amber 0.18 の参照実装
+
+以下は契約のSMT検証、エフェクト、シミュレーションを含む 0.18 の参照実装の使い方です。現在のセルフホスト版が受理する文法と型はブートストラップ仕様に記載しています。
+
 Amber は、型と契約をソースに書き、実装を検証してから実行するプログラミング言語の PoC です。[言語仕様](SPEC.md) · [課金サンプル](examples/billing/ledger.amber)
 
 ```amber

@@ -1,0 +1,18 @@
+module receipt layer application;
+
+struct Debit {
+    balance: Int,
+    amount: Int,
+}
+
+fn remaining(debit: Debit) -> Int effects {} {
+    if debit.amount < 0 || debit.balance < debit.amount {
+        return debit.balance;
+    }
+    return debit.balance - debit.amount;
+}
+
+fn main(input: String) -> String effects {} {
+    let debit = new Debit(100, 25);
+    return text.concat(input, num.format(remaining(debit)));
+}
