@@ -762,6 +762,40 @@ jobs:
           PATH= "$amber" build "$source" --aot --target x86_64-linux --artifact-cache "$cache" -o build/artifact-repaired
           cmp build/artifact-native build/artifact-repaired
           PATH= build/artifact-repaired
+      - name: Generate all target files from one verified build
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=standalone/tests/ssa_reuse.amber
+          targets=(--target x86_64-linux --target aarch64-linux --target x86_64-windows --target aarch64-windows
+                   --target aarch64-macos --target wasm32-wasip3 --target wasm32-browser)
+          PATH= "$amber" build "$source" --aot "${targets[@]}" --out-dir build/batch-native
+          PATH= build/wasmtime run --dir . "$wasm" build "$source" --aot "${targets[@]}" --out-dir build/batch-wasi
+          diff -rq build/batch-native build/batch-wasi
+          test "$(find build/batch-native -type f | wc -l)" = 7
+          PATH= "$amber" build "$source" --aot --target x86_64-linux -o build/batch-single
+          cmp build/batch-native/x86_64-linux build/batch-single
+          PATH= build/batch-native/x86_64-linux
+          PATH= build/wasmtime run build/batch-native/wasm32-wasip3.wasm
+          if PATH= "$amber" build "$source" --target wasm32-wasi --target wasm32-wasip3 --out-dir build/batch-invalid; then
+            exit 1
+          fi
+          test ! -e build/batch-invalid
+
+          engine=build/batch-engine
+          mkdir -p "$engine/amber-runtimes"
+          cp "$amber" "$engine/amber"
+          cp "$wasm" "$engine/amber.wasm"
+          cp "$amber" "$engine/amber-runtimes/x86_64-linux"
+          cp "$wasm" "$engine/amber-runtimes/wasm32-wasip3.wasm"
+          flags=(--target x86_64-linux --target wasm32-wasip3)
+          PATH= "$engine/amber" build examples/certified "${flags[@]}" --out-dir build/batch-ledger
+          PATH= build/wasmtime run --dir . "$engine/amber.wasm" build examples/certified "${flags[@]}" --out-dir build/batch-ledger-wasi --runtime-dir "$engine/amber-runtimes"
+          diff -rq build/batch-ledger build/batch-ledger-wasi
+          request='{"function":"ledger.debit","args":[100,25]}'
+          test "$(printf '%s' "$request" | PATH= build/batch-ledger/x86_64-linux)" = '75'
+          test "$(printf '%s' "$request" | PATH= build/wasmtime run build/batch-ledger/wasm32-wasip3.wasm)" = '75'
       - name: Independently check storage and random-number proofs
         run: |
           set -eu
