@@ -132,12 +132,19 @@ fn pick_node(node: Int) -> Option<Int> effects {Network} { return sim.receive(no
 		for _, invalid := range []struct{ code, want string }{
 			{`fn bad() -> Bool effects {} { return sim.alive(1); }`, "requires the Process effect"},
 			{`fn bad() -> Bool effects {Process} { return sim.send(1,2,3); }`, "requires the Network effect"},
+		} {
+			writeFile(t, source, fixture+invalid.code)
+			invoke(t, invalid.want, "check", source)
+		}
+		writeFile(t, source, fixture)
+		sidecar := filepath.Join(filepath.Dir(source), "nodes_sim_test.amber")
+		for _, invalid := range []struct{ code, want string }{
 			{`simulation bad effects {} { seeds 1; faults { delay(1,2); delay(1,3); } invariant true; }`, "duplicate delay fault entry"},
 			{`simulation bad effects {} { seeds 1; faults { partition(2,1,1,3); partition(1,2,1,3); } invariant true; }`, "duplicate partition fault entry"},
 			{`simulation bad effects {} { seeds 1; faults { crash(2,9,7); } invariant true; }`, "fault intervals require"},
 		} {
-			writeFile(t, source, fixture+invalid.code)
-			invoke(t, invalid.want, "check", source)
+			writeFile(t, sidecar, invalid.code)
+			invoke(t, invalid.want, "test", source, "--kind", "simulation")
 		}
 	})
 }

@@ -16,7 +16,9 @@ async function listAmber(directory) {
 const verifiedBilling = [
   'examples/billing/ledger.amber',
   'examples/billing/concurrency.amber',
+  'examples/billing/concurrency_sim_test.amber',
   'examples/billing/replication.amber',
+  'examples/billing/replication_sim_test.amber',
 ];
 
 export const sourceGroups = [

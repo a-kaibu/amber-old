@@ -1,0 +1,5 @@
+simulation retries_first_write effects {Storage} {
+    seeds 3;
+    faults { write(1); }
+    assert retry();
+}

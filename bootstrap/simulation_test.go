@@ -102,6 +102,9 @@ func testSimulationScenarios(t *testing.T, root, compiler string, invoke func(*t
 		source := filepath.Join(dir, "sampling.amber")
 		sample := readFile(t, filepath.Join(root, "examples", "verified", "sampling.amber"))
 		writeFile(t, source, sample)
+		sidecar := filepath.Join(dir, "sampling_sim_test.amber")
+		scenarios := readFile(t, filepath.Join(root, "examples", "verified", "sampling_sim_test.amber"))
+		writeFile(t, sidecar, scenarios)
 		command := func(code int, expected string, args ...string) {
 			t.Helper()
 			cmd := exec.Command(compiler, args...)
@@ -129,19 +132,19 @@ func testSimulationScenarios(t *testing.T, root, compiler string, invoke func(*t
 		invoke(t, "unknown simulation", "simulate", source, "below_limit")
 		writeFile(t, source, sample+`
 fn numeric() -> Int effects {} { return 1; }
-fn uses_scenario() -> Bool effects {Clock} { return starts_at_epoch(); }
-simulation z_later effects {} { seeds 1; invariant true; }
-simulation mid_breaks effects {} { seeds 8; invariant false; }
+`)
+		writeFile(t, sidecar, scenarios+`
+simulation z_later effects {Clock} { seeds 1; assert starts_at_epoch(); }
+simulation mid_breaks effects {} { seeds 8; assert false; }
 `)
 		invoke(t, "runnable function returning Bool", "sweep", source, "numeric")
 		const broken = `{"result":false,"seed":0,"trace":[]}`
 		command(1, `{"ok":false,"failed":"mid_breaks","scenarios":{"mid_breaks":{"ok":false,"tested":1,"first_failure":`+broken+`}}}`, "simulate", source, "--record", record)
-		command(0, broken, "run", source, "mid_breaks", "--replay", record)
-		command(0, `{"ok":true,"tested":1}`, "sweep", source, "uses_scenario", "--seeds", "1")
+		command(0, broken, "run", source, "mid_breaks", "--replay", record, "--tests")
 
 		baseline := filepath.Join(dir, "approved.txt")
 		invoke(t, "", "snapshot", source, baseline)
-		writeFile(t, source, strings.Replace(readFile(t, source), "seeds 8;", "seeds 9;", 1))
+		writeFile(t, sidecar, strings.Replace(readFile(t, sidecar), "seeds 8;", "seeds 9;", 1))
 		invoke(t, "baseline mismatch", "gate", source, baseline)
 
 		for _, invalid := range []struct{ code, want string }{
@@ -152,8 +155,8 @@ simulation mid_breaks effects {} { seeds 8; invariant false; }
 			{`simulation bad effects {Random} { seeds 1; invariant below_limit(-1); }`, "simulation invariant cannot be evaluated safely"},
 			{`simulation below_limit effects {} { seeds 1; invariant true; }`, "duplicate callable"},
 		} {
-			writeFile(t, source, sample+invalid.code)
-			invoke(t, invalid.want, "check", source)
+			writeFile(t, sidecar, invalid.code)
+			invoke(t, invalid.want, "test", source, "--kind", "simulation")
 		}
 	})
 }

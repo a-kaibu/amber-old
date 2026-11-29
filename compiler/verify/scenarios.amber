@@ -28,10 +28,6 @@ fn scenario_header(ctx: Core, id: Token) -> ScenarioHeader effects {} {
     let body_at = take(source, scan(source, seeds_at.end), ";");
     let legacy = optional_write_faults(source, body_at);
     let plan = optional_fault_plan(source, legacy.next, legacy.code);
-    let test_file = in_test_source(source, id.start);
-    if !test_file && (source_is_project(source) || same(plan.next.spelling, "assert")) {
-        let issue = error_at(id.start, "E_TEST_FILE: simulation requires a _test.amber file");
-    }
     return new ScenarioHeader(num.format(count), declared.code, plan.code, plan.next);
 }
 

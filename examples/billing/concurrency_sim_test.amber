@@ -1,0 +1,5 @@
+simulation receipt_write_retry effects {Schedule, Storage} {
+    seeds 100;
+    faults { write(1); }
+    assert safe_receipts();
+}

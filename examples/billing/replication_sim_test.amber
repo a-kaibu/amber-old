@@ -1,0 +1,9 @@
+simulation recover_replica effects {Network, Process, Storage} {
+    seeds 32;
+    faults {
+        delay(1, 2);
+        partition(1, 2, 3, 5);
+        crash(2, 7, 9);
+    }
+    assert replication_recovers();
+}

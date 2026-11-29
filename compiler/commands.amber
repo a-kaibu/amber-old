@@ -31,7 +31,7 @@ fn gate(source: String, approved: String) -> String effects {} {
     let start = module_start(source);
     let program = verified_program(source, start);
     if !same(format_baseline(source, start, program), approved) {
-        return text.fail("baseline mismatch: public interface, refinements, or properties changed");
+        return text.fail("baseline mismatch: public interface, refinements, properties, or tests changed");
     }
     return verified_executable(program);
 }
@@ -55,9 +55,4 @@ fn compile_tests(source: String, selection: String) -> String effects {} {
     let start = module_start(source);
     let ctx = verification_context(source, start);
     return verified_executable(selected_declarations(ctx, start, selection));
-}
-
-fn compile_build(source: String) -> String effects {} {
-    let checked = production_test_layout(source, module_start(source));
-    return main(source);
 }

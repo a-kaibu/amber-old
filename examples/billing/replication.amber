@@ -18,13 +18,3 @@ fn replication_recovers() -> Bool effects {Network, Process, Storage} {
         && offline_state == Option::<Int>.None && restarted && lost == Option::<Int>.None
         && volatile == Option::<Int>.None && sim.load(5) == 42;
 }
-
-simulation recover_replica effects {Network, Process, Storage} {
-    seeds 32;
-    faults {
-        delay(1, 2);
-        partition(1, 2, 3, 5);
-        crash(2, 7, 9);
-    }
-    invariant replication_recovers();
-}

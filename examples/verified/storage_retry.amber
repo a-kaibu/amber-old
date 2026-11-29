@@ -9,9 +9,3 @@ fn put() -> Bool effects {Storage}
 fn retry() -> Bool effects {Storage} {
     return put() || put();
 }
-
-simulation retries_first_write effects {Storage} {
-    seeds 3;
-    fail_writes {1}
-    invariant retry();
-}

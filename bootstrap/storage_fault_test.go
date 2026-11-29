@@ -47,7 +47,8 @@ fn must_save() -> Bool effects {Storage}
 fn demands_callee_contract() -> Bool effects {Storage} {
     return must_save();
 }
-
+`
+		const scenarios = `
 simulation fail_first effects {Storage} {
     seeds 2;
     fail_writes {1}
@@ -61,6 +62,8 @@ simulation fail_both effects {Storage} {
 }
 `
 		writeFile(t, source, program)
+		sidecar := filepath.Join(dir, "storage_sim_test.amber")
+		writeFile(t, sidecar, scenarios)
 		run := func(expectedCode int, expected string, args ...string) {
 			t.Helper()
 			cmd := exec.Command(compiler, args...)
@@ -86,7 +89,7 @@ simulation fail_both effects {Storage} {
 		const failure = `{"result":false,"seed":0,"trace":[` + writeFalse + `,` + writeFalse + `],"faults":{"write":[1,2]}}`
 		const report = `{"ok":false,"tested":1,"first_failure":` + failure + `}`
 		run(1, report, "simulate", source, "fail_both", "--record", record)
-		run(0, failure, "run", source, "fail_both", "--replay", record)
+		run(0, failure, "run", source, "fail_both", "--replay", record, "--tests")
 		run(1, report, "sweep", source, "retry", "--seeds", "3", "--faults", `{"write":[2,1]}`, "--record", record)
 		run(0, failure, "run", source, "retry", "--replay", record)
 		invoke(t, "E_REPLAY: evaluation differs", "run", source, "retry", "--replay", record, "--faults", "[]")
@@ -97,9 +100,9 @@ simulation fail_both effects {Storage} {
 			invoke(t, "E_FAULT_PLAN", "run", source, "send", "--faults", faults)
 		}
 
-		writeFile(t, source, program+`simulation invalid effects {Storage} { seeds 1; fail_writes {1} invariant must_save(); }`)
-		invoke(t, "E_FAULT_CONTRACT", "check", source)
-		writeFile(t, source, program+`simulation duplicate effects {Storage} { seeds 1; fail_writes {01} faults { write(1); } invariant retry(); }`)
-		invoke(t, "E_FAULT_PLAN: duplicate write fault entry", "check", source)
+		writeFile(t, sidecar, `simulation invalid effects {Storage} { seeds 1; fail_writes {1} invariant must_save(); }`)
+		invoke(t, "E_FAULT_CONTRACT", "test", source, "--kind", "simulation")
+		writeFile(t, sidecar, `simulation duplicate effects {Storage} { seeds 1; fail_writes {01} faults { write(1); } invariant retry(); }`)
+		invoke(t, "E_FAULT_PLAN: duplicate write fault entry", "test", source, "--kind", "simulation")
 	})
 }

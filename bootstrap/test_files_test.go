@@ -105,6 +105,7 @@ fuzz never_positive(stock: Stock) requires stock > 0; {
 		invoke(t, "E_TEST_FILE", "build", project, "-o", artifact)
 		writeFile(t, production, source+"\nsimulation misplaced effects {} { seeds 1; invariant true; }\n")
 		invoke(t, "E_TEST_FILE", "build", production, "-o", artifact)
+		invoke(t, "E_TEST_FILE", "check", production)
 		writeFile(t, production, source+"\nfn leak() -> Bool effects {Storage} { return checkout_with_storage_failure(); }\n")
 		invoke(t, "E_TEST_FILE: implementation cannot call a test declaration", "test", project)
 		writeFile(t, production, source)

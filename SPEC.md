@@ -8,20 +8,27 @@
 
 ```ebnf
 module     = "module" ID "layer" ID ";" { declaration } ;
-declaration = refinement | enum | function | property | simulation ;
+declaration = refinement | enum | function | property ;
+test_file   = { test | property | fuzz | simulation | benchmark } ;
 refinement = "type" ID "=" "Int" "where" expr ";" ;
 enum       = "enum" ID "{" nonempty(variant) "}" ;
 variant    = ID [ "(" list(type_ref) ")" ] ;
 function   = [ "private" ] "fn" ID "(" parameters ")" "->" type_ref
              "effects" "{" list(effect) "}" { clause } body ;
 effect     = "Storage" | "Clock" | "Random" | "Schedule" | "Network" | "Process" ;
-property   = "property" ID "(" parameters ")" "effects" "{" "}"
+property   = "property" ID "(" parameters ")" [ "effects" "{" "}" ]
              { "requires" expr ";" }
-             "{" "cases" INTEGER ";" "expect" expr ";" "}" ;
-simulation = "simulation" ID "effects" "{" list(effect) "}"
+             "{" ( assertions | "cases" INTEGER ";" "expect" expr ";" ) "}" ;
+test       = "test" ID [ capabilities ] "{" assertions "}" ;
+fuzz       = "fuzz" ID "(" parameters ")" [ capabilities ] { "requires" expr ";" }
+             "{" [ "cases" INTEGER ";" ] assertions "}" ;
+benchmark  = "benchmark" ID [ capabilities ] "{" assertions "}" ;
+assertions = "assert" expr ";" { "assert" expr ";" } ;
+capabilities = "effects" "{" list(effect) "}" ;
+simulation = "simulation" ID [ capabilities ]
              "{" "seeds" INTEGER ";" [ "fail_writes" "{" list(INTEGER) "}" ]
              [ "faults" "{" { fault "(" list(INTEGER) ")" ";" } "}" ]
-             "invariant" expr ";" "}" ;
+             ( assertions | "invariant" expr ";" ) "}" ;
 fault      = "write" | "delay" | "partition" | "crash" ;
 parameters = [ parameter { "," parameter } [ "," ] ] ;
 parameter  = ID ":" type_ref ;
@@ -65,7 +72,7 @@ nonempty(X) = X { "," X } [ "," ] ;
 
 ## テストファイルとアサーション
 
-`inventory.amber` のテストは同じディレクトリの `inventory_test.amber` と `inventory_sim_test.amber` に置く。どちらも同じ実装モジュールに所属するので、モジュールヘッダーを省き、実装の非公開関数も参照できる。ファイル名は配置を、宣言キーワードは検査方法を決める。`build` はテストファイルを入力から除き、実装からテスト宣言への参照を拒否する。既存の単一ファイル用コマンドは0.18の `invariant` 形式も扱える。
+`inventory.amber` のテストは同じディレクトリの `inventory_test.amber` と `inventory_sim_test.amber` に置く。どちらも同じ実装モジュールに所属するので、モジュールヘッダーを省き、実装の非公開関数も参照できる。ファイル名は配置を、宣言キーワードは検査方法を決める。`test`、`fuzz`、`simulation`、`benchmark` はテストファイルでのみ宣言できる。`build` はテストファイルを入力から除き、実装からテスト宣言への参照を拒否する。
 
 | 宣言 | `assert` の検査 |
 |---|---|
@@ -111,7 +118,7 @@ nonempty(X) = X { "," X } [ "," ] ;
 
 `amber sweep PROJECT FUNCTION --args '[100]' --start-seed 0 --seeds 100` は、公開の `Bool` 関数を指定された連続シードで実行する。既定の開始値は0、回数は100。シード範囲は空でなく、32ビット符号なし整数の範囲内に収める。時計、乱数、ストレージはシードごとに初期化する。最初の `false` で停止し、`ok`、`tested`、失敗時の `first_failure` を返す。失敗時の終了コードは1。`--record FILE` を指定すると、失敗した実行の記録を保存し、同じ引数を渡した `run --replay FILE` で照合できる。
 
-`simulation` 宣言には、シード0から試す回数を `seeds` に、期待する `Bool` 式を `invariant` に記述する。回数は1以上2³²以下。処理系は式の型、エフェクト、評価時の呼び出し前提を検証する。`amber simulate PROJECT NAME` で一つの宣言を実行し、名前を省略すると宣言の名前順で最初の失敗まで実行する。`--record FILE` はどちらの形式でも使える。ベースラインにはシミュレーション宣言全体を含める。
+`simulation` 宣言には、シード0から試す回数を `seeds` に、期待する `Bool` 式を `assert` に記述する。回数は1以上2³²以下。処理系は式の型、エフェクト、評価時の呼び出し前提を検証する。`amber simulate PROJECT NAME` で一つの宣言を実行し、名前を省略すると宣言の名前順で最初の失敗まで実行する。`--record FILE` はどちらの形式でも使える。テストファイルのシミュレーションを個別に再現するには `amber run PROJECT NAME --tests --replay FILE` を使う。ベースラインにはシミュレーション宣言全体を含める。
 
 ## 協調スケジューリング
 

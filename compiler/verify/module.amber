@@ -64,7 +64,9 @@ fn selected_declarations(ctx: Core, token: Token, selection: String) -> Verified
     }
     let sidecar = in_test_source(source, token.start);
     let test_decl = test_definition(token.spelling);
-    if test_decl && !sidecar { let issue = error_at(token.start, "E_TEST_FILE: declaration requires a _test.amber file"); }
+    if (test_decl || same(token.spelling, "simulation")) && !sidecar {
+        let issue = error_at(token.start, "E_TEST_FILE: declaration requires a _test.amber file");
+    }
     if sidecar && !test_decl && !same(token.spelling, "property") && !same(token.spelling, "simulation") {
         let issue = error_at(token.start, "E_TEST_FILE: test files contain test, property, fuzz, simulation or benchmark declarations");
     }

@@ -60,12 +60,13 @@ func decodeSimulationArguments(raw string) Arguments {
 
 func runSimulation(compile func(String) String, args []string) string {
 	if len(args) < 2 {
-		return Fail("usage: amber run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE]")
+		return Fail("usage: amber run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE] [--tests]")
 	}
 	options := simulationFlags("run")
 	rawArgs := options.String("args", "[]", "JSON argument array")
 	seed := options.String("seed", "", "unsigned 32-bit seed")
 	faults := options.String("faults", "{}", "JSON fault plan")
+	includeTests := options.Bool("tests", false, "include test-file simulations")
 	var replay string
 	options.StringVar(&replay, "replay", "", "run recording to replay")
 	options.StringVar(&replay, "foreign-trace", "", "alias for replay")
@@ -102,7 +103,11 @@ func runSimulation(compile func(String) String, args []string) string {
 		value = uint32(parsed)
 	})
 	invocation.Seed = &value
-	output := executeSimulationProgram(compile, args[0], invocation)
+	loadSource := load
+	if *includeTests {
+		loadSource = loadWithTests
+	}
+	output := executeCompiledSimulation(compile(loadSource(args[0])), invocation)
 	if replay != "" {
 		actual, _ := simulationRecording(output)
 		if !reflect.DeepEqual(actual, recording) {

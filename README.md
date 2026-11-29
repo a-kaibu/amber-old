@@ -38,7 +38,7 @@ go build -o build/ledger.exe build/ledger.go
 
 `sim.now()` と `sim.roll()` は、実行ごとに初期化される仮想時計と乱数を使います。保存した実行結果を `--replay FILE` で照合できます。
 
-[シード範囲のテスト例](examples/verified/sampling.amber)では、`simulate` が宣言済みのシナリオを実行し、`sweep` が指定した関数と引数で失敗する最初のシードを探します。
+[シード範囲のテスト例](examples/verified/sampling_sim_test.amber)では、`simulate` が宣言済みのシナリオを実行し、`sweep` が指定した関数と引数で失敗する最初のシードを探します。
 
 ```powershell
 .\build\amber.exe simulate examples/verified/sampling.amber
@@ -59,7 +59,7 @@ go build -o build/ledger.exe build/ledger.go
 .\build\amber.exe simulate examples/billing/concurrency.amber receipt_write_retry
 ```
 
-[レプリケーションの例](examples/billing/replication.amber)は、送信遅延、分断、ノードの停止と復旧を組み合わせて検査します。
+[レプリケーションの例](examples/billing/replication_sim_test.amber)は、送信遅延、分断、ノードの停止と復旧を組み合わせて検査します。
 
 ```powershell
 .\build\amber.exe simulate examples/billing/replication.amber recover_replica

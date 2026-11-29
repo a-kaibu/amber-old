@@ -38,17 +38,3 @@ fn name_contains(label: String, filter: String, offset: Int) -> Bool effects {} 
     if same(text.slice(label, offset, end), filter) { return true; }
     return name_contains(label, filter, step(offset));
 }
-
-fn production_test_batch(source: String, at: Token, budget: Int) -> Token effects {} {
-    if at.kind == 0 || budget == 0 { return at; }
-    if same(at.spelling, "simulation") || test_definition(at.spelling) {
-        let issue = error_at(at.start, "E_TEST_FILE: declaration requires a _test.amber file");
-    }
-    return production_test_batch(source, scan(source, at.end), budget - 1);
-}
-
-fn production_test_layout(source: String, at: Token) -> String effects {} {
-    let next = production_test_batch(source, at, 256);
-    if next.kind == 0 { return ""; }
-    return production_test_layout(source, next);
-}

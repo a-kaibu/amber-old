@@ -30,9 +30,3 @@ fn safe_receipts() -> Bool effects {Schedule, Storage} {
         Both(left, right) => left && right && sim.load(1) == 2,
     };
 }
-
-simulation receipt_write_retry effects {Schedule, Storage} {
-    seeds 100;
-    fail_writes {1}
-    invariant safe_receipts();
-}
