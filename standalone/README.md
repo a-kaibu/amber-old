@@ -102,6 +102,8 @@ printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run bui
 
 `run PROJECT FUNCTION --storage FILE` と `APPLICATION --storage FILE` は、検証済みプログラムの `Storage` をローカルファイルに保存します。Preview 3 ではファイルのあるディレクトリを Wasmtime の `--dir` で公開します。実行がエラーなく完了した時点で書き込みを反映します。トレースには実行が参照した初期値が含まれるため、`--replay` ではファイルを指定せずに再現できます。
 
+`--wall-clock` を指定すると、ネイティブ実行器と Preview 3 の `Clock` はホストの Unix 時刻を秒単位で読みます。時刻の下限は既存の契約どおり 1700000000 秒です。`--replay` はトレースから時刻を復元します。
+
 請求、線形型、添字型のサンプルは内蔵の検査器で検証・実行できます。
 
 ```sh

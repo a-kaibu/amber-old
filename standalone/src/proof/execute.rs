@@ -11,7 +11,7 @@ mod direct;
 mod plan;
 mod simulation;
 mod tests;
-pub use simulation::{FaultPlan, Recording, Storage};
+pub use simulation::{Clock, FaultPlan, Recording, Storage};
 pub use tests::{TestRecording, TestReport};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -124,6 +124,7 @@ pub struct Run<'a> {
     pub seed: u32,
     pub faults: FaultPlan,
     pub replay: Option<&'a Recording>,
+    pub clock: Clock,
 }
 
 pub struct Executable(Module);
@@ -289,6 +290,7 @@ impl Executable {
                     seed: seed as u32,
                     faults: faults.clone(),
                     replay: None,
+                    clock: Clock::Simulated,
                 },
             )?;
             if !recording.passed() {
@@ -379,8 +381,9 @@ impl Executable {
                     .map_err(|error| format!("argument {}: {error}", index + 1))
             })
             .collect::<Answer<_>>()?;
-        let mut simulation =
-            simulation::Simulation::new(run.seed, run.faults, run.replay, foreign, storage);
+        let mut simulation = simulation::Simulation::new(
+            run.seed, run.faults, run.replay, foreign, storage, run.clock,
+        );
         let value = plan::Interpreter::new(&self.0, &mut simulation).invoke(function, args, 0)?;
         simulation.finish(run.seed, encode(value, &function.layout)?)
     }

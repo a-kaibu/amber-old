@@ -9,6 +9,22 @@ use std::collections::{BTreeMap, BTreeSet};
 mod storage;
 pub use storage::Storage;
 
+const CLOCK_EPOCH: u64 = 1_700_000_000;
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Clock {
+    #[default]
+    Simulated,
+    Wall,
+}
+
+impl Clock {
+    fn simulated(&self) -> bool {
+        *self == Self::Simulated
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct FaultPlan {
@@ -84,6 +100,8 @@ pub struct Recording {
     pub faults: FaultPlan,
     #[serde(default, skip_serializing_if = "Storage::is_empty")]
     initial_storage: Storage,
+    #[serde(default, skip_serializing_if = "Clock::simulated")]
+    clock: Clock,
 }
 
 impl Recording {
@@ -150,6 +168,7 @@ struct Nodes {
 }
 
 pub(super) struct Simulation<'a> {
+    clock: Clock,
     time: BigInt,
     random: u32,
     scheduler: u32,
@@ -173,11 +192,13 @@ impl<'a> Simulation<'a> {
         expected: Option<&'a Recording>,
         foreign: Option<&'a [Event]>,
         storage: Storage,
+        clock: Clock,
     ) -> Self {
         let storage = expected.map_or(storage, |recording| recording.initial_storage.clone());
         let overwritten = (!storage.is_empty()).then(BTreeSet::new);
         Self {
-            time: 1_700_000_000.into(),
+            clock: expected.map_or(clock, |recording| recording.clock),
+            time: CLOCK_EPOCH.into(),
             random: seed,
             scheduler: seed ^ 0x9e3779b9,
             groups: 0,
@@ -203,6 +224,7 @@ impl<'a> Simulation<'a> {
             trace: self.trace,
             faults: self.faults,
             initial_storage: self.observed_storage,
+            clock: self.clock,
         };
         if let Some(replay) = self.replay {
             if replay[self.replay_cursor..].iter().any(Event::foreign) {
@@ -271,6 +293,25 @@ impl<'a> Simulation<'a> {
         value
     }
 
+    fn clock(&mut self) -> Answer<BigInt> {
+        if self.clock == Clock::Simulated {
+            let value = self.time.clone();
+            self.time += 1;
+            return Ok(value);
+        }
+        if let Some(expected) = self.expected {
+            return expected
+                .trace
+                .get(self.trace.len())
+                .filter(|event| event.call == "sim.now" && event.arguments.is_empty())
+                .and_then(|event| event.value.as_u64())
+                .filter(|time| *time >= CLOCK_EPOCH)
+                .map(BigInt::from)
+                .ok_or("E_REPLAY_CLOCK: missing or invalid wall-clock reading".into());
+        }
+        wall_seconds().map(|seconds| BigInt::from(seconds.max(CLOCK_EPOCH)))
+    }
+
     pub(super) fn effect(&mut self, name: &str, args: Vec<Value>) -> Answer<Value> {
         let arguments = args.iter().map(scalar_json).collect::<Answer<_>>()?;
         let ints = args
@@ -278,11 +319,7 @@ impl<'a> Simulation<'a> {
             .map(Value::integer)
             .collect::<Answer<Vec<_>>>()?;
         let result = match (name, ints.as_slice()) {
-            ("sim.now", []) => {
-                let value = self.time.clone();
-                self.time += 1;
-                Value::Int(value)
-            }
+            ("sim.now", []) => Value::Int(self.clock()?),
             ("sim.roll", []) => {
                 self.random = step_random(self.random);
                 Value::Int((self.random % 100).into())
@@ -422,6 +459,21 @@ impl<'a> Simulation<'a> {
         })?;
         Some(self.nodes.messages.remove(index).value)
     }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn wall_seconds() -> Answer<u64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|error| format!("E_CLOCK: {error}"))
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn wall_seconds() -> Answer<u64> {
+    Err("E_CLOCK: browser runtime has no wall-clock adapter".into())
 }
 
 impl Nodes {

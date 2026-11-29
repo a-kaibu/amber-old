@@ -65,13 +65,13 @@ fn command(args: &[PathBuf]) -> Answer<bool> {
         _ => {}
     }
     match args {
-        [mode, project] if mode == Path::new("run") => {
-            return application::run_project(project, None);
-        }
-        [mode, project, option, path]
-            if mode == Path::new("run") && option == Path::new("--storage") =>
+        [mode, project, options @ ..]
+            if mode == Path::new("run")
+                && options
+                    .first()
+                    .is_none_or(|option| option.to_string_lossy().starts_with("--")) =>
         {
-            return application::run_project(project, Some(path));
+            return application::run_project(project, application::Options::parse(options)?);
         }
         _ => {}
     }
@@ -198,7 +198,7 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE] [--wall-clock] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--wall-clock] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 
@@ -210,11 +210,16 @@ fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
     let mut include_tests = false;
     let mut replay: Option<proof::Recording> = None;
     let mut storage_file = None;
+    let mut clock = proof::Clock::Simulated;
     let mut options = options.iter();
     while let Some(flag) = options.next() {
         let option = flag.to_str().ok_or("run flag is not UTF-8")?;
         if option == "--tests" {
             include_tests = true;
+            continue;
+        }
+        if option == "--wall-clock" {
+            clock = proof::Clock::Wall;
             continue;
         }
         let value = options
@@ -255,6 +260,7 @@ fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
         seed,
         faults,
         replay: replay.as_ref(),
+        clock,
     };
     let recording = match storage_file {
         Some(path) => storage::run(&program, entry, request, path)?,

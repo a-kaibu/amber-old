@@ -1,5 +1,5 @@
 use crate::ir::{Answer, ApplicationEntry, Program};
-use crate::proof::{Executable, FaultPlan, Run};
+use crate::proof::{Clock, Executable, FaultPlan, Run};
 use crate::{compile, no_solver, project, seed, storage};
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -16,6 +16,32 @@ pub enum Image {
 pub struct Execution {
     pub output: Vec<u8>,
     pub success: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Options<'a> {
+    storage: Option<&'a Path>,
+    clock: Clock,
+}
+
+impl<'a> Options<'a> {
+    pub fn parse(arguments: &'a [PathBuf]) -> Answer<Self> {
+        let mut options = Self::default();
+        let mut arguments = arguments.iter();
+        while let Some(argument) = arguments.next() {
+            if argument == Path::new("--storage") && options.storage.is_none() {
+                options.storage = Some(arguments.next().ok_or("missing --storage file")?.as_path());
+            } else if argument == Path::new("--wall-clock") && options.clock == Clock::Simulated {
+                options.clock = Clock::Wall;
+            } else {
+                return Err(format!(
+                    "unexpected application option {}",
+                    argument.display()
+                ));
+            }
+        }
+        Ok(options)
+    }
 }
 
 #[derive(Deserialize)]
@@ -71,13 +97,13 @@ impl Image {
     }
 
     pub fn execute(&self, input: &[u8]) -> Answer<Execution> {
-        self.execute_at(input, None)
+        self.execute_at(input, Options::default())
     }
 
-    fn execute_at(&self, input: &[u8], storage: Option<&Path>) -> Answer<Execution> {
+    fn execute_at(&self, input: &[u8], options: Options<'_>) -> Answer<Execution> {
         match self {
-            Self::Basic(_) if storage.is_some() => {
-                Err("E_STORAGE: persistent storage requires a verified application".into())
+            Self::Basic(_) if options.storage.is_some() || options.clock == Clock::Wall => {
+                Err("E_EFFECT: runtime adapters require a verified application".into())
             }
             Self::Basic(program) => match program.application_entry()? {
                 ApplicationEntry::Status => Ok(status(program.status_entry()?)),
@@ -86,13 +112,13 @@ impl Image {
                     success: true,
                 }),
             },
-            Self::Verified(program) => run_verified(program, input, storage),
+            Self::Verified(program) => run_verified(program, input, options),
         }
     }
 }
 
-fn run_verified(program: &Executable, input: &[u8], storage: Option<&Path>) -> Answer<Execution> {
-    let run = |entry, request| match storage {
+fn run_verified(program: &Executable, input: &[u8], options: Options<'_>) -> Answer<Execution> {
+    let run = |entry, request| match options.storage {
         Some(path) => storage::run(program, entry, request, path),
         None => program.run(entry, request),
     };
@@ -104,6 +130,7 @@ fn run_verified(program: &Executable, input: &[u8], storage: Option<&Path>) -> A
                 seed: 1,
                 faults: FaultPlan::default(),
                 replay: None,
+                clock: options.clock,
             },
         )?;
         return Ok(status(
@@ -126,6 +153,7 @@ fn run_verified(program: &Executable, input: &[u8], storage: Option<&Path>) -> A
                 .transpose()?
                 .unwrap_or_default(),
             replay: None,
+            clock: options.clock,
         },
     )?;
     let result = if request.trace {
@@ -153,15 +181,10 @@ pub fn installed(bytes: &[u8]) -> Answer<bool> {
         .skip(1)
         .map(PathBuf::from)
         .collect::<Vec<_>>();
-    let storage = match args.as_slice() {
-        [] => None,
-        [flag, path] if flag == Path::new("--storage") => Some(path.as_path()),
-        _ => return Err("usage: APPLICATION [--storage FILE]".into()),
-    };
-    run(Image::read(bytes)?, storage)
+    run(Image::read(bytes)?, Options::parse(&args)?)
 }
 
-pub fn run_project(path: &Path, storage: Option<&Path>) -> Answer<bool> {
+pub fn run_project(path: &Path, options: Options<'_>) -> Answer<bool> {
     let compiler = seed::compiler()?;
     let source = project::verification_source(path)?;
     let image = if project::is_verified(&compiler, &source)? {
@@ -169,18 +192,18 @@ pub fn run_project(path: &Path, storage: Option<&Path>) -> Answer<bool> {
     } else {
         Image::Basic(Program::read(&compile(&compiler, &source)?)?)
     };
-    run(image, storage)
+    run(image, options)
 }
 
-fn run(program: Image, storage: Option<&Path>) -> Answer<bool> {
+fn run(program: Image, options: Options<'_>) -> Answer<bool> {
     let mut input = Vec::new();
     if program.needs_input()? {
         io::stdin()
             .read_to_end(&mut input)
             .map_err(|error| error.to_string())?;
     }
-    let result = if storage.is_some() {
-        program.execute_at(&input, storage)?
+    let result = if options.storage.is_some() || options.clock == Clock::Wall {
+        program.execute_at(&input, options)?
     } else {
         program.execute(&input)?
     };

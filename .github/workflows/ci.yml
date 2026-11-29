@@ -100,6 +100,29 @@ jobs:
           source=examples/verified/outcome.amber
           evaluation="$(PATH= build/wasmtime run --dir . "$wasm" eval "$source" 'credited(issue(42))')"
           test "$evaluation" = 42
+      - name: Read the platform clock and replay its readings across hosts
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=build/wall-clock.amber
+          printf '%s\n' 'module time layer app;' 'fn read() -> Int effects {Clock} ensures result >= 1700000000; { return sim.now(); }' > "$source"
+          start="$(date +%s)"
+          PATH= "$amber" run "$source" read --wall-clock > build/wall-native.json
+          PATH= build/wasmtime run --dir . "$wasm" run "$source" read --replay build/wall-native.json > build/wall-replay-wasi.json
+          cmp build/wall-native.json build/wall-replay-wasi.json
+          PATH= build/wasmtime run --dir . "$wasm" run "$source" read --wall-clock > build/wall-wasi.json
+          PATH= "$amber" run "$source" read --replay build/wall-wasi.json > build/wall-replay-native.json
+          cmp build/wall-wasi.json build/wall-replay-native.json
+          python3 - "$start" "$(date +%s)" <<'PY'
+          import json, sys
+          start, end = map(int, sys.argv[1:])
+          for path in ("build/wall-native.json", "build/wall-wasi.json"):
+              with open(path) as stream:
+                  record = json.load(stream)
+              assert record["clock"] == "wall" and start <= record["result"] <= end
+              assert record["trace"] == [{"call": "sim.now", "value": record["result"]}]
+          PY
       - name: Verify approved tests and patches without Go
         run: |
           set -eu
