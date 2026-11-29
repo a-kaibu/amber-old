@@ -106,6 +106,7 @@ jobs:
           amber=standalone/target/release/amber-standalone
           wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           bash standalone/tests/gate.sh "$amber"
+          PATH= build/wasmtime run --dir . "$wasm" gate build/gate-smoke/project
           for kind in fuzz property; do
             if PATH= build/wasmtime run --dir . "$wasm" test build/gate-smoke/counter.amber --replay "build/gate-smoke/$kind.json" > "build/gate-smoke/$kind-wasi.json"; then
               exit 1

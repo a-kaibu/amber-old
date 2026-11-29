@@ -9,6 +9,16 @@ printf 'module counter layer domain;\nfn value() -> Int effects {} { return 4; }
 printf 'test returns_four effects {} { assert value() == 4; }\n' > "$tests"
 PATH= "$amber" snapshot "$source" "$baseline"
 PATH= "$amber" gate "$source" "$baseline" "$work/output.ir"
+PATH= "$amber" snapshot "$source"
+cmp "$baseline" "$source.approved"
+PATH= "$amber" gate "$source"
+project=$work/project
+mkdir -p "$project"
+cp "$source" "$tests" "$project/"
+printf '%s\n' '{"layers":{"domain":{"depends_on":[],"effects":[]}}}' > "$project/policy.json"
+PATH= "$amber" snapshot "$project"
+test -s "$project/amber.approved"
+PATH= "$amber" gate "$project"
 hash=$(PATH= "$amber" patch "$source" --body-hash value | sed -n 's/.*"body_hash":"\([[:xdigit:]]\{64\}\)".*/\1/p')
 test -n "$hash"
 printf '{"function":"value","expected_body_hash":"%s","body":"{ return 5; }"}\n' "$hash" > "$work/reject.json"
@@ -19,7 +29,7 @@ if PATH= "$amber" patch "$source" "$work/reject.json" --baseline "$baseline" --w
 fi
 grep -q E_GATE_TEST "$work/error"
 cmp "$source" "$work/original"
-PATH= "$amber" patch "$source" "$work/accept.json" --baseline "$baseline"
+PATH= "$amber" patch "$source" "$work/accept.json"
 cmp "$source" "$work/original"
 PATH= "$amber" patch "$source" "$work/accept.json" --baseline "$baseline" --write
 grep -qF '3 + 1' "$source"

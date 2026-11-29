@@ -133,6 +133,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `test` は単体テスト、property、fuzz、シミュレーションを実行します。`--record FILE` で最初の失敗を保存し、`--replay FILE` で同じ引数、シード、障害計画、外部関数の戻り値を使います。`bench` はベンチマークを実行します。
 
+`snapshot PROJECT` はプロジェクトの `amber.approved` を作成します。単一ファイルでは `SOURCE.amber.approved` です。`gate PROJECT` と `patch PROJECT CANDIDATE` は同じ承認ファイルを読み込みます。承認ファイルの保存先や読み込み先は、引数で個別に指定できます。
+
 ```sh
 "$amber" test examples/verified/sampling.amber
 "$amber" snapshot examples/verified/sampling.amber build/baseline

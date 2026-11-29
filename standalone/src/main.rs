@@ -127,8 +127,14 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
         [mode, source, output] if mode == Path::new("snapshot") => {
             gate::snapshot(source, output)
         }
+        [mode, source] if mode == Path::new("snapshot") => {
+            gate::snapshot(source, &gate::default_baseline(source))
+        }
         [mode, source, baseline, options @ ..] if mode == Path::new("gate") => {
             gate::run(source, baseline, options)
+        }
+        [mode, source] if mode == Path::new("gate") => {
+            gate::run(source, &gate::default_baseline(source), &[])
         }
         [mode, source, expression] if mode == Path::new("eval") => {
             let source = project::verification_source(source)?;
@@ -186,7 +192,7 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone init [DIRECTORY] | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT OUTPUT | gate PROJECT BASELINE [OUTPUT] | patch PROJECT CANDIDATE --baseline FILE [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 

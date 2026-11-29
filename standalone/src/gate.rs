@@ -4,6 +4,15 @@ use crate::proof::{self, Executable, TestReport};
 use crate::{project, read, seed};
 use std::path::{Path, PathBuf};
 
+pub fn default_baseline(project: &Path) -> PathBuf {
+    if project.is_dir() {
+        return project.join("amber.approved");
+    }
+    let mut name = project.as_os_str().to_owned();
+    name.push(".approved");
+    PathBuf::from(name)
+}
+
 pub fn snapshot(project: &Path, output: &Path) -> Answer<()> {
     let input = project::with_tests(project)?;
     let baseline = proof::snapshot(&seed::compiler()?, &input)?;

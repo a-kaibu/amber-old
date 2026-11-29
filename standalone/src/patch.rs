@@ -40,7 +40,7 @@ pub fn run(project: &Path, options: &[PathBuf]) -> Answer<()> {
     }
     let [file, options @ ..] = options else {
         return Err(
-            "usage: amber-standalone patch PROJECT CANDIDATE --baseline FILE [--write]".into(),
+            "usage: amber-standalone patch PROJECT CANDIDATE [--baseline FILE] [--write]".into(),
         );
     };
     let mut baseline = None;
@@ -48,12 +48,20 @@ pub fn run(project: &Path, options: &[PathBuf]) -> Answer<()> {
     let mut options = options.iter();
     while let Some(option) = options.next() {
         match option.to_str() {
-            Some("--baseline") => baseline = options.next().map(PathBuf::as_path),
+            Some("--baseline") if baseline.is_none() => {
+                baseline = Some(
+                    options
+                        .next()
+                        .ok_or("E_PATCH: missing --baseline path")?
+                        .as_path(),
+                );
+            }
             Some("--write") => write = true,
             _ => return Err(format!("unknown patch option {}", option.display())),
         }
     }
-    let baseline = baseline.ok_or("E_PATCH: --baseline is required")?;
+    let default = gate::default_baseline(project);
+    let baseline = baseline.unwrap_or(&default);
     let candidate: Candidate =
         serde_json::from_slice(&read(file)?).map_err(|error| format!("E_PATCH: {error}"))?;
     if !project::qualified_name(&candidate.function)
