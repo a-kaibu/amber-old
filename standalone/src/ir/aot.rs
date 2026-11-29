@@ -45,7 +45,7 @@ pub(super) fn elf(module: &ssa::Module, width: Width, compiler: &Program) -> Ans
         0xb8, 60, 0, 0, 0, // mov eax, SYS_exit
         0x0f, 0x05, // syscall
     ];
-    let code = x86_64(module, &startup, width)?;
+    let code = x86_64(module, &startup, width, compiler)?;
     link_elf(compiler, &code, b"x86_64")
 }
 
@@ -55,6 +55,23 @@ fn link_elf(compiler: &Program, code: &[u8], architecture: &[u8]) -> Answer<Vec<
         &[code, architecture],
         &mut crate::no_solver,
     )
+}
+
+fn numeric_tag(builtin: Builtin) -> u8 {
+    match builtin {
+        Builtin::Add => 10,
+        Builtin::Sub => 11,
+        Builtin::Mul => 12,
+        Builtin::Neg => 13,
+        Builtin::Not => 14,
+        Builtin::Equal | Builtin::IntEqual => 15,
+        Builtin::Different => 16,
+        Builtin::Less => 17,
+        Builtin::LessEqual => 18,
+        Builtin::Greater => 19,
+        Builtin::GreaterEqual => 20,
+        _ => unreachable!("validated AOT numeric operation"),
+    }
 }
 
 pub(super) fn wasm(

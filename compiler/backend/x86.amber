@@ -1,0 +1,97 @@
+fn x86_condition(tag: Int, signed: Bool) -> Int effects {} {
+    if tag == 15 { return 148; }
+    if tag == 16 { return 149; }
+    if signed {
+        if tag == 17 { return 156; }
+        if tag == 18 { return 158; }
+        if tag == 19 { return 159; }
+        if tag == 20 { return 157; }
+    } else {
+        if tag == 17 { return 146; }
+        if tag == 18 { return 150; }
+        if tag == 19 { return 151; }
+        if tag == 20 { return 147; }
+    }
+    let invalid = text.fail("invalid x86-64 comparison");
+    return 0;
+}
+
+fn x86_set_condition(condition: Int) -> String effects {} {
+    return three("\x0f", binary_byte(condition), "\xc0\x0f\xb6\xc0");
+}
+
+fn x86_number(tag: Int, wide: Bool) -> String effects {} {
+    // The signed 128-bit ABI loads rdx:rax and r8:rcx.
+    if tag == 14 { return "\x83\xf0\x01"; }
+    if !wide {
+        if tag == 10 { return "\x48\x01\xc8"; }
+        if tag == 11 { return "\x48\x29\xc8"; }
+        if tag == 12 { return "\x48\x0f\xaf\xc1"; }
+        if tag == 13 { return "\x48\xf7\xd8"; }
+        return pair("\x48\x39\xc8", x86_set_condition(x86_condition(tag, true)));
+    }
+    if tag == 10 { return "\x48\x01\xc8\x4c\x11\xc2"; } // add; adc
+    if tag == 11 { return "\x48\x29\xc8\x4c\x19\xc2"; } // sub; sbb
+    if tag == 12 { return "\x48\x0f\xaf\xd1\x4c\x0f\xaf\xc0\x49\x01\xd0\x48\xf7\xe1\x4c\x01\xc2"; }
+    if tag == 13 { return "\x48\xf7\xd8\x48\x83\xd2\x00\x48\xf7\xda"; }
+    let low = x86_set_condition(x86_condition(tag, false));
+    let high = x86_set_condition(x86_condition(tag, true));
+    return three("\x4c\x39\xc2\x75\x0b\x48\x39\xc8", three(low, "\xeb\x06", high), "\x31\xd2");
+}
+
+fn x86_modrm(opcode: Int, register: Int, displacement: String) -> String effects {} {
+    if register >= 8 {
+        return three("\x4c", pair(binary_byte(opcode), binary_byte(133 + (register - 8) * 8)), displacement);
+    }
+    return three("\x48", pair(binary_byte(opcode), binary_byte(133 + register * 8)), displacement);
+}
+
+fn x86_immediate(register: Int, low: String, high: String) -> String effects {} {
+    if same(high, "\x00\x00\x00\x00") {
+        if register >= 8 { return three("\x41", binary_byte(184 + register - 8), low); }
+        return pair(binary_byte(184 + register), low);
+    }
+    if register >= 8 { return three("\x49", binary_byte(184 + register - 8), pair(low, high)); }
+    return three("\x48", binary_byte(184 + register), pair(low, high));
+}
+
+// Records contain an operation tag, register or arithmetic tag, and an
+// eight-byte little-endian operand. Relocations receive zero placeholders.
+fn x86_operation(records: String, at: Int) -> String effects {} {
+    let tag = text.byte(records, at);
+    if tag == 0 { return "\xe8\x00\x00\x00\x00"; } // call rel32
+    if tag == 1 { return "\xe9\x00\x00\x00\x00"; } // jmp rel32
+    if tag == 2 { return "\x85\xc0\x0f\x84\x00\x00\x00\x00"; } // test eax; jz
+    if tag == 3 { return "\x55\x48\x89\xe5"; } // push rbp; mov rbp, rsp
+    if tag == 4 { return "\xc9\xc3"; } // leave; ret
+    if tag == 5 { return "\x0f\x0b"; } // ud2
+    if tag == 6 { return "\x50"; } // push rax
+    if tag == 7 { return "\x52"; } // push rdx
+    if tag == 8 { return "\xf6\x04\x24\x00"; } // test byte [rsp], 0
+    let low = text.slice(records, at + 2, at + 6);
+    if tag == 9 { return pair("\x48\x81\xec", low); } // sub rsp, imm32
+    if tag == 10 { return pair("\x48\x81\xc4", low); } // add rsp, imm32
+    let register = text.byte(records, at + 1);
+    if tag == 11 { return x86_modrm(139, register, low); } // load [rbp + disp32]
+    if tag == 12 { return x86_modrm(137, register, low); } // store [rbp + disp32]
+    if tag == 13 { return three("\x48\x8b", pair(binary_byte(132 + register * 8), "\x24"), low); }
+    if tag == 14 { return x86_immediate(register, low, text.slice(records, at + 6, at + 10)); }
+    if tag == 15 { return x86_number(register, text.byte(records, at + 2) != 0); }
+    return text.fail("invalid x86-64 operation");
+}
+
+fn x86_operation_regions(records: String, at: Int, count: Int) -> String effects {} {
+    if count == 0 { return ""; }
+    if count == 1 {
+        let code = x86_operation(records, at);
+        return pair(binary_byte(text.length(code)), code);
+    }
+    let left = binary_division(count, 2, 1).quotient;
+    return pair(x86_operation_regions(records, at, left), x86_operation_regions(records, at + left * 10, count - left));
+}
+
+fn encode_x86_operations(records: String) -> String effects {} {
+    let size = binary_division(text.length(records), 10, 1);
+    if size.remainder != 0 { return text.fail("invalid x86-64 operation records"); }
+    return x86_operation_regions(records, 0, size.quotient);
+}

@@ -12,7 +12,7 @@ pub(in crate::ir) fn x86_64(
         0xff, 0x15, 0, 0, 0, 0, // call qword [rip + IAT displacement]
         0x0f, 0x0b, // ud2 if ExitProcess returns
     ];
-    let code = x86(module, &startup, width)?;
+    let code = x86(module, &startup, width, compiler)?;
     compiler.text_entry(
         "a_link_windows_pe",
         &[&code, b"x86_64"],

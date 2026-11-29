@@ -1,4 +1,4 @@
-use super::{Answer, Builtin, Program, Value, ssa, wide::Wide};
+use super::{Answer, Builtin, Program, Value, numeric_tag, ssa, wide::Wide};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -37,24 +37,17 @@ enum Operation {
     End,
     Return,
     Unreachable,
-    Add,
-    Sub,
-    Mul,
-    Neg,
-    Not,
-    Equal,
-    Different,
-    Less,
-    LessEqual,
-    Greater,
-    GreaterEqual,
 }
 
 impl Operation {
     fn encode(self, operations: &mut Vec<u8>, operand: i64) {
-        operations.push(self as u8);
-        operations.extend(operand.to_le_bytes());
+        record(operations, self as u8, operand);
     }
+}
+
+fn record(operations: &mut Vec<u8>, tag: u8, operand: i64) {
+    operations.push(tag);
+    operations.extend(operand.to_le_bytes());
 }
 
 struct Lowering<'a, 'runtime> {
@@ -109,28 +102,24 @@ impl Lowering<'_, '_> {
     }
 
     fn primitive(&self, code: &mut Vec<u8>, builtin: Builtin) {
-        let (operation, helper) = match builtin {
-            Builtin::Add => (Operation::Add, "add"),
-            Builtin::Sub => (Operation::Sub, "sub"),
-            Builtin::Mul => (Operation::Mul, "mul"),
-            Builtin::Neg => (Operation::Neg, "neg"),
-            Builtin::Not => {
-                Operation::Not.encode(code, 0);
-                return;
+        let helper = match builtin {
+            Builtin::Add => Some("add"),
+            Builtin::Sub => Some("sub"),
+            Builtin::Mul => Some("mul"),
+            Builtin::Neg => Some("neg"),
+            Builtin::Not => None,
+            Builtin::Equal | Builtin::IntEqual | Builtin::Different => Some("equal"),
+            Builtin::Less | Builtin::LessEqual | Builtin::Greater | Builtin::GreaterEqual => {
+                Some("compare")
             }
-            Builtin::Equal | Builtin::IntEqual => (Operation::Equal, "equal"),
-            Builtin::Different => (Operation::Different, "equal"),
-            Builtin::Less => (Operation::Less, "compare"),
-            Builtin::LessEqual => (Operation::LessEqual, "compare"),
-            Builtin::Greater => (Operation::Greater, "compare"),
-            Builtin::GreaterEqual => (Operation::GreaterEqual, "compare"),
             _ => unreachable!("validated Wasm numeric operation"),
         };
-        let helper = self
+        let index = self
             .runtime
             .as_ref()
-            .map_or(0, |runtime| runtime.helper_index(helper) as i64 + 1);
-        operation.encode(code, helper);
+            .zip(helper)
+            .map_or(0, |(runtime, name)| runtime.helper_index(name) as i64 + 1);
+        record(code, numeric_tag(builtin), index);
     }
 
     fn save(&self, code: &mut Vec<u8>, outputs: &[Id]) {
