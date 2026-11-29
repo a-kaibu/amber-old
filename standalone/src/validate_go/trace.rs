@@ -1,0 +1,258 @@
+use super::Sort;
+use crate::ir::Answer;
+use serde::Deserialize;
+
+const MAX_EVENTS: usize = 64;
+const MAX_TRACE_BYTES: usize = 1_048_576;
+
+pub(super) const DECLARATIONS: &str = concat!(
+    "(declare-fun amber_trace_time (Int) Int)\n",
+    "(declare-fun amber_trace_roll (Int) Int)\n",
+    "(declare-fun amber_trace_load (Int) Int)\n",
+    "(declare-fun amber_trace_saved (Int) Bool)\n",
+);
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+pub(super) enum Capability {
+    Clock,
+    Random,
+    Storage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Effect {
+    Now,
+    Roll,
+    Load,
+    Save,
+}
+
+impl Effect {
+    pub(super) fn amber(label: &str) -> Answer<Self> {
+        match label {
+            "sim.now" => Ok(Self::Now),
+            "sim.roll" => Ok(Self::Roll),
+            "sim.load" => Ok(Self::Load),
+            "sim.save" => Ok(Self::Save),
+            _ => Err(format!("unsupported Amber trace operation {label}")),
+        }
+    }
+
+    pub(super) fn go(receiver: &str, method: &str) -> Answer<Self> {
+        match (receiver, method) {
+            ("amber_sim", "Now") => Ok(Self::Now),
+            ("amber_sim", "Roll") => Ok(Self::Roll),
+            ("amber_storage", "Load") => Ok(Self::Load),
+            ("amber_storage", "Save") => Ok(Self::Save),
+            _ => Err(format!("unsupported Go effect {receiver}.{method}")),
+        }
+    }
+
+    pub(super) fn capability(self) -> Capability {
+        match self {
+            Self::Now => Capability::Clock,
+            Self::Roll => Capability::Random,
+            Self::Load | Self::Save => Capability::Storage,
+        }
+    }
+
+    pub(super) fn signature(self) -> (usize, Sort) {
+        match self {
+            Self::Now | Self::Roll => (0, Sort::Int),
+            Self::Load => (1, Sort::Int),
+            Self::Save => (2, Sort::Bool),
+        }
+    }
+
+    fn response(self, position: &str) -> String {
+        // Both programs read from the same abstract transcript. Once their
+        // prefixes agree, a deterministic host gives the same next response.
+        match self {
+            Self::Now => {
+                let time = format!("(amber_trace_time {position})");
+                format!("(ite (< {time} 1700000000) 1700000000 {time})")
+            }
+            Self::Roll => format!("(mod (amber_trace_roll {position}) 100)"),
+            Self::Load => format!("(amber_trace_load {position})"),
+            Self::Save => format!("(amber_trace_saved {position})"),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Event {
+    effect: Effect,
+    position: String,
+    guard: String,
+    arguments: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct Cursor {
+    position: String,
+    guard: String,
+}
+
+impl Cursor {
+    pub(super) fn guarded(&self, condition: &str) -> Answer<Self> {
+        let guard = bounded(and(&self.guard, condition))?;
+        Ok(Self {
+            position: self.position.clone(),
+            guard,
+        })
+    }
+
+    pub(super) fn join(self, condition: &str, yes: Self, no: Self) -> Answer<Self> {
+        Ok(Self {
+            position: bounded(choose(condition, &yes.position, &no.position))?,
+            guard: self.guard,
+        })
+    }
+}
+
+pub(super) struct Trace {
+    pub(super) cursor: Cursor,
+    events: Vec<Event>,
+    bytes: usize,
+}
+
+impl Trace {
+    pub(super) fn new() -> Self {
+        Self {
+            cursor: Cursor {
+                position: "0".into(),
+                guard: "true".into(),
+            },
+            events: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    pub(super) fn record(&mut self, effect: Effect, arguments: Vec<String>) -> Answer<String> {
+        let position = &self.cursor.position;
+        let response = effect.response(position);
+        if self.cursor.guard == "false" {
+            return Ok(response);
+        }
+        self.bytes += position.len() + self.cursor.guard.len();
+        self.bytes += arguments.iter().map(String::len).sum::<usize>();
+        if self.events.len() >= MAX_EVENTS || self.bytes > MAX_TRACE_BYTES {
+            return Err("Go candidate trace exceeds the event or formula size limit".into());
+        }
+        self.events.push(Event {
+            effect,
+            position: position.clone(),
+            guard: self.cursor.guard.clone(),
+            arguments,
+        });
+        self.cursor.position = if let Ok(index) = position.parse::<u32>() {
+            (index + 1).to_string()
+        } else {
+            format!("(+ {position} 1)")
+        };
+        bounded(response)
+    }
+
+    pub(super) fn equivalent(&self, other: &Self) -> Answer<String> {
+        let mut conditions = Vec::new();
+        let mut bytes = 0;
+        // Active events have unique positions. Matching in both directions
+        // also detects an added or missing event on any reachable branch.
+        for (left, right) in [(self, other), (other, self)] {
+            for event in &left.events {
+                if right.events.contains(event) {
+                    continue;
+                }
+                let mut any = "false".to_owned();
+                for candidate in right
+                    .events
+                    .iter()
+                    .filter(|other| other.effect == event.effect)
+                {
+                    let mut matching = and(
+                        &candidate.guard,
+                        &equal(&event.position, &candidate.position),
+                    );
+                    for (a, b) in event.arguments.iter().zip(&candidate.arguments) {
+                        matching = and(&matching, &equal(a, b));
+                    }
+                    any = bounded(or(&any, &matching))?;
+                    if any == "true" {
+                        break;
+                    }
+                }
+                let condition = implies(&event.guard, &any);
+                bytes += condition.len();
+                if bytes > MAX_TRACE_BYTES {
+                    return Err("Go trace equivalence formula exceeds the size limit".into());
+                }
+                if condition != "true" {
+                    conditions.push(condition);
+                }
+            }
+        }
+        Ok(match conditions.as_slice() {
+            [] => "true".into(),
+            [only] => only.clone(),
+            _ => format!("(and {})", conditions.join(" ")),
+        })
+    }
+}
+
+fn bounded(term: String) -> Answer<String> {
+    if term.len() > MAX_TRACE_BYTES {
+        return Err("Go trace formula exceeds the size limit".into());
+    }
+    Ok(term)
+}
+
+pub(super) fn not(value: &str) -> String {
+    match value {
+        "true" => "false".into(),
+        "false" => "true".into(),
+        other => format!("(not {other})"),
+    }
+}
+
+pub(super) fn and(left: &str, right: &str) -> String {
+    match (left, right) {
+        ("false", _) | (_, "false") => "false".into(),
+        ("true", value) | (value, "true") => value.into(),
+        _ if left == right => left.into(),
+        _ => format!("(and {left} {right})"),
+    }
+}
+
+fn or(left: &str, right: &str) -> String {
+    match (left, right) {
+        ("true", _) | (_, "true") => "true".into(),
+        ("false", value) | (value, "false") => value.into(),
+        _ if left == right => left.into(),
+        _ => format!("(or {left} {right})"),
+    }
+}
+
+fn implies(guard: &str, condition: &str) -> String {
+    match (guard, condition) {
+        ("false", _) | (_, "true") => "true".into(),
+        ("true", condition) => condition.into(),
+        _ if guard == condition => "true".into(),
+        _ => format!("(=> {guard} {condition})"),
+    }
+}
+
+fn equal(left: &str, right: &str) -> String {
+    if left == right {
+        return "true".into();
+    }
+    format!("(= {left} {right})")
+}
+
+fn choose(condition: &str, yes: &str, no: &str) -> String {
+    match condition {
+        "true" => yes.into(),
+        "false" => no.into(),
+        _ if yes == no => yes.into(),
+        _ => format!("(ite {condition} {yes} {no})"),
+    }
+}

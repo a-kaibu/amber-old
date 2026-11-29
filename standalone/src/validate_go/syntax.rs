@@ -1,13 +1,21 @@
-use super::{Sort, lex};
+use super::{Sort, lex, trace::Effect};
 use crate::ir::Answer;
+use serde_json::Value as Json;
 
 pub(super) enum Expression<'a> {
     Name(&'a str),
     Literal(&'a str),
+    Integer(&'a str),
     Not(Box<Expression<'a>>),
     Logic(&'a str, Box<Expression<'a>>, Box<Expression<'a>>),
     Call(&'a str, Vec<Expression<'a>>),
     Intrinsic(&'a str, Vec<Expression<'a>>),
+    Effect(Effect, Vec<Expression<'a>>),
+    Choose(
+        Box<Expression<'a>>,
+        Box<Expression<'a>>,
+        Box<Expression<'a>>,
+    ),
     Inline(Sort, Block<'a>),
 }
 
@@ -26,6 +34,84 @@ pub(super) fn body<'a>(tokens: &[&'a str]) -> Answer<Block<'a>> {
         return Err("unexpected tokens after candidate body".into());
     }
     Ok(parsed)
+}
+
+pub(super) fn amber_body(body: &Json) -> Answer<Block<'_>> {
+    array(body)?
+        .iter()
+        .map(|statement| match array(statement)? {
+            [tag, name, value] if tag == "let" => {
+                Ok(Statement::Bind(string(name)?, amber_expression(value)?))
+            }
+            [tag, value] if tag == "return" => Ok(Statement::Return(amber_expression(value)?)),
+            _ => Err("unsupported Amber trace statement".into()),
+        })
+        .collect()
+}
+
+fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
+    if let Some(value) = value.as_bool() {
+        return Ok(Expression::Name(if value { "true" } else { "false" }));
+    }
+    let (tag, arguments) = array(value)?
+        .split_first()
+        .ok_or("empty Amber trace expression")?;
+    let tag = string(tag)?;
+    Ok(match (tag, arguments) {
+        ("var", [name]) => Expression::Name(string(name)?),
+        ("int", [digits]) => Expression::Integer(string(digits)?),
+        ("!", [value]) => Expression::Not(Box::new(amber_expression(value)?)),
+        ("&&" | "||", [left, right]) => Expression::Logic(
+            tag,
+            Box::new(amber_expression(left)?),
+            Box::new(amber_expression(right)?),
+        ),
+        ("choose", [condition, yes, no]) => Expression::Choose(
+            Box::new(amber_expression(condition)?),
+            Box::new(amber_expression(yes)?),
+            Box::new(amber_expression(no)?),
+        ),
+        ("call", [name, values @ ..]) => Expression::Call(string(name)?, amber_arguments(values)?),
+        ("effect", [name, values @ ..]) => {
+            Expression::Effect(Effect::amber(string(name)?)?, amber_arguments(values)?)
+        }
+        ("!=", [_, _]) => Expression::Not(Box::new(Expression::Intrinsic(
+            "Equal",
+            amber_arguments(arguments)?,
+        ))),
+        (operator, arguments) => {
+            let intrinsic = match (operator, arguments.len()) {
+                ("+", 2) => "Add",
+                ("-", 2) => "Sub",
+                ("*", 2) => "Mul",
+                ("-", 1) => "Neg",
+                ("==", 2) => "Equal",
+                ("<", 2) => "Less",
+                ("<=", 2) => "LessEqual",
+                (">", 2) => "Greater",
+                (">=", 2) => "GreaterEqual",
+                _ => return Err(format!("unsupported Amber trace expression {tag}")),
+            };
+            Expression::Intrinsic(intrinsic, amber_arguments(arguments)?)
+        }
+    })
+}
+
+fn amber_arguments(values: &[Json]) -> Answer<Vec<Expression<'_>>> {
+    values.iter().map(amber_expression).collect()
+}
+
+fn array(value: &Json) -> Answer<&[Json]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| "expected an Amber trace array".into())
+}
+
+fn string(value: &Json) -> Answer<&str> {
+    value
+        .as_str()
+        .ok_or_else(|| "expected an Amber trace string".into())
 }
 
 struct Parser<'a, 'tokens> {
@@ -100,7 +186,12 @@ impl<'a> Parser<'a, '_> {
                 self.take("=")?;
                 Ok(Statement::Bind(first, self.expression(0, depth)?))
             }
-            name if lex::identifier(name) && !matches!(name, "true" | "false" | "amber") => {
+            name if lex::identifier(name)
+                && !matches!(
+                    name,
+                    "true" | "false" | "amber" | "amber_sim" | "amber_storage"
+                ) =>
+            {
                 self.take(":=")?;
                 Ok(Statement::Bind(name, self.expression(0, depth)?))
             }
@@ -155,6 +246,11 @@ impl<'a> Parser<'a, '_> {
                 self.take(".")?;
                 let name = self.token()?;
                 Ok(Expression::Intrinsic(name, self.arguments(depth)?))
+            }
+            receiver @ ("amber_sim" | "amber_storage") if self.consume(".") => {
+                let method = self.token()?;
+                let effect = Effect::go(receiver, method)?;
+                Ok(Expression::Effect(effect, self.arguments(depth)?))
             }
             name if lex::identifier(name) => {
                 if self.peek() == "(" {

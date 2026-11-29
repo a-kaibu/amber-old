@@ -1,4 +1,5 @@
 use super::syntax::{Block, Expression, Statement};
+use super::trace::{Capability, Trace};
 use super::{Function, Sort};
 use crate::ir::Answer;
 use crate::proof;
@@ -46,10 +47,39 @@ pub(super) fn derive<'a>(
     functions: &'a BTreeMap<String, Option<Function>>,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
 ) -> Answer<Value> {
+    interpret(name, functions, bodies, Dialect::Go, None).map(|(value, _)| value)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dialect {
+    Amber,
+    Go,
+}
+
+pub(super) fn derive_trace<'a>(
+    name: &str,
+    functions: &'a BTreeMap<String, Option<Function>>,
+    bodies: &'a BTreeMap<&'a str, Block<'a>>,
+    dialect: Dialect,
+) -> Answer<(Value, Trace)> {
+    let (value, trace) = interpret(name, functions, bodies, dialect, Some(Trace::new()))?;
+    Ok((value, trace.expect("trace was enabled")))
+}
+
+fn interpret<'a>(
+    name: &str,
+    functions: &'a BTreeMap<String, Option<Function>>,
+    bodies: &'a BTreeMap<&'a str, Block<'a>>,
+    dialect: Dialect,
+    trace: Option<Trace>,
+) -> Answer<(Value, Option<Trace>)> {
     let mut candidate = Candidate {
         functions,
         bodies,
         fuel: 100_000,
+        dialect,
+        trace,
+        capabilities: &[],
     };
     let function = candidate.function(name)?;
     let args = function
@@ -57,13 +87,17 @@ pub(super) fn derive<'a>(
         .iter()
         .map(|parameter| Value::atom(&parameter.name, parameter.sort))
         .collect();
-    candidate.call(name, args, 0)
+    let value = candidate.call(name, args, 0)?;
+    Ok((value, candidate.trace))
 }
 
 struct Candidate<'a> {
     functions: &'a BTreeMap<String, Option<Function>>,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     fuel: usize,
+    dialect: Dialect,
+    trace: Option<Trace>,
+    capabilities: &'a [Capability],
 }
 
 impl<'a> Candidate<'a> {
@@ -79,6 +113,11 @@ impl<'a> Candidate<'a> {
             return Err("recursive or deeply nested candidate call".into());
         }
         let function = self.function(name)?;
+        if function.assumptions.contains("amber_store_initial") {
+            return Err(format!(
+                "unsupported storage-dependent precondition of {name}"
+            ));
+        }
         let code = self
             .bodies
             .get(name)
@@ -104,7 +143,9 @@ impl<'a> Candidate<'a> {
             );
         }
         let precondition = proof::instantiate(&function.assumptions, &values)?;
+        let previous = std::mem::replace(&mut self.capabilities, &function.effects);
         let value = self.block(code, scope, depth)?;
+        self.capabilities = previous;
         if value.sort != function.sort {
             return Err(format!("incorrect Go result type for {name}"));
         }
@@ -162,8 +203,13 @@ impl<'a> Candidate<'a> {
                     {
                         return Err("unsupported continuation after Go if/else".into());
                     }
-                    let yes = self.block(yes, scope.clone(), depth)?;
-                    let no = self.block(no.as_deref().unwrap_or(remaining), scope, depth)?;
+                    let yes_scope = scope.clone();
+                    let no = no.as_deref().unwrap_or(remaining);
+                    let (yes, no) = self.branches(
+                        &condition.term,
+                        |candidate| candidate.block(yes, yes_scope, depth),
+                        |candidate| candidate.block(no, scope, depth),
+                    )?;
                     if condition.sort != Sort::Bool || yes.sort != no.sort {
                         return Err("incompatible Go if branches".into());
                     }
@@ -172,7 +218,9 @@ impl<'a> Candidate<'a> {
                     Value::bounded(term, yes.sort, and(condition.safe, checked))?
                 }
             };
-            if let Some((name, _)) = declared.iter().find(|(_, used)| !used.get()) {
+            if self.dialect == Dialect::Go
+                && let Some((name, _)) = declared.iter().find(|(_, used)| !used.get())
+            {
                 return Err(format!("unused Go local {name}"));
             }
             return Value::bounded(returned.term, returned.sort, and(safe, returned.safe));
@@ -202,6 +250,7 @@ impl<'a> Candidate<'a> {
                 Err(format!("unknown Go value {name}"))
             }
             Expression::Literal(_) => Err("unsupported bare Go string literal".into()),
+            Expression::Integer(digits) => integer_digits(digits),
             Expression::Not(value) => {
                 let value = self.expression(value, scope, depth)?;
                 if value.sort != Sort::Bool {
@@ -211,8 +260,7 @@ impl<'a> Candidate<'a> {
             }
             Expression::Logic(operator, lhs, rhs) => {
                 let lhs = self.expression(lhs, scope, depth)?;
-                let rhs = self.expression(rhs, scope, depth)?;
-                if lhs.sort != Sort::Bool || rhs.sort != Sort::Bool {
+                if lhs.sort != Sort::Bool {
                     return Err(format!("Go {operator} requires Bool operands"));
                 }
                 let (smt, guard) = if *operator == "&&" {
@@ -220,6 +268,14 @@ impl<'a> Candidate<'a> {
                 } else {
                     ("or", format!("(not {})", lhs.term))
                 };
+                let (rhs, ()) = self.branches(
+                    &guard,
+                    |candidate| candidate.expression(rhs, scope, depth),
+                    |_| Ok(()),
+                )?;
+                if rhs.sort != Sort::Bool {
+                    return Err(format!("Go {operator} requires Bool operands"));
+                }
                 let term = format!("({smt} {} {})", lhs.term, rhs.term);
                 Value::bounded(
                     term,
@@ -231,6 +287,16 @@ impl<'a> Candidate<'a> {
                 if scope.contains_key(name) {
                     return Err(format!("Go call targets a scalar local {name}"));
                 }
+                let mut expressions = expressions.as_slice();
+                if self.dialect == Dialect::Go {
+                    let effects = &self.function(name)?.effects;
+                    if effects.iter().any(|effect| *effect != Capability::Storage) {
+                        expressions = self.context_argument(expressions, "amber_sim")?;
+                    }
+                    if effects.contains(&Capability::Storage) {
+                        expressions = self.context_argument(expressions, "amber_storage")?;
+                    }
+                }
                 let args = self.values(expressions, scope, depth)?;
                 self.call(name, args, depth + 1)
             }
@@ -241,6 +307,41 @@ impl<'a> Candidate<'a> {
             Expression::Intrinsic(name, expressions) => {
                 intrinsic(name, self.values(expressions, scope, depth)?)
             }
+            Expression::Effect(effect, expressions) => {
+                let (arity, sort) = effect.signature();
+                if self.trace.is_none() || !self.capabilities.contains(&effect.capability()) {
+                    return Err("effect is outside the supported function signature".into());
+                }
+                let values = self.values(expressions, scope, depth)?;
+                if values.len() != arity || values.iter().any(|value| value.sort != Sort::Int) {
+                    return Err("incorrect arguments to trace operation".into());
+                }
+                let mut safe = "true".to_owned();
+                let mut arguments = Vec::with_capacity(arity);
+                for value in values {
+                    safe = and(safe, value.safe);
+                    arguments.push(value.term);
+                }
+                let term = self.trace.as_mut().unwrap().record(*effect, arguments)?;
+                Value::bounded(term, sort, safe)
+            }
+            Expression::Choose(condition, yes, no) => {
+                let condition = self.expression(condition, scope, depth)?;
+                if condition.sort != Sort::Bool {
+                    return Err("Amber condition must be a Bool".into());
+                }
+                let (yes, no) = self.branches(
+                    &condition.term,
+                    |candidate| candidate.expression(yes, scope, depth),
+                    |candidate| candidate.expression(no, scope, depth),
+                )?;
+                if yes.sort != no.sort {
+                    return Err("incompatible Amber conditional branches".into());
+                }
+                let checked = format!("(ite {} {} {})", condition.term, yes.safe, no.safe);
+                let term = format!("(ite {} {} {})", condition.term, yes.term, no.term);
+                Value::bounded(term, yes.sort, and(condition.safe, checked))
+            }
             Expression::Inline(sort, body) => {
                 let value = self.block(body, scope.clone(), depth)?;
                 if value.sort != *sort {
@@ -249,6 +350,47 @@ impl<'a> Candidate<'a> {
                 Ok(value)
             }
         }
+    }
+
+    fn context_argument<'b>(
+        &self,
+        args: &'b [Expression<'a>],
+        name: &str,
+    ) -> Answer<&'b [Expression<'a>]> {
+        let available = if name == "amber_sim" {
+            self.capabilities
+                .iter()
+                .any(|effect| *effect != Capability::Storage)
+        } else {
+            self.capabilities.contains(&Capability::Storage)
+        };
+        match args {
+            [Expression::Name(receiver), rest @ ..] if *receiver == name && available => Ok(rest),
+            _ => Err(format!("expected current Go context argument {name}")),
+        }
+    }
+
+    fn branches<Y, N>(
+        &mut self,
+        condition: &str,
+        yes: impl FnOnce(&mut Self) -> Answer<Y>,
+        no: impl FnOnce(&mut Self) -> Answer<N>,
+    ) -> Answer<(Y, N)> {
+        let Some(trace) = &mut self.trace else {
+            return Ok((yes(self)?, no(self)?));
+        };
+        let before = trace.cursor.clone();
+        trace.cursor = before.guarded(condition)?;
+        let yes_value = yes(self)?;
+        let trace = self.trace.as_mut().unwrap();
+        let after_yes = std::mem::replace(
+            &mut trace.cursor,
+            before.guarded(&super::trace::not(condition))?,
+        );
+        let no_value = no(self)?;
+        let trace = self.trace.as_mut().unwrap();
+        trace.cursor = before.join(condition, after_yes, trace.cursor.clone())?;
+        Ok((yes_value, no_value))
     }
 
     fn values(
@@ -274,7 +416,11 @@ fn integer(literal: &str) -> Answer<Value> {
         serde_json::from_str::<String>(literal)
             .map_err(|_| "unsupported Go integer string escape")?
     };
-    let digits = contents.strip_prefix(['-', '+']).unwrap_or(&contents);
+    integer_digits(&contents)
+}
+
+fn integer_digits(contents: &str) -> Answer<Value> {
+    let digits = contents.strip_prefix(['-', '+']).unwrap_or(contents);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("invalid Go integer literal".into());
     }

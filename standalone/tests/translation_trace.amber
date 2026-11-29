@@ -1,0 +1,26 @@
+module translation_trace layer app;
+
+fn optional_roll(sample: Bool) -> Int effects {Random} {
+    return if sample { sim.roll() } else { 0 };
+}
+
+fn mix(sample: Bool, offset: Int) -> Int effects {Clock, Random} requires offset >= 0; {
+    let roll = optional_roll(sample);
+    let time = sim.now();
+    return time + roll + offset;
+}
+
+fn storage(key: Int, value: Int) -> Bool effects {Storage} {
+    return sim.save(key, value) && sim.load(key) == value;
+}
+
+fn store_audit(key: Int, value: Int) -> Bool effects {Storage} {
+    let wrote = sim.save(key, value);
+    return true;
+}
+
+fn order() -> Int effects {Clock, Random} {
+    let time = sim.now();
+    let roll = sim.roll();
+    return 0;
+}

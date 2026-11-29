@@ -51,7 +51,7 @@ fn translation_layout_field(ctx: Core, kind: String, portable: Bool, tail: Strin
     return three(",\"layout\":", translation_layout(ctx, kind), tail);
 }
 
-fn translation_function(ctx: Core, id: Token, portable: Bool) -> String effects {} {
+fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> String effects {} {
     let source = ctx.source;
     let key = text.quote(pair("a_", local_symbol(source, id)));
     let first = scan(source, id.end);
@@ -66,18 +66,33 @@ fn translation_function(ctx: Core, id: Token, portable: Bool) -> String effects 
     let effects_decl = function_effects(source, output.next);
     let kind = base(ctx, output.code);
     if portable { return pair(key, portable_function(ctx, id, params, output.code, effects_decl)); }
-    if !same(effects_decl.code, "") {
-        return pair(key, ":null");
-    }
-    if !portable && ((!same(kind, "Int") && !same(kind, "Bool")) || !translation_scalars(ctx, params.bindings, 0)) { return pair(key, ":null"); }
-    let scope = pure_context(source, ctx.declarations, params.bindings, true, "", ctx.schema);
-    let pre = clauses(contract_context(scope, params.bindings, ""), effects_decl.next, "requires");
+    if !same(effects_decl.code, "") && (!trace || !translation_trace_effects(effects_decl.code)) { return pair(key, ":null"); }
+    if (!same(kind, "Int") && !same(kind, "Bool")) || !translation_scalars(ctx, params.bindings, 0) { return pair(key, ":null"); }
+    let scope = translation_scope(ctx, params.bindings, effects_decl.code, trace);
+    let pre = clauses(contract_context(scope, params.bindings, scope.state), effects_decl.next, "requires");
     let body = body_expression(scope, take(source, pre.next, "{"), output.code);
-    let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, portable), "]");
+    let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, false), "]");
     let condition = three(",\"assumptions\":", text.quote(both(params.domain, pre.pre)), pair(",\"sort\":", text.quote(kind)));
     let formula = pair(",\"result\":", text.quote(body.value.smt));
-    let label = translation_layout_field(ctx, output.code, portable, translation_visibility(ctx, id));
+    let label = pair(translation_trace_body(trace, effects_decl.code, body.go_code), translation_visibility(ctx, id));
     return three(key, input, three(condition, formula, label));
+}
+
+fn translation_trace_effects(names: String) -> Bool effects {} {
+    if same(names, "") { return true; }
+    let first = first_word(names);
+    return (same(first, "Clock") || same(first, "Random") || same(first, "Storage")) && translation_trace_effects(other_words(names));
+}
+
+fn translation_scope(ctx: Core, bindings: String, capabilities: String, trace: Bool) -> Core effects {} {
+    if trace { return portable_scope(ctx, bindings, capabilities, true); }
+    return pure_context(ctx.source, ctx.declarations, bindings, true, "", ctx.schema);
+}
+
+fn translation_trace_body(trace: Bool, names: String, code: String) -> String effects {} {
+    if !trace { return ""; }
+    let capabilities = three(",\"effects\":[", names_json(names), "]");
+    return three(capabilities, ",\"trace_body\":", ir_list(code));
 }
 
 fn portable_scope(ctx: Core, bindings: String, capabilities: String, calls: Bool) -> Core effects {} {
@@ -132,18 +147,18 @@ fn translation_visibility(ctx: Core, id: Token) -> String effects {} {
     return three(",\"label\":", text.quote(public_symbol(ctx.source, id)), "}");
 }
 
-fn translation_functions(ctx: Core, at: Token, portable: Bool) -> String effects {} {
+fn translation_functions(ctx: Core, at: Token, portable: Bool, trace: Bool) -> String effects {} {
     if at.kind == 0 { return ""; }
     let next = scan(ctx.source, at.end);
     if same(at.spelling, "fn") {
-        return append_json(translation_function(ctx, next, portable), translation_functions(ctx, scan(ctx.source, next.end), portable));
+        return append_json(translation_function(ctx, next, portable, trace), translation_functions(ctx, scan(ctx.source, next.end), portable, trace));
     }
     if same(at.spelling, "simulation") {
         let key = text.quote(pair("a_", local_symbol(ctx.source, next)));
         let metadata = portable_scenario(ctx, next, portable);
-        return append_json(pair(key, metadata), translation_functions(ctx, scan(ctx.source, next.end), portable));
+        return append_json(pair(key, metadata), translation_functions(ctx, scan(ctx.source, next.end), portable, trace));
     }
-    return translation_functions(ctx, next, portable);
+    return translation_functions(ctx, next, portable, trace);
 }
 
 fn portable_scenario(ctx: Core, id: Token, enabled: Bool) -> String effects {} {
@@ -164,7 +179,7 @@ fn verified_scalar_module(source: String, mode: String) -> String effects {} {
     let ctx = verification_context(source, start);
     let checked = verified_declarations(ctx, start);
     let schema = three("{\"schema\":", text.quote(ctx.schema), ",\"functions\":{");
-    return three(schema, translation_functions(ctx, start, same(mode, "portable")), "}}");
+    return three(schema, translation_functions(ctx, start, same(mode, "portable"), same(mode, "trace")), "}}");
 }
 
 fn verified_test_module(source: String, selection: String) -> String effects {} {
@@ -172,5 +187,5 @@ fn verified_test_module(source: String, selection: String) -> String effects {} 
     let ctx = portable_context(verification_context(source, start), true);
     let checked = selected_declarations(ctx, start, selection);
     let prelude = three("{\"tests\":[", checked.tests, "],\"functions\":{");
-    return three(prelude, translation_functions(ctx, start, true), "}}");
+    return three(prelude, translation_functions(ctx, start, true, false), "}}");
 }

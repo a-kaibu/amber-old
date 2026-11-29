@@ -132,6 +132,26 @@ jobs:
             exit 1
           fi
           grep -q E_GO_EQUIVALENCE build/go-error
+      - name: Verify Go translation results and ordered effects
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=standalone/tests/translation_trace.amber
+          PATH= "$amber" emit-go "$source" build/effects.go
+          PATH= "$amber" validate-go "$source" build/effects.go --strict
+          sed 's/amber.Add(amber.Add(a_time, a_roll), a_offset)/amber.Add(a_offset, amber.Add(a_roll, a_time))/' build/effects.go > build/effects-equivalent.go
+          PATH= "$amber" validate-go "$source" build/effects-equivalent.go --strict > build/effects-native.json
+          PATH= build/wasmtime run --dir . "$wasm" validate-go "$source" build/effects-equivalent.go --strict > build/effects-wasi.json
+          cmp build/effects-native.json build/effects-wasi.json
+          sed '/^func a_order(/,/^}/ { s/amber_sim.Now()/swap/; s/amber_sim.Roll()/amber_sim.Now()/; s/swap/amber_sim.Roll()/; }' build/effects.go > build/effects-reordered.go
+          sed '/^func a_store_audit(/,/^}/ s/Save(a_key, a_value)/Save(a_value, a_key)/' build/effects.go > build/effects-args.go
+          for candidate in build/effects-reordered.go build/effects-args.go; do
+            if PATH= "$amber" validate-go "$source" "$candidate" --strict 2> build/effects-error; then
+              exit 1
+            fi
+            grep -q E_GO_EQUIVALENCE build/effects-error
+          done
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu

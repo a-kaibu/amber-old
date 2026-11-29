@@ -1,12 +1,13 @@
 mod lex;
 mod semantics;
 mod syntax;
+mod trace;
 
 use crate::filesystem::atomic_write;
 use crate::ir::{Answer, Program};
 use crate::{project, read, seed, solver};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,10 @@ struct Function {
     assumptions: String,
     sort: Sort,
     result: String,
+    #[serde(default)]
+    effects: Vec<trace::Capability>,
+    #[serde(default)]
+    trace_body: Json,
 }
 
 #[derive(Deserialize)]
@@ -74,7 +79,7 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
     let source = project::verification_source(project)?;
     let reference = program.text_entry(
         "a_verified_scalar_module",
-        &[&source, b""],
+        &[&source, b"trace"],
         &mut solver::solve,
     )?;
     let reference: Oracle = serde_json::from_slice(&reference)
@@ -89,13 +94,17 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
     let mut unverified = BTreeMap::new();
     let mut verified = Vec::new();
     let mut bodies = BTreeMap::new();
+    let mut amber_bodies = BTreeMap::new();
     for (name, function) in &reference.functions {
-        if function.is_none() {
+        let Some(function) = function else {
             unverified.insert(
                 name.as_str(),
                 "function uses effects or non-scalar types".to_owned(),
             );
             continue;
+        };
+        if let Ok(body) = syntax::amber_body(&function.trace_body) {
+            amber_bodies.insert(name.as_str(), body);
         }
         let body = &proposed.bodies[name.as_str()];
         match syntax::body(body) {
@@ -120,8 +129,8 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
         if unverified.contains_key(name.as_str()) {
             continue;
         }
-        let value = match semantics::derive(name, &reference.functions, &bodies) {
-            Ok(value) => value,
+        let query = match compare(name, &reference, function, &amber_bodies, &bodies) {
+            Ok(query) => query,
             Err(error) if expected.bodies[name.as_str()] == proposed.bodies[name.as_str()] => {
                 unverified.insert(name, error);
                 continue;
@@ -132,13 +141,17 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
                 ));
             }
         };
-        let query = obligation(&reference.schema, function, &value)?;
         match solver::solve(query.as_bytes()) {
             Ok(answer) if answer.starts_with(b"unsat\n") => verified.push(name),
             Ok(answer) if answer.starts_with(b"sat\n") => {
                 let witness = solver::solve(format!("{query}(get-model)\n").as_bytes())?;
+                let mismatch = if function.effects.is_empty() {
+                    "Go behavior differs"
+                } else {
+                    "symbolic effect model distinguishes the Go result, call safety or ordered trace"
+                };
                 return Err(format!(
-                    "E_GO_EQUIVALENCE: Go behavior differs for {name}\n{}",
+                    "E_GO_EQUIVALENCE: {mismatch} for {name}\n{}",
                     String::from_utf8_lossy(&witness)
                 ));
             }
@@ -164,8 +177,42 @@ fn go_text(bytes: &[u8]) -> Answer<&str> {
     std::str::from_utf8(bytes).map_err(|_| "E_GO_LAYOUT: Go source is not UTF-8".into())
 }
 
-fn obligation(schema: &str, function: &Function, value: &semantics::Value) -> Answer<String> {
+fn compare(
+    name: &str,
+    reference: &Oracle,
+    function: &Function,
+    amber: &BTreeMap<&str, syntax::Block<'_>>,
+    go: &BTreeMap<&str, syntax::Block<'_>>,
+) -> Answer<String> {
+    if function.effects.is_empty() {
+        let value = semantics::derive(name, &reference.functions, go)?;
+        return obligation(&reference.schema, function, &value, &function.result, None);
+    }
+    let (original, expected) =
+        semantics::derive_trace(name, &reference.functions, amber, semantics::Dialect::Amber)?;
+    let (candidate, proposed) =
+        semantics::derive_trace(name, &reference.functions, go, semantics::Dialect::Go)?;
+    let trace = expected.equivalent(&proposed)?;
+    obligation(
+        &reference.schema,
+        function,
+        &candidate,
+        &original.term,
+        Some(&trace),
+    )
+}
+
+fn obligation(
+    schema: &str,
+    function: &Function,
+    value: &semantics::Value,
+    expected: &str,
+    trace: Option<&str>,
+) -> Answer<String> {
     let mut query = format!("(set-option :timeout 5000)\n{schema}");
+    if trace.is_some() {
+        query.push_str(trace::DECLARATIONS);
+    }
     for parameter in &function.parameters {
         writeln!(
             query,
@@ -177,8 +224,12 @@ fn obligation(schema: &str, function: &Function, value: &semantics::Value) -> An
     }
     writeln!(
         query,
-        "(assert (and {} (not (and {} (= {} {})))))\n(check-sat)",
-        function.assumptions, value.safe, value.term, function.result
+        "(assert (and {} (not (and {} (= {} {}) {}))))\n(check-sat)",
+        function.assumptions,
+        value.safe,
+        value.term,
+        expected,
+        trace.unwrap_or("true")
     )
     .map_err(|error| error.to_string())?;
     Ok(query)
