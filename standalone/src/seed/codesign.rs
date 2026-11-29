@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256, Sha384};
 
 const INVALID: &str = "invalid Mach-O code signature in Amber runtime template";
 
-pub(super) fn refresh(file: &mut [u8]) -> Answer<()> {
+pub(crate) fn refresh(file: &mut [u8]) -> Answer<()> {
     let (offset, length) = signature_command(file)?;
     let (code, signatures) = file.split_at_mut_checked(offset).ok_or(INVALID)?;
     let container = signatures.get_mut(..length).ok_or(INVALID)?;

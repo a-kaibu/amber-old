@@ -301,9 +301,9 @@ impl Program {
         match target {
             "x86_64-linux" => aot::elf(&module, width, compiler),
             "aarch64-linux" => aot::aarch64::elf(&module, width, compiler),
-            "x86_64-windows" => aot::pe::x86_64(&module, width),
-            "aarch64-windows" => aot::pe::aarch64(&module, width),
-            "aarch64-macos" => aot::macho::executable(&module, width),
+            "x86_64-windows" => aot::pe::x86_64(&module, width, compiler),
+            "aarch64-windows" => aot::pe::aarch64(&module, width, compiler),
+            "aarch64-macos" => aot::macho::executable(&module, width, compiler),
             _ => Err(format!("unsupported AOT target {target}")),
         }
     }

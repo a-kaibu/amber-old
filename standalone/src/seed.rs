@@ -1,7 +1,7 @@
 use crate::ir::{Answer, Program};
 use std::hint::black_box;
 
-mod codesign;
+pub(crate) mod codesign;
 mod target;
 
 const PREFIX: &[u8] = b"\0amber-compiler-image:v1\x1e\r\n";

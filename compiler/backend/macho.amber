@@ -1,0 +1,96 @@
+struct MachMapping {
+    address: Int,
+    length: Int,
+    offset: Int,
+    files: Int,
+    protections: Int,
+}
+
+fn link_macos_macho(code: String, identity: String) -> String effects {} {
+    let base_address = 4294967296;
+    let loader = macho_dylinker();
+    let system = macho_system_library();
+    let commands_size = 72 + 152 + 72 + 48 + 24 + text.length(loader) + text.length(system) + 24 + 16 + 24;
+    let entry = binary_align(32 + commands_size, 8);
+    let text_size = binary_align(entry + text.length(code), 16384);
+    let signature = macho_signature(text_size);
+    let signature_size = text.length(signature);
+    let header = macho_header(commands_size);
+    let pagezero = macho_segment("__PAGEZERO", new MachMapping(0, base_address, 0, 0, 0), "");
+    let text_map = new MachMapping(base_address, text_size, 0, text_size, 5);
+    let text_segment = macho_segment("__TEXT", text_map, macho_text_section(base_address, entry, text.length(code)));
+    let link_map = new MachMapping(base_address + text_size, binary_align(signature_size, 16384), text_size, signature_size, 1);
+    let link_segment = macho_segment("__LINKEDIT", link_map, "");
+    let segments = three(pagezero, text_segment, link_segment);
+    let dyld_info = pair(macho_command(2147483682, 48), binary_zeros(40));
+    let version = "\x32\x00\x00\x00\x18\x00\x00\x00\x01\x00\x00\x00\x00\x00\x0b\x00\x00\x00\x0b\x00\x00\x00\x00\x00";
+    let main = three(macho_command(2147483688, 24), binary_le(entry, 8), binary_zeros(8));
+    let signature_cmd = three(macho_command(29, 16), binary_le(text_size, 4), binary_le(signature_size, 4));
+    let identifier = pair(macho_command(27, 24), identity);
+    let with_segments = three(header, segments, pair(dyld_info, version));
+    let commands = three(with_segments, pair(loader, system), three(main, signature_cmd, identifier));
+    let program = pair(binary_pad(commands, 8), code);
+    return pair(binary_pad(program, 16384), signature);
+}
+
+fn macho_header(commands_size: Int) -> String effects {} {
+    let format = "\xcf\xfa\xed\xfe\x0c\x00\x00\x01\x00\x00\x00\x00\x02\x00\x00\x00";
+    let commands = pair(binary_le(10, 4), binary_le(commands_size, 4));
+    let flags = "\x85\x00\x20\x00\x00\x00\x00\x00";
+    return three(format, commands, flags);
+}
+
+fn macho_command(command: Int, length: Int) -> String effects {} {
+    return pair(binary_le(command, 4), binary_le(length, 4));
+}
+
+fn macho_segment(name: String, mapping: MachMapping, section: String) -> String effects {} {
+    let size = 72 + text.length(section);
+    let count = macho_section_count(section);
+    let head = pair(macho_command(25, size), binary_pad(name, 16));
+    let address = pair(binary_le(mapping.address, 8), binary_le(mapping.length, 8));
+    let file = pair(binary_le(mapping.offset, 8), binary_le(mapping.files, 8));
+    let permissions = pair(binary_le(mapping.protections, 4), binary_le(mapping.protections, 4));
+    return three(head, pair(address, file), three(permissions, binary_le(count, 4), pair(binary_zeros(4), section)));
+}
+
+fn macho_section_count(section: String) -> Int effects {} {
+    if same(section, "") { return 0; }
+    return 1;
+}
+
+fn macho_text_section(base_address: Int, offset: Int, length: Int) -> String effects {} {
+    let names = pair(binary_pad("__text", 16), binary_pad("__TEXT", 16));
+    let region = pair(binary_le(base_address + offset, 8), binary_le(length, 8));
+    let alignment = three(binary_le(offset, 4), binary_le(2, 4), binary_zeros(8));
+    let flags = pair("\x00\x04\x00\x80", binary_zeros(12));
+    return three(names, region, pair(alignment, flags));
+}
+
+fn macho_dylinker() -> String effects {} {
+    let name = "/usr/lib/dyld\x00";
+    let header = macho_command(14, binary_align(12 + text.length(name), 8));
+    return binary_pad(three(header, binary_le(12, 4), name), 8);
+}
+
+fn macho_system_library() -> String effects {} {
+    let name = "/usr/lib/libSystem.B.dylib\x00";
+    let header = macho_command(12, binary_align(24 + text.length(name), 8));
+    let data = "\x18\x00\x00\x00\x02\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00";
+    return binary_pad(three(header, data, name), 8);
+}
+
+fn macho_signature(code_size: Int) -> String effects {} {
+    let identifier = "amber.program\x00";
+    let pages = binary_division(code_size, 4096, 1).quotient;
+    let hash_offset = 88 + text.length(identifier);
+    let hash_space = pages * 32;
+    let directory_size = hash_offset + hash_space;
+    let head = three("\xfa\xde\x0c\xc0", binary_be(20 + directory_size, 4), "\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x14");
+    let prefix = three("\xfa\xde\x0c\x02", binary_be(directory_size, 4), "\x00\x02\x04\x00\x00\x00\x00\x02");
+    let table = three(binary_be(hash_offset, 4), binary_be(88, 4), binary_zeros(4));
+    let hashes = three(binary_be(pages, 4), binary_be(code_size, 4), "\x20\x02\x00\x0c");
+    let extension = three(binary_zeros(32), binary_be(code_size, 8), binary_be(1, 8));
+    let directory = three(three(prefix, table, hashes), extension, pair(identifier, binary_zeros(hash_space)));
+    return binary_pad(pair(head, directory), 16);
+}

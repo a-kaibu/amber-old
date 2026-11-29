@@ -29,3 +29,32 @@ fn binary_le(value: Int, count: Int) -> String effects {} {
     let parts = binary_division(value, 256, 1);
     return pair(binary_byte(parts.remainder), binary_le(parts.quotient, count - 1));
 }
+
+fn binary_be(value: Int, count: Int) -> String effects {} {
+    if count == 0 { return ""; }
+    let parts = binary_division(value, 256, 1);
+    return pair(binary_be(parts.quotient, count - 1), binary_byte(parts.remainder));
+}
+
+fn binary_zeros(count: Int) -> String effects {} {
+    if count == 0 { return ""; }
+    if count == 1 { return "\x00"; }
+    let parts = binary_division(count, 2, 1);
+    let half = binary_zeros(parts.quotient);
+    return three(half, half, binary_zeros(parts.remainder));
+}
+
+fn binary_align(length: Int, alignment: Int) -> Int effects {} {
+    let remainder = binary_division(length, alignment, 1).remainder;
+    if remainder == 0 { return length; }
+    return length + alignment - remainder;
+}
+
+fn binary_pad(bytes: String, alignment: Int) -> String effects {} {
+    let length = text.length(bytes);
+    return pair(bytes, binary_zeros(binary_align(length, alignment) - length));
+}
+
+fn binary_replace(bytes: String, offset: Int, value: String) -> String effects {} {
+    return three(text.slice(bytes, 0, offset), value, text.slice(bytes, offset + text.length(value), text.length(bytes)));
+}

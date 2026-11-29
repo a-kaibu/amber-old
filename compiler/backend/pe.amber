@@ -1,0 +1,82 @@
+struct PeLayout {
+    imports: Int,
+    relocation: Int,
+    text_raw: Int,
+    imports_raw: Int,
+    relocation_raw: Int,
+}
+
+fn link_windows_pe(code: String, architecture: String) -> String effects {} {
+    let code_size = text.length(code);
+    let imports = 4096 + binary_align(code_size, 4096);
+    if same(architecture, "x86_64") {
+        let displacement = imports + 56 - (4096 + 20);
+        return pe_executable(binary_replace(code, 16, binary_le(displacement, 4)), imports, 34404);
+    }
+    if same(architecture, "aarch64") {
+        let pages = binary_division(imports - 4096, 4096, 1).quotient;
+        let delta = binary_division(pages, 4, 1);
+        let page_load = 2415919120 + delta.remainder * 536870912 + delta.quotient * 32;
+        let entry_load = 4181721616 + 7 * 1024;
+        let instructions = pair(binary_le(page_load, 4), binary_le(entry_load, 4));
+        return pe_executable(binary_replace(code, 12, instructions), imports, 43620);
+    }
+    return text.fail("unknown PE architecture");
+}
+
+fn pe_executable(code: String, imports: Int, machine: Int) -> String effects {} {
+    let image_base = 5368709120;
+    let table = binary_pad(pe_import_table(imports), 8);
+    let pointer_offset = text.length(table);
+    let data = pair(table, binary_le(image_base + 4096, 8));
+    let relocation = imports + binary_align(text.length(data), 4096);
+    let fixup = three(binary_le(imports, 4), binary_le(12, 4), binary_le(40960 + pointer_offset, 4));
+    let layout = new PeLayout(imports, relocation, binary_align(text.length(code), 512), binary_align(text.length(data), 512), binary_align(text.length(fixup), 512));
+    let header = pe_file_header(machine, image_base, layout);
+    let text_section = pe_section(".text\x00\x00\x00", text.length(code), 4096, layout.text_raw, 512, "\x20\x00\x00\x60");
+    let import_file = 512 + layout.text_raw;
+    let import_section = pe_section(".idata\x00\x00", text.length(data), imports, layout.imports_raw, import_file, "\x40\x00\x00\xc0");
+    let reloc_section = pe_section(".reloc\x00\x00", text.length(fixup), relocation, layout.relocation_raw, import_file + layout.imports_raw, "\x40\x00\x00\x42");
+    let headers = binary_pad(pair(header, three(text_section, import_section, reloc_section)), 512);
+    return three(headers, binary_pad(code, 512), pair(binary_pad(data, 512), binary_pad(fixup, 512)));
+}
+
+fn pe_import_table(address: Int) -> String effects {} {
+    let offsets = three(binary_le(address + 40, 4), binary_zeros(8), pair(binary_le(address + 72, 4), binary_le(address + 56, 4)));
+    let thunk = pair(binary_le(address + 86, 8), binary_zeros(8));
+    let libraries = "KERNEL32.dll\x00\x00\x00\x00ExitProcess\x00";
+    return three(pair(offsets, binary_zeros(20)), pair(thunk, thunk), libraries);
+}
+
+fn pe_file_header(machine: Int, image_base: Int, layout: PeLayout) -> String effects {} {
+    let dos = three("MZ", binary_zeros(58), pair(binary_le(128, 4), binary_zeros(64)));
+    let file = three("\x50\x45\x00\x00", binary_le(machine, 2), three("\x03\x00", binary_zeros(12), "\xf0\x00\x22\x00"));
+    let format = "\x0b\x02\x00\x00";
+    let sizes = three(binary_le(layout.text_raw, 4), binary_le(layout.imports_raw + layout.relocation_raw, 4), binary_zeros(4));
+    let bases = three(binary_le(4096, 4), binary_le(4096, 4), binary_le(image_base, 8));
+    let alignments = pair(binary_le(4096, 4), binary_le(512, 4));
+    let versions = "\x06\x00\x02\x00\x00\x00\x00\x00\x06\x00\x02\x00";
+    let boundaries = three(binary_zeros(4), binary_le(layout.relocation + 4096, 4), pair(binary_le(512, 4), binary_zeros(4)));
+    let flags = "\x03\x00\x60\x81";
+    let reservation = pair(binary_le(1048576, 8), binary_le(4096, 8));
+    let optional = three(three(format, sizes, bases), three(alignments, versions, boundaries), three(flags, pair(reservation, reservation), pair(binary_zeros(4), binary_le(16, 4))));
+    return three(pair(dos, file), optional, pe_directories(layout, 0));
+}
+
+fn pe_directories(layout: PeLayout, index: Int) -> String effects {} {
+    if index == 16 { return ""; }
+    return pair(pe_directory(layout, index), pe_directories(layout, index + 1));
+}
+
+fn pe_directory(layout: PeLayout, index: Int) -> String effects {} {
+    if index == 1 { return pair(binary_le(layout.imports, 4), binary_le(40, 4)); }
+    if index == 5 { return pair(binary_le(layout.relocation, 4), binary_le(12, 4)); }
+    if index == 12 { return pair(binary_le(layout.imports + 56, 4), binary_le(16, 4)); }
+    return binary_zeros(8);
+}
+
+fn pe_section(name: String, length: Int, address: Int, raw_length: Int, raw_offset: Int, flags: String) -> String effects {} {
+    let virtual_address = pair(binary_le(length, 4), binary_le(address, 4));
+    let raw = pair(binary_le(raw_length, 4), binary_le(raw_offset, 4));
+    return three(name, pair(virtual_address, raw), pair(binary_zeros(12), flags));
+}
