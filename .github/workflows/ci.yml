@@ -33,23 +33,29 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '26'
-      - run: rustup target add wasm32-wasip1
+      - run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-wasip3
       - run: cargo build --manifest-path standalone/Cargo.toml --release --locked
-      - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --target wasm32-wasip1
+      - run: cargo +1.100.0 build --manifest-path standalone/Cargo.toml --release --locked --target wasm32-wasip3
+      - name: Install the Preview 3 test runtime
+        run: |
+          set -eu
+          mkdir -p build
+          curl -fsSL --retry 3 https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz -o build/wasmtime.tar.xz
+          tar -xJf build/wasmtime.tar.xz -C build
+          mv build/wasmtime-v51.0.0-x86_64-linux/wasmtime build/wasmtime
       - name: Compare self-compilation with no toolchain on PATH
         run: |
           set -eu
-          host="$(command -v node)"
           amber=standalone/target/release/amber-standalone
-          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           mkdir -p build
           PATH= "$amber" assemble compiler build/compiler.amber
           PATH= "$amber" self-compile build/compiler.amber build/native.ir
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" self-compile build/compiler.amber build/wasi.ir
+          PATH= build/wasmtime run --dir . "$wasm" self-compile build/compiler.amber build/wasi.ir
           cmp build/native.ir build/wasi.ir
           PATH= "$amber" emit-ir examples/bootstrap/receipt.amber build/receipt.ir
           native_result="$(printf 'balance=' | PATH= "$amber" run-ir build/receipt.ir)"
-          wasm_result="$(printf 'balance=' | PATH= "$host" standalone/run-wasi.mjs "$wasm" run-ir build/receipt.ir)"
+          wasm_result="$(printf 'balance=' | PATH= build/wasmtime run --dir . "$wasm" run-ir build/receipt.ir)"
           test "$native_result" = balance=75
           test "$wasm_result" = "$native_result"
       - name: Link and run the next native and WASI compiler generation
@@ -57,7 +63,7 @@ jobs:
           set -eu
           host="$(command -v node)"
           amber=standalone/target/release/amber-standalone
-          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           "$host" --input-type=module -e '
             import {readFileSync, writeFileSync} from "node:fs";
             const source = readFileSync("build/compiler.amber", "utf8");
@@ -68,9 +74,9 @@ jobs:
             writeFileSync("build/next.amber", source.replace(before, after));
           '
           PATH= "$amber" link-compiler build/next.amber "$amber" build/amber-next
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" link-compiler build/next.amber "$wasm" build/amber-next.wasm
+          PATH= build/wasmtime run --dir . "$wasm" link-compiler build/next.amber "$wasm" build/amber-next.wasm
           PATH= build/amber-next emit-ir examples/bootstrap/receipt.amber build/next-native.ir
-          PATH= "$host" standalone/run-wasi.mjs build/amber-next.wasm emit-ir examples/bootstrap/receipt.amber build/next-wasi.ir
+          PATH= build/wasmtime run --dir . build/amber-next.wasm emit-ir examples/bootstrap/receipt.amber build/next-wasi.ir
           cmp build/next-native.ir build/next-wasi.ir
           if cmp -s build/receipt.ir build/next-native.ir; then
             exit 1
@@ -79,15 +85,14 @@ jobs:
       - name: Replay a deterministic failure in native Amber and WASI
         run: |
           set -eu
-          host="$(command -v node)"
           amber=standalone/target/release/amber-standalone
-          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           source=examples/verified/sampling.amber
           if PATH= "$amber" sweep "$source" below_limit --args '[0]' --start-seed 7 --record build/failure.json; then
             exit 1
           fi
           PATH= "$amber" run "$source" below_limit --args '[0]' --replay build/failure.json > build/trace-native.json
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" run "$source" below_limit --args '[0]' --replay build/failure.json > build/trace-wasi.json
+          PATH= build/wasmtime run --dir . "$wasm" run "$source" below_limit --args '[0]' --replay build/failure.json > build/trace-wasi.json
           cmp build/failure.json build/trace-native.json
           cmp build/trace-native.json build/trace-wasi.json
           PATH= "$amber" simulate "$source" > build/scenarios.json
@@ -96,11 +101,10 @@ jobs:
         run: |
           set -eu
           amber=standalone/target/release/amber-standalone
-          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
-          host="$(command -v node)"
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           bash standalone/tests/gate.sh "$amber"
           for kind in fuzz property; do
-            if PATH= "$host" standalone/run-wasi.mjs "$wasm" test build/gate-smoke/counter.amber --replay "build/gate-smoke/$kind.json" > "build/gate-smoke/$kind-wasi.json"; then
+            if PATH= build/wasmtime run --dir . "$wasm" test build/gate-smoke/counter.amber --replay "build/gate-smoke/$kind.json" > "build/gate-smoke/$kind-wasi.json"; then
               exit 1
             fi
             cmp "build/gate-smoke/$kind-replay.json" "build/gate-smoke/$kind-wasi.json"
@@ -109,13 +113,12 @@ jobs:
         run: |
           set -eu
           amber=standalone/target/release/amber-standalone
-          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
-          host="$(command -v node)"
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           source=examples/certified
           PATH= "$amber" emit-go "$source" build/reference.go
           sed 's/return amber.Sub(a_balance, a_amount)/return amber.Add(amber.Sub(a_balance, a_amount), amber.Integer("0"))/' build/reference.go > build/equivalent.go
           PATH= "$amber" validate-go "$source" build/equivalent.go --strict > build/go-native.json
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" validate-go "$source" build/equivalent.go --strict > build/go-wasi.json
+          PATH= build/wasmtime run --dir . "$wasm" validate-go "$source" build/equivalent.go --strict > build/go-wasi.json
           cmp build/go-native.json build/go-wasi.json
           sed 's/return amber.Sub(a_balance, a_amount)/return amber.Add(a_balance, a_amount)/' build/reference.go > build/different.go
           if PATH= "$amber" validate-go "$source" build/different.go --strict 2> build/go-error; then
@@ -127,12 +130,12 @@ jobs:
           set -eu
           host="$(command -v node)"
           amber=standalone/target/release/amber-standalone
-          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           source=standalone/tests/truth.amber
           PATH= "$amber" build --target x86_64-linux "$source" -o build/truth
           PATH= "$amber" build --target wasm32-browser "$source" -o build/truth.wasm
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" build --target x86_64-linux "$source" -o build/truth-wasi
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" build --target wasm32-browser "$source" -o build/truth-wasi.wasm
+          PATH= build/wasmtime run --dir . "$wasm" build --target x86_64-linux "$source" -o build/truth-wasi
+          PATH= build/wasmtime run --dir . "$wasm" build --target wasm32-browser "$source" -o build/truth-wasi.wasm
           cmp build/truth build/truth-wasi
           cmp build/truth.wasm build/truth-wasi.wasm
           PATH= build/truth
@@ -176,9 +179,15 @@ jobs:
           PATH= "$amber" build --target aarch64-windows "$source" -o build/targets/aarch64-windows.exe
           PATH= "$amber" build --target aarch64-macos "$source" -o build/targets/aarch64-macos
           PATH= "$amber" build --target wasm32-wasi "$source" -o build/targets/wasi.wasm
-          curl -fsSL --retry 3 https://github.com/bytecodealliance/wasmtime/releases/download/v31.0.0/wasmtime-v31.0.0-x86_64-linux.tar.xz -o build/wasmtime.tar.xz
-          tar -xJf build/wasmtime.tar.xz -C build
-          PATH= build/wasmtime-v31.0.0-x86_64-linux/wasmtime run build/targets/wasi.wasm
+          grep -aq 'wasi:cli/run@0.3.0' build/targets/wasi.wasm
+          PATH= build/wasmtime run build/targets/wasi.wasm
+          PATH= build/wasmtime run --dir . standalone/target/wasm32-wasip3/release/amber-standalone.wasm +            build --target wasm32-wasip3 "$source" -o build/wasi-built.wasm
+          cmp build/targets/wasi.wasm build/wasi-built.wasm
+          printf 'module status layer app; fn main() -> Bool effects {} { return false; }\n' > build/false.amber
+          PATH= "$amber" build --target wasm32-wasi build/false.amber -o build/false.wasm
+          if PATH= build/wasmtime run build/false.wasm; then
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: amber-direct-targets
@@ -217,11 +226,10 @@ jobs:
         run: |
           set -eu
           amber=standalone/target/release/amber-standalone
-          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
-          host="$(command -v node)"
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           source=examples/verified/storage.amber
           PATH= "$amber" certify "$source" build/storage.proof.json --cache build/storage-cache
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" audit "$source" build/storage.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit "$source" build/storage.proof.json
           PATH= "$amber" run "$source" write_and_read --args '[4,42,5]' > build/storage-trace.json
           grep -q '"result":42' build/storage-trace.json
           sed '/requires key != other;/d' "$source" > build/alias.amber
@@ -231,16 +239,15 @@ jobs:
           grep -q 'contract or call obligation failed' build/alias-error
           printf 'module sample layer application; fn roll() -> Int effects {Random} ensures result >= 0 && result < 100; { return sim.roll(); }\n' > build/roll.amber
           PATH= "$amber" certify build/roll.amber build/roll.proof.json
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" audit build/roll.amber build/roll.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit build/roll.amber build/roll.proof.json
       - name: Verify linear protocols and indexed values with the built-in prover
         run: |
           set -eu
           amber=standalone/target/release/amber-standalone
-          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
-          host="$(command -v node)"
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           for project in indexed linear; do
             PATH= "$amber" certify "examples/$project" "build/$project.proof.json" --cache build/proof-cache
-            PATH= "$host" standalone/run-wasi.mjs "$wasm" audit "examples/$project" "build/$project.proof.json"
+            PATH= build/wasmtime run --dir . "$wasm" audit "examples/$project" "build/$project.proof.json"
           done
           PATH= "$amber" run examples/indexed series.final_sample | grep -q '"result":30'
           PATH= "$amber" run examples/linear checkout.pay --args '[42]' | grep -q '"result":42'
@@ -249,14 +256,13 @@ jobs:
         run: |
           set -eu
           amber=standalone/target/release/amber-standalone
-          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
-          host="$(command -v node)"
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           source=examples/billing
           PATH= "$amber" certify "$source" build/adapter.proof.json
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" audit "$source" build/adapter.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit "$source" build/adapter.proof.json
           PATH= "$amber" run "$source" adapter.count_flags --args '[18446744073709551615]' > build/adapter-trace.json
           grep -q '"result":64' build/adapter-trace.json
-          PATH= "$host" standalone/run-wasi.mjs "$wasm" run "$source" adapter.count_flags --args '[18446744073709551615]' --replay build/adapter-trace.json > build/adapter-replay.json
+          PATH= build/wasmtime run --dir . "$wasm" run "$source" adapter.count_flags --args '[18446744073709551615]' --replay build/adapter-trace.json > build/adapter-replay.json
           cmp build/adapter-trace.json build/adapter-replay.json
           sed 's/"value":64/"value":65/' build/adapter-trace.json > build/adapter-out-of-range.json
           if PATH= "$amber" run "$source" adapter.count_flags --args '[18446744073709551615]' --replay build/adapter-out-of-range.json 2>build/adapter-error; then
@@ -284,6 +290,11 @@ jobs:
         with:
           name: amber-standalone-x86_64-linux
           path: build/amber-standalone-x86_64-linux.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-standalone-wasip3
+          path: standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           if-no-files-found: error
 
   standalone-native-targets:

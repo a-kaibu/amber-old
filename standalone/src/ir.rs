@@ -257,7 +257,7 @@ impl Program {
             "aarch64-windows" => aot::pe::aarch64(self, entry, &reachable),
             "aarch64-macos" => aot::macho::executable(self, entry, &reachable),
             "wasm32-browser" => aot::wasm(self, entry, &reachable, false),
-            "wasm32-wasi" => aot::wasm(self, entry, &reachable, true),
+            "wasm32-wasi" | "wasm32-wasip3" => aot::wasm(self, entry, &reachable, true),
             _ => Err(format!("unsupported AOT target {target}")),
         }
     }

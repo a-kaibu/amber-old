@@ -268,13 +268,15 @@ fn wasi_component(core: &[u8]) -> Vec<u8> {
     let mut alias = vec![1, 0, 0, 1, 0, 4]; // alias core instance 0's function "main"
     alias.extend(b"main");
     wasm_section(&mut component, 6, &alias);
-    wasm_section(&mut component, 7, &[2, 0x6a, 0, 0, 0x40, 0, 0, 0]); // result and () -> result
-    wasm_section(&mut component, 8, &[1, 0, 0, 0, 0, 1]); // lift core function 0 as component type 1
+    // The Preview 3 command exports async func() -> result. The core entry
+    // finishes synchronously, so the lift uses the synchronous Canonical ABI.
+    wasm_section(&mut component, 7, &[2, 0x6a, 0, 0, 0x43, 0, 0, 0]);
+    wasm_section(&mut component, 8, &[1, 0, 0, 0, 0, 1]);
     let mut instance = vec![1, 1, 1, 0, 3]; // one inline instance with one function export
     instance.extend(b"run");
     instance.extend([1, 0]);
     wasm_section(&mut component, 5, &instance);
-    let interface = b"wasi:cli/run@0.2.0";
+    let interface = b"wasi:cli/run@0.3.0";
     let mut exports = vec![1, 0];
     uleb(&mut exports, interface.len());
     exports.extend(interface);

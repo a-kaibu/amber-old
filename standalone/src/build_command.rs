@@ -36,7 +36,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     };
     let target = target.unwrap_or(default_target.as_str());
     let output = output.unwrap_or_else(|| match target {
-        "wasm32-browser" | "wasm32-wasi" => Path::new("build/amber-program.wasm"),
+        "wasm32-browser" | "wasm32-wasi" | "wasm32-wasip3" => Path::new("build/amber-program.wasm"),
         target if target.ends_with("-windows") => Path::new("build/amber-program.exe"),
         _ => Path::new("build/amber-program"),
     });
