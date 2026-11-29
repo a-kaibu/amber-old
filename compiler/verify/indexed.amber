@@ -208,9 +208,14 @@ fn vector_operation(ctx: Core, name: Token, at: Token) -> Term effects {} {
     let length = vector_size(first.kind);
     let kind = vector_type(item, length + vector_size(second.kind), name);
     let params = three(text.quote(kind), ", ", three(first.go_code, ", ", second.go_code));
-    let code = indexed_code(ctx, "concat", join_comma(first.go_code, second.go_code), three("amber.ConcatVector(", params, ")"));
+    let code = vector_concat_code(ctx, kind, join_comma(first.go_code, second.go_code), params);
     let moves = linear_sequence(first.moves, second.moves, name, "E_LINEAR_USED");
     return new Term(code, vector_smt_concat(first.smt, second.smt, length), kind, both(first.safe, second.safe), take(ctx.source, second.next, ")"), state_after(after, second), moves);
+}
+
+fn vector_concat_code(ctx: Core, kind: String, args: String, legacy_args: String) -> String effects {} {
+    if ctx.trace { return ir_node("typed-concat", join_comma(translation_layout(ctx, kind), args)); }
+    return indexed_code(ctx, "concat", args, three("amber.ConcatVector(", legacy_args, ")"));
 }
 
 fn indexed_code(ctx: Core, operator: String, args: String, legacy: String) -> String effects {} {

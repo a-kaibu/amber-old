@@ -1,0 +1,20 @@
+module vectors layer app;
+
+fn reversed(values: Vector<Vector<Int, 2>, 2>) -> Vector<Vector<Int, 2>, 2> effects {} {
+    return match values {
+        Items(left, right) => Vector::<Vector<Int, 2>, 2>.Items(right, left),
+    };
+}
+
+fn assemble(value: Int) -> Vector<Int, 1> effects {} {
+    return concat(Vector::<Int, 0>.Items, Vector::<Int, 1>.Items(value));
+}
+
+fn select(values: Vector<Option<String>, 2>, position: Index<2>) -> Option<String> effects {} {
+    return at(values, position);
+}
+
+fn stamp(values: Vector<Int, 2>, position: Index<2>) -> Int effects {Clock} {
+    let time = sim.now();
+    return time + at(values, position);
+}

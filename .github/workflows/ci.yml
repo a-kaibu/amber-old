@@ -338,6 +338,28 @@ jobs:
             exit 1
           fi
           grep -q E_GO_EQUIVALENCE build/schedule-error
+      - name: Prove Go equivalence for indexed and nested vector operations
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          for source in examples/indexed examples/linear standalone/tests/go-indexed.amber; do
+            PATH= "$amber" emit-go "$source" build/go-indexed.go
+            PATH= "$amber" validate-go "$source" build/go-indexed.go --strict > build/go-indexed-native.json
+            PATH= build/wasmtime run --dir . "$wasm" validate-go "$source" build/go-indexed.go --strict > build/go-indexed-wasi.json
+            cmp build/go-indexed-native.json build/go-indexed-wasi.json
+            grep -Fq '"unverified":{}' build/go-indexed-native.json
+          done
+          PATH= "$amber" emit-go examples/indexed build/go-indexed.go
+          sed 's/VectorAt(a_values, a_index)/VectorAt(a_values, amber.Add(a_index, amber.Integer("0")))/' build/go-indexed.go > build/go-indexed-equivalent.go
+          PATH= "$amber" validate-go examples/indexed build/go-indexed-equivalent.go --strict
+          for index in 'amber.Integer("2")' 'amber.Add(a_index, amber.Integer("1"))'; do
+            sed "s/VectorAt(a_values, a_index)/VectorAt(a_values, $index)/" build/go-indexed.go > build/go-indexed-changed.go
+            if PATH= "$amber" validate-go examples/indexed build/go-indexed-changed.go --strict 2> build/go-indexed-error; then
+              exit 1
+            fi
+            grep -q E_GO_EQUIVALENCE build/go-indexed-error
+          done
       - name: Prove strict Go equivalence for the full billing project
         run: |
           set -eu

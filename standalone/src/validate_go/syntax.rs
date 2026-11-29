@@ -18,6 +18,8 @@ pub(super) enum Expression<'a> {
     Intrinsic(&'a str, Vec<Expression<'a>>),
     Effect(Effect, Vec<Expression<'a>>),
     Construct(String, String, Vec<Expression<'a>>),
+    VectorAt([Box<Expression<'a>>; 2], Option<Sort>),
+    VectorConcat(String, [Box<Expression<'a>>; 2]),
     Parallel([Vec<LaneStep<'a>>; 2]),
     VariantTest(&'a str, String, String),
     VariantField(&'a str, usize, Sort),
@@ -110,10 +112,29 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
         ("parallel", [left, right]) => {
             Expression::Parallel([schedule::amber_lane(left)?, schedule::amber_lane(right)?])
         }
-        ("match", [subject, arms]) => variants::amber_match(subject, arms)?,
+        ("match" | "match-vector", [subject, arms]) => variants::amber_match(subject, arms)?,
         ("typed-variant", [layout, tag, fields @ ..]) => {
             variants::amber_construct(layout, string(tag)?, fields)?
         }
+        ("typed-vector", [layout, fields @ ..]) => Expression::Construct(
+            string(&layout["kind"])?.into(),
+            "Items".into(),
+            amber_arguments(fields)?,
+        ),
+        ("typed-concat", [layout, left, right]) => Expression::VectorConcat(
+            string(&layout["kind"])?.into(),
+            [
+                Box::new(amber_expression(left)?),
+                Box::new(amber_expression(right)?),
+            ],
+        ),
+        ("at", [subject, index]) => Expression::VectorAt(
+            [
+                Box::new(amber_expression(subject)?),
+                Box::new(amber_expression(index)?),
+            ],
+            None,
+        ),
         ("!=", [_, _]) => Expression::Not(Box::new(Expression::Intrinsic(
             "Equal",
             amber_arguments(arguments)?,
@@ -303,10 +324,12 @@ impl<'a> Parser<'a, '_> {
                 self.take(".")?;
                 let name = self.token()?;
                 let arguments = self.arguments(depth)?;
-                if name == "NewVariant" {
-                    return variants::go_construct(arguments);
+                match name {
+                    "NewVariant" => variants::go_construct(arguments),
+                    "ConcatVector" => variants::go_vector_concat(arguments),
+                    "VectorAt" => self.vector_at(arguments),
+                    _ => Ok(Expression::Intrinsic(name, arguments)),
                 }
-                Ok(Expression::Intrinsic(name, arguments))
             }
             receiver @ ("amber_sim" | "amber_storage") if self.consume(".") => {
                 let method = self.token()?;

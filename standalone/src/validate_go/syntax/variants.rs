@@ -72,7 +72,33 @@ pub(super) fn go_construct(arguments: Vec<Expression<'_>>) -> Answer<Expression<
     ))
 }
 
+pub(super) fn go_vector_concat(arguments: Vec<Expression<'_>>) -> Answer<Expression<'_>> {
+    let [Expression::Literal(kind), left, right]: [Expression<'_>; 3] = arguments
+        .try_into()
+        .map_err(|_| "Go vector concatenation needs a literal kind and two vectors")?
+    else {
+        return Err("Go vector concatenation needs a literal kind".into());
+    };
+    Ok(Expression::VectorConcat(
+        label(kind)?,
+        [Box::new(left), Box::new(right)],
+    ))
+}
+
 impl<'a> Parser<'a, '_> {
+    pub(super) fn vector_at(&mut self, arguments: Vec<Expression<'a>>) -> Answer<Expression<'a>> {
+        let [vector, index] = arguments
+            .try_into()
+            .map_err(|_| "Go vector access needs a vector and an index")?;
+        self.expect(&[".", "(", "amber", "."])?;
+        let sort = Sort::read(self.token()?)?;
+        self.take(")")?;
+        Ok(Expression::VectorAt(
+            [Box::new(vector), Box::new(index)],
+            Some(sort),
+        ))
+    }
+
     pub(super) fn variant_member(&mut self, name: &'a str) -> Answer<Expression<'a>> {
         match self.token()? {
             "Is" => {

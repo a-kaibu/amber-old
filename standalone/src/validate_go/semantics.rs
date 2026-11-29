@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 mod schedule;
 mod variants;
+mod vectors;
 
 const MAX_FORMULA_BYTES: usize = 1_048_576;
 
@@ -355,6 +356,21 @@ impl<'a> Candidate<'a> {
             }
             Expression::Construct(kind, tag, fields) => {
                 self.construct(kind, tag, fields, scope, depth)
+            }
+            Expression::VectorAt([vector, index], abi) => {
+                let vector = self.expression(vector, scope, depth)?;
+                let index = self.expression(index, scope, depth)?;
+                vectors::at(vector, index, abi.as_ref())
+            }
+            Expression::VectorConcat(kind, [left, right]) => {
+                let left = self.expression(left, scope, depth)?;
+                let right = self.expression(right, scope, depth)?;
+                let sort = self
+                    .oracle
+                    .types
+                    .get(kind)
+                    .ok_or("unknown Go concatenation result type")?;
+                vectors::concat(left, right, sort)
             }
             Expression::Parallel(lanes) => self.parallel(lanes, scope, depth),
             Expression::VariantTest(name, kind, tag) => {

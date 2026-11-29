@@ -14,7 +14,9 @@ fn translation_scalar(kind: String) -> Bool effects {} {
 
 fn translation_comparable(ctx: Core, kind: String, trace: Bool) -> Bool effects {} {
     if translation_scalar(base(ctx, kind)) { return true; }
-    if !trace || is_vector(kind) || !is_enum(ctx, kind) { return false; }
+    if !trace { return false; }
+    if is_vector(kind) { return translation_comparable(ctx, vector_item(kind), true); }
+    if !is_enum(ctx, kind) { return false; }
     return translation_comparable_arms(ctx, kind, enum_tags(ctx, kind));
 }
 
@@ -60,7 +62,10 @@ fn translation_selectors(kind: String, tag: String, fields: String, index: Int) 
 fn translation_layout(ctx: Core, kind: String) -> String effects {} {
     if is_vector(kind) {
         let count = num.format(vector_size(kind));
-        return three(three("{\"length\":", count, ",\"item\":"), translation_layout(ctx, vector_item(kind)), "}");
+        let shape = three("\"length\":", count, ",\"item\":");
+        let item = translation_layout(ctx, vector_item(kind));
+        if ctx.trace { return three(three("{\"kind\":", text.quote(kind), ","), shape, pair(item, "}")); }
+        return three(pair("{", shape), item, "}");
     }
     if is_enum(ctx, kind) {
         let variants = three("\"variants\":{", translation_layout_arms(ctx, kind, enum_tags(ctx, kind)), "}}");

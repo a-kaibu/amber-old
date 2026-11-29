@@ -1,4 +1,4 @@
-use super::{Binding, Candidate, Scope, Sort, Value, and};
+use super::{Binding, Candidate, Scope, Sort, Value, and, vectors};
 use crate::ir::Answer;
 use crate::validate_go::sort::{Constructor, Datatype};
 use crate::validate_go::syntax::{Arm, Block, Expression, Statement};
@@ -50,11 +50,15 @@ impl<'a> Candidate<'a> {
             arguments.push(value.term);
             safe = and(safe, value.safe);
         }
-        let head = format!("(as {} {})", constructor.symbol, sort.smt());
-        let term = if arguments.is_empty() {
-            head
+        let term = if sort.vector().is_some() {
+            vectors::pack(arguments.into_iter(), "false")?
         } else {
-            format!("({head} {})", arguments.join(" "))
+            let head = format!("(as {} {})", constructor.symbol, sort.smt());
+            if arguments.is_empty() {
+                head
+            } else {
+                format!("({head} {})", arguments.join(" "))
+            }
         };
         Value::bounded(term, sort.clone(), safe)
     }
@@ -263,6 +267,13 @@ fn field(subject: &Value, constructor: &Constructor, index: usize) -> Answer<Val
         .fields
         .get(index)
         .ok_or("Go variant field is out of range")?;
+    if subject.sort.vector().is_some() {
+        return Value::bounded(
+            vectors::field(&subject.term, index),
+            sort.clone(),
+            "true".into(),
+        );
+    }
     let selector = constructor
         .selectors
         .get(index)

@@ -20,6 +20,14 @@ pub(super) struct Datatype {
     pub kind: String,
     pub smt: String,
     pub variants: BTreeMap<String, Constructor>,
+    #[serde(skip)]
+    pub vector: Option<Vector>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+pub(super) struct Vector {
+    pub length: usize,
+    pub item: Sort,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -36,12 +44,38 @@ impl<'de> Deserialize<'de> for Sort {
         enum Wire {
             Scalar(String),
             Data(Arc<Datatype>),
+            Vector {
+                kind: String,
+                length: usize,
+                item: Sort,
+            },
         }
         match Wire::deserialize(decoder)? {
             Wire::Scalar(kind) => Self::read(&kind).map_err(serde::de::Error::custom),
             Wire::Data(shape) if shape.as_ref() == &*OPTION_INT => Ok(Self::OptionInt),
             Wire::Data(shape) if shape.as_ref() == &*PAIR_BOOL => Ok(Self::PairBool),
             Wire::Data(shape) => Ok(Self::Data(shape)),
+            Wire::Vector { kind, length, item } => {
+                if length > 256 {
+                    return Err(serde::de::Error::custom(
+                        "invalid Amber trace vector length",
+                    ));
+                }
+                let smt = (0..length).fold("Bool".to_owned(), |tail, _| {
+                    format!("(AmberPair {} {tail})", item.smt())
+                });
+                let constructor = Constructor {
+                    symbol: format!("variant${kind}$Items"),
+                    fields: vec![item.clone(); length],
+                    selectors: Vec::new(),
+                };
+                Ok(Self::Data(Arc::new(Datatype {
+                    kind,
+                    smt,
+                    variants: BTreeMap::from([("Items".into(), constructor)]),
+                    vector: Some(Vector { length, item }),
+                })))
+            }
         }
     }
 }
@@ -78,11 +112,16 @@ impl Sort {
     pub fn accepts_go_type(&self, actual: &Self) -> bool {
         self == actual || (*self == Self::GoVariant && actual.datatype().is_some())
     }
+
+    pub fn vector(&self) -> Option<&Vector> {
+        self.datatype()?.vector.as_ref()
+    }
 }
 
 static OPTION_INT: LazyLock<Datatype> = LazyLock::new(|| Datatype {
     kind: "Option$<Int>".into(),
     smt: "(AmberOption Int)".into(),
+    vector: None,
     variants: BTreeMap::from([
         ("None".into(), constructor("amber_none", [], [])),
         (
@@ -99,15 +138,21 @@ pub(super) fn index(sort: &Sort, types: &mut BTreeMap<String, Sort>) {
     if types.insert(layout.kind.clone(), sort.clone()).is_some() {
         return;
     }
-    for field in layout.variants.values().flat_map(|variant| &variant.fields) {
-        index(field, types);
+    if let Some(vector) = &layout.vector {
+        index(&vector.item, types);
+    } else {
+        for field in layout.variants.values().flat_map(|variant| &variant.fields) {
+            index(field, types);
+        }
     }
 }
 
 pub(super) fn index_constructors(value: &Json, types: &mut BTreeMap<String, Sort>) {
     let Some(list) = value.as_array() else { return };
     if let [tag, layout, ..] = list.as_slice()
-        && tag == "typed-variant"
+        && tag
+            .as_str()
+            .is_some_and(|tag| matches!(tag, "typed-variant" | "typed-vector" | "typed-concat"))
         && let Ok(sort) = serde_json::from_value(layout.clone())
     {
         index(&sort, types);
@@ -120,6 +165,7 @@ pub(super) fn index_constructors(value: &Json, types: &mut BTreeMap<String, Sort
 static PAIR_BOOL: LazyLock<Datatype> = LazyLock::new(|| Datatype {
     kind: "Pair$<Bool,Bool>".into(),
     smt: "(AmberPair Bool Bool)".into(),
+    vector: None,
     variants: BTreeMap::from([(
         "Both".into(),
         constructor(

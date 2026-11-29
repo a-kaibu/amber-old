@@ -207,6 +207,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `validate-go` は生成した Go コードのインポート、エントリーポイント、シグネチャを照合します。整数、真偽値、文字列、対応する列挙型を受け渡す関数では、事前条件の下で結果、呼び出しの安全性、エフェクトの順番と引数を比較します。列挙型のタグ、入れ子のペイロード、パターン分解を検査します。時計、乱数、ストレージ、通信、ノードの操作、検査付き外部呼び出しに対応します。条件分岐と短絡評価に加え、両レーンが `Bool` を返す `parallel` のスケジュールも検査します。外部ラッパーはトークンを照合して `checked_externals` に報告し、呼び出し側は外部関数の ABI と契約を記号モデルに含めて検査します。差があればモデルを出力します。`--strict` は未検証の関数が残ると失敗します。Go コンパイラの起動は不要です。
 
+固定長の `Vector` を受け渡す関数では、入れ子の要素、結合、分解、添字アクセスも比較します。同じ値が返る可能性があっても、Go 側が有効な入力で範囲外アクセスを起こす候補は拒否します。
+
 ```sh
 "$amber" emit-go examples/certified build/ledger.go
 "$amber" validate-go examples/certified build/ledger.go --strict
