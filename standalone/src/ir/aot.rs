@@ -7,6 +7,7 @@ pub(super) mod bounds;
 pub(in crate::ir) mod macho;
 mod operations;
 pub(in crate::ir) mod pe;
+mod relocations;
 mod wasm_code;
 mod wide;
 mod x86_code;

@@ -801,6 +801,32 @@ jobs:
           python3 standalone/tests/object-cache.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Match parallel and serial links with hundreds of native relocations
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=build/relocations.amber
+          python3 - "$source" <<'PY'
+          import sys
+          from pathlib import Path
+          lines = ["module branches layer app;",
+                   "fn next(value: Int) -> Int effects {} {",
+                   "    if value > 0 { return value + 1; }",
+                   "    return value - 1;",
+                   "}",
+                   "fn main() -> Bool effects {} {",
+                   "    let step0 = 1;"]
+          lines += [f"    let step{i} = next(step{i - 1});" for i in range(1, 641)]
+          lines += ["    return step640 == 641;", "}"]
+          Path(sys.argv[1]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          targets=(--target x86_64-linux --target aarch64-linux --target x86_64-windows
+                   --target aarch64-windows --target aarch64-macos)
+          PATH= "$amber" build "$source" --aot "${targets[@]}" --out-dir build/relocations-native
+          PATH= build/wasmtime run --dir . "$wasm" build "$source" --aot "${targets[@]}" --out-dir build/relocations-wasi
+          diff -rq build/relocations-native build/relocations-wasi
+          PATH= build/relocations-native/x86_64-linux
       - name: Independently check storage and random-number proofs
         run: |
           set -eu

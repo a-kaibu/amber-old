@@ -1,4 +1,4 @@
-use super::{Answer, Encoder, Value, Width, operations::Operations, ssa};
+use super::{Answer, Encoder, Value, Width, operations::Operations, relocations, ssa};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -42,17 +42,19 @@ pub(super) fn emit(
         startup,
         labels.values().copied(),
     )?;
-    for (site, target) in calls
+    let sites = calls
         .into_iter()
         .map(|(site, target)| (site, labels[&target]))
         .chain(jumps)
-    {
-        let offset = regions[site].end - 4;
-        let label = regions
-            .get(target)
-            .map_or(bytes.len(), |region| region.start);
-        relocate(&mut bytes, offset, label)?;
-    }
+        .map(|(site, target)| relocations::Relocation {
+            offset: regions[site].end - 4,
+            target: regions
+                .get(target)
+                .map_or(bytes.len(), |region| region.start),
+            conditional: false,
+        })
+        .collect();
+    relocations::apply(&mut bytes, sites, relocate)?;
     Ok(bytes)
 }
 
@@ -271,9 +273,9 @@ fn access(code: &mut Encoding, operation: Operation, register: u8, offset: i32) 
     code.operand(operation, register, offset as i64 as u64);
 }
 
-fn relocate(code: &mut [u8], offset: usize, label: usize) -> Answer<()> {
-    let relative = i32::try_from(label as i64 - (offset as i64 + 4))
+fn relocate(field: &mut [u8], site: relocations::Relocation) -> Answer<()> {
+    let relative = i32::try_from(site.target as i64 - (site.offset as i64 + 4))
         .map_err(|_| "x86-64 branch is out of range")?;
-    code[offset..offset + 4].copy_from_slice(&relative.to_le_bytes());
+    field.copy_from_slice(&relative.to_le_bytes());
     Ok(())
 }

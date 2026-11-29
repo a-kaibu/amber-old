@@ -1,4 +1,4 @@
-use super::{Answer, Encoder, Value, Width, link_elf, operations::Operations, ssa};
+use super::{Answer, Encoder, Value, Width, link_elf, operations::Operations, relocations, ssa};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -72,17 +72,19 @@ pub(super) fn machine_code(
         &startup,
         labels.values().copied(),
     )?;
-    for (site, target, conditional) in calls
+    let sites = calls
         .into_iter()
         .map(|(site, target)| (site, labels[&target], false))
         .chain(jumps)
-    {
-        let offset = regions[site].start;
-        let label = regions
-            .get(target)
-            .map_or(bytes.len(), |region| region.start);
-        relocate(&mut bytes, offset, label, conditional)?;
-    }
+        .map(|(site, target, conditional)| relocations::Relocation {
+            offset: regions[site].start,
+            target: regions
+                .get(target)
+                .map_or(bytes.len(), |region| region.start),
+            conditional,
+        })
+        .collect();
+    relocations::apply(&mut bytes, sites, relocate)?;
     Ok(bytes)
 }
 
@@ -299,14 +301,18 @@ fn adjust(code: &mut Encoding, destination: u8, source: u8, offset: i32) {
     }
 }
 
-fn relocate(code: &mut [u8], at: usize, target: usize, conditional: bool) -> Answer<()> {
+fn relocate(field: &mut [u8], site: relocations::Relocation) -> Answer<()> {
+    let relocations::Relocation {
+        offset,
+        target,
+        conditional,
+    } = site;
     let width = if conditional { 19 } else { 26 };
-    let distance = (target as i64 - at as i64) / 4;
+    let distance = (target as i64 - offset as i64) / 4;
     let limit = 1i64 << (width - 1);
     if !(-limit..limit).contains(&distance) {
         return Err("AArch64 branch is out of range".into());
     }
-    let field = &mut code[at..at + 4];
     let mut word = u32::from_le_bytes(field.try_into().unwrap());
     let immediate = (distance as u32) & ((1 << width) - 1);
     word |= immediate << if conditional { 5 } else { 0 };
