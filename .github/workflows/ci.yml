@@ -630,11 +630,12 @@ jobs:
         run: |
           set -eu
           work="$PWD/build/toolchain-free"
-          mkdir -p "$work"
+          mkdir -p "$work/amber-runtimes"
           cp -R compiler examples/billing "$work"
           install standalone/target/x86_64-unknown-linux-musl/release/amber-standalone "$work/amber"
           install build/wasmtime "$work/wasmtime"
           cp standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$work/amber.wasm"
+          cp "$work/amber.wasm" "$work/amber-runtimes/wasm32-wasip3.wasm"
           docker pull ubuntu:24.04
           docker run --rm -i --network none --user "$(id -u):$(id -g)" \
             --env HOME=/workspace --env XDG_CACHE_HOME=/workspace/.cache \
@@ -652,7 +653,9 @@ jobs:
           PATH= ./wasmtime run --dir . amber-next.wasm self-compile compiler.amber wasi.ir
           cmp native.ir wasi.ir
           PATH= ./amber-next build billing -o billing-native
-          PATH= ./wasmtime run --dir . amber-next.wasm build billing --target wasm32-wasip3 --runtime-template amber-next.wasm -o billing.wasm
+          PATH= ./amber-next build billing --target wasm32-wasi -o billing-from-native.wasm
+          PATH= ./wasmtime run --dir . amber-next.wasm build billing -o billing.wasm
+          cmp billing-from-native.wasm billing.wasm
           request='{"function":"adapter.count_flags","args":[18446744073709551615],"trace":true}'
           printf '%s' "$request" | PATH= ./billing-native > billing-native.json
           printf '%s' "$request" | PATH= ./wasmtime run billing.wasm > billing-wasi.json
@@ -750,6 +753,11 @@ jobs:
             const run = await createBrowserCompiler(readFileSync("build/browser-test/receipt.wasm"));
             if (await run("application", "balance=") !== "balance=75") process.exit(1);
           '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-standalone-browser
+          path: web/public/playground-runtime/amber.wasm
+          if-no-files-found: error
 
   standalone-darwin-bootstrap:
     runs-on: macos-15
@@ -842,4 +850,33 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: build/amber-standalone.exe
+          if-no-files-found: error
+
+  standalone-runtime-bundle:
+    needs: [standalone-bootstrap, standalone-browser, standalone-darwin-bootstrap, standalone-linux-arm-bootstrap, standalone-windows-bootstrap]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: amber-standalone-*
+          path: inputs
+      - name: Package the seven application runtime targets
+        run: |
+          set -eu
+          mkdir -p amber-runtimes
+          for target in x86_64-linux aarch64-linux aarch64-macos; do
+            archive="inputs/amber-standalone-$target/amber-standalone-$target.tar.gz"
+            tar -xOf "$archive" amber-standalone > "amber-runtimes/$target"
+            chmod +x "amber-runtimes/$target"
+          done
+          for target in x86_64-windows aarch64-windows; do
+            install -m 755 "inputs/amber-standalone-$target/amber-standalone.exe" "amber-runtimes/$target.exe"
+          done
+          cp inputs/amber-standalone-wasip3/amber-standalone.wasm amber-runtimes/wasm32-wasip3.wasm
+          cp inputs/amber-standalone-browser/amber.wasm amber-runtimes/wasm32-browser.wasm
+          tar -czf amber-runtimes.tar.gz amber-runtimes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-runtime-bundle
+          path: amber-runtimes.tar.gz
           if-no-files-found: error

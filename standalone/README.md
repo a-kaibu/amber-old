@@ -57,7 +57,9 @@ Wasm の任意精度演算を変更したら、同梱するバイトコードも
 wasm-tools parse standalone/src/ir/aot/wide/integers.wat -o standalone/src/ir/aot/wide/integers.wasm
 ```
 
-請求プロジェクトは、標準入力から公開関数名と引数を受け取る実行ファイルとして生成できます。異なるターゲット向けの実行計画を組み込む場合は、対象ターゲットの実行器を `--runtime-template` に渡します。
+請求プロジェクトは、標準入力から公開関数名と引数を受け取る実行ファイルとして生成できます。クロスビルドで実行計画を組み込む場合は、GitHub Actions の `amber-runtime-bundle` を展開して `amber-runtimes` をコンパイラと同じ場所に配置します。7 ターゲットのランタイムが含まれます。別の場所にある実行器は `--runtime-template` で指定できます。
+
+Preview 3 のコンパイラから同じターゲットにビルドする場合は、コンパイラをカレントディレクトリに置いて `wasmtime run --dir . amber.wasm build PROJECT` を実行すると、自身のランタイムを再利用します。同じディレクトリに `amber-runtimes` があればクロスビルドにも使えます。
 
 ```sh
 "$amber" build examples/billing -o build/billing

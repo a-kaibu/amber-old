@@ -48,16 +48,19 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     }
     let source = source.ok_or("usage: amber-standalone build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIRECTORY] [--aot | --runtime-template FILE]")?;
     let default_target = if ARCH == "wasm32" {
-        "wasm32-wasi".to_owned()
+        "wasm32-wasip3".to_owned()
     } else {
         format!("{ARCH}-{OS}")
     };
-    let target = target.unwrap_or(default_target.as_str());
+    let target = match target.unwrap_or(default_target.as_str()) {
+        "wasm32-wasi" => "wasm32-wasip3",
+        target => target,
+    };
     if aot_only && template.is_some() {
         return Err("--aot and --runtime-template are mutually exclusive".into());
     }
     let output = output.unwrap_or_else(|| match target {
-        "wasm32-browser" | "wasm32-wasi" | "wasm32-wasip3" => Path::new("build/amber-program.wasm"),
+        "wasm32-browser" | "wasm32-wasip3" => Path::new("build/amber-program.wasm"),
         target if target.ends_with("-windows") => Path::new("build/amber-program.exe"),
         _ => Path::new("build/amber-program"),
     });
@@ -93,15 +96,8 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
         Err(error) => {
             let template = match template {
                 Some(path) => read(path)?,
-                None if ARCH != "wasm32" && target == default_target => {
-                    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-                    read(&executable)?
-                }
-                None => {
-                    return Err(format!(
-                        "{error}\nE_RUNTIME_TEMPLATE: provide a compiler executable for {target} with --runtime-template"
-                    ));
-                }
+                None => discover_template(target, &default_target)
+                    .map_err(|diagnostic| format!("{error}\n{diagnostic}"))?,
             };
             let image = application::encode(verified, &program);
             seed::link_application(template, &image, target)?
@@ -114,4 +110,45 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
         mark_executable(output)?;
     }
     Ok(())
+}
+
+fn discover_template(target: &str, host: &str) -> Answer<Vec<u8>> {
+    let name = match target {
+        "x86_64-linux" | "aarch64-linux" | "aarch64-macos" => target.to_owned(),
+        "x86_64-windows" | "aarch64-windows" => format!("{target}.exe"),
+        "wasm32-wasip3" | "wasm32-browser" => format!("{target}.wasm"),
+        _ => {
+            return Err(format!(
+                "E_RUNTIME_TEMPLATE: unknown runtime target {target}"
+            ));
+        }
+    };
+    // WASI does not provide a /proc-style executable lookup. A command host
+    // can name the module in argv[0] and grant access through a preopen.
+    let executable = std::env::current_exe()
+        .ok()
+        .or_else(|| std::env::args_os().next().map(PathBuf::from));
+    if let Some(executable) = executable {
+        if target == host
+            && let Ok(template) = fs::read(&executable)
+        {
+            return Ok(template);
+        }
+        let installed = containing_directory(&executable)
+            .join("amber-runtimes")
+            .join(&name);
+        match fs::read(&installed) {
+            Ok(template) => return Ok(template),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "E_RUNTIME_TEMPLATE: {}: {error}",
+                    installed.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "E_RUNTIME_TEMPLATE: install amber-runtimes/{name} next to the compiler or pass --runtime-template"
+    ))
 }
