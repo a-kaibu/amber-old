@@ -124,7 +124,7 @@ fn scan(source: String, from: Int) -> Token effects {} {
             return new Token(4, two, at, step(after));
         }
     }
-    if same(char, "(") || same(char, ")") || same(char, "{") || same(char, "}") || same(char, ",") || same(char, ":") || same(char, ";") || same(char, ".") || same(char, "=") || same(char, "+") || same(char, "-") || same(char, "*") || same(char, "<") || same(char, ">") || same(char, "!") {
+    if same(char, "(") || same(char, ")") || same(char, "{") || same(char, "}") || same(char, ",") || same(char, ":") || same(char, ";") || same(char, ".") || same(char, "=") || same(char, "+") || same(char, "-") || same(char, "*") || same(char, "<") || same(char, ">") || same(char, "!") || same(char, "?") {
         return new Token(4, char, at, after);
     }
     return new Token(4, error_at(at, pair("unexpected character ", text.quote(char))), at, after);

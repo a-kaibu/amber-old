@@ -25,7 +25,7 @@ fn parameters_end(ctx: Core, formal: Token, actual: Token, bind_actual: Bool, co
 }
 
 fn param_value(ctx: Core, type_token: Token, id: Token, actual: Token, bind_actual: Bool) -> Term effects {} {
-    if bind_actual { return core_expression(ctx, actual, 1); }
+    if bind_actual { return core_expression_as(ctx, actual, 1, type_token.spelling); }
     let go_name = pair("a_", id.spelling);
     return new Term(go_name, go_name, type_token.spelling, "true", actual);
 }
@@ -92,7 +92,7 @@ fn clauses(ctx: Core, token: Token, phase: String) -> Clauses effects {} {
         let use = same(token.spelling, phase) || same(phase, "property");
         let expr_start = scan(source, token.end);
         if use {
-            let term = core_expression(ctx, expr_start, 1);
+            let term = core_expression_as(ctx, expr_start, 1, "Bool");
             let check = require_kind(term, "Bool");
             let rest = clauses(ctx, take(source, term.next, ";"), phase);
             if same(phase, "requires") || same(phase, "property") {
@@ -113,7 +113,7 @@ fn after_semicolon(source: String, token: Token) -> Token effects {} {
     return after_semicolon(source, scan(source, token.end));
 }
 
-fn body_expression(ctx: Core, token: Token) -> CheckedBody effects {} {
+fn body_expression(ctx: Core, token: Token, expected: String) -> CheckedBody effects {} {
     let source = ctx.source;
     if same(token.spelling, "let") {
         let id = scan(source, token.end);
@@ -125,20 +125,20 @@ fn body_expression(ctx: Core, token: Token) -> CheckedBody effects {} {
         let start = take(source, name.next, "=");
         let after = scan(source, start.end);
         if same(start.spelling, "sim") && same(after.spelling, ".") && same(scan(source, after.end).spelling, "save") {
-            return storage_save(ctx, id, scan(source, after.end));
+            return storage_save(ctx, id, scan(source, after.end), expected);
         }
         let value = core_expression(ctx, start, 1);
-        return continue_body(ctx, id, value, ctx.state);
+        return continue_body(ctx, id, value, ctx.state, expected);
     }
-    let value = core_expression(ctx, take(source, token, "return"), 1);
+    let value = core_expression_as(ctx, take(source, token, "return"), 1, expected);
     let next = take(source, take(source, value.next, ";"), "}");
     return new CheckedBody(new Term(value.go_code, value.smt, value.kind, value.safe, next), three("return ", value.go_code, "\n"), ctx.state);
 }
 
-fn continue_body(ctx: Core, id: Token, value: Term, state_after: String) -> CheckedBody effects {} {
+fn continue_body(ctx: Core, id: Token, value: Term, state_after: String, expected: String) -> CheckedBody effects {} {
     let scope = pair_name(id.spelling, value.kind, value.smt, ctx.bindings);
     let inner = new Core(ctx.source, ctx.declarations, scope, ctx.call_depth, ctx.calls, state_after, ctx.schema);
-    let tail = body_expression(inner, take(ctx.source, value.next, ";"));
+    let tail = body_expression(inner, take(ctx.source, value.next, ";"), expected);
     let final = tail.value;
     let all = new Term(final.go_code, final.smt, final.kind, both(value.safe, final.safe), final.next);
     let name = pair("a_", id.spelling);
@@ -146,19 +146,19 @@ fn continue_body(ctx: Core, id: Token, value: Term, state_after: String) -> Chec
     return new CheckedBody(all, pair(line, tail.go_code), tail.final_state);
 }
 
-fn storage_save(ctx: Core, id: Token, save_token: Token) -> CheckedBody effects {} {
+fn storage_save(ctx: Core, id: Token, save_token: Token, expected: String) -> CheckedBody effects {} {
     if same(ctx.state, "") {
         let issue = error_at(save_token.start, "storage operation requires the Storage effect");
     }
     let source = ctx.source;
-    let key = core_expression(ctx, take(source, scan(source, save_token.end), "("), 1);
-    let value = core_expression(ctx, take(source, key.next, ","), 1);
+    let key = core_expression_as(ctx, take(source, scan(source, save_token.end), "("), 1, "Int");
+    let value = core_expression_as(ctx, take(source, key.next, ","), 1, "Int");
     let checked_key = coerce(ctx, key, "Int");
     let checked_value = coerce(ctx, value, "Int");
     let code = three("amber_storage.Save(", three(key.go_code, ", ", value.go_code), ")");
     let formula = three(three("(store ", ctx.state, " "), three(key.smt, " ", value.smt), ")");
     let term = new Term(code, "true", "Bool", both(key.safe, value.safe), take(source, value.next, ")"));
-    return continue_body(ctx, id, term, formula);
+    return continue_body(ctx, id, term, formula, expected);
 }
 
 fn effects_end(source: String, token: Token) -> Token effects {} {
@@ -188,7 +188,7 @@ fn core_call(ctx: Core, token: Token, actual: Token) -> Term effects {} {
     let pure = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), false, "", ctx.schema);
     let pre = clauses(pure, from, "requires");
     let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, "", ctx.schema);
-    let implementation = body_expression(callee, take(source, pre.next, "{"));
+    let implementation = body_expression(callee, take(source, pre.next, "{"), output.spelling);
     let value = implementation.value;
     let output_ok = coerce(ctx, value, output.spelling);
     let safe = both(params.domain, both(pre.pre, both(value.safe, domain(ctx, output.spelling, value))));

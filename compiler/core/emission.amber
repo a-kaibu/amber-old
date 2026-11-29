@@ -36,7 +36,7 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
     let pre_context = new Core(source, ctx.declarations, params.bindings, 0, false, initial_state, ctx.schema);
     let pre = clauses(pre_context, effects_decl.next, "requires");
     let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema);
-    let implementation = body_expression(body_context, take(source, pre.next, "{"));
+    let implementation = body_expression(body_context, take(source, pre.next, "{"), output.spelling);
     let value = implementation.value;
     let return_ok = coerce(ctx, value, output.spelling);
     let post_context = new Core(source, ctx.declarations, pair_name("result", output.spelling, value.smt, params.bindings), 0, false, implementation.final_state, ctx.schema);
@@ -107,7 +107,7 @@ fn verified_property(ctx: Core, id: Token) -> Token effects {} {
     }
     let at = take(source, take(source, scan(source, case_count.end), ";"), "expect");
     let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, "", ctx.schema);
-    let predicate = core_expression(body_context, at, 1);
+    let predicate = core_expression_as(body_context, at, 1, "Bool");
     let checked_kind = require_kind(predicate, "Bool");
     let assumptions = both(params.domain, pre.pre);
     let witness = establish(ctx, id.start, params.smt_declarations, assumptions, "sat", pair("impossible property precondition for ", id.spelling));

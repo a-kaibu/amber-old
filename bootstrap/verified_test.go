@@ -91,6 +91,23 @@ func TestVerifiedCompiler(t *testing.T) {
 		invoke(t, "expected Left, got Right", "check", mutant)
 	})
 
+	t.Run("typed holes report expected types, visible values, and allowed effects", func(t *testing.T) {
+		source := filepath.Join(work, "hole.amber")
+		writeFile(t, source, `module demo layer core;
+type Balance = Int where self >= 0;
+fn keep(balance: Balance) -> Balance effects {Storage} {
+    let seen = sim.load(0);
+    return ?implementation;
+}`)
+		invoke(t, "E_HOLE: unfilled hole ?implementation\nexpected type: Balance\nscope: {seen: Int, balance: Balance}\nallowed effects: {Storage}", "check", source)
+		writeFile(t, source, `module demo layer core;
+fn claim(n: Int) -> Bool effects {Storage} requires (?floor) < n; { return true; }`)
+		invoke(t, "E_HOLE: unfilled hole ?floor\nexpected type: Int\nscope: {n: Int}\nallowed effects: {}", "check", source)
+		writeFile(t, source, `module demo layer core;
+fn flag(n: Int) -> Bool effects {} { return n == ?target; }`)
+		invoke(t, "E_HOLE: unfilled hole ?target\nexpected type: Int", "check", source)
+	})
+
 	t.Run("gate catches the review's fee regression and preserves its output", func(t *testing.T) {
 		source := filepath.Join(work, "fee.amber")
 		baseline := filepath.Join(work, "fee.approved")

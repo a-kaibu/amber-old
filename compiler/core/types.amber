@@ -93,7 +93,7 @@ fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} 
     let where_token = take(ctx.source, integer_token, "Int");
     let formal = pair_name("self", "Int", value, "");
     let pure = new Core(ctx.source, ctx.declarations, formal, ctx.call_depth, false, "", ctx.schema);
-    let pred = core_expression(pure, take(ctx.source, where_token, "where"), 1);
+    let pred = core_expression_as(pure, take(ctx.source, where_token, "where"), 1, "Bool");
     let check = require_kind(pred, "Bool");
     return new Term(pred.go_code, pred.smt, pred.kind, pred.safe, take(ctx.source, pred.next, ";"));
 }

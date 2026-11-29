@@ -6,6 +6,7 @@ fn is_verified(source: String, token: Token) -> Bool effects {} {
     if token.kind == 0 {
         return false;
     }
+    if same(token.spelling, "?") { return true; }
     if same(token.spelling, "type") || same(token.spelling, "enum") || same(token.spelling, "requires") || same(token.spelling, "ensures") || same(token.spelling, "property") || same(token.spelling, "private") {
         return true;
     }

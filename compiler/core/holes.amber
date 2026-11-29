@@ -1,0 +1,56 @@
+fn expected_or(expected: String, inferred: String) -> String effects {} {
+    if same(expected, "") { return inferred; }
+    return expected;
+}
+
+fn operator_expected(op: String, other: String) -> String effects {} {
+    let priority = precedence(op);
+    if priority == 1 || priority == 2 { return "Bool"; }
+    if priority == 3 { return other; }
+    if priority >= 4 { return "Int"; }
+    return "";
+}
+
+fn prefix_expected(op: String, minimum: Int, expected: String) -> String effects {} {
+    if precedence(op) < minimum { return expected; }
+    return operator_expected(op, "");
+}
+
+fn skip_parentheses(source: String, token: Token, depth: Int) -> Token effects {} {
+    if token.kind == 0 { return token; }
+    let next = scan(source, token.end);
+    if same(token.spelling, "(") {
+        return skip_parentheses(source, next, step(depth));
+    }
+    if same(token.spelling, ")") {
+        if depth == 1 { return next; }
+        return skip_parentheses(source, next, depth - 1);
+    }
+    return skip_parentheses(source, next, depth);
+}
+
+fn hole_scope(bindings: String, at: Int) -> String effects {} {
+    if at == text.length(bindings) { return ""; }
+    let name_end = until_byte(bindings, at, 9);
+    let kind_end = until_byte(bindings, step(name_end), 9);
+    let line_end = until_byte(bindings, step(kind_end), 10);
+    let name = text.slice(bindings, at, name_end);
+    let kind = text.slice(bindings, step(name_end), kind_end);
+    return join_comma(three(name, ": ", kind), hole_scope(bindings, step(line_end)));
+}
+
+fn typed_hole(ctx: Core, at: Token, id: Token, minimum: Int, expected: String) -> Term effects {} {
+    let name = check_name(ctx.source, id);
+    let hint = prefix_expected(name.next.spelling, minimum, expected);
+    let type_hint = pair("\nexpected type: ", expected_or(hint, "unknown"));
+    let scope = three("\nscope: {", hole_scope(ctx.bindings, 0), "}");
+    let effects_hint = hole_effects(ctx);
+    let headline = pair("E_HOLE: unfilled hole ?", id.spelling);
+    let diagnostic = three(headline, pair(type_hint, scope), effects_hint);
+    return new Term(error_at(at.start, diagnostic), "", "", "", name.next);
+}
+
+fn hole_effects(ctx: Core) -> String effects {} {
+    if ctx.calls && !same(ctx.state, "") { return "\nallowed effects: {Storage}"; }
+    return "\nallowed effects: {}";
+}
