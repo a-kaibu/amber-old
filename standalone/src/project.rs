@@ -122,7 +122,7 @@ pub fn pack(path: &Path, tests: bool, read: &impl Fn(&Path) -> Answer<Vec<u8>>) 
     Ok(source)
 }
 
-fn is_test(path: &Path) -> bool {
+pub fn is_test(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.ends_with("_test.amber"))
@@ -201,10 +201,17 @@ fn policy_items(items: &[String], valid: impl Fn(&str) -> bool) -> Answer<String
     Ok(ordered.into_iter().flat_map(|item| [item, " "]).collect())
 }
 
-fn identifier(value: &str) -> bool {
+pub fn identifier(value: &str) -> bool {
     let mut bytes = value.bytes();
     bytes
         .next()
         .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+pub fn qualified_name(value: &str) -> bool {
+    let mut parts = value.split('.');
+    parts.next().is_some_and(identifier)
+        && parts.next().is_none_or(identifier)
+        && parts.next().is_none()
 }

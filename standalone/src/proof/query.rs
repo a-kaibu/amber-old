@@ -100,6 +100,14 @@ pub(super) fn parse_term(text: &str) -> Answer<Expr<'_>> {
     Ok(term)
 }
 
+pub(super) fn requested_values(request: &str) -> Answer<Vec<&str>> {
+    let term = parse_term(request)?;
+    let ("get-value", [Expr::List(symbols)]) = term.prefix()? else {
+        return Err("invalid get-value request".into());
+    };
+    symbols.iter().map(Expr::name).collect()
+}
+
 pub fn read(input: &[u8]) -> Answer<Query> {
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let tokens = Tokens { remainder: text };

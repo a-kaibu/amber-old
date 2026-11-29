@@ -1,9 +1,13 @@
+mod filesystem;
+mod gate;
 mod ir;
+mod patch;
 mod project;
 mod proof;
 mod seed;
 mod simulate;
 mod solver;
+mod test_command;
 mod text;
 mod value;
 
@@ -59,12 +63,27 @@ fn command(args: Vec<PathBuf>) -> Answer<()> {
             println!("Amber source checked");
             Ok(())
         }
+        [mode, source, output] if mode == Path::new("snapshot") => {
+            gate::snapshot(source, output)
+        }
+        [mode, source, baseline, options @ ..] if mode == Path::new("gate") => {
+            gate::run(source, baseline, options)
+        }
+        [mode, source, options @ ..] if mode == Path::new("patch") => patch::run(source, options),
+        [mode, source] if mode == Path::new("protocols") => {
+            let source = project::verification_source(source)?;
+            let result = seed::compiler()?.text_entry("a_protocol_command", &[&source, b""], &mut solver::solve)?;
+            io::stdout().write_all(&result).map_err(|error| error.to_string())
+        }
         [mode, source, entry, options @ ..] if mode == Path::new("run") => run(source, entry, options),
         [mode, source, entry, options @ ..] if mode == Path::new("sweep") => {
             simulate::sweep(source, entry, options)
         }
         [mode, source, options @ ..] if mode == Path::new("simulate") => {
             simulate::simulate(source, options)
+        }
+        [mode, source, options @ ..] if mode == Path::new("test") || mode == Path::new("bench") => {
+            test_command::run(source, options, mode == Path::new("bench"))
         }
         [mode, source, output] if mode == Path::new("certify") => {
             certify(source, output, None)
@@ -90,7 +109,7 @@ fn command(args: Vec<PathBuf>) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone build --target TARGET SOURCE -o OUTPUT | check PROJECT | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone build --target TARGET SOURCE -o OUTPUT | check PROJECT | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT OUTPUT | gate PROJECT BASELINE [OUTPUT] | patch PROJECT CANDIDATE --baseline FILE [--write] | protocols PROJECT | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 

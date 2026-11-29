@@ -148,15 +148,18 @@ fn verified_property(ctx: Core, id: Token, selected: Bool, action: String) -> Ve
     let formal = take(source, name.next, "(");
     let params = parameters(ctx, formal, id, false, 0);
     let from = optional_pure_effects(source, params.next);
-    let pre_context = pure_context(source, ctx.declarations, params.bindings, false, "", ctx.schema);
+    let pre_context = portable_context(pure_context(source, ctx.declarations, params.bindings, false, "", ctx.schema), ctx.portable);
     let pre = clauses(pre_context, from, "property");
     let start = take(source, pre.next, "{");
-    let body_context = pure_context(source, ctx.declarations, params.bindings, true, "", ctx.schema);
+    let body_context = portable_context(pure_context(source, ctx.declarations, params.bindings, true, "", ctx.schema), ctx.portable);
     let predicate = property_predicate(body_context, start);
     let ownership = linear_scope(body_context, params.bindings, "", predicate.moves, id);
     let label = public_symbol(source, id);
-    let row = test_row(label, "property", "", "");
-    if !selected { return new VerifiedTest(row, predicate.next); }
+    let row = property_test_marker(ctx, label);
+    if !selected {
+        if ctx.portable { return new VerifiedTest("", predicate.next); }
+        return new VerifiedTest(row, predicate.next);
+    }
     let assumptions = both(params.domain, pre.pre);
     let witness = establish(ctx, id.start, params.smt_declarations, assumptions, "sat", pair("impossible property precondition for ", id.spelling));
     if !same(action, "") {
@@ -167,6 +170,11 @@ fn verified_property(ctx: Core, id: Token, selected: Bool, action: String) -> Ve
     return new VerifiedTest(row, predicate.next);
 }
 
+fn property_test_marker(ctx: Core, label: String) -> String effects {} {
+    if ctx.portable { return portable_test_row(label, "property", "", ""); }
+    return test_row(label, "property", "", "");
+}
+
 fn property_regression(ctx: Core, id: Token, formal: Token, params: Parameters, pre: Clauses, predicate: Term, action: String) -> String effects {} {
     if signature_linear(ctx, params.bindings) { let issue = error_at(id.start, "E_LINEAR_INPUT: cannot record linear property arguments"); }
     let inputs = both(params.domain, pre.pre);
@@ -174,11 +182,21 @@ fn property_regression(ctx: Core, id: Token, formal: Token, params: Parameters, 
     let checked = establish(ctx, id.start, params.smt_declarations, unsafe, "unsat", pair("property cannot be evaluated safely: ", id.spelling));
     let rows = property_counterexample(ctx, id, formal, params, action);
     let label = public_symbol(ctx.source, id);
-    if same(action, "record") && same(rows, "") { return test_row(label, "property", "", ""); }
+    if same(action, "record") && same(rows, "") { return property_test_marker(ctx, label); }
+    if ctx.portable {
+        let entry = portable_test_body(ctx, params.bindings, params.domain, pre.go_pre, predicate);
+        let cases_code = portable_property_cases(rows);
+        return portable_test_row(label, "property", entry, cases_code);
+    }
     let arity = three("amber.CheckArity(values, ", num.format(params.count), ")\n");
     let guards = three("if !(", go_and(params.go_check, pre.go_pre), ") { amber.Fail(\"E_TEST_REPLAY: input is outside the property domain\") }\n");
     let head = three(three(", Inputs: ", text.quote(rows), ", Run: func(values amber.Arguments, _ *amber.Simulation) any {\n"), pair(arity, params.go_decode), guards);
     return test_row(label, "property", three(head, pair("return ", predicate.go_code), "\n}"), "");
+}
+
+fn portable_property_cases(rows: String) -> String effects {} {
+    if same(rows, "") { return ""; }
+    return pair(",\"cases\":", rows);
 }
 
 fn property_counterexample(ctx: Core, id: Token, formal: Token, params: Parameters, action: String) -> String effects {} {

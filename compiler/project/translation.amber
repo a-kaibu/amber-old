@@ -165,3 +165,11 @@ fn verified_scalar_module(source: String, mode: String) -> String effects {} {
     let schema = three("{\"schema\":", text.quote(ctx.schema), ",\"functions\":{");
     return three(schema, translation_functions(ctx, start, same(mode, "portable")), "}}");
 }
+
+fn verified_test_module(source: String, selection: String) -> String effects {} {
+    let start = module_start(source);
+    let ctx = portable_context(verification_context(source, start), true);
+    let checked = selected_declarations(ctx, start, selection);
+    let prelude = three("{\"tests\":[", checked.tests, "],\"functions\":{");
+    return three(prelude, translation_functions(ctx, start, true), "}}");
+}

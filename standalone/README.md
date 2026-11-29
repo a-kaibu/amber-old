@@ -70,3 +70,16 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 ```
 
 スタンドアロン版の実行器は `math/bits.OnesCount64` を内蔵しています。`extern go checked` のトレース再生では、記録した引数、ABI の範囲、結果の契約、トレース全体を照合します。外部シンボルのライブ実行には、対応するホスト実装が必要です。
+
+## テストとパッチ
+
+`test` は単体テスト、property、fuzz、シミュレーションを実行します。`--record FILE` で最初の失敗を保存し、`--replay FILE` で同じ引数、シード、障害計画、外部関数の戻り値を使います。`bench` はベンチマークを実行します。
+
+```sh
+"$amber" test examples/verified/sampling.amber
+"$amber" snapshot examples/verified/sampling.amber build/baseline
+"$amber" gate examples/verified/sampling.amber build/baseline build/verified.ir
+"$amber" patch examples/verified/sampling.amber --body-hash below_limit
+```
+
+`gate` は承認済みインターフェースを照合し、承認済みテストを通した後に検証済み IR を出力します。`patch PROJECT CANDIDATE --baseline FILE` は、指定した本体ハッシュ、契約、承認済みテストを検査します。`--write` を指定すると、検査を通過した関数本体だけを保存します。

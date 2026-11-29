@@ -14,7 +14,7 @@ fn verified_fuzz(ctx: Core, id: Token, selected: Bool, replay: Bool) -> Verified
     let effects_decl = test_capabilities(ctx, params.next);
     let storage = has_word(effects_decl.code, "Storage");
     let initial = initial_storage(storage);
-    let pre_ctx = pure_context(source, ctx.declarations, params.bindings, false, initial, ctx.schema);
+    let pre_ctx = portable_context(pure_context(source, ctx.declarations, params.bindings, false, initial, ctx.schema), ctx.portable);
     let pre = clauses(pre_ctx, effects_decl.next, "property");
     let body_at = take(source, pre.next, "{");
     let limit = fuzz_limit(source, body_at);
@@ -26,6 +26,11 @@ fn verified_fuzz(ctx: Core, id: Token, selected: Bool, replay: Bool) -> Verified
     let admissible = both(params.domain, pre.pre);
     let safe = establish(ctx, id.start, scope, both(admissible, smt_unary("not", assertions.safe)), "unsat", pair("fuzz assertion cannot be evaluated safely for ", label));
     let rows = fuzz_test_rows(ctx, id, formal, effects_decl, storage, amber_number(limit.code), replay);
+    if ctx.portable {
+        let entry = portable_test_body(test_ctx, params.bindings, params.domain, pre.go_pre, assertions);
+        let cases_code = three(",\"cases\":[", rows, "]");
+        return new VerifiedTest(portable_test_row(label, "fuzz", entry, cases_code), assertions.next);
+    }
     let guards = three("if !( ", go_and(params.go_check, pre.go_pre), " ) { amber.Fail(\"E_TEST_REPLAY: input is outside the fuzz domain\") }\n");
     let decode = three(three("amber.CheckArity(values, ", num.format(params.count), ")\n"), params.go_decode, store_setup(storage));
     let inputs = three(", Inputs: ", text.quote(three("[", rows, "]")), ", Run: func(values amber.Arguments, amber_sim *amber.Simulation) any {\n");

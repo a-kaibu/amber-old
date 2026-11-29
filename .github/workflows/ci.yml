@@ -92,6 +92,19 @@ jobs:
           cmp build/trace-native.json build/trace-wasi.json
           PATH= "$amber" simulate "$source" > build/scenarios.json
           grep -q '"starts_at_epoch":{"ok":true,"tested":3}' build/scenarios.json
+      - name: Verify approved tests and patches without Go
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          host="$(command -v node)"
+          bash standalone/tests/gate.sh "$amber"
+          for kind in fuzz property; do
+            if PATH= "$host" standalone/run-wasi.mjs "$wasm" test build/gate-smoke/counter.amber --replay "build/gate-smoke/$kind.json" > "build/gate-smoke/$kind-wasi.json"; then
+              exit 1
+            fi
+            cmp "build/gate-smoke/$kind-replay.json" "build/gate-smoke/$kind-wasi.json"
+          done
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu

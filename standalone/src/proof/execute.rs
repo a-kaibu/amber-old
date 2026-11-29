@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 mod plan;
 mod simulation;
+mod tests;
 pub use simulation::{FaultPlan, Recording};
+pub use tests::{TestRecording, TestReport};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Value {
@@ -36,6 +38,8 @@ impl Value {
 #[derive(Deserialize)]
 struct Module {
     functions: BTreeMap<String, Option<Function>>,
+    #[serde(default)]
+    tests: Vec<tests::Target>,
 }
 
 #[derive(Deserialize)]
@@ -121,14 +125,25 @@ pub struct ScenarioResults {
 
 impl Executable {
     pub fn load(program: &Program, source: &[u8]) -> Answer<Self> {
+        let bytes = Self::emit(program, source)?;
+        serde_json::from_slice(&bytes)
+            .map(Self)
+            .map_err(|error| format!("invalid verified module: {error}"))
+    }
+
+    pub fn emit(program: &Program, source: &[u8]) -> Answer<Vec<u8>> {
+        program.text_entry("a_verified_scalar_module", &[source, b"portable"], &mut solve)
+    }
+
+    pub fn load_tests(program: &Program, source: &[u8], selection: &str) -> Answer<Self> {
         let bytes = program.text_entry(
-            "a_verified_scalar_module",
-            &[source, b"portable"],
+            "a_verified_test_module",
+            &[source, selection.as_bytes()],
             &mut solve,
         )?;
         serde_json::from_slice(&bytes)
             .map(Self)
-            .map_err(|error| format!("invalid verified module: {error}"))
+            .map_err(|error| format!("invalid verified test module: {error}"))
     }
 
     fn entry(&self, name: &str) -> Answer<&Function> {
@@ -241,6 +256,15 @@ impl Executable {
     }
 
     fn execute(&self, function: &Function, run: Run<'_>) -> Answer<Recording> {
+        self.execute_inner(function, run, None)
+    }
+
+    fn execute_inner(
+        &self,
+        function: &Function,
+        run: Run<'_>,
+        foreign: Option<&[simulation::Event]>,
+    ) -> Answer<Recording> {
         if run.args.len() != function.parameters.len() {
             return Err(format!(
                 "expected {} arguments, got {}",
@@ -261,7 +285,7 @@ impl Executable {
                     .map_err(|error| format!("argument {}: {error}", index + 1))
             })
             .collect::<Answer<_>>()?;
-        let mut simulation = simulation::Simulation::new(run.seed, run.faults, run.replay);
+        let mut simulation = simulation::Simulation::new(run.seed, run.faults, run.replay, foreign);
         let value = plan::Interpreter::new(&self.0, &mut simulation).invoke(function, args, 0)?;
         simulation.finish(run.seed, encode(value, &function.layout)?)
     }

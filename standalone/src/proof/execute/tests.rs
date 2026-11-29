@@ -1,0 +1,239 @@
+use super::simulation::{Event, parse_record};
+use super::{Executable, FaultPlan, Function, Json, Recording, Run};
+use crate::ir::Answer;
+use crate::project::qualified_name;
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+
+#[derive(Deserialize)]
+pub(super) struct Target {
+    name: String,
+    kind: String,
+    function: Option<Function>,
+    #[serde(default)]
+    cases: Vec<Vec<Json>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestRecording {
+    schema: String,
+    pub name: String,
+    pub kind: String,
+    arguments: Vec<Json>,
+    seed: u32,
+    #[serde(default, skip_serializing_if = "FaultPlan::is_empty")]
+    faults: FaultPlan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    foreign_replay: Vec<Event>,
+}
+
+impl TestRecording {
+    pub fn parse(bytes: &[u8]) -> Answer<Self> {
+        let input: Self = parse_record(bytes, "E_TEST_REPLAY")?;
+        if input.schema != "amber-test-v1"
+            || !qualified_name(&input.name)
+            || !matches!(
+                input.kind.as_str(),
+                "test" | "simulation" | "fuzz" | "property"
+            )
+            || matches!(input.kind.as_str(), "test" | "simulation") && !input.arguments.is_empty()
+            || input
+                .foreign_replay
+                .iter()
+                .any(|event| !qualified_name(&event.call) || event.call.starts_with("sim."))
+        {
+            return Err("E_TEST_REPLAY: expected a valid amber-test-v1 recording".into());
+        }
+        Ok(input)
+    }
+}
+
+#[derive(Serialize)]
+struct Outcome {
+    name: String,
+    kind: String,
+    ok: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    tested: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ns: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    arguments: Vec<Json>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_failure: Option<Recording>,
+}
+
+#[derive(Serialize)]
+pub struct TestReport {
+    pub ok: bool,
+    results: Vec<Outcome>,
+}
+
+impl TestReport {
+    pub fn failure(&self) -> Option<TestRecording> {
+        self.results.iter().find_map(|result| {
+            let first = result.first_failure.as_ref()?;
+            Some(TestRecording {
+                schema: "amber-test-v1".into(),
+                name: result.name.clone(),
+                kind: result.kind.clone(),
+                arguments: result.arguments.clone(),
+                seed: first.seed,
+                faults: first.faults.clone(),
+                foreign_replay: first.foreign_calls(),
+            })
+        })
+    }
+}
+
+impl Executable {
+    pub fn test(&self, iterations: u32, replay: Option<&TestRecording>) -> Answer<TestReport> {
+        let mut targets = self.0.tests.iter().collect::<Vec<_>>();
+        targets.sort_by(|a, b| (&a.name, &a.kind).cmp(&(&b.name, &b.kind)));
+        if let Some(record) = replay {
+            let target = targets
+                .into_iter()
+                .find(|target| target.name == record.name && target.kind == record.kind)
+                .ok_or_else(|| format!("E_TEST_REPLAY: unknown test {}", record.name))?;
+            let result = self.replay_test(target, record)?;
+            return Ok(TestReport {
+                ok: result.ok,
+                results: vec![result],
+            });
+        }
+        let results = targets
+            .into_iter()
+            .map(|target| self.run_test(target, iterations))
+            .collect::<Answer<Vec<_>>>()?;
+        Ok(TestReport {
+            ok: results.iter().all(|result| result.ok),
+            results,
+        })
+    }
+
+    fn replay_test(&self, target: &Target, record: &TestRecording) -> Answer<Outcome> {
+        let function = if target.kind == "simulation" {
+            self.entry(&target.name)?
+        } else {
+            target
+                .function
+                .as_ref()
+                .ok_or("E_TEST_REPLAY: test has no execution plan")?
+        };
+        let args = record.arguments.clone();
+        let run = Run {
+            args: args.clone(),
+            seed: record.seed,
+            faults: record.faults.clone(),
+            replay: None,
+        };
+        let result = self.execute_inner(function, run, Some(&record.foreign_replay))?;
+        let mut outcome = Outcome::new(target);
+        outcome.checked(args, result);
+        Ok(outcome)
+    }
+
+    fn run_test(&self, target: &Target, iterations: u32) -> Answer<Outcome> {
+        let mut outcome = Outcome::new(target);
+        if target.kind == "simulation" {
+            let result = self.simulate(&target.name)?;
+            outcome.ok = result.ok;
+            outcome.tested = result.tested;
+            outcome.first_failure = result.first_failure;
+            return Ok(outcome);
+        }
+        if target.kind == "property" && target.cases.is_empty() {
+            return Ok(outcome);
+        }
+        let function = target
+            .function
+            .as_ref()
+            .ok_or("test has no execution plan")?;
+        let generated = matches!(target.kind.as_str(), "fuzz" | "property");
+        let count = match target.kind.as_str() {
+            "benchmark" => iterations,
+            _ if generated => {
+                u32::try_from(target.cases.len()).map_err(|_| "too many generated test inputs")?
+            }
+            _ => 1,
+        };
+        if count == 0 {
+            return Err("test has no inputs".into());
+        }
+        let start = (target.kind == "benchmark").then(Instant::now);
+        for seed in 0..count {
+            let args = if generated {
+                target.cases[seed as usize]
+                    .iter()
+                    .cloned()
+                    .map(case_argument)
+                    .collect::<Answer<_>>()?
+            } else {
+                Vec::new()
+            };
+            let run = Run {
+                args: args.clone(),
+                seed,
+                faults: FaultPlan::default(),
+                replay: None,
+            };
+            let result = self.execute(function, run)?;
+            if target.kind == "property" && result.passed() {
+                return Err(
+                    "E_TEST_REPLAY: property did not reproduce its verification counterexample"
+                        .into(),
+                );
+            }
+            outcome.checked(args, result);
+            if !outcome.ok {
+                break;
+            }
+        }
+        outcome.duration_ns =
+            start.map(|start| start.elapsed().as_nanos().min(u64::MAX.into()) as u64);
+        Ok(outcome)
+    }
+}
+
+impl Outcome {
+    fn new(target: &Target) -> Self {
+        Self {
+            name: target.name.clone(),
+            kind: target.kind.clone(),
+            ok: true,
+            tested: 0,
+            duration_ns: None,
+            arguments: Vec::new(),
+            first_failure: None,
+        }
+    }
+
+    fn checked(&mut self, args: Vec<Json>, result: Recording) {
+        self.tested += 1;
+        self.ok = result.passed();
+        if !self.ok {
+            self.arguments = args;
+            self.first_failure = Some(result);
+        }
+    }
+}
+
+fn is_zero(tested: &u64) -> bool {
+    *tested == 0
+}
+
+fn case_argument(mut raw: Json) -> Answer<Json> {
+    if let Some(number) = raw
+        .as_str()
+        .and_then(|text| text.parse::<num_bigint::BigInt>().ok())
+    {
+        return serde_json::from_str(&number.to_string()).map_err(|error| error.to_string());
+    }
+    if let Some(fields) = raw.get_mut("values").and_then(Json::as_array_mut) {
+        for field in fields {
+            *field = case_argument(field.take())?;
+        }
+    }
+    Ok(raw)
+}

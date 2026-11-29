@@ -2,7 +2,7 @@ mod execute;
 mod query;
 mod search;
 
-pub use execute::{Executable, FaultPlan, Recording, Run};
+pub use execute::{Executable, FaultPlan, Recording, Run, TestRecording, TestReport};
 
 use crate::ir::{Answer, Program};
 use num_bigint::BigInt;
@@ -170,7 +170,40 @@ pub fn verify(program: &Program, source: &[u8]) -> Answer<()> {
     verify_source(program, source, &mut crate::solver::solve)
 }
 
+pub fn snapshot(program: &Program, source: &[u8]) -> Answer<Vec<u8>> {
+    program.text_entry("a_snapshot", &[source], &mut crate::solver::solve)
+}
+
 pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
+    if let Some(marker) = input
+        .windows(b"\n(get-value ".len())
+        .rposition(|window| window == b"\n(get-value ")
+    {
+        let query = query::read(&input[..=marker])?;
+        let request =
+            std::str::from_utf8(&input[marker + 1..]).map_err(|_| "model request is not UTF-8")?;
+        let symbols = query::requested_values(request)?;
+        let evidence = search::prove(&query)?;
+        check(&query, &evidence)?;
+        let Evidence::Sat { witness } = evidence else {
+            return Err("expected a satisfiable query for requested values".into());
+        };
+        let mut model = Vec::with_capacity(symbols.len());
+        for name in symbols {
+            let value = witness
+                .get(name)
+                .ok_or_else(|| format!("unknown requested model value {name}"))?;
+            let value = if query.variables[name] == Sort::Bool {
+                (if value == "1" { "true" } else { "false" }).into()
+            } else if let Some(magnitude) = value.strip_prefix('-') {
+                format!("(- {magnitude})")
+            } else {
+                value.clone()
+            };
+            model.push(format!("({name} {value})"));
+        }
+        return Ok(format!("sat\n({})\n", model.join("\n ")).into_bytes());
+    }
     if let Some(query) = input.strip_suffix(b"(get-model)\n") {
         let query = query::read(query)?;
         let evidence = search::prove(&query)?;

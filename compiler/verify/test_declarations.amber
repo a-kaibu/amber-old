@@ -32,6 +32,24 @@ fn test_row(label: String, kind: String, entry: String, cases_code: String) -> S
     return three(text.quote(three(kind, ":", label)), pair(row, entry), pair(cases_code, "},\n"));
 }
 
+fn portable_test_row(label: String, kind: String, entry: String, cases_code: String) -> String effects {} {
+    let head = three("{\"name\":", text.quote(label), pair(",\"kind\":", text.quote(kind)));
+    return three(pair(head, entry), cases_code, "}");
+}
+
+fn test_metadata_list(ctx: Core, first: String, rest: String) -> String effects {} {
+    if ctx.portable { return append_json(first, rest); }
+    return pair(first, rest);
+}
+
+fn portable_test_body(scope: Core, args: String, domain: String, pre: String, value: Term) -> String effects {} {
+    let params = translation_parameters(scope, args, 0, true);
+    let params_code = three(",\"function\":{\"parameters\":[", params, "],\"layout\":\"Bool\"");
+    let guards = three(",\"domain\":", text.quote(domain), pair(",\"requires\":", pre));
+    let body_code = three(",\"body\":", ir_list(return_code(scope, value.go_code)), "}");
+    return three(params_code, guards, body_code);
+}
+
 fn verified_test(ctx: Core, id: Token, keyword: String, selected: Bool, replay: Bool) -> VerifiedTest effects {} {
     if same(keyword, "fuzz") { return verified_fuzz(ctx, id, selected, replay); }
     let name = check_name(ctx.source, id);
@@ -45,6 +63,11 @@ fn verified_test(ctx: Core, id: Token, keyword: String, selected: Bool, replay: 
     let decls = pair(store_smt(storage), simulation_smt(effects_decl.code));
     let label = public_symbol(ctx.source, id);
     let checked = establish(ctx, id.start, decls, smt_unary("not", value.safe), "unsat", pair("test assertion cannot be evaluated safely for ", label));
+    if ctx.portable {
+        if !selected { return new VerifiedTest("", value.next); }
+        let entry = portable_test_body(scope, "", "true", "true", value);
+        return new VerifiedTest(portable_test_row(label, keyword, entry, ""), value.next);
+    }
     let callable = three(", Run: func(_ amber.Arguments, amber_sim *amber.Simulation) any {\n", store_setup(storage), three("return ", value.go_code, "\n}"));
     return new VerifiedTest(test_row(label, keyword, callable, ""), value.next);
 }

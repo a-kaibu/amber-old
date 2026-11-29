@@ -62,7 +62,7 @@ impl FaultPlan {
         Ok(plan)
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.write.is_empty()
             && self.delay.is_empty()
             && self.partition.is_empty()
@@ -86,23 +86,41 @@ impl Recording {
     }
 
     pub fn parse(input: &[u8]) -> Answer<Self> {
-        let mut json: Json =
-            serde_json::from_slice(input).map_err(|error| format!("E_REPLAY: {error}"))?;
-        if let Some(raw) = json.get_mut("faults") {
-            *raw = serde_json::to_value(FaultPlan::parse(raw.take())?)
-                .map_err(|error| error.to_string())?;
-        }
-        serde_json::from_value(json).map_err(|error| format!("E_REPLAY: {error}"))
+        parse_record(input, "E_REPLAY")
+    }
+
+    pub(super) fn foreign_calls(&self) -> Vec<Event> {
+        self.trace
+            .iter()
+            .filter(|event| event.foreign())
+            .cloned()
+            .collect()
     }
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+pub(super) fn parse_record<T: serde::de::DeserializeOwned>(input: &[u8], code: &str) -> Answer<T> {
+    let mut json: Json =
+        serde_json::from_slice(input).map_err(|error| format!("{code}: {error}"))?;
+    if let Some(raw) = json.get_mut("faults") {
+        *raw = serde_json::to_value(FaultPlan::parse(raw.take())?)
+            .map_err(|error| error.to_string())?;
+    }
+    serde_json::from_value(json).map_err(|error| format!("{code}: {error}"))
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Event {
-    call: String,
+pub(super) struct Event {
+    pub(super) call: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     arguments: Vec<Json>,
     value: Json,
+}
+
+impl Event {
+    fn foreign(&self) -> bool {
+        !self.call.starts_with("sim.")
+    }
 }
 
 struct Message {
@@ -131,12 +149,18 @@ pub(super) struct Simulation<'a> {
     writes: u64,
     storage: BTreeMap<BigInt, BigInt>,
     nodes: Nodes,
-    replay: Option<&'a Recording>,
+    expected: Option<&'a Recording>,
+    replay: Option<&'a [Event]>,
     replay_cursor: usize,
 }
 
 impl<'a> Simulation<'a> {
-    pub(super) fn new(seed: u32, faults: FaultPlan, replay: Option<&'a Recording>) -> Self {
+    pub(super) fn new(
+        seed: u32,
+        faults: FaultPlan,
+        expected: Option<&'a Recording>,
+        foreign: Option<&'a [Event]>,
+    ) -> Self {
         Self {
             time: 1_700_000_000.into(),
             random: seed,
@@ -147,7 +171,10 @@ impl<'a> Simulation<'a> {
             writes: 0,
             storage: BTreeMap::new(),
             nodes: Nodes::default(),
-            replay,
+            expected,
+            replay: expected
+                .map(|recording| recording.trace.as_slice())
+                .or(foreign),
             replay_cursor: 0,
         }
     }
@@ -159,18 +186,13 @@ impl<'a> Simulation<'a> {
             trace: self.trace,
             faults: self.faults,
         };
-        if let Some(expected) = self.replay {
-            if expected.trace[self.replay_cursor..]
-                .iter()
-                .any(|event| !event.call.starts_with("sim."))
-            {
+        if let Some(replay) = self.replay {
+            if replay[self.replay_cursor..].iter().any(Event::foreign) {
                 return Err("E_FOREIGN_REPLAY: recording contains unused foreign calls".into());
             }
-            if &recording != expected {
-                return Err(
-                    "E_REPLAY_MISMATCH: result, seed, faults or effect trace differs".into(),
-                );
-            }
+        }
+        if self.expected.is_some_and(|expected| &recording != expected) {
+            return Err("E_REPLAY_MISMATCH: result, seed, faults or effect trace differs".into());
         }
         Ok(recording)
     }
@@ -179,12 +201,12 @@ impl<'a> Simulation<'a> {
         let Some(replay) = self.replay else {
             return Ok(None);
         };
-        let relative = replay.trace[self.replay_cursor..]
+        let relative = replay[self.replay_cursor..]
             .iter()
-            .position(|event| !event.call.starts_with("sim."))
+            .position(Event::foreign)
             .ok_or_else(|| format!("E_FOREIGN_REPLAY: missing recorded call to {name}"))?;
         self.replay_cursor += relative + 1;
-        let event = &replay.trace[self.replay_cursor - 1];
+        let event = &replay[self.replay_cursor - 1];
         if event.call != name || event.arguments != arguments {
             return Err(format!(
                 "E_FOREIGN_REPLAY: call or arguments differ for {name}"

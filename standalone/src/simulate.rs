@@ -1,6 +1,7 @@
+use crate::filesystem::atomic_write;
 use crate::ir::Answer;
 use crate::proof::{Executable, FaultPlan, Recording};
-use crate::{project, seed, write};
+use crate::{project, seed};
 use serde::Serialize;
 use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
@@ -77,12 +78,7 @@ fn report(
     record: Option<&Path>,
 ) -> Answer<()> {
     if let (Some(failure), Some(path)) = (failure, record) {
-        if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
-        let data = serde_json::to_string(failure).map_err(|error| error.to_string())? + "\n";
-        write(path, data.as_bytes())?;
+        write_record(path, failure)?;
     }
     println!(
         "{}",
@@ -92,4 +88,13 @@ fn report(
         return Err("simulation invariant failed".into());
     }
     Ok(())
+}
+
+pub fn write_record(path: &Path, record: &impl Serialize) -> Answer<()> {
+    if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    let data = serde_json::to_string(record).map_err(|error| error.to_string())? + "\n";
+    atomic_write(path, data.as_bytes(), None)
 }

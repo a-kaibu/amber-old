@@ -82,7 +82,7 @@ fn selected_declarations(ctx: Core, token: Token, selection: String) -> Verified
         let decl = verified_test(ctx, id, token.spelling, selected, replay_test_selection(selection));
         let rest = selected_declarations(ctx, decl.next, selection);
         let api = canonical(source, token, decl.next.start);
-        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, pair(decl.metadata, rest.tests));
+        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, test_metadata_list(ctx, decl.metadata, rest.tests));
     }
     if same(token.spelling, "type") || same(token.spelling, "enum") {
         let decl = verified_type_decl(ctx, token);
@@ -129,17 +129,24 @@ fn selected_declarations(ctx: Core, token: Token, selection: String) -> Verified
         let decl = verified_property(ctx, id, selected_test("property", label, selection), test_selection_action(selection));
         let rest = selected_declarations(ctx, decl.next, selection);
         let api = canonical(source, token, decl.next.start);
-        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, pair(decl.metadata, rest.tests));
+        return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, test_metadata_list(ctx, decl.metadata, rest.tests));
     }
     if same(token.spelling, "simulation") {
         let id = scan(source, token.end);
         let decl = verified_scenario(ctx, id);
         let rest = selected_declarations(ctx, decl.next, selection);
         let api = canonical(source, token, decl.next.start);
-        let row = test_row(public_symbol(source, id), "simulation", "", "");
-        return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), rest.exported, three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries), pair(decl.fault_entry, rest.fault_entries), pair(row, rest.tests));
+        let label = public_symbol(source, id);
+        let row = simulation_test_row(ctx, label, selection);
+        return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), rest.exported, three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries), pair(decl.fault_entry, rest.fault_entries), test_metadata_list(ctx, row, rest.tests));
     }
     return new VerifiedModule(error_at(token.start, pair("unsupported declaration in verified core: ", token.spelling)), "", "", "", "", "", "");
+}
+
+fn simulation_test_row(ctx: Core, label: String, selection: String) -> String effects {} {
+    if !ctx.portable { return test_row(label, "simulation", "", ""); }
+    if !selected_test("simulation", label, selection) { return ""; }
+    return portable_test_row(label, "simulation", "", "");
 }
 
 fn verified_type_decl(ctx: Core, token: Token) -> Parsed effects {} {

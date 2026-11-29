@@ -17,6 +17,10 @@ fn pure_context(source: String, declarations: Token, bindings: String, calls: Bo
     return new Core(source, declarations, bindings, 0, calls, state, schema, "", "", state, "", false);
 }
 
+fn portable_context(ctx: Core, enabled: Bool) -> Core effects {} {
+    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, enabled);
+}
+
 struct Term {
     go_code: String,
     smt: String,
