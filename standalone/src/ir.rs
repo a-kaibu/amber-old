@@ -3,6 +3,7 @@ use serde_json::Value as Json;
 use std::collections::{HashMap, HashSet};
 
 mod aot;
+mod frontend_cache;
 mod ssa;
 
 pub type Answer<T> = Result<T, String>;
@@ -41,6 +42,7 @@ struct Symbols {
 pub struct Program {
     symbols: Symbols,
     functions: Vec<Function>,
+    indexed_sources: [Option<usize>; 2],
 }
 
 struct Function {
@@ -72,11 +74,13 @@ struct Frame {
     function: usize,
     instruction: usize,
     locals: Vec<Value>,
+    memo: Option<frontend_cache::Key>,
 }
 
 pub struct Invocation {
     stack: Vec<Value>,
     frames: Vec<Frame>,
+    frontend: frontend_cache::Cache,
 }
 
 impl Layout {
@@ -137,7 +141,7 @@ impl Program {
             }
         }
         symbols.check_records()?;
-        let functions = symbols
+        let functions: Vec<_> = symbols
             .signatures
             .iter()
             .zip(bodies)
@@ -146,7 +150,16 @@ impl Program {
                     .map_err(|error| format!("{}: {error}", signature.name))
             })
             .collect::<Answer<_>>()?;
-        Ok(Self { symbols, functions })
+        let indexed_sources = if layout.compiler {
+            frontend_cache::entries(&symbols, &functions)
+        } else {
+            [None; 2]
+        };
+        Ok(Self {
+            symbols,
+            functions,
+            indexed_sources,
+        })
     }
 
     pub fn text_entry(
@@ -166,6 +179,7 @@ impl Program {
         Ok(Invocation {
             stack: Vec::new(),
             frames: vec![self.frame(index, arguments)],
+            frontend: frontend_cache::Cache::default(),
         })
     }
 
@@ -202,6 +216,7 @@ impl Program {
         let mut invocation = Invocation {
             stack: Vec::new(),
             frames: vec![self.frame(entry, arguments)],
+            frontend: frontend_cache::Cache::default(),
         };
         match self.run(&mut invocation, &mut crate::no_solver)? {
             Value::Int(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
@@ -229,6 +244,7 @@ impl Program {
         let mut invocation = Invocation {
             stack: Vec::new(),
             frames: vec![self.frame(entry, Vec::new())],
+            frontend: frontend_cache::Cache::default(),
         };
         self.run(&mut invocation, &mut crate::no_solver)
             .map(|value| value.boolean())
@@ -240,11 +256,16 @@ impl Program {
             function,
             locals,
             instruction: 0,
+            memo: None,
         }
     }
 
     fn run(&self, invocation: &mut Invocation, solve: &mut Solver<'_>) -> Answer<Value> {
-        let Invocation { stack, frames } = invocation;
+        let Invocation {
+            stack,
+            frames,
+            frontend,
+        } = invocation;
         if frames.is_empty() {
             return Err("Amber invocation has already returned".into());
         }
@@ -279,8 +300,20 @@ impl Program {
                     stack.push(value);
                 }
                 Op::Call(index, arity) => {
-                    let values = stack.split_off(stack.len() - arity);
-                    frames.push(self.frame(*index, values));
+                    let base = stack.len() - arity;
+                    let memo = self
+                        .indexed_sources
+                        .contains(&Some(*index))
+                        .then(|| frontend.key(*index, &stack[base..]))
+                        .flatten();
+                    if let Some(cached) = memo.and_then(|key| frontend.get(key)) {
+                        stack.truncate(base);
+                        stack.push(cached);
+                        continue;
+                    }
+                    let mut child = self.frame(*index, stack.split_off(base));
+                    child.memo = memo;
+                    frames.push(child);
                 }
                 Op::Jump(to) => frame.instruction = *to,
                 Op::Branch { when, to, .. } => {
@@ -289,6 +322,9 @@ impl Program {
                     }
                 }
                 Op::Return => {
+                    if let Some(key) = frame.memo {
+                        frontend.save(key, stack.last().expect("verified return value"));
+                    }
                     frames.pop();
                     if frames.is_empty() {
                         return Ok(pop(stack));
