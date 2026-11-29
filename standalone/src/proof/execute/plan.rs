@@ -357,6 +357,10 @@ fn binary(op: &str, left: Value, right: Value) -> Answer<Value> {
         "+" => Value::Int(left + right),
         "-" => Value::Int(left - right),
         "*" => Value::Int(left * right),
+        "/" | "%" => {
+            let (quotient, remainder) = crate::value::euclidean_division(&left, &right)?;
+            Value::Int(if op == "/" { quotient } else { remainder })
+        }
         "<" => Value::Bool(left < right),
         "<=" => Value::Bool(left <= right),
         ">" => Value::Bool(left > right),

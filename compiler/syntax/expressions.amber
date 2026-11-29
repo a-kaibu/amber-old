@@ -124,7 +124,7 @@ fn precedence(op: String) -> Int effects {} {
     if same(op, "==") || same(op, "!=") { return 3; }
     if same(op, "<") || same(op, "<=") || same(op, ">") || same(op, ">=") { return 4; }
     if same(op, "+") || same(op, "-") { return 5; }
-    if same(op, "*") { return 6; }
+    if same(op, "*") || same(op, "/") || same(op, "%") { return 6; }
     return 0;
 }
 
@@ -132,6 +132,8 @@ fn binary_helper(op: String) -> String effects {} {
     if same(op, "+") { return "amber.Add"; }
     if same(op, "-") { return "amber.Sub"; }
     if same(op, "*") { return "amber.Mul"; }
+    if same(op, "/") { return "amber.Div"; }
+    if same(op, "%") { return "amber.Mod"; }
     if same(op, "<") { return "amber.Less"; }
     if same(op, "<=") { return "amber.LessEqual"; }
     if same(op, ">") { return "amber.Greater"; }

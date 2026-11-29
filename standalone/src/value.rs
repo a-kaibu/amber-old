@@ -1,5 +1,6 @@
 use num_bigint::BigInt;
-use num_traits::ToPrimitive;
+use num_integer::Integer;
+use num_traits::{Signed, ToPrimitive, Zero};
 use std::rc::Rc;
 
 use crate::text;
@@ -7,6 +8,22 @@ use crate::text;
 pub type Solver<'a> = dyn FnMut(&[u8]) -> Result<Vec<u8>, String> + 'a;
 pub(crate) const NATIVE_LIMB_BITS: u32 = 30;
 pub(crate) const NATIVE_LIMB_MASK: u32 = (1 << NATIVE_LIMB_BITS) - 1;
+
+pub(crate) fn euclidean_division(
+    dividend: &BigInt,
+    divisor: &BigInt,
+) -> crate::ir::Answer<(BigInt, BigInt)> {
+    if divisor.is_zero() {
+        return Err("E_DIVISION: zero divisor".into());
+    }
+    let (quotient, remainder) = dividend.div_mod_floor(&divisor.abs());
+    let quotient = if divisor.is_negative() {
+        -quotient
+    } else {
+        quotient
+    };
+    Ok((quotient, remainder))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -78,6 +95,8 @@ pub enum Builtin {
     Add,
     Sub,
     Mul,
+    Div,
+    Mod,
     Less,
     IntEqual,
     Format,
@@ -123,6 +142,8 @@ impl Builtin {
             ("+", 2) => Add,
             ("-", 2) => Sub,
             ("*", 2) => Mul,
+            ("/", 2) => Div,
+            ("%", 2) => Mod,
             ("-", 1) => Neg,
             ("!", 1) => Not,
             ("<", 2) => Less,
@@ -146,7 +167,7 @@ impl Builtin {
             Length => (&[Text], Int),
             Literal => (&[Text, Int], Text),
             Slice => (&[Text, Int, Int], Text),
-            Add | Sub | Mul => (&[Int, Int], Int),
+            Add | Sub | Mul | Div | Mod => (&[Int, Int], Int),
             Neg | LimbLow | LimbHigh => (&[Int], Int),
             Not => (&[Bool], Bool),
             BoolAnd | BoolOr => (&[Bool, Bool], Bool),
@@ -202,6 +223,10 @@ impl Builtin {
             Add => Value::integer(args[0].int() + args[1].int()),
             Sub => Value::integer(args[0].int() - args[1].int()),
             Mul => Value::integer(args[0].int() * args[1].int()),
+            Div | Mod => {
+                let (quotient, remainder) = euclidean_division(args[0].int(), args[1].int())?;
+                Value::integer(if self == Div { quotient } else { remainder })
+            }
             Neg => Value::integer(-args[0].int()),
             Not => Value::Bool(!args[0].boolean()),
             LimbLow => Value::integer(args[0].int() & BigInt::from(NATIVE_LIMB_MASK)),

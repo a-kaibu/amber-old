@@ -144,6 +144,8 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
                 ("+", 2) => "Add",
                 ("-", 2) => "Sub",
                 ("*", 2) => "Mul",
+                ("/", 2) => "Div",
+                ("%", 2) => "Mod",
                 ("-", 1) => "Neg",
                 ("==", 2) => "Equal",
                 ("<", 2) => "Less",

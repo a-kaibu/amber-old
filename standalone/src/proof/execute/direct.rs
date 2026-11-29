@@ -259,7 +259,10 @@ impl<'a> Lower<'a> {
                     code: json!([operator, inner.code]),
                 })
             }
-            ("+" | "-" | "*" | "<" | "<=" | ">" | ">=" | "&&" | "||", [left, right]) => {
+            (
+                "+" | "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" | "&&" | "||",
+                [left, right],
+            ) => {
                 let booleans = matches!(operator, "&&" | "||");
                 let inputs = if booleans {
                     bool_layout()
@@ -268,7 +271,7 @@ impl<'a> Lower<'a> {
                 };
                 let left = self.expression(left, scope, Some(&inputs))?;
                 let right = self.expression(right, scope, Some(&inputs))?;
-                let output = if matches!(operator, "+" | "-" | "*") {
+                let output = if matches!(operator, "+" | "-" | "*" | "/" | "%") {
                     int_layout()
                 } else {
                     bool_layout()

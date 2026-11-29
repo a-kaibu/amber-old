@@ -649,6 +649,14 @@ fn evaluate(term: &Expr<'_>, bindings: &BTreeMap<String, Value>) -> Answer<Value
                 "+" => Value::Int(left + right),
                 "-" => Value::Int(left - right),
                 "*" => Value::Int(left * right),
+                "div" | "mod" => {
+                    let (quotient, remainder) = crate::value::euclidean_division(&left, &right)?;
+                    Value::Int(if operator == "div" {
+                        quotient
+                    } else {
+                        remainder
+                    })
+                }
                 "<" => Value::Bool(left < right),
                 "<=" => Value::Bool(left <= right),
                 ">" => Value::Bool(left > right),

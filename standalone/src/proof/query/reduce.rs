@@ -1,7 +1,7 @@
-use super::{Expr, Sort, Tokens, expression, text};
+use super::{Expr, Sort, Tokens, expression, parse_term, text};
 use crate::ir::Answer;
 use num_bigint::BigInt;
-use num_traits::Signed;
+use num_traits::{Signed, Zero};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -157,7 +157,7 @@ struct Lowering<'a> {
     symbols: BTreeMap<String, Sort>,
     text: text::Model,
     cells: BTreeMap<Group, BTreeMap<Vec<Key>, Value>>,
-    remainders: BTreeMap<(String, String), Scalar>,
+    divisions: BTreeMap<(String, String), (Scalar, Scalar)>,
     assertions: Vec<Scalar>,
     fuel: usize,
     bound_depth: usize,
@@ -195,7 +195,7 @@ pub(super) fn lower(input: &[u8]) -> Answer<Lowered> {
         symbols: BTreeMap::new(),
         text: text::Model::default(),
         cells: BTreeMap::new(),
-        remainders: BTreeMap::new(),
+        divisions: BTreeMap::new(),
         assertions: Vec::new(),
         fuel: MAX_TERMS,
         bound_depth: 0,
@@ -394,10 +394,10 @@ impl<'a> Lowering<'a> {
                 key.clone().of_sort(Sort::Int)?,
                 value.clone().of_sort(Sort::Int)?,
             )))),
-            ("mod", [value, divisor]) => {
+            ("div" | "mod", [value, divisor]) => {
                 let value = value.clone().of_sort(Sort::Int)?;
                 let divisor = divisor.clone().of_sort(Sort::Int)?;
-                self.remainder(value, divisor).map(Value::Scalar)
+                self.division(operator, value, divisor).map(Value::Scalar)
             }
             ("and" | "or" | "not" | "=>", _) => {
                 scalar_operation(operator, args, Sort::Bool, Sort::Bool)
@@ -901,36 +901,58 @@ impl<'a> Lowering<'a> {
         Ok(cell)
     }
 
-    fn remainder(&mut self, value: Scalar, divisor: Scalar) -> Answer<Scalar> {
+    fn division(&mut self, operator: &str, value: Scalar, divisor: Scalar) -> Answer<Scalar> {
         if self.bound_depth != 0 {
-            return Err("quantified mod requires a wider arithmetic proof theory".into());
+            return Err("quantified division requires a wider arithmetic proof theory".into());
         }
-        let divisor = divisor
-            .code
-            .parse::<BigInt>()
-            .ok()
-            .filter(BigInt::is_positive)
-            .ok_or("proof mod requires a positive constant modulus")?
-            .to_string();
-        if let Some(remainder) = self.remainders.get(&(value.code.clone(), divisor.clone())) {
-            return Ok(remainder.clone());
+        let divisor = constant_integer(&parse_term(&divisor.code)?)
+            .ok_or("arithmetic proof requires a constant divisor")?;
+        if !divisor.is_zero()
+            && let Some(dividend) = constant_integer(&parse_term(&value.code)?)
+        {
+            let (quotient, remainder) = crate::value::euclidean_division(&dividend, &divisor)?;
+            let output = if operator == "div" {
+                quotient
+            } else {
+                remainder
+            };
+            let output = if output.is_negative() {
+                format!("(- {})", output.abs())
+            } else {
+                output.to_string()
+            };
+            return Ok(Scalar::new(output, Sort::Int));
         }
-        let quotient = fresh(&mut self.symbols, Sort::Int);
-        let remainder = fresh(&mut self.symbols, Sort::Int);
-        // A positive divisor gives a unique Euclidean remainder.
-        let terms = [
-            format!(
-                "(= {} (+ (* {divisor} {}) {}))",
-                value.code, quotient.code, remainder.code
-            ),
-            format!("(<= 0 {})", remainder.code),
-            format!("(< {} {divisor})", remainder.code),
-        ];
-        self.assertions
-            .extend(terms.map(|term| Scalar::new(term, Sort::Bool)));
-        self.remainders
-            .insert((value.code, divisor), remainder.clone());
-        Ok(remainder)
+        let magnitude = divisor.abs().to_string();
+        let (quotient, remainder) = self
+            .divisions
+            .entry((value.code, magnitude))
+            .or_insert_with_key(|(value, bound)| {
+                let quotient = fresh(&mut self.symbols, Sort::Int);
+                let remainder = fresh(&mut self.symbols, Sort::Int);
+                if divisor.is_zero() {
+                    // Safety obligations rule out reaching division by zero.
+                    return (quotient, remainder);
+                }
+                let terms = [
+                    format!(
+                        "(= {value} (+ (* {bound} {}) {}))",
+                        quotient.code, remainder.code
+                    ),
+                    format!("(<= 0 {})", remainder.code),
+                    format!("(< {} {bound})", remainder.code),
+                ];
+                self.assertions
+                    .extend(terms.map(|term| Scalar::new(term, Sort::Bool)));
+                (quotient, remainder)
+            });
+        match operator {
+            "mod" => Ok(remainder.clone()),
+            _ if divisor.is_negative() => {
+                Ok(Scalar::new(format!("(- {})", quotient.code), Sort::Int))
+            }
+            _ => Ok(quotient.clone()),
+        }
     }
 
     fn render(self) -> Answer<Lowered> {
@@ -1071,6 +1093,19 @@ fn choose_scalar(cond: &Scalar, yes: &Scalar, no: &Scalar) -> Scalar {
         format!("(ite {} {} {})", cond.code, yes.code, no.code),
         yes.sort,
     )
+}
+
+fn constant_integer(term: &Expr<'_>) -> Option<BigInt> {
+    if let Expr::Atom(number) = term {
+        return number.parse().ok();
+    }
+    match term.prefix().ok()? {
+        ("-", [arg]) => Some(-constant_integer(arg)?),
+        ("+", [left, right]) => Some(constant_integer(left)? + constant_integer(right)?),
+        ("-", [left, right]) => Some(constant_integer(left)? - constant_integer(right)?),
+        ("*", [left, right]) => Some(constant_integer(left)? * constant_integer(right)?),
+        _ => None,
+    }
 }
 
 fn scalar_operation(op: &str, args: Vec<Value>, input: Sort, output: Sort) -> Answer<Value> {

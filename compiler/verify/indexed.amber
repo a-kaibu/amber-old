@@ -85,14 +85,41 @@ fn vector_constant_infix(source: String, left: VectorLength, minimum: Int) -> Ve
     let priority = precedence(op);
     if priority < minimum { return left; }
     let right = vector_constant(source, scan(source, left.next.end), step(priority));
-    let value = if_vector_constant(op, left.value, right.value);
+    let value = if_vector_constant(op, left.value, right.value, left.next);
     return vector_constant_infix(source, new VectorLength(value, right.next), minimum);
 }
 
-fn if_vector_constant(op: String, left: Int, right: Int) -> Int effects {} {
+fn if_vector_constant(op: String, left: Int, right: Int, at: Token) -> Int effects {} {
     if same(op, "+") { return left + right; }
     if same(op, "-") { return left - right; }
+    if same(op, "/") || same(op, "%") {
+        if right == 0 { let issue = error_at(at.start, "E_DIVISION: zero divisor in vector length"); }
+        let modulus = if_magnitude(right);
+        let parts = binary_division(if_magnitude(left), modulus, 1);
+        let needed = left < 0 && parts.remainder != 0;
+        let remainder = if_euclidean_remainder(modulus, parts.remainder, needed);
+        if same(op, "%") { return remainder; }
+        let quotient = if_euclidean_quotient(left, parts.quotient, needed);
+        if right < 0 { return -quotient; }
+        return quotient;
+    }
     return left * right;
+}
+
+fn if_magnitude(value: Int) -> Int effects {} {
+    if value < 0 { return -value; }
+    return value;
+}
+
+fn if_euclidean_remainder(modulus: Int, remainder: Int, needed: Bool) -> Int effects {} {
+    if needed { return modulus - remainder; }
+    return remainder;
+}
+
+fn if_euclidean_quotient(dividend: Int, quotient: Int, needed: Bool) -> Int effects {} {
+    if dividend >= 0 { return quotient; }
+    if needed { return -quotient - 1; }
+    return -quotient;
 }
 
 fn vector_type(element: String, length: Int, at: Token) -> String effects {} {

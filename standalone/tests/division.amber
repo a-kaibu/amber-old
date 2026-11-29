@@ -1,0 +1,21 @@
+module division layer app;
+
+fn quotient(value: Int) -> Int effects {}
+    ensures value == result * -5 + value % -5;
+{
+    return value / -5;
+}
+
+fn remainder(value: Int) -> Int effects {}
+    ensures result >= 0 && result < 5;
+{
+    return value % (2 + 3);
+}
+
+fn main() -> Bool effects {} {
+    let vector = Vector::<Int, 11 / 3>.Items(2, 4, 8);
+    return quotient(-17) == 4 && remainder(-17) == 3
+        && quotient(17) == -3 && remainder(17) == 2
+        && at(vector, 10 % 4) == 8
+        && (true || 9 % 0 == 1);
+}

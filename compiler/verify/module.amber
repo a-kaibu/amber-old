@@ -8,6 +8,7 @@ struct VerificationScan {
 }
 
 fn verified_marker(source: String, token: Token) -> Bool effects {} {
+    if same(token.spelling, "/") || same(token.spelling, "%") { return true; }
     if same(token.spelling, "extern") { return true; }
     if same(token.spelling, "linear") || same(token.spelling, "protocol") { return true; }
     if same(token.spelling, "?") { return true; }

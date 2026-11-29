@@ -130,6 +130,8 @@ fn smt_op(op: String) -> String effects {} {
     if same(op, "!=") { return "distinct"; }
     if same(op, "&&") { return "and"; }
     if same(op, "||") { return "or"; }
+    if same(op, "/") { return "div"; }
+    if same(op, "%") { return "mod"; }
     return op;
 }
 
@@ -152,6 +154,9 @@ fn operand_kind(ctx: Core, op: String, left: Term, right: Term) -> String effect
 fn binary_safety(op: String, left: Term, right: Term) -> String effects {} {
     if same(op, "&&") { return both(left.safe, guarded(left.smt, right.safe)); }
     if same(op, "||") { return both(left.safe, guarded(smt_unary("not", left.smt), right.safe)); }
+    if same(op, "/") || same(op, "%") {
+        return both(both(left.safe, right.safe), smt_binary("distinct", right.smt, "0"));
+    }
     return both(left.safe, right.safe);
 }
 

@@ -531,6 +531,8 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
         "Add" => ("+", 2, Sort::Int),
         "Sub" => ("-", 2, Sort::Int),
         "Mul" => ("*", 2, Sort::Int),
+        "Div" => ("div", 2, Sort::Int),
+        "Mod" => ("mod", 2, Sort::Int),
         "Neg" => ("-", 1, Sort::Int),
         "Equal" | "VariantEqual" => ("=", 2, Sort::Bool),
         "Less" => ("<", 2, Sort::Bool),
@@ -560,6 +562,9 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
         }
         terms.push(arg.term);
         safe = and(safe, arg.safe);
+    }
+    if matches!(name, "Div" | "Mod") {
+        safe = and(safe, format!("(distinct {} 0)", terms[1]));
     }
     Value::bounded(format!("({operator} {})", terms.join(" ")), output, safe)
 }

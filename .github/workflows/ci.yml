@@ -847,6 +847,47 @@ jobs:
           PATH= build/wasmtime run --dir . "$wasm" build "$source" --aot "${targets[@]}" --out-dir build/relocations-wasi
           diff -rq build/relocations-native build/relocations-wasi
           PATH= build/relocations-native/x86_64-linux
+      - name: Check Euclidean division across proof, execution and Go translation
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=standalone/tests/division.amber
+          PATH= "$amber" certify "$source" build/division.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit "$source" build/division.proof.json
+          PATH= "$amber" build "$source" --aot -o build/division-native
+          PATH= build/division-native
+          PATH= "$amber" build "$source" --aot --target wasm32-wasip3 -o build/division.wasm
+          PATH= build/wasmtime run build/division.wasm
+          PATH= "$amber" emit-go "$source" build/division.go
+          PATH= build/wasmtime run --dir . "$wasm" validate-go "$source" build/division.go --strict
+          sed 's/return amber.Div(a_value/return amber.Mod(a_value/' build/division.go > build/division-changed.go
+          if PATH= "$amber" validate-go "$source" build/division-changed.go --strict 2>build/division-error; then
+            exit 1
+          fi
+          grep -q E_GO_EQUIVALENCE build/division-error
+
+          source=build/division-dynamic.amber
+          printf '%s\n' 'module dynamic layer app;' \
+            'fn divide(value: Int, divisor: Int) -> Int effects {} requires divisor != 0; { return value / divisor; }' \
+            'fn modulo(value: Int, divisor: Int) -> Int effects {} requires divisor != 0; { return value % divisor; }' > "$source"
+          request='{"function":"divide","args":[-18446744073709551617,-5]}'
+          PATH= "$amber" build "$source" -o build/division-dynamic
+          PATH= build/wasmtime run --dir . "$wasm" build "$source" --runtime-template "$wasm" -o build/division-dynamic.wasm
+          test "$(printf '%s' "$request" | PATH= build/division-dynamic)" = 3689348814741910324
+          test "$(printf '%s' "$request" | PATH= build/wasmtime run build/division-dynamic.wasm)" = 3689348814741910324
+          request='{"function":"modulo","args":[-18446744073709551617,-5]}'
+          test "$(printf '%s' "$request" | PATH= build/division-dynamic)" = 3
+          test "$(printf '%s' "$request" | PATH= build/wasmtime run build/division-dynamic.wasm)" = 3
+          if PATH= "$amber" run "$source" divide --args '[9,0]' 2>build/division-error; then
+            exit 1
+          fi
+          grep -q E_PRECONDITION build/division-error
+          printf '%s\n' 'fn invalid() -> Int effects {} { return 1 % 0; }' >> "$source"
+          if PATH= "$amber" check "$source" 2>build/division-error; then
+            exit 1
+          fi
+          grep -q 'contract or call obligation failed for invalid' build/division-error
       - name: Independently check storage and random-number proofs
         run: |
           set -eu

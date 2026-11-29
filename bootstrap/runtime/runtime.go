@@ -22,6 +22,8 @@ func Integer(s string) Int {
 func Add(a, b Int) Int           { return new(big.Int).Add(a, b) }
 func Sub(a, b Int) Int           { return new(big.Int).Sub(a, b) }
 func Mul(a, b Int) Int           { return new(big.Int).Mul(a, b) }
+func Div(a, b Int) Int           { return new(big.Int).Div(a, b) }
+func Mod(a, b Int) Int           { return new(big.Int).Mod(a, b) }
 func Neg(a Int) Int              { return new(big.Int).Neg(a) }
 func Less(a, b Int) Bool         { return a.Cmp(b) < 0 }
 func LessEqual(a, b Int) Bool    { return a.Cmp(b) <= 0 }
