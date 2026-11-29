@@ -81,6 +81,10 @@ fn symbol_in(source: String, module_name: String, name: String) -> String effect
 }
 
 fn format_type_name(source: String, key: String) -> String effects {} {
+    if is_pair(key) {
+        let names = join_comma(format_type_name(source, pair_left(key)), format_type_name(source, pair_right(key)));
+        return three("Pair<", names, ">");
+    }
     if !source_is_project(source) || text.length(key) <= 8 {
         return key;
     }

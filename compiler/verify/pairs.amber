@@ -1,0 +1,58 @@
+fn is_pair(kind: String) -> Bool effects {} {
+    return text.length(kind) > 6 && same(text.slice(kind, 0, 6), "Pair$<");
+}
+
+fn pair_type(left: String, right: String) -> String effects {} {
+    return three(pair("Pair$<", left), ",", pair(right, ">"));
+}
+
+fn pair_separator(kind: String, at: Int, depth: Int) -> Int effects {} {
+    let byte = text.byte(kind, at);
+    if byte == 44 && depth == 0 { return at; }
+    if byte == 60 { return pair_separator(kind, step(at), step(depth)); }
+    if byte == 62 { return pair_separator(kind, step(at), depth - 1); }
+    return pair_separator(kind, step(at), depth);
+}
+
+fn pair_left(kind: String) -> String effects {} {
+    return text.slice(kind, 6, pair_separator(kind, 6, 0));
+}
+
+fn pair_right(kind: String) -> String effects {} {
+    let start = step(pair_separator(kind, 6, 0));
+    return text.slice(kind, start, text.length(kind) - 1);
+}
+
+fn pair_fields(kind: String) -> String effects {} {
+    return three(pair_left(kind), " ", pair(pair_right(kind), " "));
+}
+
+fn pair_type_arguments(ctx: Core, at: Token) -> Parsed effects {} {
+    let source = ctx.source;
+    let first = recognized_type(ctx, take(source, at, "<"));
+    let second = recognized_type(ctx, take(source, first.next, ","));
+    return new Parsed(pair_type(first.code, second.code), take(source, second.next, ">"));
+}
+
+fn pair_smt_sort(ctx: Core, kind: String) -> String effects {} {
+    return three("(AmberPair ", three(smt_sort(ctx, pair_left(kind)), " ", smt_sort(ctx, pair_right(kind))), ")");
+}
+
+fn pair_go_validator(ctx: Core, kind: String, name: String) -> String effects {} {
+    let tag = three("value.Is(", text.quote(kind), ", \"Both\") && value.Arity() == 2");
+    let check = go_and(tag, enum_valid_fields(ctx, pair_fields(kind), 0));
+    return three("func(value amber.Variant) bool { return ", check, three(" }(", name, ")"));
+}
+
+fn pair_go_decoder(ctx: Core, kind: String) -> String effects {} {
+    let parts = three(decoder(ctx, pair_left(kind)), ", ", decoder(ctx, pair_right(kind)));
+    return three(pair("amber.PairDecoder(", text.quote(kind)), ", ", pair(parts, ")"));
+}
+
+fn explicit_pair(ctx: Core, at: Token) -> Term effects {} {
+    let source = ctx.source;
+    let colon = take(source, at, ":");
+    let kind = pair_type_arguments(ctx, take(source, colon, ":"));
+    let tag = take(source, kind.next, ".");
+    return enum_constructor(ctx, kind.code, tag);
+}

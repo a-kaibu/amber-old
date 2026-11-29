@@ -99,6 +99,7 @@ fn declaration(ctx: Core, token: Token, keyword: String, name: String) -> Token 
 
 fn recognized_type(ctx: Core, token: Token) -> Parsed effects {} {
     let next = scan(ctx.source, token.end);
+    if same(token.spelling, "Pair") && same(next.spelling, "<") { return pair_type_arguments(ctx, next); }
     if source_is_project(ctx.source) && same(next.spelling, ".") {
         let target = find_module(ctx.source, scan(ctx.source, 0), token.spelling);
         if target.name.kind == 0 {
@@ -159,6 +160,7 @@ fn domain(ctx: Core, kind: String, value: Term) -> String effects {} {
 
 fn go_domain(ctx: Core, kind: String, name: String) -> String effects {} {
     if same(kind, "Bool") { return "true"; }
+    if is_pair(kind) { return pair_go_validator(ctx, kind, name); }
     if is_enum(ctx, kind) { return three(pair("valid_", kind), "(", pair(name, ")")); }
     let present = pair(name, " != nil");
     if same(kind, "Int") { return present; }

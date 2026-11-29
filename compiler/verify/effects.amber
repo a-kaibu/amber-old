@@ -1,5 +1,5 @@
 fn effect_supported(name: String) -> Bool effects {} {
-    return same(name, "Storage") || same(name, "Clock") || same(name, "Random");
+    return same(name, "Storage") || same(name, "Clock") || same(name, "Random") || same(name, "Schedule");
 }
 
 fn function_effects(source: String, token: Token) -> Parsed effects {} {
@@ -22,7 +22,7 @@ fn effect_list(source: String, at: Token, names: String) -> Parsed effects {} {
 }
 
 fn simulation_effects(names: String) -> Bool effects {} {
-    return has_word(names, "Clock") || has_word(names, "Random");
+    return has_word(names, "Clock") || has_word(names, "Random") || has_word(names, "Schedule");
 }
 
 fn effect_names(names: String) -> String effects {} {
@@ -67,5 +67,5 @@ fn simulation_read(ctx: Core, name: Token) -> Term effects {} {
 
 fn simulation_smt(names: String) -> String effects {} {
     if !simulation_effects(names) { return ""; }
-    return "(declare-fun amber_clock (String) Int)\n(declare-fun amber_roll (String) Int)\n";
+    return "(declare-fun amber_clock (String) Int)\n(declare-fun amber_roll (String) Int)\n(declare-fun amber_schedule_state (String) (Array Int Int))\n";
 }

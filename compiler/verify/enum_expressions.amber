@@ -31,7 +31,7 @@ fn enum_arguments(ctx: Core, fields: String, token: Token) -> VariantArgument ef
 }
 
 fn enum_constructor(ctx: Core, kind: String, tag: Token) -> Term effects {} {
-    let spec = find_variant(ctx, enum_first(ctx, kind), tag);
+    let spec = find_typed_variant(ctx, kind, tag);
     let args_at = scan(ctx.source, tag.end);
     if same(args_at.spelling, "(") {
         let args = enum_arguments(ctx, spec.fields, scan(ctx.source, args_at.end));
@@ -88,13 +88,13 @@ fn unmatched(tags: String, seen: String) -> String effects {} {
     return unmatched(other_words(tags), seen);
 }
 
-fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, variants: Token, tags: String, seen: String, expected: String) -> Term effects {} {
+fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, tags: String, seen: String, expected: String) -> Term effects {} {
     let source = ctx.source;
     let tag = token.spelling;
     if has_word(seen, tag) {
         let issue = error_at(token.start, pair("duplicate match arm ", tag));
     }
-    let spec = find_variant(ctx, variants, token);
+    let spec = find_typed_variant(ctx, subject.kind, token);
     let pattern = enum_pattern(ctx, subject, local, spec, scan(source, token.end));
     let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state);
     let value = core_expression_as(scope, take(source, pattern.next, "=>"), 1, expected);
@@ -111,7 +111,7 @@ fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, variants: Tok
         }
         return new Term(line, value.smt, value.kind, safe, scan(source, next.end), state_after(ctx, value));
     }
-    let rest = enum_arm(ctx, subject, local, next, variants, tags, covered, expected_or(expected, value.kind));
+    let rest = enum_arm(ctx, subject, local, next, tags, covered, expected_or(expected, value.kind));
     let same_kind = coerce(ctx, value, rest.kind);
     let result_kind = join_kind(value.kind, rest.kind);
     let result_smt = smt_choose(smt_when, value.smt, rest.smt);
@@ -128,10 +128,9 @@ fn enum_match(ctx: Core, match_token: Token, after: Token, expected: String) -> 
     if same(start.spelling, "}") {
         let issue = error_at(start.start, "match requires at least one arm");
     }
-    let variants = enum_first(ctx, subject.kind);
-    let tags = enum_nonempty(ctx, subject.kind, variants).tags;
+    let tags = enum_tags(ctx, subject.kind);
     let local = pair("amber_match_", num.format(match_token.start));
-    let arms = enum_arm(after_term(ctx, subject), subject, local, start, variants, tags, "", expected);
+    let arms = enum_arm(after_term(ctx, subject), subject, local, start, tags, "", expected);
     let header_code = three("func() amber.", base(ctx, arms.kind), " {\n");
     let set_local = three(pair(local, " := "), subject.go_code, "\n");
     let code = three(pair(header_code, set_local), arms.go_code, "panic(\"unreachable enum match\")\n}()");

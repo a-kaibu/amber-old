@@ -55,6 +55,11 @@ fn model_enum_fields(ctx: Core, source: String, at: Int, kinds: String) -> Model
 fn model_enum(ctx: Core, source: String, at: Int, kind: String) -> ModelValue effects {} {
     let parenthesized = text.byte(source, at) == 40;
     let atom = constructor_atom(source, at, parenthesized);
+    if is_pair(kind) {
+        let checked = model_assert(atom.json, "amber_both");
+        let fields = model_enum_fields(ctx, source, atom.next_offset, pair_fields(kind));
+        return new ModelValue(three("{\"tag\":\"Both\",\"values\":[", fields.json, "]}"), fields.next_offset);
+    }
     let prefix = three("variant$", kind, "$");
     let length = text.length(prefix);
     if text.length(atom.json) <= length || !same(text.slice(atom.json, 0, length), prefix) {

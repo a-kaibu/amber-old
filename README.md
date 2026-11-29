@@ -52,6 +52,13 @@ go build -o build/ledger.exe build/ledger.go
 .\build\amber.exe run examples/verified/storage_retry.amber retry --faults '[1]'
 ```
 
+[協調スケジューリングの例](examples/billing/concurrency.amber)では、`sweep` がシード2で書き込みの競合を見つけ、`simulate` が再試行付きの処理を100シードで検査します。
+
+```powershell
+.\build\amber.exe sweep examples/billing/concurrency.amber racy_receipts --record build/race.json
+.\build\amber.exe simulate examples/billing/concurrency.amber receipt_write_retry
+```
+
 ## 変更を検査する
 
 ```powershell
@@ -71,7 +78,7 @@ go test ./build/ledgerpkg
 
 生成するパッケージは公開関数を `Amber_debit` のような名前で公開します。事前条件と篩型をGoとの境界で検査し、違反をGoの `error` として返します。外部のGoモジュールでは、ランタイムを依存関係に追加します。
 
-[現行の言語仕様](SPEC.md)に、受理する文法、状態の意味、検証の信頼範囲を記載しています。`examples/billing/ledger.amber` も検証できるようになりました。ほかの0.18の設計例に含まれるジェネリクス、依存型、線形型、スケジューラは移植中です。
+[現行の言語仕様](SPEC.md)に、受理する文法、状態の意味、検証の信頼範囲を記載しています。0.18 の設計例では、台帳と協調スケジューリングのサンプルを実行できます。汎用ジェネリクス、依存型、線形型、分散ノードは移植中です。
 
 ## ドキュメントサイト
 

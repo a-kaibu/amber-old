@@ -81,3 +81,15 @@ func ReadVariant(values Arguments, index int, kind string, decode func(string, A
 	Fail(fmt.Sprintf("argument %d must be a %s variant", index+1, kind))
 	return Variant{}
 }
+
+func PairDecoder[L, R any](kind string, left func(Arguments, int) L, right func(Arguments, int) R) func(Arguments, int) Variant {
+	return func(values Arguments, index int) Variant {
+		return ReadVariant(values, index, kind, func(tag string, items Arguments) Variant {
+			if tag != "Both" {
+				Fail(fmt.Sprintf("unknown variant for %s: %s", kind, tag))
+			}
+			CheckArity(items, 2)
+			return NewVariant(kind, "Both", left(items, 0), right(items, 1))
+		})
+	}
+}

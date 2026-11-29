@@ -1,0 +1,96 @@
+struct ParallelLane {
+    setup: String,
+    steps: String,
+    output: Term,
+    writes: Bool,
+}
+
+struct ParallelBody {
+    left: ParallelLane,
+    right: ParallelLane,
+}
+
+fn lanes(ctx: Core, at: Token, expected: String, interleaved: Bool) -> ParallelBody effects {} {
+    let source = ctx.source;
+    let left_type = lane_type(expected, true);
+    let right_type = lane_type(expected, false);
+    let left = lane_body(ctx, take(source, scan(source, at.end), "{"), left_type, interleaved);
+    let second = take(source, take(source, left.output.next, "and"), "{");
+    let right = lane_body(ctx, second, right_type, interleaved);
+    return new ParallelBody(left, right);
+}
+
+fn lane_type(expected: String, left: Bool) -> String effects {} {
+    if !is_pair(expected) { return ""; }
+    if left { return pair_left(expected); }
+    return pair_right(expected);
+}
+
+fn scheduler_store(ctx: Core, token: Token, suffix: String) -> String effects {} {
+    let key = text.quote(pair(effect_site(ctx, token), suffix));
+    return smt_unary("amber_schedule_state", key);
+}
+
+fn lane_context(ctx: Core, token: Token, interleaved: Bool) -> Core effects {} {
+    if interleaved { return state_context(ctx, scheduler_store(ctx, token, "_step")); }
+    return ctx;
+}
+
+fn lane_body(ctx: Core, at: Token, expected: String, interleaved: Bool) -> ParallelLane effects {} {
+    let source = ctx.source;
+    let step_scope = lane_context(ctx, at, interleaved);
+    if same(at.spelling, "let") {
+        let id = scan(source, at.end);
+        let local = check_name(source, id);
+        if !same(binding(ctx.bindings, id.spelling, 0, id).kind, "") {
+            let issue = error_at(id.start, "duplicate lane local");
+        }
+        let term = core_expression(step_scope, take(source, local.next, "="), 1);
+        let resolved = state_after(step_scope, term);
+        let scope = pair_name(id.spelling, term.kind, term.smt, ctx.bindings);
+        let tail_scope = new Core(source, ctx.declarations, scope, ctx.call_depth, ctx.calls, resolved, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state);
+        let tail = lane_body(tail_scope, take(source, term.next, ";"), expected, interleaved);
+        let output = tail.output;
+        let all = plain_term("", output.smt, output.kind, both(term.safe, output.safe), output.next);
+        let setup = three(pair("var ", local.code), pair(" amber.", base(ctx, term.kind)), "\n");
+        let discard = three("; _ = ", local.code, "; return nil },\n");
+        let step_code = three(three("func() any { ", local.code, " = "), term.go_code, pair(discard, tail.steps));
+        let changed = !same(resolved, step_scope.state) || tail.writes;
+        return new ParallelLane(pair(setup, tail.setup), step_code, all, changed);
+    }
+    let term = core_expression_as(step_scope, take(source, at, "return"), 1, expected);
+    let kind = expected_or(expected, term.kind);
+    let checked = coerce(ctx, term, kind);
+    let safe = both(term.safe, domain(ctx, kind, term));
+    let next = take(source, take(source, term.next, ";"), "}");
+    let code = three("func() any { return ", term.go_code, " },\n");
+    let changed = !same(state_after(step_scope, term), step_scope.state);
+    return new ParallelLane("", code, plain_term("", term.smt, kind, safe, next), changed);
+}
+
+fn lane_code(branch: ParallelLane) -> String effects {} {
+    return three("func() []func() any {\n", branch.setup, three("return []func() any{\n", branch.steps, "} }()"));
+}
+
+fn parallel_expression(ctx: Core, at: Token, expected: String) -> Term effects {} {
+    let allowed = require_effect(ctx, at, "Schedule");
+    let storage = has_word(ctx.capabilities, "Storage");
+    let initial = lanes(ctx, at, expected, storage);
+    if storage && !initial.left.writes && !initial.right.writes {
+        return parallel_result(ctx, at, lanes(ctx, at, expected, false));
+    }
+    return parallel_result(ctx, at, initial);
+}
+
+fn parallel_result(ctx: Core, at: Token, lowered: ParallelBody) -> Term effects {} {
+    let left = lowered.left.output;
+    let right = lowered.right.output;
+    let kind = pair_type(left.kind, right.kind);
+    let code = three(pair("amber_sim.Parallel(", text.quote(kind)), ", ", three(lane_code(lowered.left), ", ", pair(lane_code(lowered.right), ")")));
+    let both_values = smt_binary("amber_both", left.smt, right.smt);
+    let safe = both(left.safe, right.safe);
+    if lowered.left.writes || lowered.right.writes {
+        return new Term(code, both_values, kind, safe, right.next, scheduler_store(ctx, at, "_join"));
+    }
+    return plain_term(code, both_values, kind, safe, right.next);
+}

@@ -14,12 +14,14 @@ const (
 // Simulation holds the deterministic clock, random stream and event trace of a run.
 // Use NewSimulation to start an independent run.
 type Simulation struct {
-	mu     sync.Mutex
-	time   Int
-	random uint32
-	trace  []SimulationEvent
-	faults *storageFaultPlan
-	writes uint64
+	mu       sync.Mutex
+	time     Int
+	random   uint32
+	schedule uint32
+	groups   uint64
+	trace    []SimulationEvent
+	faults   *storageFaultPlan
+	writes   uint64
 }
 
 type SimulationEvent struct {
@@ -58,7 +60,11 @@ func makeRecording(result any, seed uint32, sim *Simulation) simulationRecording
 }
 
 func NewSimulation(seed uint32) *Simulation {
-	return &Simulation{random: seed}
+	return &Simulation{random: seed, schedule: seed ^ 0x9e3779b9}
+}
+
+func stepRandom(state uint32) uint32 {
+	return state*1664525 + 1013904223
 }
 
 func (s *Simulation) Now() Int {
@@ -76,7 +82,7 @@ func (s *Simulation) Now() Int {
 func (s *Simulation) Roll() Int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.random = s.random*1664525 + 1013904223
+	s.random = stepRandom(s.random)
 	value := int64(s.random % 100)
 	s.trace = append(s.trace, SimulationEvent{Call: "sim.roll", Value: value})
 	return big.NewInt(value)

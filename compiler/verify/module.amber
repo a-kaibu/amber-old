@@ -9,6 +9,12 @@ struct VerificationScan {
 
 fn verified_marker(source: String, token: Token) -> Bool effects {} {
     if same(token.spelling, "?") { return true; }
+    if same(token.spelling, "parallel") { return true; }
+    if same(token.spelling, "Pair") {
+        let next = scan(source, token.end);
+        if same(next.spelling, "<") { return true; }
+        if same(next.spelling, ":") && same(scan(source, next.end).spelling, ":") { return true; }
+    }
     if same(token.spelling, "simulation") { return true; }
     if same(token.spelling, "sim") && same(scan(source, token.end).spelling, ".") { return true; }
     if same(token.spelling, "type") || same(token.spelling, "enum") || same(token.spelling, "requires") || same(token.spelling, "ensures") || same(token.spelling, "property") || same(token.spelling, "private") {

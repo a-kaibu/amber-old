@@ -12,6 +12,8 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         return plain_term(token.spelling, token.spelling, "Bool", "true", after);
     }
     if same(token.spelling, "match") { return enum_match(ctx, token, after, expected); }
+    if same(token.spelling, "parallel") { return parallel_expression(ctx, token, expected); }
+    if same(token.spelling, "Pair") && same(after.spelling, ":") && same(scan(source, after.end).spelling, ":") { return explicit_pair(ctx, after); }
     if same(token.spelling, "if") {
         let condition = core_expression_as(ctx, after, 1, "Bool");
         let cond_check = require_kind(condition, "Bool");
