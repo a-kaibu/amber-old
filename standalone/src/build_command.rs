@@ -224,8 +224,12 @@ impl Codegen<'_> {
             .map(|directory| Cache::new(directory, target, self.program))
             .transpose()?;
         let direct = || match image {
-            Image::Basic(executable) => executable.emit_aot(target, compiler),
-            Image::Verified(executable) => executable.direct_program()?.emit_aot(target, compiler),
+            Image::Basic(executable) => executable.emit_aot(target, compiler, artifacts.as_ref()),
+            Image::Verified(executable) => {
+                executable
+                    .direct_program()?
+                    .emit_aot(target, compiler, artifacts.as_ref())
+            }
         };
         let artifact = match (&artifacts, self.template) {
             (_, Some(_)) => {

@@ -1,4 +1,4 @@
-use super::{Answer, Program, Value, Width, operations::Operations, ssa};
+use super::{Answer, Encoder, Value, Width, operations::Operations, ssa};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -6,7 +6,7 @@ pub(super) fn emit(
     module: &ssa::Module,
     startup: &[u8],
     width: Width,
-    compiler: &Program,
+    encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let mut code = Encoding::default();
     let mut calls = vec![(code.push(Operation::Call), module.entry)];
@@ -35,8 +35,13 @@ pub(super) fn emit(
         };
         lowering.block(&function.body, None)?;
     }
-    let (mut bytes, regions) =
-        code.finish(compiler, "a_encode_x86_operations", Vec::new(), startup)?;
+    let (mut bytes, regions) = code.finish(
+        encoder,
+        "a_encode_x86_operations",
+        Vec::new(),
+        startup,
+        labels.values().copied(),
+    )?;
     for (site, target) in calls
         .into_iter()
         .map(|(site, target)| (site, labels[&target]))

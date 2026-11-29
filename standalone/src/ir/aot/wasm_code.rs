@@ -1,4 +1,4 @@
-use super::{Answer, Builtin, Program, Value, numeric_tag, ssa, wide::Wide};
+use super::{Answer, Builtin, Encoder, Value, numeric_tag, ssa, wide::Wide};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -6,7 +6,7 @@ pub(super) fn emit(
     function: &Function,
     functions: &BTreeMap<usize, usize>,
     runtime: &mut Option<Wide>,
-    compiler: &Program,
+    encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let slots = function.slots();
     let locals = (slots.count - function.parameters) as u64;
@@ -18,10 +18,9 @@ pub(super) fn emit(
     };
     let mut operations = Vec::new();
     lowering.block(&mut operations, &function.body, None)?;
-    compiler.text_entry(
+    encoder.object(
         "a_wasm_function_body",
         &[&locals.to_le_bytes(), &operations],
-        &mut crate::no_solver,
     )
 }
 

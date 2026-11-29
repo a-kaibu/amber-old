@@ -1,4 +1,4 @@
-use super::{Answer, Program, Value, Width, link_elf, operations::Operations, ssa};
+use super::{Answer, Encoder, Value, Width, link_elf, operations::Operations, ssa};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -9,7 +9,7 @@ const SCRATCH: u8 = 9;
 pub(in crate::ir) fn elf(
     module: &ssa::Module,
     width: Width,
-    compiler: &Program,
+    encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let startup = [
         0xd2800021, // mov x1, #1
@@ -17,8 +17,8 @@ pub(in crate::ir) fn elf(
         0xd2800ba8, // mov x8, #93 (SYS_exit)
         0xd4000001, // svc #0
     ];
-    let code = machine_code(module, &[], &startup, width, compiler)?;
-    link_elf(compiler, &code, b"aarch64")
+    let code = machine_code(module, &[], &startup, width, encoder)?;
+    link_elf(encoder.compiler, &code, b"aarch64")
 }
 
 pub(super) fn machine_code(
@@ -26,7 +26,7 @@ pub(super) fn machine_code(
     prologue: &[u32],
     startup: &[u32],
     width: Width,
-    compiler: &Program,
+    encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let mut code = Encoding::default();
     let mut calls = vec![(code.push(Operation::Call), module.entry)];
@@ -65,8 +65,13 @@ pub(super) fn machine_code(
         .flat_map(u32::to_le_bytes)
         .collect();
     let startup: Vec<_> = startup.iter().copied().flat_map(u32::to_le_bytes).collect();
-    let (mut bytes, regions) =
-        code.finish(compiler, "a_encode_arm_operations", prologue, &startup)?;
+    let (mut bytes, regions) = code.finish(
+        encoder,
+        "a_encode_arm_operations",
+        prologue,
+        &startup,
+        labels.values().copied(),
+    )?;
     for (site, target, conditional) in calls
         .into_iter()
         .map(|(site, target)| (site, labels[&target], false))

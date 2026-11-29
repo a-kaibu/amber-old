@@ -1,4 +1,4 @@
-use super::{Answer, Program};
+use super::{Answer, Encoder};
 use std::ops::Range;
 
 #[derive(Default)]
@@ -18,12 +18,26 @@ impl<const N: usize> Operations<N> {
 
     pub(super) fn finish(
         self,
-        compiler: &Program,
+        encoder: &Encoder<'_, '_>,
         entry: &str,
         mut code: Vec<u8>,
         startup: &[u8],
+        functions: impl Iterator<Item = usize>,
     ) -> Answer<(Vec<u8>, Vec<Range<usize>>)> {
-        let encoded = compiler.text_entry(entry, &[&self.0], &mut crate::no_solver)?;
+        let encoded = if encoder.cache.is_some() {
+            // Assemble each function before assigning final addresses and applying
+            // relocations. The first range holds the shared entry call.
+            let mut bytes = Vec::new();
+            let mut start = 0;
+            for end in functions.chain(std::iter::once(self.index())) {
+                let operations = &self.0[start * (N + 8)..end * (N + 8)];
+                bytes.extend(encoder.object(entry, &[operations])?);
+                start = end;
+            }
+            bytes
+        } else {
+            encoder.object(entry, &[&self.0])?
+        };
         let mut remaining = encoded.as_slice();
         let mut regions = Vec::with_capacity(self.index());
         for index in 0..self.index() {

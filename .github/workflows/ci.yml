@@ -796,6 +796,11 @@ jobs:
           request='{"function":"ledger.debit","args":[100,25]}'
           test "$(printf '%s' "$request" | PATH= build/batch-ledger/x86_64-linux)" = '75'
           test "$(printf '%s' "$request" | PATH= build/wasmtime run build/batch-ledger/wasm32-wasip3.wasm)" = '75'
+      - name: Reuse unchanged function objects between native and Preview 3 compilers
+        run: |
+          python3 standalone/tests/object-cache.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Independently check storage and random-number proofs
         run: |
           set -eu

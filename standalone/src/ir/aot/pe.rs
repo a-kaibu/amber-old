@@ -1,9 +1,9 @@
-use super::{Answer, Program, Width, aarch64 as arm, ssa, x86_64 as x86};
+use super::{Answer, Encoder, Width, aarch64 as arm, ssa, x86_64 as x86};
 
 pub(in crate::ir) fn x86_64(
     module: &ssa::Module,
     width: Width,
-    compiler: &Program,
+    encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let startup = [
         0x89, 0xc1, // mov ecx, eax
@@ -12,8 +12,8 @@ pub(in crate::ir) fn x86_64(
         0xff, 0x15, 0, 0, 0, 0, // call qword [rip + IAT displacement]
         0x0f, 0x0b, // ud2 if ExitProcess returns
     ];
-    let code = x86(module, &startup, width, compiler)?;
-    compiler.text_entry(
+    let code = x86(module, &startup, width, encoder)?;
+    encoder.compiler.text_entry(
         "a_link_windows_pe",
         &[&code, b"x86_64"],
         &mut crate::no_solver,
@@ -23,7 +23,7 @@ pub(in crate::ir) fn x86_64(
 pub(in crate::ir) fn aarch64(
     module: &ssa::Module,
     width: Width,
-    compiler: &Program,
+    encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let startup = [
         0xd2800021, // mov x1, #1
@@ -33,8 +33,8 @@ pub(in crate::ir) fn aarch64(
         0xd63f0200, // blr x16
         0xd4200000, // brk if ExitProcess returns
     ];
-    let code = arm::machine_code(module, &[], &startup, width, compiler)?;
-    compiler.text_entry(
+    let code = arm::machine_code(module, &[], &startup, width, encoder)?;
+    encoder.compiler.text_entry(
         "a_link_windows_pe",
         &[&code, b"aarch64"],
         &mut crate::no_solver,

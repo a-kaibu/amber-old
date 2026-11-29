@@ -1,4 +1,5 @@
 use super::{Answer, Builtin, Program, Value, ssa};
+use crate::artifact_cache::Cache;
 use std::collections::BTreeMap;
 
 pub(in crate::ir) mod aarch64;
@@ -11,6 +12,24 @@ mod wide;
 mod x86_code;
 
 use x86_code::emit as x86_64;
+
+pub(super) struct Encoder<'a, 'cache> {
+    pub compiler: &'a Program,
+    pub cache: Option<&'a Cache<'cache>>,
+}
+
+impl Encoder<'_, '_> {
+    fn object(&self, entry: &str, inputs: &[&[u8]]) -> Answer<Vec<u8>> {
+        let assemble = || {
+            self.compiler
+                .text_entry(entry, inputs, &mut crate::no_solver)
+        };
+        match self.cache {
+            Some(cache) => cache.object(entry, inputs, assemble),
+            None => assemble(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Width {
@@ -34,15 +53,19 @@ impl Width {
     }
 }
 
-pub(super) fn elf(module: &ssa::Module, width: Width, compiler: &Program) -> Answer<Vec<u8>> {
+pub(super) fn elf(
+    module: &ssa::Module,
+    width: Width,
+    encoder: &Encoder<'_, '_>,
+) -> Answer<Vec<u8>> {
     let startup = [
         0x89, 0xc7, // mov edi, eax
         0x83, 0xf7, 0x01, // xor edi, 1 (true exits with status zero)
         0xb8, 60, 0, 0, 0, // mov eax, SYS_exit
         0x0f, 0x05, // syscall
     ];
-    let code = x86_64(module, &startup, width, compiler)?;
-    link_elf(compiler, &code, b"x86_64")
+    let code = x86_64(module, &startup, width, encoder)?;
+    link_elf(encoder.compiler, &code, b"x86_64")
 }
 
 fn link_elf(compiler: &Program, code: &[u8], architecture: &[u8]) -> Answer<Vec<u8>> {
@@ -78,7 +101,7 @@ pub(super) fn wasm(
     module: &ssa::Module,
     component: bool,
     arbitrary: bool,
-    compiler: &Program,
+    encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let mut runtime = arbitrary.then(wide::Wide::load).transpose()?;
     let function_base = runtime
@@ -109,7 +132,7 @@ pub(super) fn wasm(
         uleb(&mut functions, type_base + number);
     }
     for function in module.functions.values() {
-        let body = wasm_code::emit(function, &function_indexes, &mut runtime, compiler)?;
+        let body = wasm_code::emit(function, &function_indexes, &mut runtime, encoder)?;
         uleb(&mut bodies, body.len());
         bodies.extend(body);
     }
@@ -137,7 +160,7 @@ pub(super) fn wasm(
     } else {
         b"browser".as_slice()
     };
-    compiler.text_entry(
+    encoder.compiler.text_entry(
         "a_link_wasm_module",
         &[
             &types, &functions, &memory, &globals, &exports, &bodies, &data, target,
