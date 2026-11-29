@@ -44,7 +44,7 @@ struct Lowering<'a> {
 }
 
 impl Lowering<'_> {
-    fn block(&mut self, block: &Block, output: Option<Id>) -> Answer<()> {
+    fn block(&mut self, block: &Block, outputs: Option<&[Id]>) -> Answer<()> {
         for operation in &block.code {
             match operation {
                 Instruction::Primitive(result, primitive, arguments) => {
@@ -58,7 +58,10 @@ impl Lowering<'_> {
                     }
                     store(self.code, self.slots.get(*result), self.width);
                 }
-                Instruction::Call(result, function, arguments) => {
+                Instruction::Call(results, function, arguments) => {
+                    if results.len() > 1 {
+                        reserve_frame(self.code, results.len() * self.width.bytes());
+                    }
                     for value in arguments {
                         self.value(*value, 0)?;
                         if self.width == Width::Double {
@@ -69,7 +72,7 @@ impl Lowering<'_> {
                     self.code.push(0xe8); // call
                     self.calls.push((relocation(self.code), *function));
                     stack_adjust(self.code, 0xc4, arguments.len() * self.width.bytes());
-                    store(self.code, self.slots.get(*result), self.width);
+                    self.receive(results);
                 }
                 Instruction::If {
                     condition,
@@ -80,7 +83,7 @@ impl Lowering<'_> {
                     self.value(*condition, 0)?;
                     self.code.extend([0x85, 0xc0, 0x0f, 0x84]); // test eax, eax; jz
                     let alternate = relocation(self.code);
-                    self.block(yes, *result)?;
+                    self.block(yes, result.as_deref())?;
                     let join = if matches!(yes.exit, Exit::Continue | Exit::Yield(_)) {
                         self.code.push(0xe9); // jmp
                         Some(relocation(self.code))
@@ -88,30 +91,62 @@ impl Lowering<'_> {
                         None
                     };
                     self.relocate_here(alternate)?;
-                    self.block(no, *result)?;
+                    self.block(no, result.as_deref())?;
                     if let Some(join) = join {
                         self.relocate_here(join)?;
                     }
                 }
             }
         }
-        match block.exit {
+        match &block.exit {
             Exit::Continue => {}
             Exit::Yield(value) => {
-                self.value(value, 0)?;
-                store(
-                    self.code,
-                    self.slots.get(output.ok_or("unexpected SSA yield")?),
-                    self.width,
-                );
+                let outputs = outputs.ok_or("unexpected SSA yield")?;
+                for (&input, &output) in value.ids.iter().zip(outputs) {
+                    self.value(input, 0)?;
+                    store(self.code, self.slots.get(output), self.width);
+                }
             }
             Exit::Return(value) => {
-                self.value(value, 0)?;
+                match value.ids.as_slice() {
+                    [id] => self.value(*id, 0)?,
+                    fields => {
+                        for (index, &field) in fields.iter().enumerate() {
+                            self.value(field, 0)?;
+                            // The caller reserves the result area above the argument block.
+                            let offset = (16
+                                + (self.function.parameters + index) * self.width.bytes())
+                                as i32;
+                            access(self.code, 0x89, 0, offset);
+                            if self.width == Width::Double {
+                                access(self.code, 0x89, 2, offset + 8);
+                            }
+                        }
+                    }
+                }
                 self.code.extend([0xc9, 0xc3]); // leave; ret
             }
             Exit::Unreachable => self.code.extend([0x0f, 0x0b]), // ud2
         }
         Ok(())
+    }
+
+    fn receive(&mut self, results: &[Id]) {
+        match results {
+            [result] => store(self.code, self.slots.get(*result), self.width),
+            fields => {
+                let bytes = self.width.bytes();
+                for (index, &result) in fields.iter().enumerate() {
+                    let offset = (index * bytes) as i32;
+                    stack_load(self.code, 0, offset);
+                    if self.width == Width::Double {
+                        stack_load(self.code, 2, offset + 8);
+                    }
+                    store(self.code, self.slots.get(result), self.width);
+                }
+                stack_adjust(self.code, 0xc4, fields.len() * bytes);
+            }
+        }
     }
 
     fn relocate_here(&mut self, offset: usize) -> Answer<()> {
@@ -242,6 +277,11 @@ fn access(code: &mut Vec<u8>, opcode: u8, register: u8, offset: i32) {
         opcode,
         0x85 | ((register & 7) << 3),
     ]);
+    displacement(code, offset);
+}
+
+fn stack_load(code: &mut Vec<u8>, register: u8, offset: i32) {
+    code.extend([0x48, 0x8b, 0x84 | (register << 3), 0x24]); // mov register, [rsp + offset]
     displacement(code, offset);
 }
 

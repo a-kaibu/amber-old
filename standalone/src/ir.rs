@@ -1,6 +1,6 @@
 use crate::value::{Builtin, Kind, Solver, Value};
 use serde_json::Value as Json;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 mod aot;
 mod ssa;
@@ -45,7 +45,10 @@ enum Op {
     Local(usize),
     Bind(usize),
     Field(usize),
-    Record(usize),
+    Record {
+        layout: usize,
+        fields: usize,
+    },
     Builtin(Builtin, usize),
     Call(usize, usize),
     Jump(usize),
@@ -237,8 +240,8 @@ impl Program {
                     };
                     stack.push(values[*index].clone());
                 }
-                Op::Record(arity) => {
-                    let values = stack.split_off(stack.len() - arity);
+                Op::Record { fields, .. } => {
+                    let values = stack.split_off(stack.len() - fields);
                     stack.push(Value::Record(values.into()));
                 }
                 Op::Builtin(builtin, arity) => {
@@ -279,7 +282,6 @@ impl Program {
         if !signature.inputs.is_empty() || signature.output != Kind::Bool {
             return Err("the AOT entry must be main() -> Bool".into());
         }
-        self.aot_functions(entry)?;
         let module = ssa::Module::lower(self, entry)?;
         let bounded = aot::bounds::check(self, &module, aot::Width::Word);
         if matches!(target, "wasm32-browser" | "wasm32-wasi" | "wasm32-wasip3") {
@@ -299,56 +301,6 @@ impl Program {
             "aarch64-macos" => aot::macho::executable(&module, width),
             _ => Err(format!("unsupported AOT target {target}")),
         }
-    }
-
-    fn aot_functions(&self, entry: usize) -> Answer<()> {
-        let mut reachable = BTreeSet::new();
-        let mut work = vec![entry];
-        while let Some(index) = work.pop() {
-            if !reachable.insert(index) {
-                continue;
-            }
-            let signature = &self.symbols.signatures[index];
-            let function = &self.functions[index];
-            let excluded = || format!("AOT supports Bool and Int values (in {})", signature.name);
-            if !matches!(signature.output, Kind::Bool | Kind::Int)
-                || function
-                    .locals
-                    .iter()
-                    .any(|kind| !matches!(kind, Kind::Bool | Kind::Int))
-            {
-                return Err(excluded());
-            }
-            for op in &function.code {
-                match op {
-                    Op::Call(callee, _) => work.push(*callee),
-                    Op::Constant(Value::Bool(_))
-                    | Op::Constant(Value::Int(_))
-                    | Op::Local(_)
-                    | Op::Bind(_)
-                    | Op::Jump(_)
-                    | Op::Branch { .. }
-                    | Op::Return
-                    | Op::Builtin(
-                        Builtin::Not
-                        | Builtin::Equal
-                        | Builtin::Different
-                        | Builtin::IntEqual
-                        | Builtin::Add
-                        | Builtin::Sub
-                        | Builtin::Mul
-                        | Builtin::Neg
-                        | Builtin::Less
-                        | Builtin::LessEqual
-                        | Builtin::Greater
-                        | Builtin::GreaterEqual,
-                        _,
-                    ) => {}
-                    _ => return Err(excluded()),
-                }
-            }
-        }
-        Ok(())
     }
 }
 
@@ -580,7 +532,7 @@ impl Lowering<'_> {
                     return Err("expected a record type".into());
                 };
                 self.arguments(args, scope, &self.symbols.fields[record])?;
-                self.emit(Op::Record(args.len()));
+                self.emit(Op::Record { layout: record, fields: args.len() });
                 Ok(Kind::Record(record))
             }
             ("field", [base, name]) => {

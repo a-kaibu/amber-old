@@ -228,6 +228,26 @@ jobs:
               if (instance.exports.main() !== 1) process.exit(1);
             }
           '
+      - name: Lower nested record arguments and results directly
+        run: |
+          set -eu
+          node="$(command -v node)"
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=standalone/tests/records.amber
+          PATH= "$amber" run "$source"
+          PATH= "$amber" build --aot --target x86_64-linux "$source" -o build/records
+          PATH= "$amber" build --aot --target wasm32-browser "$source" -o build/records.wasm
+          PATH= "$amber" build --aot --target wasm32-wasip3 "$source" -o build/records.component.wasm
+          PATH= build/wasmtime run --dir . "$wasm" build --aot --target wasm32-wasip3 "$source" -o build/records-wasi.component.wasm
+          cmp build/records.component.wasm build/records-wasi.component.wasm
+          PATH= build/records
+          PATH= build/wasmtime run build/records.component.wasm
+          PATH= "$node" --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            const {instance} = await WebAssembly.instantiate(readFileSync("build/records.wasm"));
+            if (instance.exports.main() !== 1) process.exit(1);
+          '
       - name: Compile a verified project to the host executable format
         run: |
           set -eu
@@ -264,9 +284,10 @@ jobs:
           PATH= "$amber" build --target aarch64-windows "$source" -o build/targets/aarch64-windows.exe
           PATH= "$amber" build --target aarch64-macos "$source" -o build/targets/aarch64-macos
           for target in aarch64-linux x86_64-windows aarch64-windows aarch64-macos; do
-            output="build/targets/int128-$target"
-            case "$target" in *windows) output="$output.exe";; esac
-            PATH= "$amber" build --aot --target "$target" standalone/tests/native_int128.amber -o "$output"
+            name="$target"
+            case "$target" in *windows) name="$name.exe";; esac
+            PATH= "$amber" build --aot --target "$target" standalone/tests/native_int128.amber -o "build/targets/int128-$name"
+            PATH= "$amber" build --aot --target "$target" standalone/tests/records.amber -o "build/targets/records-$name"
           done
           PATH= "$amber" build --target wasm32-wasi "$source" -o build/targets/wasi.wasm
           grep -aq 'wasi:cli/run@0.3.0' build/targets/wasi.wasm
@@ -483,24 +504,26 @@ jobs:
         run: |
           codesign --verify --strict --verbose=2 build/targets/aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/int128-aarch64-macos
+          codesign --verify --strict --verbose=2 build/targets/records-aarch64-macos
       - name: Run the native executable with no toolchain on PATH
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -eu
-          chmod +x build/targets/${{ matrix.artifact }}
-          PATH= build/targets/${{ matrix.artifact }}
-          chmod +x build/targets/int128-${{ matrix.artifact }}
-          PATH= build/targets/int128-${{ matrix.artifact }}
+          for prefix in '' int128- records-; do
+            output="build/targets/${prefix}${{ matrix.artifact }}"
+            chmod +x "$output"
+            PATH= "$output"
+          done
       - name: Run the Windows executable with no toolchain on PATH
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:Path = ''
-          & (Join-Path $PWD 'build/targets/${{ matrix.artifact }}')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & (Join-Path $PWD 'build/targets/int128-${{ matrix.artifact }}')
-          exit $LASTEXITCODE
+          foreach ($prefix in @('', 'int128-', 'records-')) {
+            & (Join-Path $PWD ("build/targets/" + $prefix + "${{ matrix.artifact }}"))
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   standalone-browser:
     runs-on: ubuntu-latest

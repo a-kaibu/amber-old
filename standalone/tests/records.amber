@@ -1,0 +1,53 @@
+module records layer app;
+
+struct Empty {}
+
+struct Salt {
+    amount: Int,
+}
+
+struct Coordinates {
+    x: Int,
+    y: Int,
+}
+
+struct Report {
+    point: Coordinates,
+    marker: Empty,
+    tag: Int,
+    enabled: Bool,
+}
+
+fn marker() -> Empty effects {} {
+    return new Empty();
+}
+
+fn make_salt(blank: Empty, amount: Int) -> Salt effects {} {
+    return new Salt(amount);
+}
+
+fn shifted(point: Coordinates, salt: Salt) -> Coordinates effects {} {
+    return new Coordinates(point.y + salt.amount, point.x - salt.amount);
+}
+
+fn update(input: Report, salt: Salt, reverse: Bool) -> Report effects {} {
+    if reverse {
+        return new Report(shifted(input.point, salt), input.marker, input.tag + 1, !input.enabled);
+    }
+    return new Report(input.point, input.marker, input.tag - 1, input.enabled);
+}
+
+fn check(base: Int, enabled: Bool) -> Bool effects {} {
+    let blank = marker();
+    let original = new Report(new Coordinates(base, 9), blank, 42, enabled);
+    let salt = make_salt(blank, 3);
+    let changed = update(original, salt, true);
+    let unchanged = update(original, salt, false);
+    return changed.point.x == 12 && changed.point.y == base - 3 && changed.tag == 43
+        && changed.enabled != enabled && unchanged.enabled == enabled
+        && unchanged.point.x == original.point.x && unchanged.point.y == 9 && unchanged.tag == 41;
+}
+
+fn main() -> Bool effects {} {
+    return check(18446744073709551616, true) && check(4, false);
+}

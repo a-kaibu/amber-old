@@ -71,7 +71,7 @@ struct Lowering<'a> {
 }
 
 impl Lowering<'_> {
-    fn block(&mut self, block: &Block, output: Option<Id>) -> Answer<()> {
+    fn block(&mut self, block: &Block, outputs: Option<&[Id]>) -> Answer<()> {
         for operation in &block.code {
             match operation {
                 Instruction::Primitive(result, primitive, arguments) => {
@@ -85,7 +85,10 @@ impl Lowering<'_> {
                     }
                     store(self.code, self.slots.get(*result), self.width);
                 }
-                Instruction::Call(result, function, arguments) => {
+                Instruction::Call(results, function, arguments) => {
+                    if results.len() > 1 {
+                        reserve_frame(self.code, results.len());
+                    }
                     for value in arguments {
                         self.value(*value, 0)?;
                         self.code.push(if self.width == Width::Double {
@@ -97,7 +100,7 @@ impl Lowering<'_> {
                     self.calls.push((self.code.len(), *function));
                     self.code.push(0x94000000); // bl
                     adjust(self.code, STACK, STACK, arguments.len() as i32 * 16);
-                    store(self.code, self.slots.get(*result), self.width);
+                    self.receive(results);
                 }
                 Instruction::If {
                     condition,
@@ -108,7 +111,7 @@ impl Lowering<'_> {
                     self.value(*condition, 0)?;
                     let alternate = self.code.len();
                     self.code.push(0xb4000000); // cbz x0, alternate
-                    self.block(yes, *result)?;
+                    self.block(yes, result.as_deref())?;
                     let join = if matches!(yes.exit, Exit::Continue | Exit::Yield(_)) {
                         let join = self.code.len();
                         self.code.push(0x14000000); // b join
@@ -117,30 +120,57 @@ impl Lowering<'_> {
                         None
                     };
                     self.relocate_here(alternate, true)?;
-                    self.block(no, *result)?;
+                    self.block(no, result.as_deref())?;
                     if let Some(join) = join {
                         self.relocate_here(join, false)?;
                     }
                 }
             }
         }
-        match block.exit {
+        match &block.exit {
             Exit::Continue => {}
             Exit::Yield(value) => {
-                self.value(value, 0)?;
-                store(
-                    self.code,
-                    self.slots.get(output.ok_or("unexpected SSA yield")?),
-                    self.width,
-                );
+                let outputs = outputs.ok_or("unexpected SSA yield")?;
+                for (&input, &output) in value.ids.iter().zip(outputs) {
+                    self.value(input, 0)?;
+                    store(self.code, self.slots.get(output), self.width);
+                }
             }
             Exit::Return(value) => {
-                self.value(value, 0)?;
+                match value.ids.as_slice() {
+                    [id] => self.value(*id, 0)?,
+                    fields => {
+                        for (index, &field) in fields.iter().enumerate() {
+                            self.value(field, 0)?;
+                            // The caller reserves the result area above the argument block.
+                            let offset = (16 + (self.function.parameters + index) * 16) as i32;
+                            adjust(self.code, SCRATCH, FRAME, offset);
+                            store_pair(self.code, self.width);
+                        }
+                    }
+                }
                 self.code.extend([0x910003bf, 0xa8c17bfd, 0xd65f03c0]); // mov sp, fp; ldp fp, lr, [sp], #16; ret
             }
             Exit::Unreachable => self.code.push(0xd4200000), // brk
         }
         Ok(())
+    }
+
+    fn receive(&mut self, results: &[Id]) {
+        match results {
+            [result] => store(self.code, self.slots.get(*result), self.width),
+            fields => {
+                for (index, &result) in fields.iter().enumerate() {
+                    adjust(self.code, SCRATCH, STACK, (index * 16) as i32);
+                    self.code.push(0xf9400120); // ldr x0, [x9]
+                    if self.width == Width::Double {
+                        self.code.push(0xf9400521); // ldr x1, [x9, #8]
+                    }
+                    store(self.code, self.slots.get(result), self.width);
+                }
+                adjust(self.code, STACK, STACK, (fields.len() * 16) as i32);
+            }
+        }
     }
 
     fn relocate_here(&mut self, offset: usize, conditional: bool) -> Answer<()> {
@@ -287,6 +317,10 @@ fn local_offset(slot: usize) -> i32 {
 
 fn store(code: &mut Vec<u32>, slot: usize, width: Width) {
     adjust(code, SCRATCH, FRAME, local_offset(slot));
+    store_pair(code, width);
+}
+
+fn store_pair(code: &mut Vec<u32>, width: Width) {
     code.push(0xf9000120); // str x0, [x9]
     if width == Width::Double {
         code.push(0xf9000521); // str x1, [x9, #8]

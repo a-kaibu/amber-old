@@ -14,11 +14,13 @@ impl Module {
     pub(super) fn lower(program: &Program, entry: usize) -> Answer<Self> {
         let mut functions = BTreeMap::new();
         let mut pending = BTreeSet::from([entry]);
+        let mut records = Records::default();
         while let Some(index) = pending.pop_first() {
             if functions.contains_key(&index) {
                 continue;
             }
-            let function = Function::lower(program, index)?;
+            let function = Function::lower(program, index, &mut records)
+                .map_err(|error| format!("{}: {error}", program.symbols.signatures[index].name))?;
             function.body.callees(&mut pending);
             functions.insert(index, function);
         }
@@ -28,8 +30,55 @@ impl Module {
 
 pub(super) struct Function {
     pub(super) parameters: usize,
+    pub(super) returns: Vec<Kind>,
     pub(super) values: Vec<Definition>,
     pub(super) body: Block,
+}
+
+#[derive(Clone)]
+pub(super) struct Operand {
+    kind: Kind,
+    pub(super) ids: Vec<Id>,
+}
+
+impl Operand {
+    fn scalar(&self) -> Answer<Id> {
+        match (self.kind, self.ids.as_slice()) {
+            (Kind::Int | Kind::Bool, [id]) => Ok(*id),
+            _ => Err("expected a scalar SSA operand".into()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Records(BTreeMap<usize, Vec<Kind>>);
+
+impl Records {
+    fn shape(&mut self, program: &Program, kind: Kind, depth: usize) -> Answer<Vec<Kind>> {
+        match kind {
+            Kind::Bool | Kind::Int => Ok(vec![kind]),
+            Kind::Record(record) => {
+                if let Some(shape) = self.0.get(&record) {
+                    return Ok(shape.clone());
+                }
+                if depth >= 64 {
+                    return Err("AOT record nesting exceeds 64".into());
+                }
+                let mut shape = Vec::new();
+                for field in &program.symbols.fields[record] {
+                    shape.extend(self.shape(program, field.kind, depth + 1)?);
+                    if shape.len() > 256 {
+                        return Err("AOT record exceeds 256 scalar fields".into());
+                    }
+                }
+                self.0.insert(record, shape.clone());
+                Ok(shape)
+            }
+            Kind::Text => Err(
+                "AOT record and function values must be Bool, Int or records of those types".into(),
+            ),
+        }
+    }
 }
 
 pub(super) struct Definition {
@@ -61,24 +110,24 @@ impl Block {
 
 pub(super) enum Instruction {
     Primitive(Id, Builtin, Vec<Id>),
-    Call(Id, usize, Vec<Id>),
+    Call(Vec<Id>, usize, Vec<Id>),
     If {
         condition: Id,
         yes: Block,
         no: Block,
-        result: Option<Id>,
+        result: Option<Vec<Id>>,
     },
 }
 
 pub(super) enum Exit {
     Continue,
-    Yield(Id),
-    Return(Id),
+    Yield(Operand),
+    Return(Operand),
     Unreachable,
 }
 
 impl Function {
-    fn lower(program: &Program, index: usize) -> Answer<Self> {
+    fn lower(program: &Program, index: usize, records: &mut Records) -> Answer<Self> {
         let function = &program.functions[index];
         let signature = &program.symbols.signatures[index];
         let mut lower = Lower {
@@ -86,16 +135,20 @@ impl Function {
             ops: &function.code,
             locals: vec![None; function.locals.len()],
             values: Vec::new(),
+            records,
         };
         for (local, parameter) in signature.inputs.iter().enumerate() {
-            lower.locals[local] = Some(lower.define(parameter.kind, None));
+            lower.locals[local] = Some(lower.allocate(parameter.kind)?);
         }
+        let parameters = lower.values.len();
+        let returns = lower.records.shape(program, signature.output, 0)?;
         let body = lower.block(0, function.code.len())?;
         if matches!(body.exit, Exit::Continue | Exit::Yield(_)) {
             return Err(format!("SSA function {} can fall through", signature.name));
         }
         Ok(Self {
-            parameters: signature.inputs.len(),
+            parameters,
+            returns,
             values: lower.values,
             body,
         })
@@ -152,12 +205,15 @@ impl Lifetime {
         for instruction in &block.code {
             self.at += 1;
             match instruction {
-                Instruction::Primitive(output, _, inputs)
-                | Instruction::Call(output, _, inputs) => {
-                    for input in inputs {
-                        self.last[*input] = self.at;
-                    }
+                Instruction::Primitive(output, _, inputs) => {
+                    self.use_values(inputs);
                     self.define(*output);
+                }
+                Instruction::Call(outputs, _, inputs) => {
+                    self.use_values(inputs);
+                    for output in outputs {
+                        self.define(*output);
+                    }
                 }
                 Instruction::If {
                     condition,
@@ -166,22 +222,30 @@ impl Lifetime {
                     result,
                 } => {
                     self.last[*condition] = self.at;
-                    if let Some(output) = result {
-                        self.define(*output);
+                    if let Some(outputs) = result {
+                        for output in outputs {
+                            self.define(*output);
+                        }
                     }
                     self.block(yes);
                     self.block(no);
                     // Both arms write the merge value. Reserve its slot
                     // during both arms, including when it has no later use.
-                    if let Some(output) = result {
-                        self.last[*output] = self.at;
+                    if let Some(outputs) = result {
+                        self.use_values(outputs);
                     }
                 }
             }
         }
         self.at += 1;
-        if let Exit::Yield(id) | Exit::Return(id) = block.exit {
-            self.last[id] = self.at;
+        if let Exit::Yield(value) | Exit::Return(value) = &block.exit {
+            self.use_values(&value.ids);
+        }
+    }
+
+    fn use_values(&mut self, ids: &[Id]) {
+        for id in ids {
+            self.last[*id] = self.at;
         }
     }
 
@@ -205,8 +269,9 @@ impl Slots {
 struct Lower<'a> {
     program: &'a Program,
     ops: &'a [Op],
-    locals: Vec<Option<Id>>,
+    locals: Vec<Option<Operand>>,
     values: Vec<Definition>,
+    records: &'a mut Records,
 }
 
 impl Lower<'_> {
@@ -216,14 +281,53 @@ impl Lower<'_> {
         id
     }
 
+    fn scalar(&mut self, kind: Kind, constant: Option<Value>) -> Operand {
+        Operand {
+            kind,
+            ids: vec![self.define(kind, constant)],
+        }
+    }
+
+    fn allocate(&mut self, kind: Kind) -> Answer<Operand> {
+        let shape = self.records.shape(self.program, kind, 0)?;
+        let ids = shape
+            .into_iter()
+            .map(|scalar| self.define(scalar, None))
+            .collect();
+        Ok(Operand { kind, ids })
+    }
+
+    fn field(&mut self, value: Operand, field: usize) -> Answer<Operand> {
+        let Kind::Record(layout) = value.kind else {
+            return Err("SSA field access requires a record".into());
+        };
+        let fields = &self.program.symbols.fields[layout];
+        let binding = fields.get(field).ok_or("unknown SSA record field")?;
+        let mut offset = 0;
+        for member in &fields[..field] {
+            offset += self.records.shape(self.program, member.kind, 0)?.len();
+        }
+        let count = self.records.shape(self.program, binding.kind, 0)?.len();
+        let ids = value
+            .ids
+            .get(offset..offset + count)
+            .ok_or("invalid SSA record layout")?;
+        Ok(Operand {
+            kind: binding.kind,
+            ids: ids.to_vec(),
+        })
+    }
+
     fn block(&mut self, mut at: usize, end: usize) -> Answer<Block> {
         let mut code = Vec::new();
         let mut stack = Vec::new();
         while at < end {
             match &self.ops[at] {
-                Op::Local(local) => {
-                    stack.push(self.locals[*local].ok_or("SSA local has no dominating definition")?)
-                }
+                Op::Local(local) => stack.push(
+                    self.locals[*local]
+                        .clone()
+                        .ok_or("SSA local has no dominating definition")?,
+                ),
                 Op::Bind(local) => self.locals[*local] = Some(pop(&mut stack)?),
                 Op::Constant(value) => {
                     let kind = match value {
@@ -231,10 +335,27 @@ impl Lower<'_> {
                         Value::Int(_) => Kind::Int,
                         _ => return Err("unsupported SSA constant".into()),
                     };
-                    stack.push(self.define(kind, Some(value.clone())));
+                    stack.push(self.scalar(kind, Some(value.clone())));
+                }
+                Op::Record { layout, fields } => {
+                    let ids = arguments(&mut stack, *fields)?
+                        .into_iter()
+                        .flat_map(|field| field.ids)
+                        .collect();
+                    stack.push(Operand {
+                        kind: Kind::Record(*layout),
+                        ids,
+                    });
+                }
+                Op::Field(field) => {
+                    let base = pop(&mut stack)?;
+                    stack.push(self.field(base, *field)?);
                 }
                 Op::Builtin(operation, count) => {
-                    let arguments = arguments(&mut stack, *count)?;
+                    let arguments = arguments(&mut stack, *count)?
+                        .iter()
+                        .map(Operand::scalar)
+                        .collect::<Answer<Vec<_>>>()?;
                     let kind = operation
                         .output(
                             &arguments
@@ -243,25 +364,32 @@ impl Lower<'_> {
                                 .collect::<Vec<_>>(),
                         )
                         .ok_or("invalid SSA primitive argument types")?;
+                    if !matches!(kind, Kind::Bool | Kind::Int) {
+                        return Err("AOT primitive results must be Bool or Int".into());
+                    }
                     let constant = self.fold(*operation, &arguments)?;
-                    let id = self.define(kind, constant);
+                    let value = self.scalar(kind, constant);
+                    let id = value.scalar()?;
                     if self.values[id].constant.is_none() {
                         code.push(Instruction::Primitive(id, *operation, arguments));
                     }
-                    stack.push(id);
+                    stack.push(value);
                 }
                 Op::Call(callee, count) => {
-                    let arguments = arguments(&mut stack, *count)?;
-                    let id = self.define(self.program.symbols.signatures[*callee].output, None);
-                    code.push(Instruction::Call(id, *callee, arguments));
-                    stack.push(id);
+                    let arguments = arguments(&mut stack, *count)?
+                        .into_iter()
+                        .flat_map(|value| value.ids)
+                        .collect();
+                    let value = self.allocate(self.program.symbols.signatures[*callee].output)?;
+                    code.push(Instruction::Call(value.ids.clone(), *callee, arguments));
+                    stack.push(value);
                 }
                 Op::Branch {
                     when,
                     to,
                     yields_value,
                 } => {
-                    let condition = pop(&mut stack)?;
+                    let condition = pop(&mut stack)?.scalar()?;
                     let (yes, no, join) = self.regions(at, *to, *when, end)?;
                     at = join;
                     if let Some(Value::Bool(test)) = &self.values[condition].constant {
@@ -283,13 +411,13 @@ impl Lower<'_> {
                             let (Exit::Yield(a), Exit::Yield(b)) = (&yes.exit, &no.exit) else {
                                 return Err("SSA expression branches must yield a value".into());
                             };
-                            let kind = self.values[*a].kind;
-                            if kind != self.values[*b].kind {
+                            if a.kind != b.kind {
                                 return Err("SSA expression branches use different types".into());
                             }
-                            let output = self.define(kind, None);
+                            let output = self.allocate(a.kind)?;
+                            let result = output.ids.clone();
                             stack.push(output);
-                            Some(output)
+                            Some(result)
                         } else {
                             if matches!(yes.exit, Exit::Yield(_))
                                 || matches!(no.exit, Exit::Yield(_))
@@ -317,10 +445,10 @@ impl Lower<'_> {
                     continue;
                 }
                 Op::Return => {
-                    let id = pop(&mut stack)?;
+                    let value = pop(&mut stack)?;
                     return Ok(Block {
                         code,
-                        exit: Exit::Return(id),
+                        exit: Exit::Return(value),
                     });
                 }
                 _ => return Err("unsupported operation in scalar SSA".into()),
@@ -329,7 +457,7 @@ impl Lower<'_> {
         }
         let exit = match stack.as_slice() {
             [] => Exit::Continue,
-            [id] => Exit::Yield(*id),
+            [value] => Exit::Yield(value.clone()),
             _ => return Err("SSA block leaves more than one value".into()),
         };
         Ok(Block { code, exit })
@@ -379,11 +507,11 @@ impl Lower<'_> {
     }
 }
 
-fn pop(stack: &mut Vec<Id>) -> Answer<Id> {
+fn pop(stack: &mut Vec<Operand>) -> Answer<Operand> {
     stack.pop().ok_or_else(|| "missing SSA operand".into())
 }
 
-fn arguments(stack: &mut Vec<Id>, count: usize) -> Answer<Vec<Id>> {
+fn arguments(stack: &mut Vec<Operand>, count: usize) -> Answer<Vec<Operand>> {
     let start = stack
         .len()
         .checked_sub(count)

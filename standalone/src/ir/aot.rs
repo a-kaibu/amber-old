@@ -108,7 +108,8 @@ pub(super) fn wasm(module: &ssa::Module, component: bool, arbitrary: bool) -> An
         types.push(0x60); // function type
         uleb(&mut types, arity);
         types.extend(std::iter::repeat_n(0x7e, arity)); // one i64 per scalar
-        types.extend([1, 0x7e]);
+        uleb(&mut types, function.returns.len());
+        types.extend(std::iter::repeat_n(0x7e, function.returns.len()));
         uleb(&mut functions, type_base + number);
     }
     for function in module.functions.values() {

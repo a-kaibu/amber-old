@@ -23,7 +23,7 @@ pub(super) fn emit(
         slots,
         runtime,
     };
-    lowering.block(&mut code, &function.body)?;
+    lowering.block(&mut code, &function.body, None)?;
     code.push(0x0b); // end function
     Ok(code)
 }
@@ -36,9 +36,9 @@ struct Lowering<'a, 'runtime> {
 }
 
 impl Lowering<'_, '_> {
-    fn block(&mut self, code: &mut Vec<u8>, block: &Block) -> Answer<()> {
+    fn block(&mut self, code: &mut Vec<u8>, block: &Block, outputs: Option<&[Id]>) -> Answer<()> {
         for operation in &block.code {
-            let result = match operation {
+            match operation {
                 Instruction::Primitive(result, primitive, arguments) => {
                     self.arguments(code, arguments)?;
                     if let Some(runtime) = &self.runtime {
@@ -46,13 +46,13 @@ impl Lowering<'_, '_> {
                     } else {
                         wasm_scalar(code, *primitive);
                     }
-                    Some(*result)
+                    self.save(code, &[*result]);
                 }
-                Instruction::Call(result, function, arguments) => {
+                Instruction::Call(results, function, arguments) => {
                     self.arguments(code, arguments)?;
                     code.push(0x10); // call
                     uleb(code, self.functions[function]);
-                    Some(*result)
+                    self.save(code, results);
                 }
                 Instruction::If {
                     condition,
@@ -62,29 +62,34 @@ impl Lowering<'_, '_> {
                 } => {
                     self.value(code, *condition)?;
                     code.push(0xa7); // i32.wrap_i64 (Bool immediate)
-                    code.extend([0x04, if result.is_some() { 0x7e } else { 0x40 }]);
-                    self.block(code, yes)?;
+                    code.extend([0x04, 0x40]); // if with no stack results
+                    self.block(code, yes, result.as_deref())?;
                     code.push(0x05); // else
-                    self.block(code, no)?;
+                    self.block(code, no, result.as_deref())?;
                     code.push(0x0b); // end if
-                    *result
                 }
-            };
-            if let Some(result) = result {
-                code.push(0x21); // local.set
-                uleb(code, self.slots.get(result));
             }
         }
-        match block.exit {
+        match &block.exit {
             Exit::Continue => {}
-            Exit::Yield(value) => self.value(code, value)?,
+            Exit::Yield(value) => {
+                self.arguments(code, &value.ids)?;
+                self.save(code, outputs.ok_or("unexpected SSA yield")?);
+            }
             Exit::Return(value) => {
-                self.value(code, value)?;
+                self.arguments(code, &value.ids)?;
                 code.push(0x0f); // return
             }
             Exit::Unreachable => code.push(0x00), // unreachable after two returning arms
         }
         Ok(())
+    }
+
+    fn save(&self, code: &mut Vec<u8>, outputs: &[Id]) {
+        for &id in outputs.iter().rev() {
+            code.push(0x21); // local.set
+            uleb(code, self.slots.get(id));
+        }
     }
 
     fn arguments(&mut self, code: &mut Vec<u8>, arguments: &[Id]) -> Answer<()> {

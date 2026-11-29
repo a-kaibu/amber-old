@@ -42,13 +42,13 @@ struct Bounds<'a> {
     module: &'a ssa::Module,
     width: Width,
     active: BTreeSet<Invocation>,
-    computed: BTreeMap<Invocation, Range>,
+    computed: BTreeMap<Invocation, Vec<Range>>,
     fuel: usize,
 }
 
 enum Outcome {
     Continue,
-    Yield(Range),
+    Yield(Vec<Range>),
     Finished,
 }
 
@@ -103,32 +103,34 @@ fn check_constants(function: &Function, block: &Block, width: Width) -> Answer<(
             }
         }
     }
-    if let Exit::Return(id) | Exit::Yield(id) = block.exit {
-        check(id)?;
+    if let Exit::Return(value) | Exit::Yield(value) = &block.exit {
+        for id in &value.ids {
+            check(*id)?;
+        }
     }
     Ok(())
 }
 
 impl Bounds<'_> {
-    fn call(&mut self, index: usize, arguments: Vec<Range>, depth: usize) -> Answer<Range> {
-        let signature = &self.program.symbols.signatures[index];
+    fn call(&mut self, index: usize, arguments: Vec<Range>, depth: usize) -> Answer<Vec<Range>> {
+        let name = &self.program.symbols.signatures[index].name;
+        let function = &self.module.functions[&index];
         let invocation = (index, arguments);
-        if let Some(&result) = self.computed.get(&invocation) {
-            return Ok(result);
+        if let Some(result) = self.computed.get(&invocation) {
+            return Ok(result.clone());
         }
         // Recursive invocations are analyzed for each distinct input range.
         // On a returning path a repeated invocation has its declared range.
         if self.active.contains(&invocation) {
-            return Ok(result_range(signature.output, self.width));
+            return Ok(result_ranges(function, self.width));
         }
         if depth >= 128 {
             return Err(format!(
                 "E_AOT_RANGE: too many distinct call contexts at {}",
-                signature.name
+                name
             ));
         }
         self.active.insert(invocation.clone());
-        let function = &self.module.functions[&index];
         let mut values = invocation.1.iter().copied().map(Some).collect::<Vec<_>>();
         values.resize(function.values.len(), None);
         let mut frame = Frame {
@@ -142,20 +144,20 @@ impl Bounds<'_> {
             if error.starts_with("E_AOT_RANGE:") {
                 error
             } else {
-                format!("E_AOT_RANGE: {error} in {}", signature.name)
+                format!("E_AOT_RANGE: {error} in {name}")
             }
         })?;
         if !matches!(outcome, Outcome::Finished) {
             return Err(format!(
                 "E_AOT_RANGE: SSA range analysis falls through in {}",
-                signature.name
+                name
             ));
         }
         let result = frame
             .returned
-            .unwrap_or_else(|| result_range(signature.output, self.width));
+            .unwrap_or_else(|| result_ranges(function, self.width));
         self.active.remove(&invocation);
-        self.computed.insert(invocation, result);
+        self.computed.insert(invocation, result.clone());
         Ok(result)
     }
 
@@ -173,9 +175,10 @@ impl Bounds<'_> {
                         self.width,
                     )?);
                 }
-                Instruction::Call(id, callee, arguments) => {
-                    frame.values[*id] =
-                        Some(self.call(*callee, frame.arguments(arguments)?, frame.depth + 1)?);
+                Instruction::Call(ids, callee, arguments) => {
+                    let returned =
+                        self.call(*callee, frame.arguments(arguments)?, frame.depth + 1)?;
+                    frame.assign(ids, returned);
                 }
                 Instruction::If {
                     condition,
@@ -193,24 +196,23 @@ impl Bounds<'_> {
                         }
                         match self.block(branch, frame)? {
                             Outcome::Continue => continues = true,
-                            Outcome::Yield(range) => join(&mut yielded, range),
+                            Outcome::Yield(ranges) => join(&mut yielded, ranges),
                             Outcome::Finished => {}
                         }
                     }
-                    if let Some(id) = result {
-                        frame.values[*id] =
-                            Some(yielded.ok_or("missing range of an SSA branch value")?);
+                    if let Some(ids) = result {
+                        frame.assign(ids, yielded.ok_or("missing range of an SSA branch value")?);
                     } else if !continues {
                         return Ok(Outcome::Finished);
                     }
                 }
             }
         }
-        Ok(match block.exit {
+        Ok(match &block.exit {
             Exit::Continue => Outcome::Continue,
-            Exit::Yield(id) => Outcome::Yield(frame.value(id)?),
-            Exit::Return(id) => {
-                let value = frame.value(id)?;
+            Exit::Yield(value) => Outcome::Yield(frame.arguments(&value.ids)?),
+            Exit::Return(value) => {
+                let value = frame.arguments(&value.ids)?;
                 join(&mut frame.returned, value);
                 Outcome::Finished
             }
@@ -222,7 +224,7 @@ impl Bounds<'_> {
 struct Frame<'a> {
     function: &'a Function,
     values: Vec<Option<Range>>,
-    returned: Option<Range>,
+    returned: Option<Vec<Range>>,
     depth: usize,
     width: Width,
 }
@@ -240,21 +242,39 @@ impl Frame<'_> {
     fn arguments(&self, values: &[Id]) -> Answer<Vec<Range>> {
         values.iter().map(|id| self.value(*id)).collect()
     }
-}
 
-fn result_range(kind: Kind, width: Width) -> Range {
-    match kind {
-        Kind::Bool => Range::BOOL,
-        Kind::Int => {
-            let (low, high) = width.limits();
-            Range { low, high }
+    fn assign(&mut self, ids: &[Id], ranges: Vec<Range>) {
+        debug_assert_eq!(ids.len(), ranges.len());
+        for (&id, range) in ids.iter().zip(ranges) {
+            self.values[id] = Some(range);
         }
-        _ => unreachable!("validated scalar AOT kind"),
     }
 }
 
-fn join(range: &mut Option<Range>, additional: Range) {
-    *range = Some(range.map_or(additional, |previous| previous.join(additional)));
+fn result_ranges(function: &Function, width: Width) -> Vec<Range> {
+    function
+        .returns
+        .iter()
+        .map(|kind| match kind {
+            Kind::Bool => Range::BOOL,
+            Kind::Int => {
+                let (low, high) = width.limits();
+                Range { low, high }
+            }
+            _ => unreachable!("validated scalar AOT kind"),
+        })
+        .collect()
+}
+
+fn join(ranges: &mut Option<Vec<Range>>, additional: Vec<Range>) {
+    if let Some(previous) = ranges {
+        debug_assert_eq!(previous.len(), additional.len());
+        for (previous, range) in previous.iter_mut().zip(additional) {
+            *previous = previous.join(range);
+        }
+    } else {
+        *ranges = Some(additional);
+    }
 }
 
 fn builtin(op: Builtin, args: &[Range], width: Width) -> Answer<Range> {
