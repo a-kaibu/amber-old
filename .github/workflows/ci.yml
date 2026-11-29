@@ -230,6 +230,11 @@ jobs:
             exit 1
           fi
           grep -q E_AOT_RANGE build/overflow-error
+          printf '%s\n' 'module immediates layer app;' 'fn ordered(low: Int, high: Int) -> Bool effects {} { return low < high; }' 'fn main() -> Bool effects {} { return ordered(-65, -64) && ordered(63, 64) && ordered(-9223372036854775808, 9223372036854775807); }' > build/immediates.amber
+          PATH= "$amber" build --aot --target wasm32-wasip3 build/immediates.amber -o build/immediates.wasm
+          PATH= build/wasmtime run --dir . "$wasm" build --aot --target wasm32-wasip3 build/immediates.amber -o build/immediates-wasi.wasm
+          cmp build/immediates.wasm build/immediates-wasi.wasm
+          PATH= build/wasmtime run build/immediates.wasm
           printf 'module folded layer app; fn unused() -> Int effects {} { return 340282366920938463463374607431768211455; } fn main() -> Bool effects {} { return ((9223372036854775807 + 1) * 9223372036854775807 > 0) && (true || unused() == 0); }\n' > build/folded.amber
           PATH= "$amber" build --aot --target x86_64-linux build/folded.amber -o build/folded
           PATH= build/folded

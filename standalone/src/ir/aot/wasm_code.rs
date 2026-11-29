@@ -1,4 +1,4 @@
-use super::{Answer, Value, sleb, ssa, uleb, wasm_scalar, wide::Wide};
+use super::{Answer, Builtin, Program, Value, ssa, wide::Wide};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -6,26 +6,55 @@ pub(super) fn emit(
     function: &Function,
     functions: &BTreeMap<usize, usize>,
     runtime: &mut Option<Wide>,
+    compiler: &Program,
 ) -> Answer<Vec<u8>> {
     let slots = function.slots();
-    let locals = slots.count - function.parameters;
-    let mut code = if locals == 0 {
-        vec![0]
-    } else {
-        let mut declarations = vec![1];
-        uleb(&mut declarations, locals);
-        declarations.push(0x7e); // i64
-        declarations
-    };
+    let locals = (slots.count - function.parameters) as u64;
     let mut lowering = Lowering {
         function,
         functions,
         slots,
         runtime,
     };
-    lowering.block(&mut code, &function.body, None)?;
-    code.push(0x0b); // end function
-    Ok(code)
+    let mut operations = Vec::new();
+    lowering.block(&mut operations, &function.body, None)?;
+    compiler.text_entry(
+        "a_wasm_function_body",
+        &[&locals.to_le_bytes(), &operations],
+        &mut crate::no_solver,
+    )
+}
+
+// These are transport tags for compiler/backend/wasm.amber.
+#[repr(u8)]
+enum Operation {
+    Const = 1,
+    Get,
+    Set,
+    Call,
+    If,
+    Else,
+    End,
+    Return,
+    Unreachable,
+    Add,
+    Sub,
+    Mul,
+    Neg,
+    Not,
+    Equal,
+    Different,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+impl Operation {
+    fn encode(self, operations: &mut Vec<u8>, operand: i64) {
+        operations.push(self as u8);
+        operations.extend(operand.to_le_bytes());
+    }
 }
 
 struct Lowering<'a, 'runtime> {
@@ -41,17 +70,12 @@ impl Lowering<'_, '_> {
             match operation {
                 Instruction::Primitive(result, primitive, arguments) => {
                     self.arguments(code, arguments)?;
-                    if let Some(runtime) = &self.runtime {
-                        runtime.operation(code, *primitive);
-                    } else {
-                        wasm_scalar(code, *primitive);
-                    }
+                    self.primitive(code, *primitive);
                     self.save(code, &[*result]);
                 }
                 Instruction::Call(results, function, arguments) => {
                     self.arguments(code, arguments)?;
-                    code.push(0x10); // call
-                    uleb(code, self.functions[function]);
+                    Operation::Call.encode(code, self.functions[function] as i64);
                     self.save(code, results);
                 }
                 Instruction::If {
@@ -61,12 +85,11 @@ impl Lowering<'_, '_> {
                     result,
                 } => {
                     self.value(code, *condition)?;
-                    code.push(0xa7); // i32.wrap_i64 (Bool immediate)
-                    code.extend([0x04, 0x40]); // if with no stack results
+                    Operation::If.encode(code, 0);
                     self.block(code, yes, result.as_deref())?;
-                    code.push(0x05); // else
+                    Operation::Else.encode(code, 0);
                     self.block(code, no, result.as_deref())?;
-                    code.push(0x0b); // end if
+                    Operation::End.encode(code, 0);
                 }
             }
         }
@@ -78,17 +101,41 @@ impl Lowering<'_, '_> {
             }
             Exit::Return(value) => {
                 self.arguments(code, &value.ids)?;
-                code.push(0x0f); // return
+                Operation::Return.encode(code, 0);
             }
-            Exit::Unreachable => code.push(0x00), // unreachable after two returning arms
+            Exit::Unreachable => Operation::Unreachable.encode(code, 0),
         }
         Ok(())
     }
 
+    fn primitive(&self, code: &mut Vec<u8>, builtin: Builtin) {
+        let (operation, helper) = match builtin {
+            Builtin::Add => (Operation::Add, "add"),
+            Builtin::Sub => (Operation::Sub, "sub"),
+            Builtin::Mul => (Operation::Mul, "mul"),
+            Builtin::Neg => (Operation::Neg, "neg"),
+            Builtin::Not => {
+                Operation::Not.encode(code, 0);
+                return;
+            }
+            Builtin::Equal | Builtin::IntEqual => (Operation::Equal, "equal"),
+            Builtin::Different => (Operation::Different, "equal"),
+            Builtin::Less => (Operation::Less, "compare"),
+            Builtin::LessEqual => (Operation::LessEqual, "compare"),
+            Builtin::Greater => (Operation::Greater, "compare"),
+            Builtin::GreaterEqual => (Operation::GreaterEqual, "compare"),
+            _ => unreachable!("validated Wasm numeric operation"),
+        };
+        let helper = self
+            .runtime
+            .as_ref()
+            .map_or(0, |runtime| runtime.helper_index(helper) as i64 + 1);
+        operation.encode(code, helper);
+    }
+
     fn save(&self, code: &mut Vec<u8>, outputs: &[Id]) {
         for &id in outputs.iter().rev() {
-            code.push(0x21); // local.set
-            uleb(code, self.slots.get(id));
+            Operation::Set.encode(code, self.slots.get(id) as i64);
         }
     }
 
@@ -101,7 +148,7 @@ impl Lowering<'_, '_> {
 
     fn value(&mut self, code: &mut Vec<u8>, value: Id) -> Answer<()> {
         match &self.function.values[value].constant {
-            Some(Value::Bool(value)) => code.extend([0x42, u8::from(*value)]),
+            Some(Value::Bool(value)) => Operation::Const.encode(code, i64::from(*value)),
             Some(Value::Int(value)) => {
                 let value = if let Some(runtime) = &mut self.runtime {
                     runtime.constant(value)?
@@ -109,13 +156,9 @@ impl Lowering<'_, '_> {
                     i64::try_from(value.as_ref())
                         .map_err(|_| "narrow SSA constant exceeds signed 64-bit range")?
                 };
-                code.push(0x42); // i64.const
-                sleb(code, value);
+                Operation::Const.encode(code, value);
             }
-            None => {
-                code.push(0x20); // local.get
-                uleb(code, self.slots.get(value));
-            }
+            None => Operation::Get.encode(code, self.slots.get(value) as i64),
             _ => return Err("unsupported Wasm SSA value".into()),
         }
         Ok(())

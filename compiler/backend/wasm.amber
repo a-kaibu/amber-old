@@ -7,6 +7,70 @@ fn wasm_optional_section(id: Int, contents: String) -> String effects {} {
     return wasm_section(id, contents);
 }
 
+fn wasm_local_declarations(count: Int) -> String effects {} {
+    if count == 0 { return "\x00"; }
+    return three("\x01", binary_uleb(count), "\x7e");
+}
+
+fn wasm_numeric_operation(tag: Int, helper: Int) -> String effects {} {
+    if tag == 14 { return "\x50\xad"; }
+    if helper == 0 {
+        if tag == 10 { return "\x7c"; }
+        if tag == 11 { return "\x7d"; }
+        if tag == 12 { return "\x7e"; }
+        if tag == 13 { return "\x42\x7f\x7e"; }
+        if tag == 15 { return "\x51\xad"; }
+        if tag == 16 { return "\x52\xad"; }
+        if tag == 17 { return "\x53\xad"; }
+        if tag == 18 { return "\x57\xad"; }
+        if tag == 19 { return "\x55\xad"; }
+        if tag == 20 { return "\x59\xad"; }
+    } else {
+        let call = pair("\x10", binary_uleb(helper - 1));
+        if 10 <= tag && tag <= 13 { return call; }
+        if tag == 15 { return pair(call, "\xad"); }
+        if tag == 16 { return pair(call, "\x45\xad"); }
+        if tag == 17 { return pair(call, "\x41\x00\x48\xad"); }
+        if tag == 18 { return pair(call, "\x41\x00\x4c\xad"); }
+        if tag == 19 { return pair(call, "\x41\x00\x4a\xad"); }
+        if tag == 20 { return pair(call, "\x41\x00\x4e\xad"); }
+    }
+    return text.fail("invalid Wasm numeric operation");
+}
+
+// The SSA adapter supplies fixed-width records with one tag and a little-endian
+// signed 64-bit operand. Only Amber assigns Wasm opcodes and encodes immediates.
+fn wasm_operation(records: String, at: Int) -> String effects {} {
+    let tag = text.byte(records, at);
+    if tag == 5 { return "\xa7\x04\x40"; }
+    if tag == 6 { return "\x05"; }
+    if tag == 7 { return "\x0b"; }
+    if tag == 8 { return "\x0f"; }
+    if tag == 9 { return "\x00"; }
+    let value = binary_read_le(records, at + 1, 8);
+    if tag == 1 {
+        if value < 9223372036854775808 { return pair("\x42", binary_sleb(value)); }
+        return pair("\x42", binary_sleb(value - 18446744073709551616));
+    }
+    if tag == 2 { return pair("\x20", binary_uleb(value)); }
+    if tag == 3 { return pair("\x21", binary_uleb(value)); }
+    if tag == 4 { return pair("\x10", binary_uleb(value)); }
+    return wasm_numeric_operation(tag, value);
+}
+
+fn wasm_operations(records: String, at: Int, count: Int) -> String effects {} {
+    if count == 0 { return ""; }
+    if count == 1 { return wasm_operation(records, at); }
+    let left = binary_division(count, 2, 1).quotient;
+    return pair(wasm_operations(records, at, left), wasm_operations(records, at + left * 9, count - left));
+}
+
+fn wasm_function_body(locals: String, records: String) -> String effects {} {
+    let size = binary_division(text.length(records), 9, 1);
+    if text.length(locals) != 8 || size.remainder != 0 { return text.fail("invalid Wasm body records"); }
+    return three(wasm_local_declarations(binary_read_le(locals, 0, 8)), wasm_operations(records, 0, size.quotient), "\x0b");
+}
+
 fn link_wasm_module(types: String, functions: String, memory: String, globals: String,
                     exports: String, code: String, data: String, target: String) -> String effects {} {
     let declarations = three("\x00asm\x01\x00\x00\x00", wasm_section(1, types), wasm_section(3, functions));

@@ -92,7 +92,7 @@ pub(super) fn wasm(
         uleb(&mut functions, type_base + number);
     }
     for function in module.functions.values() {
-        let body = wasm_code::emit(function, &function_indexes, &mut runtime)?;
+        let body = wasm_code::emit(function, &function_indexes, &mut runtime, compiler)?;
         uleb(&mut bodies, body.len());
         bodies.extend(body);
     }
@@ -127,29 +127,6 @@ pub(super) fn wasm(
         ],
         &mut crate::no_solver,
     )
-}
-
-fn wasm_scalar(code: &mut Vec<u8>, op: Builtin) {
-    use Builtin::*;
-    match op {
-        Add => code.push(0x7c), // i64.add
-        Sub => code.push(0x7d),
-        Mul => code.push(0x7e),
-        Neg => code.extend([0x42, 0x7f, 0x7e]), // i64.const -1; i64.mul
-        comparison => {
-            let instruction = match comparison {
-                Not => 0x50, // i64.eqz
-                Equal | IntEqual => 0x51,
-                Different => 0x52,
-                Less => 0x53,
-                Greater => 0x55,
-                LessEqual => 0x57,
-                GreaterEqual => 0x59,
-                _ => unreachable!("validated comparison"),
-            };
-            code.extend([instruction, 0xad]); // i64.extend_i32_u
-        }
-    }
 }
 
 fn uleb(bytes: &mut Vec<u8>, mut value: usize) {

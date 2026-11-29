@@ -24,6 +24,24 @@ fn binary_uleb(value: Int) -> String effects {} {
     return pair(binary_byte(parts.remainder + 128), binary_uleb(parts.quotient));
 }
 
+fn binary_sleb(value: Int) -> String effects {} {
+    if -64 <= value && value < 64 {
+        if value < 0 { return binary_byte(value + 128); }
+        return binary_byte(value);
+    }
+    if value < 0 {
+        let parts = binary_division(-value - 1, 128, 1);
+        return pair(binary_byte(255 - parts.remainder), binary_sleb(-parts.quotient - 1));
+    }
+    let parts = binary_division(value, 128, 1);
+    return pair(binary_byte(parts.remainder + 128), binary_sleb(parts.quotient));
+}
+
+fn binary_read_le(bytes: String, start: Int, count: Int) -> Int effects {} {
+    if count == 0 { return 0; }
+    return text.byte(bytes, start) + 256 * binary_read_le(bytes, start + 1, count - 1);
+}
+
 fn binary_le(value: Int, count: Int) -> String effects {} {
     if count == 0 { return ""; }
     let parts = binary_division(value, 256, 1);

@@ -1,4 +1,4 @@
-use super::{Answer, Builtin, sleb, uleb, wasm_scalar};
+use super::{Answer, sleb, uleb};
 use crate::wasm_format::{section, unsigned};
 use num_bigint::{BigInt, Sign};
 use std::collections::BTreeMap;
@@ -84,25 +84,8 @@ impl Wide {
         Ok(address)
     }
 
-    pub(super) fn operation(&self, code: &mut Vec<u8>, operation: Builtin) {
-        use Builtin::*;
-        let (target, after): (&str, &[u8]) = match operation {
-            Add => ("add", &[]),
-            Sub => ("sub", &[]),
-            Mul => ("mul", &[]),
-            Neg => ("neg", &[]),
-            Equal | IntEqual => ("equal", &[0xad]),
-            Different => ("equal", &[0x45, 0xad]),
-            Less => ("compare", &[0x41, 0, 0x48, 0xad]), // i32.const 0; i32.lt_s; i64.extend_i32_u
-            LessEqual => ("compare", &[0x41, 0, 0x4c, 0xad]),
-            Greater => ("compare", &[0x41, 0, 0x4a, 0xad]),
-            GreaterEqual => ("compare", &[0x41, 0, 0x4e, 0xad]),
-            Not => return wasm_scalar(code, operation),
-            _ => unreachable!("validated arbitrary-precision operation"),
-        };
-        code.push(0x10); // call
-        uleb(code, self.helpers[target]);
-        code.extend_from_slice(after);
+    pub(super) fn helper_index(&self, name: &str) -> usize {
+        self.helpers[name]
     }
 
     pub(super) fn memory(&self) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
