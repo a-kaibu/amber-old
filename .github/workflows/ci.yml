@@ -447,6 +447,7 @@ jobs:
           cp standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$work/amber.wasm"
           docker pull ubuntu:24.04
           docker run --rm -i --network none --user "$(id -u):$(id -g)" \
+            --env HOME=/workspace --env XDG_CACHE_HOME=/workspace/.cache \
             --mount "type=bind,source=$work,destination=/workspace" --workdir /workspace \
             ubuntu:24.04 /bin/sh -eu <<'EOF'
           for tool in go rustc cargo gcc clang ld wasm-ld; do
