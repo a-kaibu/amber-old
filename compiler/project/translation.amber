@@ -87,7 +87,7 @@ fn translation_trace_effects(names: String) -> Bool effects {} {
     if same(names, "") { return true; }
     let first = first_word(names);
     let basic = same(first, "Clock") || same(first, "Random") || same(first, "Storage") || same(first, "Foreign");
-    return (basic || same(first, "Network") || same(first, "Process")) && translation_trace_effects(other_words(names));
+    return (basic || same(first, "Network") || same(first, "Process") || same(first, "Schedule")) && translation_trace_effects(other_words(names));
 }
 
 fn translation_scope(ctx: Core, bindings: String, capabilities: String, trace: Bool) -> Core effects {} {

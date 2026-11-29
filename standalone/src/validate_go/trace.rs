@@ -18,6 +18,7 @@ pub(super) const DECLARATIONS: &str = concat!(
     "(declare-fun amber_trace_received_value (Int) Int)\n",
     "(declare-fun amber_trace_local_found (Int) Bool)\n",
     "(declare-fun amber_trace_local_value (Int) Int)\n",
+    "(declare-fun amber_trace_left_lane (Int) Bool)\n",
     "(declare-fun amber_trace_foreign_int (Int) Int)\n",
     "(declare-fun amber_trace_foreign_bool (Int) Bool)\n",
 );
@@ -29,6 +30,7 @@ pub(super) enum Capability {
     Storage,
     Network,
     Process,
+    Schedule,
     Foreign,
 }
 
@@ -126,6 +128,7 @@ impl Effect {
 enum EventKind {
     Builtin(Effect),
     External(String),
+    Schedule,
 }
 
 #[derive(PartialEq, Eq)]
@@ -139,6 +142,7 @@ struct Event {
 #[derive(Clone)]
 pub(super) struct Cursor {
     position: String,
+    groups: String,
     guard: String,
 }
 
@@ -147,6 +151,7 @@ impl Cursor {
         let guard = bounded(and(&self.guard, condition))?;
         Ok(Self {
             position: self.position.clone(),
+            groups: self.groups.clone(),
             guard,
         })
     }
@@ -154,6 +159,7 @@ impl Cursor {
     pub(super) fn join(self, condition: &str, yes: Self, no: Self) -> Answer<Self> {
         Ok(Self {
             position: bounded(choose(condition, &yes.position, &no.position))?,
+            groups: bounded(choose(condition, &yes.groups, &no.groups))?,
             guard: self.guard,
         })
     }
@@ -171,6 +177,7 @@ impl Trace {
         Self {
             cursor: Cursor {
                 position: "0".into(),
+                groups: "0".into(),
                 guard: "true".into(),
             },
             events: Vec::new(),
@@ -194,7 +201,7 @@ impl Trace {
         let stream = match sort {
             Sort::Int => "amber_trace_foreign_int",
             Sort::Bool => "amber_trace_foreign_bool",
-            Sort::OptionInt | Sort::String => {
+            Sort::OptionInt | Sort::PairBool | Sort::String => {
                 return Err("unsupported Go foreign result type".into());
             }
         };
@@ -219,6 +226,33 @@ impl Trace {
         conjoin(&self.guarantees)
     }
 
+    pub(super) fn begin_group(&mut self) -> Answer<String> {
+        let next = advance(&self.cursor.groups)?;
+        Ok(std::mem::replace(&mut self.cursor.groups, next))
+    }
+
+    pub(super) fn scheduled_step(
+        &mut self,
+        group: &str,
+        left: Option<usize>,
+        right: Option<usize>,
+    ) -> Answer<String> {
+        let (take_left, step, lane) = match (left, right) {
+            (Some(left), Some(right)) => {
+                let condition =
+                    bounded(format!("(amber_trace_left_lane {})", self.cursor.position))?;
+                let step = choose(&condition, &left.to_string(), &right.to_string());
+                let lane = choose(&condition, "0", "1");
+                (condition, step, lane)
+            }
+            (Some(left), None) => ("true".into(), left.to_string(), "0".into()),
+            (None, Some(right)) => ("false".into(), right.to_string(), "1".into()),
+            (None, None) => return Err("expected a runnable schedule lane".into()),
+        };
+        self.push(EventKind::Schedule, vec![group.to_owned(), step, lane])?;
+        Ok(take_left)
+    }
+
     fn push(&mut self, kind: EventKind, arguments: Vec<String>) -> Answer<()> {
         let position = &self.cursor.position;
         if self.cursor.guard == "false" {
@@ -235,11 +269,7 @@ impl Trace {
             guard: self.cursor.guard.clone(),
             arguments,
         });
-        self.cursor.position = if let Ok(index) = position.parse::<u32>() {
-            (index + 1).to_string()
-        } else {
-            format!("(+ {position} 1)")
-        };
+        self.cursor.position = advance(position)?;
         Ok(())
     }
 
@@ -338,11 +368,18 @@ fn equal(left: &str, right: &str) -> String {
     format!("(= {left} {right})")
 }
 
-fn choose(condition: &str, yes: &str, no: &str) -> String {
+pub(super) fn choose(condition: &str, yes: &str, no: &str) -> String {
     match condition {
         "true" => yes.into(),
         "false" => no.into(),
         _ if yes == no => yes.into(),
         _ => format!("(ite {condition} {yes} {no})"),
     }
+}
+
+fn advance(term: &str) -> Answer<String> {
+    if let Ok(index) = term.parse::<u32>() {
+        return Ok((index + 1).to_string());
+    }
+    bounded(format!("(+ {term} 1)"))
 }

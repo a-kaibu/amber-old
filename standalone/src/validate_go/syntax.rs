@@ -2,6 +2,9 @@ use super::{Sort, lex, trace::Effect};
 use crate::ir::Answer;
 use serde_json::Value as Json;
 
+mod schedule;
+pub(super) use schedule::LaneStep;
+
 pub(super) enum Expression<'a> {
     Name(&'a str),
     Literal(&'a str),
@@ -13,6 +16,10 @@ pub(super) enum Expression<'a> {
     Intrinsic(&'a str, Vec<Expression<'a>>),
     Effect(Effect, Vec<Expression<'a>>),
     OptionInt(Option<Box<Expression<'a>>>),
+    Parallel([Vec<LaneStep<'a>>; 2]),
+    IsBoolPair(&'a str),
+    BoolPairField(&'a str, usize),
+    MatchBoolPair(Box<Expression<'a>>, [&'a str; 2], Box<Expression<'a>>),
     Choose(
         Box<Expression<'a>>,
         Box<Expression<'a>>,
@@ -27,6 +34,7 @@ pub(super) enum Statement<'a> {
     Return(Expression<'a>),
     Bind(&'a str, Expression<'a>),
     If(Expression<'a>, Block<'a>, Option<Block<'a>>),
+    PanicMatch,
 }
 
 pub(super) fn body<'a>(tokens: &[&'a str]) -> Answer<Block<'a>> {
@@ -78,6 +86,10 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
         ("effect", [name, values @ ..]) => {
             Expression::Effect(Effect::amber(string(name)?)?, amber_arguments(values)?)
         }
+        ("parallel", [left, right]) => {
+            Expression::Parallel([schedule::amber_lane(left)?, schedule::amber_lane(right)?])
+        }
+        ("match", [subject, arms]) => schedule::amber_pair_match(subject, arms)?,
         ("typed-variant", [layout, tag, fields @ ..]) => {
             let variants = &layout["variants"];
             if variants["None"]["symbol"] != "amber_none"
@@ -206,6 +218,12 @@ impl<'a> Parser<'a, '_> {
                 self.take("=")?;
                 Ok(Statement::Bind(first, self.expression(0, depth)?))
             }
+            "panic" => {
+                self.take("(")?;
+                self.take("\"unreachable enum match\"")?;
+                self.take(")")?;
+                Ok(Statement::PanicMatch)
+            }
             name if lex::identifier(name)
                 && !matches!(
                     name,
@@ -278,12 +296,17 @@ impl<'a> Parser<'a, '_> {
             }
             receiver @ ("amber_sim" | "amber_storage") if self.consume(".") => {
                 let method = self.token()?;
+                if receiver == "amber_sim" && method == "Parallel" {
+                    return self.parallel(depth);
+                }
                 let effect = Effect::go(receiver, method)?;
                 Ok(Expression::Effect(effect, self.arguments(depth)?))
             }
             name if lex::identifier(name) => {
                 if self.peek() == "(" {
                     Ok(Expression::Call(name, self.arguments(depth)?))
+                } else if self.consume(".") {
+                    self.pair_member(name)
                 } else {
                     Ok(Expression::Name(name))
                 }

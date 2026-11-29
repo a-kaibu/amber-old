@@ -285,6 +285,49 @@ jobs:
             fi
             grep -q E_GO_EQUIVALENCE build/effects-error
           done
+      - name: Compare parallel schedule traces on native Amber and Preview 3
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=examples/billing/concurrency.amber
+          PATH= "$amber" emit-go "$source" build/schedule.go
+          PATH= "$amber" validate-go "$source" build/schedule.go --strict > build/schedule-native.json
+          PATH= build/wasmtime run --dir . "$wasm" validate-go "$source" build/schedule.go --strict > build/schedule-wasi.json
+          cmp build/schedule-native.json build/schedule-wasi.json
+          grep -Fq '"verified":["a_add_receipt","a_racy_receipts","a_safe_receipts"]' build/schedule-native.json
+          sed '0,/Load(amber.Integer("1"))/s//Load(amber.Integer("2"))/' build/schedule.go > build/schedule-changed.go
+          if PATH= "$amber" validate-go "$source" build/schedule-changed.go --strict 2>build/schedule-error; then
+            exit 1
+          fi
+          grep -q E_GO_EQUIVALENCE build/schedule-error
+          cat > build/schedule-shape.amber <<'EOF'
+          module scheduling layer app;
+          fn done() -> Bool effects {Schedule} {
+              let completed = parallel { let ready = true; return ready; } and { return true; };
+              return match completed { Both(left, right) => left && right };
+          }
+          fn nested() -> Bool effects {Schedule} {
+              let completed = parallel { return done(); } and { return true; };
+              return match completed { Both(left, right) => left && right };
+          }
+          EOF
+          PATH= "$amber" emit-go build/schedule-shape.amber build/schedule-shape.go
+          PATH= "$amber" validate-go build/schedule-shape.amber build/schedule-shape.go --strict
+          python3 - <<'PY'
+          from pathlib import Path
+          baseline = Path("build/schedule-shape.go").read_text()
+          before = '\n'.join(('var a_ready amber.Bool', 'return []func() any{',
+              'func() any { a_ready = true; _ = a_ready; return nil },',
+              'func() any { return a_ready },'))
+          after = 'return []func() any{\nfunc() any { return true },'
+          assert baseline.count(before) == 1
+          Path("build/schedule-collapsed.go").write_text(baseline.replace(before, after))
+          PY
+          if PATH= "$amber" validate-go build/schedule-shape.amber build/schedule-collapsed.go --strict 2>build/schedule-error; then
+            exit 1
+          fi
+          grep -q E_GO_EQUIVALENCE build/schedule-error
       - name: Initialize projects and analyze contracts without Go
         run: |
           set -eu

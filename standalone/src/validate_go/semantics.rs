@@ -8,6 +8,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+mod schedule;
+
 const MAX_FORMULA_BYTES: usize = 1_048_576;
 
 #[derive(Clone)]
@@ -210,27 +212,43 @@ impl<'a> Candidate<'a> {
                     }
                     self.expression(expression, &scope, depth)?
                 }
+                Statement::PanicMatch => return Err("Go match can reach panic".into()),
                 Statement::If(condition, yes, no) => {
                     let condition = self.expression(condition, &scope, depth)?;
-                    if let Some(no) = no.as_ref()
-                        && !no.is_empty()
-                        && !remaining.is_empty()
-                    {
-                        return Err("unsupported continuation after Go if/else".into());
+                    if condition.sort != Sort::Bool {
+                        return Err("Go if requires a Bool condition".into());
                     }
-                    let yes_scope = scope.clone();
-                    let no = no.as_deref().unwrap_or(remaining);
-                    let (yes, no) = self.branches(
-                        &condition.term,
-                        |candidate| candidate.block(yes, yes_scope, depth),
-                        |candidate| candidate.block(no, scope, depth),
-                    )?;
-                    if condition.sort != Sort::Bool || yes.sort != no.sort {
-                        return Err("incompatible Go if branches".into());
+                    if no.is_none() && matches!(remaining, [Statement::PanicMatch]) {
+                        if condition.term != "true" || scope.contains_key("panic") {
+                            return Err("Go match can reach panic".into());
+                        }
+                        let matched = self.block(yes, scope, depth)?;
+                        Value::bounded(
+                            matched.term,
+                            matched.sort,
+                            and(condition.safe, matched.safe),
+                        )?
+                    } else {
+                        if let Some(no) = no.as_ref()
+                            && !no.is_empty()
+                            && !remaining.is_empty()
+                        {
+                            return Err("unsupported continuation after Go if/else".into());
+                        }
+                        let yes_scope = scope.clone();
+                        let no = no.as_deref().unwrap_or(remaining);
+                        let (yes, no) = self.branches(
+                            &condition.term,
+                            |candidate| candidate.block(yes, yes_scope, depth),
+                            |candidate| candidate.block(no, scope, depth),
+                        )?;
+                        if yes.sort != no.sort {
+                            return Err("incompatible Go if branches".into());
+                        }
+                        let checked = format!("(ite {} {} {})", condition.term, yes.safe, no.safe);
+                        let term = format!("(ite {} {} {})", condition.term, yes.term, no.term);
+                        Value::bounded(term, yes.sort, and(condition.safe, checked))?
                     }
-                    let checked = format!("(ite {} {} {})", condition.term, yes.safe, no.safe);
-                    let term = format!("(ite {} {} {})", condition.term, yes.term, no.term);
-                    Value::bounded(term, yes.sort, and(condition.safe, checked))?
                 }
             };
             if self.dialect == Dialect::Go
@@ -349,6 +367,34 @@ impl<'a> Candidate<'a> {
                     Sort::OptionInt,
                     value.safe,
                 )
+            }
+            Expression::Parallel(lanes) => self.parallel(lanes, scope, depth),
+            Expression::IsBoolPair(name) => {
+                let value = self.expression(&Expression::Name(name), scope, depth)?;
+                if value.sort != Sort::PairBool {
+                    return Err("Go Bool pair test requires a Bool pair".into());
+                }
+                Value::bounded("true".into(), Sort::Bool, value.safe)
+            }
+            Expression::BoolPairField(name, field) => {
+                let value = self.expression(&Expression::Name(name), scope, depth)?;
+                schedule::pair_field(&value, *field)
+            }
+            Expression::MatchBoolPair(subject, names, arm) => {
+                let value = self.expression(subject, scope, depth)?;
+                let mut matched = scope.clone();
+                for (field, name) in names.iter().enumerate() {
+                    let field = schedule::pair_field(&value, field)?;
+                    matched.insert(
+                        name,
+                        Binding {
+                            value: Value::atom(&field.term, field.sort),
+                            used: Rc::new(Cell::new(true)),
+                        },
+                    );
+                }
+                let result = self.expression(arm, &matched, depth)?;
+                Value::bounded(result.term, result.sort, and(value.safe, result.safe))
             }
             Expression::Effect(effect, expressions) => {
                 let (arity, sort) = effect.signature();
@@ -497,7 +543,10 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
     }
     let input = match name {
         "VariantEqual" => Sort::OptionInt,
-        "Equal" if dialect == Dialect::Go && args[0].sort == Sort::OptionInt => {
+        "Equal"
+            if dialect == Dialect::Go
+                && matches!(args[0].sort, Sort::OptionInt | Sort::PairBool) =>
+        {
             return Err("Go Equal requires scalar operands".into());
         }
         "Equal" => args[0].sort,

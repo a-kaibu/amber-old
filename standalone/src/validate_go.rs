@@ -51,6 +51,8 @@ enum Sort {
     String,
     #[serde(skip)]
     OptionInt,
+    #[serde(skip)]
+    PairBool,
 }
 
 impl Sort {
@@ -70,6 +72,7 @@ impl Sort {
             Self::Bool => "Bool",
             Self::String => "String",
             Self::OptionInt => "(AmberOption Int)",
+            Self::PairBool => "(AmberPair Bool Bool)",
         }
     }
 }
