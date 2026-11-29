@@ -20,7 +20,8 @@ const sources = [
     links: {
       'compiler.amber': '../../source/compiler/compiler/',
       '../SPEC.md': '../specification/',
-      '../bootstrap/seed/compiler.go': 'https://github.com/a-kaibu/amber/blob/main/bootstrap/seed/compiler.go',
+      '../standalone/seed/compiler.ir': 'https://github.com/a-kaibu/amber/blob/main/standalone/seed/compiler.ir',
+      '../standalone/README.md': 'https://github.com/a-kaibu/amber/tree/main/standalone',
     },
   },
 ];

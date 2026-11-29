@@ -27,10 +27,10 @@ fn write_and_read(key: Int, amount: Int, other: Int) -> Int
 ## 変更を承認する
 
 ```sh
-./build/amber snapshot examples/verified/ledger.amber build/ledger.approved
-./build/amber gate examples/verified/ledger.amber build/ledger.approved build/ledger.go
+"$amber" snapshot examples/verified/ledger.amber build/ledger.approved
+"$amber" gate examples/verified/ledger.amber build/ledger.approved build/ledger.ir
 ```
 
-`gate` は公開契約、篩型、プロパティがベースラインに一致し、候補の実装が検証を通ることを要求します。事前条件を満たす反例が見つかると、Z3のモデルを返します。
+`gate` は公開契約、篩型、プロパティ、テスト宣言をベースラインと照合し、実装の検証と承認済みテストの実行を行います。成功時に保存した IR は `run-ir` で実行できます。契約に反する入力が見つかると、ソース位置と反例を返します。
 
 [検証が信頼する構成要素](../reference/specification/#受理と信頼範囲)
