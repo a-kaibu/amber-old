@@ -225,6 +225,42 @@ jobs:
             exit 1
           fi
           grep -q E_GO_EQUIVALENCE build/go-error
+      - name: Independently compare Go String results and escaped literals
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          cat > build/go-strings.amber <<'EOF'
+          module labels layer app;
+          fn is_snow(value: String) -> Bool effects {} ensures result == (value == "雪"); {
+              return value == "雪";
+          }
+          fn choose(primary: Bool, fallback: String) -> String effects {} ensures true; {
+              return if primary { "雪" } else { fallback };
+          }
+          fn describe() -> String effects {Clock} {
+              let instant = sim.now();
+              return if instant == 1700000000 { "first" } else { "later" };
+          }
+          EOF
+          PATH= "$amber" emit-go build/go-strings.amber build/go-strings.go
+          python3 - <<'PY'
+          from pathlib import Path
+          baseline = Path("build/go-strings.go").read_text()
+          before = r'return amber.Equal(a_value, "\u96ea")'
+          equivalent = "return a_value == " + chr(96) + "雪\r" + chr(96)
+          assert baseline.count(before) == 1
+          Path("build/go-strings-equivalent.go").write_text(baseline.replace(before, equivalent))
+          Path("build/go-strings-different.go").write_text(baseline.replace(before, equivalent.replace("雪", "雨")))
+          PY
+          PATH= "$amber" validate-go build/go-strings.amber build/go-strings.go --strict > build/go-strings-native.json
+          PATH= build/wasmtime run --dir . "$wasm" validate-go build/go-strings.amber build/go-strings-equivalent.go --strict > build/go-strings-wasi.json
+          cmp build/go-strings-native.json build/go-strings-wasi.json
+          grep -Fq '"verified":["a_choose","a_describe","a_is_snow"]' build/go-strings-native.json
+          if PATH= "$amber" validate-go build/go-strings.amber build/go-strings-different.go --strict 2>build/go-strings-error; then
+            exit 1
+          fi
+          grep -q E_GO_EQUIVALENCE build/go-strings-error
       - name: Verify Go translation results and ordered effects
         run: |
           set -eu

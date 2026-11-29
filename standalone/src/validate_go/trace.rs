@@ -194,7 +194,9 @@ impl Trace {
         let stream = match sort {
             Sort::Int => "amber_trace_foreign_int",
             Sort::Bool => "amber_trace_foreign_bool",
-            Sort::OptionInt => return Err("unsupported Go foreign option result".into()),
+            Sort::OptionInt | Sort::String => {
+                return Err("unsupported Go foreign result type".into());
+            }
         };
         let response = format!("({stream} {})", self.cursor.position);
         self.push(EventKind::External(name.to_owned()), arguments)?;

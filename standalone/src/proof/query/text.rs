@@ -20,7 +20,7 @@ pub(in crate::proof) fn decode(token: &str) -> Option<Vec<u8>> {
     crate::text::unquote(&spelling)
 }
 
-fn encode(bytes: &[u8]) -> String {
+pub(crate) fn encode(bytes: &[u8]) -> String {
     let spelling = crate::text::quote(bytes, true);
     let mut token = String::from("\"@");
     for value in spelling.bytes() {

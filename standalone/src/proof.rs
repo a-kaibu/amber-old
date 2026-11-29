@@ -6,6 +6,7 @@ pub use execute::{
     Clock, EffectSources, Executable, FaultPlan, Random, Recording, Run, Storage, TestRecording,
     TestReport,
 };
+pub(crate) use query::text::encode as text_literal;
 
 use crate::ir::{Answer, Program};
 use num_bigint::BigInt;

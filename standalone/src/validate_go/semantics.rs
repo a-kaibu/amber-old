@@ -264,7 +264,10 @@ impl<'a> Candidate<'a> {
                 }
                 Err(format!("unknown Go value {name}"))
             }
-            Expression::Literal(_) => Err("unsupported bare Go string literal".into()),
+            Expression::Literal(literal) => {
+                let term = proof::text_literal(&string_bytes(literal)?);
+                Value::bounded(term, Sort::String, "true".into())
+            }
             Expression::Integer(digits) => integer_digits(digits),
             Expression::Not(value) => {
                 let value = self.expression(value, scope, depth)?;
@@ -296,6 +299,19 @@ impl<'a> Candidate<'a> {
                     term,
                     Sort::Bool,
                     and(lhs.safe, format!("(=> {guard} {})", rhs.safe)),
+                )
+            }
+            Expression::Compare(operator, lhs, rhs) => {
+                let lhs = self.expression(lhs, scope, depth)?;
+                let rhs = self.expression(rhs, scope, depth)?;
+                if !matches!(lhs.sort, Sort::Bool | Sort::String) || lhs.sort != rhs.sort {
+                    return Err(format!("Go {operator} requires Bool or String operands"));
+                }
+                let comparison = if *operator == "==" { "=" } else { "distinct" };
+                Value::bounded(
+                    format!("({comparison} {} {})", lhs.term, rhs.term),
+                    Sort::Bool,
+                    and(lhs.safe, rhs.safe),
                 )
             }
             Expression::Call(name, expressions) => {
@@ -434,16 +450,19 @@ impl<'a> Candidate<'a> {
 }
 
 fn integer(literal: &str) -> Answer<Value> {
-    let contents = if let Some(raw) = literal
+    let contents = string_bytes(literal)?;
+    integer_digits(str::from_utf8(&contents).map_err(|_| "invalid Go integer literal")?)
+}
+
+fn string_bytes(literal: &str) -> Answer<Vec<u8>> {
+    if let Some(raw) = literal
         .strip_prefix('`')
         .and_then(|text| text.strip_suffix('`'))
     {
-        raw.replace('\r', "")
+        Ok(raw.bytes().filter(|byte| *byte != b'\r').collect())
     } else {
-        serde_json::from_str::<String>(literal)
-            .map_err(|_| "unsupported Go integer string escape")?
-    };
-    integer_digits(&contents)
+        crate::text::unquote(literal.as_bytes()).ok_or_else(|| "invalid Go String literal".into())
+    }
 }
 
 fn integer_digits(contents: &str) -> Answer<Value> {

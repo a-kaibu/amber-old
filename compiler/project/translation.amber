@@ -5,7 +5,11 @@ fn translation_scalars(ctx: Core, bindings: String, offset: Int) -> Bool effects
     let kind_end = until_byte(bindings, kind_start, 9);
     let entry_end = until_byte(bindings, step(kind_end), 10);
     let kind = base(ctx, text.slice(bindings, kind_start, kind_end));
-    return (same(kind, "Int") || same(kind, "Bool")) && translation_scalars(ctx, bindings, step(entry_end));
+    return translation_scalar(kind) && translation_scalars(ctx, bindings, step(entry_end));
+}
+
+fn translation_scalar(kind: String) -> Bool effects {} {
+    return same(kind, "Int") || same(kind, "Bool") || same(kind, "String");
 }
 
 fn translation_layout_fields(ctx: Core, fields: String) -> String effects {} {
@@ -68,7 +72,7 @@ fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> St
     let kind = base(ctx, output.code);
     if portable { return pair(key, portable_function(ctx, id, params, output.code, effects_decl)); }
     if !same(effects_decl.code, "") && (!trace || !translation_trace_effects(effects_decl.code)) { return pair(key, ":null"); }
-    if (!same(kind, "Int") && !same(kind, "Bool")) || !translation_scalars(ctx, params.bindings, 0) { return pair(key, ":null"); }
+    if !translation_scalar(kind) || !translation_scalars(ctx, params.bindings, 0) { return pair(key, ":null"); }
     let scope = translation_scope(ctx, params.bindings, effects_decl.code, trace);
     let pre = clauses(contract_context(scope, params.bindings, scope.state), effects_decl.next, "requires");
     let body = body_expression(scope, take(source, pre.next, "{"), output.code);

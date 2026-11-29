@@ -8,6 +8,7 @@ pub(super) enum Expression<'a> {
     Integer(&'a str),
     Not(Box<Expression<'a>>),
     Logic(&'a str, Box<Expression<'a>>, Box<Expression<'a>>),
+    Compare(&'a str, Box<Expression<'a>>, Box<Expression<'a>>),
     Call(&'a str, Vec<Expression<'a>>),
     Intrinsic(&'a str, Vec<Expression<'a>>),
     Effect(Effect, Vec<Expression<'a>>),
@@ -61,6 +62,7 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
     Ok(match (tag, arguments) {
         ("var", [name]) => Expression::Name(string(name)?),
         ("int", [digits]) => Expression::Integer(string(digits)?),
+        ("text", [literal]) => Expression::Literal(string(literal)?),
         ("!", [value]) => Expression::Not(Box::new(amber_expression(value)?)),
         ("&&" | "||", [left, right]) => Expression::Logic(
             tag,
@@ -225,6 +227,7 @@ impl<'a> Parser<'a, '_> {
             let priority = match self.peek() {
                 "||" => 1,
                 "&&" => 2,
+                "==" | "!=" => 3,
                 _ => break,
             };
             if priority < minimum {
@@ -234,7 +237,11 @@ impl<'a> Parser<'a, '_> {
             chain += 1;
             nesting(depth + chain)?;
             let right = self.expression(priority + 1, depth + 1)?;
-            value = Expression::Logic(operator, Box::new(value), Box::new(right));
+            value = if priority == 3 {
+                Expression::Compare(operator, Box::new(value), Box::new(right))
+            } else {
+                Expression::Logic(operator, Box::new(value), Box::new(right))
+            };
         }
         Ok(value)
     }
