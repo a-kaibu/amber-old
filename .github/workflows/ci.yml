@@ -516,7 +516,7 @@ jobs:
           fi
           grep -q E_FOREIGN_LINK build/persistent-error
           cmp "$storage" build/persistent-before.json
-      - name: Certify nonlinear integer signs with the independent checker
+      - name: Certify integer products and polynomial identities with the independent checker
         run: |
           set -eu
           amber=standalone/target/release/amber-standalone
@@ -545,6 +545,26 @@ jobs:
             exit 1
           fi
           grep -Fq '"counterexample":{"a_x":1}' build/product-signs-counterexample.json
+          cat > build/polynomial.amber <<'EOF'
+          module polynomial layer app;
+          fn distribute(a: Int, b: Int, c: Int) -> Int effects {}
+              ensures result == a * b + a * c;
+          { return a * (b + c); }
+          fn bounded(a: Int, b: Int) -> Int effects {}
+              requires b >= 0;
+              ensures result >= a * b;
+          { return b * a + b; }
+          EOF
+          PATH= "$amber" certify build/polynomial.amber build/polynomial-native.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" certify build/polynomial.amber build/polynomial-wasi.proof.json
+          cmp build/polynomial-native.proof.json build/polynomial-wasi.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit build/polynomial.amber build/polynomial-native.proof.json
+          PATH= "$amber" emit-go build/polynomial.amber build/polynomial.go
+          sed 's/amber.Mul(a_a, amber.Add(a_b, a_c))/amber.Add(amber.Mul(a_a, a_b), amber.Mul(a_a, a_c))/' build/polynomial.go > build/polynomial-equivalent.go
+          if cmp -s build/polynomial.go build/polynomial-equivalent.go; then
+            exit 1
+          fi
+          PATH= "$amber" validate-go build/polynomial.amber build/polynomial-equivalent.go --strict
       - name: Verify linear protocols and indexed values with the built-in prover
         run: |
           set -eu

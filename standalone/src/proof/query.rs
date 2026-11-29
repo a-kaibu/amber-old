@@ -4,6 +4,7 @@ use num_integer::Integer;
 use num_traits::{One, Zero};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod polynomial;
 mod quantifier;
 mod reduce;
 
@@ -404,6 +405,10 @@ fn compare<const COMPACT: bool>(
     variables: &BTreeMap<String, Sort>,
 ) -> Answer<Choices> {
     compare_affine::<COMPACT>(left, right, strict, variables).or_else(|error| {
+        if let Ok(mut difference) = polynomial::difference(left, right, variables) {
+            difference.bound = -difference.bound - i32::from(strict);
+            return meet::<COMPACT>(&truth(true), &[vec![difference.tighten()]]);
+        }
         let (product, below_zero) = match (left, right) {
             (product, Expr::Atom("0")) => (product, true),
             (Expr::Atom("0"), product) => (product, false),
