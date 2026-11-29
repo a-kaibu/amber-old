@@ -1,0 +1,45 @@
+module decimal layer stdlib;
+
+enum Fixed2 {
+    MinorUnits(Int),
+}
+
+fn from_minor(value: Int) -> Fixed2 effects {}
+    ensures result == Fixed2.MinorUnits(value);
+{
+    return Fixed2.MinorUnits(value);
+}
+
+fn from_parts(whole: Int, fraction: Index<100>) -> Fixed2 effects {}
+    ensures result == Fixed2.MinorUnits(whole * 100 + fraction);
+{
+    return Fixed2.MinorUnits(whole * 100 + fraction);
+}
+
+fn minor_units(value: Fixed2) -> Int effects {}
+    ensures match value { MinorUnits(minor) => result == minor, };
+{
+    return match value { MinorUnits(minor) => minor, };
+}
+
+fn whole(value: Fixed2) -> Int effects {}
+    ensures match value { MinorUnits(minor) => result == minor / 100, };
+{
+    return match value { MinorUnits(minor) => minor / 100, };
+}
+
+fn fraction(value: Fixed2) -> Index<100> effects {}
+    ensures match value { MinorUnits(minor) => result == minor % 100, };
+{
+    return match value { MinorUnits(minor) => minor % 100, };
+}
+
+fn add(left: Fixed2, right: Fixed2) -> Fixed2 effects {}
+    ensures result == match left {
+        MinorUnits(a) => match right {
+            MinorUnits(b) => Fixed2.MinorUnits(a + b),
+        },
+    };
+{
+    return Fixed2.MinorUnits(minor_units(left) + minor_units(right));
+}

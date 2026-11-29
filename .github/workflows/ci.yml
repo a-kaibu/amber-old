@@ -483,6 +483,40 @@ jobs:
             exit 1
           fi
           grep -q E_ARCHITECTURE build/math-architecture
+      - name: Verify and run the bundled fixed-point decimal module
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          project=build/stdlib-decimal
+          mkdir -p "$project"
+          printf '%s\n' '{"stdlib":["decimal"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}' > "$project/policy.json"
+          cat > "$project/main.amber" <<'EOF'
+          module receipt layer app;
+          fn net() -> decimal.Fixed2 effects {} {
+              let refund = decimal.from_parts(-2, 75);
+              let deposit = decimal.from_minor(18446744073709551616);
+              return decimal.add(refund, deposit);
+          }
+          fn fractional_refund() -> Int effects {} {
+              return decimal.fraction(decimal.from_minor(-125));
+          }
+          EOF
+          PATH= "$amber" certify "$project" build/decimal.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit "$project" build/decimal.proof.json
+          PATH= "$amber" build "$project" -o build/decimal-native
+          PATH= build/wasmtime run --dir . "$wasm" build "$project" --runtime-template "$wasm" -o build/decimal.wasm
+          request='{"function":"receipt.net"}'
+          printf '%s' "$request" | PATH= build/decimal-native > build/decimal-native.json
+          printf '%s' "$request" | PATH= build/wasmtime run build/decimal.wasm > build/decimal-wasi.json
+          cmp build/decimal-native.json build/decimal-wasi.json
+          grep -Fxq '{"tag":"MinorUnits","values":[18446744073709551491]}' build/decimal-native.json
+          test "$(printf '%s' '{"function":"receipt.fractional_refund"}' | PATH= build/decimal-native)" = 75
+          printf '%s\n' 'fn invalid() -> decimal.Fixed2 effects {} { return decimal.from_parts(0, 100); }' >> "$project/main.amber"
+          if PATH= "$amber" check "$project" 2>build/decimal-error; then
+            exit 1
+          fi
+          grep -q 'obligation failed for receipt.invalid' build/decimal-error
       - name: Pin offline Amber packages to their source digest
         run: |
           set -eu
