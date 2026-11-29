@@ -125,7 +125,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     let source = project::verification_source(source)?;
     let verified = project::is_verified(&compiler, &source)?;
     let program = if verified {
-        Executable::emit(&compiler, &source, cache)?
+        Executable::emit_project(&compiler, &source, cache)?
     } else {
         compile(&compiler, &source)?
     };

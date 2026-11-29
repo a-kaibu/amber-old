@@ -217,17 +217,21 @@ fn translation_visibility(ctx: Core, id: Token) -> String effects {} {
 }
 
 fn translation_functions(ctx: Core, at: Token, portable: Bool, trace: Bool) -> String effects {} {
-    if at.kind == 0 { return ""; }
+    return translation_functions_until(ctx, at, portable, trace, text.length(ctx.source));
+}
+
+fn translation_functions_until(ctx: Core, at: Token, portable: Bool, trace: Bool, limit: Int) -> String effects {} {
+    if at.kind == 0 || at.start >= limit { return ""; }
     let next = scan(ctx.source, at.end);
     if same(at.spelling, "fn") {
-        return append_json(translation_function(ctx, next, portable, trace), translation_functions(ctx, scan(ctx.source, next.end), portable, trace));
+        return append_json(translation_function(ctx, next, portable, trace), translation_functions_until(ctx, scan(ctx.source, next.end), portable, trace, limit));
     }
     if same(at.spelling, "simulation") {
         let key = text.quote(pair("a_", local_symbol(ctx.source, next)));
         let metadata = portable_scenario(ctx, next, portable);
-        return append_json(pair(key, metadata), translation_functions(ctx, scan(ctx.source, next.end), portable, trace));
+        return append_json(pair(key, metadata), translation_functions_until(ctx, scan(ctx.source, next.end), portable, trace, limit));
     }
-    return translation_functions(ctx, next, portable, trace);
+    return translation_functions_until(ctx, next, portable, trace, limit);
 }
 
 fn portable_scenario(ctx: Core, id: Token, enabled: Bool) -> String effects {} {
@@ -250,6 +254,19 @@ fn verified_scalar_module(source: String, mode: String) -> String effects {} {
     let schema = three("{\"schema\":", text.quote(ctx.schema), ",\"functions\":{");
     let trace = same(mode, "trace");
     return three(schema, translation_functions(trace_context(ctx, trace), start, same(mode, "portable"), trace), "}}");
+}
+
+fn verified_project_schema(source: String) -> String effects {} {
+    let context = verification_context(source, module_start(source));
+    return context.schema;
+}
+
+fn verified_module_plan(source: String, schema: String, start: String, stop: String) -> String effects {} {
+    let context = pure_context(source, module_start(source), "", false, "", schema);
+    let header = read_module_header(source, scan(source, amber_number(start)));
+    let limit = amber_number(stop);
+    let checked = declarations_until(context, header.body, "", limit);
+    return translation_functions_until(context, header.body, true, false, limit);
 }
 
 fn verified_test_module(source: String, selection: String) -> String effects {} {

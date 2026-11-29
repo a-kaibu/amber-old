@@ -9,6 +9,8 @@ use std::rc::Rc;
 
 mod direct;
 mod plan;
+#[cfg(not(target_family = "wasm"))]
+mod project_build;
 mod simulation;
 mod tests;
 pub use simulation::{Clock, EffectSources, FaultPlan, Random, Recording, Storage};
@@ -220,6 +222,14 @@ impl Executable {
         super::with_cache(cache, |solver| {
             program.text_entry("a_verified_scalar_module", &[source, b"portable"], solver)
         })
+    }
+
+    pub fn emit_project(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer<Vec<u8>> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(modules) = project_build::emit(program, source, cache)? {
+            return Ok(modules);
+        }
+        Self::emit(program, source, cache)
     }
 
     pub fn load_tests(

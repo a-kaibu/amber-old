@@ -801,6 +801,26 @@ jobs:
           python3 standalone/tests/object-cache.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Check project modules in parallel before producing the same portable image
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          project=build/billing-modules
+          mkdir -p "$project"
+          cp -R examples/billing/. "$project/"
+          printf '%s\n' 'module empty layer application;' > "$project/empty.amber"
+          PATH= "$amber" build "$project" --target wasm32-wasip3 --runtime-template "$wasm" --cache build/module-proofs -o build/billing-parallel.wasm
+          PATH= build/wasmtime run --dir . "$wasm" build "$project" --runtime-template "$wasm" -o build/billing-serial.wasm
+          cmp build/billing-parallel.wasm build/billing-serial.wasm
+          cached="$(PATH= build/wasmtime run --dir . "$wasm" certify "$project" build/billing-module-cert.json --cache build/module-proofs)"
+          test "$cached" = '{"proved":0,"reused":47}'
+          printf '%s\n' 'fn broken() -> Int effects {} ensures result == 5; { return 7; }' >> "$project/empty.amber"
+          if PATH= "$amber" build "$project" --target wasm32-wasip3 --runtime-template "$wasm" -o build/missing-module.wasm 2>build/module-error; then
+            exit 1
+          fi
+          test ! -e build/missing-module.wasm
+          grep -q 'contract or call obligation failed for empty.broken' build/module-error
       - name: Match parallel and serial links with hundreds of native relocations
         run: |
           set -eu

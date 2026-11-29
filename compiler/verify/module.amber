@@ -59,12 +59,16 @@ fn verified_declarations(ctx: Core, token: Token) -> VerifiedModule effects {} {
 }
 
 fn selected_declarations(ctx: Core, token: Token, selection: String) -> VerifiedModule effects {} {
+    return declarations_until(ctx, token, selection, text.length(ctx.source));
+}
+
+fn declarations_until(ctx: Core, token: Token, selection: String, limit: Int) -> VerifiedModule effects {} {
     let source = ctx.source;
-    if token.kind == 0 { return new VerifiedModule("", "", "", "", "", "", ""); }
-    if test_boundary(token) { return selected_declarations(ctx, scan(source, token.end), selection); }
+    if token.kind == 0 || token.start >= limit { return new VerifiedModule("", "", "", "", "", "", ""); }
+    if test_boundary(token) { return declarations_until(ctx, scan(source, token.end), selection, limit); }
     if source_is_project(source) && module_boundary(token) {
         let next = read_module_header(source, token);
-        let rest = selected_declarations(ctx, next.body, selection);
+        let rest = declarations_until(ctx, next.body, selection, limit);
         let api = canonical(source, scan(source, token.end), next.body.start);
         return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, rest.tests);
     }
@@ -80,13 +84,13 @@ fn selected_declarations(ctx: Core, token: Token, selection: String) -> Verified
         let id = scan(source, token.end);
         let selected = selected_test(token.spelling, public_symbol(source, id), selection);
         let decl = verified_test(ctx, id, token.spelling, selected, replay_test_selection(selection));
-        let rest = selected_declarations(ctx, decl.next, selection);
+        let rest = declarations_until(ctx, decl.next, selection, limit);
         let api = canonical(source, token, decl.next.start);
         return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, test_metadata_list(ctx, decl.metadata, rest.tests));
     }
     if same(token.spelling, "type") || same(token.spelling, "enum") {
         let decl = verified_type_decl(ctx, token);
-        let rest = selected_declarations(ctx, decl.next, selection);
+        let rest = declarations_until(ctx, decl.next, selection, limit);
         let api = canonical(source, token, decl.next.start);
         return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, rest.tests);
     }
@@ -94,47 +98,47 @@ fn selected_declarations(ctx: Core, token: Token, selection: String) -> Verified
         let enum_at = scan(source, token.end);
         let id = take(source, enum_at, "enum");
         let decl = verified_type_decl(ctx, enum_at);
-        let rest = selected_declarations(ctx, decl.next, selection);
+        let rest = declarations_until(ctx, decl.next, selection, limit);
         let api = canonical(source, token, decl.next.start);
         return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, rest.tests);
     }
     if same(token.spelling, "protocol") {
         let spec = read_protocol(source, token);
         let checked = protocol_availability(ctx, spec, protocol_reach(spec, spec.initial, "", ""));
-        let rest = selected_declarations(ctx, spec.next, selection);
+        let rest = declarations_until(ctx, spec.next, selection, limit);
         let api = canonical(source, token, spec.next.start);
         return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, rest.tests);
     }
     if same(token.spelling, "fn") {
         let decl = verified_function(ctx, scan(source, token.end));
-        let rest = selected_declarations(ctx, decl.next, selection);
+        let rest = declarations_until(ctx, decl.next, selection, limit);
         let api = canonical(source, token, decl.signature_end.start);
         return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), pair(decl.exported, rest.exported), three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries), rest.fault_entries, rest.tests);
     }
     if same(token.spelling, "extern") {
         let decl = verified_foreign(ctx, read_foreign(source, token));
-        let rest = selected_declarations(ctx, decl.next, selection);
+        let rest = declarations_until(ctx, decl.next, selection, limit);
         let api = canonical(source, token, decl.next.start);
         return new VerifiedModule(pair(decl.code, rest.code), pair(decl.entry, rest.entries), pair(decl.exported, rest.exported), three(api, "\n", rest.api), pair(decl.boolean_entry, rest.boolean_entries), rest.fault_entries, rest.tests);
     }
     if same(token.spelling, "private") {
         let id = take(source, scan(source, token.end), "fn");
         let decl = verified_function(ctx, id);
-        let rest = selected_declarations(ctx, decl.next, selection);
+        let rest = declarations_until(ctx, decl.next, selection, limit);
         return new VerifiedModule(pair(decl.code, rest.code), rest.entries, rest.exported, rest.api, rest.boolean_entries, rest.fault_entries, rest.tests);
     }
     if same(token.spelling, "property") {
         let id = scan(source, token.end);
         let label = public_symbol(source, id);
         let decl = verified_property(ctx, id, selected_test("property", label, selection), test_selection_action(selection));
-        let rest = selected_declarations(ctx, decl.next, selection);
+        let rest = declarations_until(ctx, decl.next, selection, limit);
         let api = canonical(source, token, decl.next.start);
         return new VerifiedModule(rest.code, rest.entries, rest.exported, three(api, "\n", rest.api), rest.boolean_entries, rest.fault_entries, test_metadata_list(ctx, decl.metadata, rest.tests));
     }
     if same(token.spelling, "simulation") {
         let id = scan(source, token.end);
         let decl = verified_scenario(ctx, id);
-        let rest = selected_declarations(ctx, decl.next, selection);
+        let rest = declarations_until(ctx, decl.next, selection, limit);
         let api = canonical(source, token, decl.next.start);
         let label = public_symbol(source, id);
         let row = simulation_test_row(ctx, label, selection);
