@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 const MAX_EVENTS: usize = 64;
 const MAX_TRACE_BYTES: usize = 1_048_576;
+pub(super) const NONE: &str = "(as amber_none (AmberOption Int))";
 
 pub(super) const DECLARATIONS: &str = concat!(
     "(declare-fun amber_trace_time (Int) Int)\n",
@@ -13,6 +14,10 @@ pub(super) const DECLARATIONS: &str = concat!(
     "(declare-fun amber_trace_sent (Int) Bool)\n",
     "(declare-fun amber_trace_alive (Int) Bool)\n",
     "(declare-fun amber_trace_local_saved (Int) Bool)\n",
+    "(declare-fun amber_trace_received (Int) Bool)\n",
+    "(declare-fun amber_trace_received_value (Int) Int)\n",
+    "(declare-fun amber_trace_local_found (Int) Bool)\n",
+    "(declare-fun amber_trace_local_value (Int) Int)\n",
     "(declare-fun amber_trace_foreign_int (Int) Int)\n",
     "(declare-fun amber_trace_foreign_bool (Int) Bool)\n",
 );
@@ -34,8 +39,10 @@ pub(super) enum Effect {
     Load,
     Save,
     Send,
+    Receive,
     Alive,
     PutLocal,
+    GetLocal,
 }
 
 impl Effect {
@@ -46,8 +53,10 @@ impl Effect {
             "sim.load" => Ok(Self::Load),
             "sim.save" => Ok(Self::Save),
             "sim.send" => Ok(Self::Send),
+            "sim.receive" => Ok(Self::Receive),
             "sim.alive" => Ok(Self::Alive),
             "sim.put_local" => Ok(Self::PutLocal),
+            "sim.get_local" => Ok(Self::GetLocal),
             _ => Err(format!("unsupported Amber trace operation {label}")),
         }
     }
@@ -59,8 +68,10 @@ impl Effect {
             ("amber_storage", "Load") => Ok(Self::Load),
             ("amber_storage", "Save") => Ok(Self::Save),
             ("amber_sim", "Send") => Ok(Self::Send),
+            ("amber_sim", "Receive") => Ok(Self::Receive),
             ("amber_sim", "Alive") => Ok(Self::Alive),
             ("amber_sim", "PutLocal") => Ok(Self::PutLocal),
+            ("amber_sim", "GetLocal") => Ok(Self::GetLocal),
             _ => Err(format!("unsupported Go effect {receiver}.{method}")),
         }
     }
@@ -70,8 +81,8 @@ impl Effect {
             Self::Now => Capability::Clock,
             Self::Roll => Capability::Random,
             Self::Load | Self::Save => Capability::Storage,
-            Self::Send => Capability::Network,
-            Self::Alive | Self::PutLocal => Capability::Process,
+            Self::Send | Self::Receive => Capability::Network,
+            Self::Alive | Self::PutLocal | Self::GetLocal => Capability::Process,
         }
     }
 
@@ -82,6 +93,8 @@ impl Effect {
             Self::Save => (2, Sort::Bool),
             Self::Alive => (1, Sort::Bool),
             Self::Send | Self::PutLocal => (3, Sort::Bool),
+            Self::Receive => (1, Sort::OptionInt),
+            Self::GetLocal => (2, Sort::OptionInt),
         }
     }
 
@@ -99,6 +112,12 @@ impl Effect {
             Self::Send => format!("(amber_trace_sent {position})"),
             Self::Alive => format!("(amber_trace_alive {position})"),
             Self::PutLocal => format!("(amber_trace_local_saved {position})"),
+            Self::Receive => format!(
+                "(ite (amber_trace_received {position}) (amber_some (amber_trace_received_value {position})) {NONE})"
+            ),
+            Self::GetLocal => format!(
+                "(ite (amber_trace_local_found {position}) (amber_some (amber_trace_local_value {position})) {NONE})"
+            ),
         }
     }
 }
@@ -175,6 +194,7 @@ impl Trace {
         let stream = match sort {
             Sort::Int => "amber_trace_foreign_int",
             Sort::Bool => "amber_trace_foreign_bool",
+            Sort::OptionInt => return Err("unsupported Go foreign option result".into()),
         };
         let response = format!("({stream} {})", self.cursor.position);
         self.push(EventKind::External(name.to_owned()), arguments)?;

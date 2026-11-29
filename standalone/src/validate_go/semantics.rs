@@ -320,7 +320,19 @@ impl<'a> Candidate<'a> {
                 _ => Err("amber.Integer requires one integer string literal".into()),
             },
             Expression::Intrinsic(name, expressions) => {
-                intrinsic(name, self.values(expressions, scope, depth)?)
+                intrinsic(name, self.values(expressions, scope, depth)?, self.dialect)
+            }
+            Expression::OptionInt(None) => Ok(Value::atom(super::trace::NONE, Sort::OptionInt)),
+            Expression::OptionInt(Some(expression)) => {
+                let value = self.expression(expression, scope, depth)?;
+                if value.sort != Sort::Int {
+                    return Err("Go Option<Int> requires an Int payload".into());
+                }
+                Value::bounded(
+                    format!("(amber_some {})", value.term),
+                    Sort::OptionInt,
+                    value.safe,
+                )
             }
             Expression::Effect(effect, expressions) => {
                 let (arity, sort) = effect.signature();
@@ -448,13 +460,13 @@ fn integer_digits(contents: &str) -> Answer<Value> {
     Value::bounded(term, Sort::Int, "true".into())
 }
 
-fn intrinsic(name: &str, args: Vec<Value>) -> Answer<Value> {
+fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
     let (operator, arity, output) = match name {
         "Add" => ("+", 2, Sort::Int),
         "Sub" => ("-", 2, Sort::Int),
         "Mul" => ("*", 2, Sort::Int),
         "Neg" => ("-", 1, Sort::Int),
-        "Equal" => ("=", 2, Sort::Bool),
+        "Equal" | "VariantEqual" => ("=", 2, Sort::Bool),
         "Less" => ("<", 2, Sort::Bool),
         "LessEqual" => ("<=", 2, Sort::Bool),
         "Greater" => (">", 2, Sort::Bool),
@@ -464,10 +476,13 @@ fn intrinsic(name: &str, args: Vec<Value>) -> Answer<Value> {
     if args.len() != arity {
         return Err(format!("incorrect Go intrinsic arity for {name}"));
     }
-    let input = if name == "Equal" {
-        args[0].sort
-    } else {
-        Sort::Int
+    let input = match name {
+        "VariantEqual" => Sort::OptionInt,
+        "Equal" if dialect == Dialect::Go && args[0].sort == Sort::OptionInt => {
+            return Err("Go Equal requires scalar operands".into());
+        }
+        "Equal" => args[0].sort,
+        _ => Sort::Int,
     };
     let mut safe = "true".to_owned();
     let mut terms = Vec::with_capacity(arity);

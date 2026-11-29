@@ -28,3 +28,9 @@ fn order() -> Int effects {Clock, Random} {
 fn deliver(sender: Int, receiver: Int, value: Int) -> Bool effects {Network, Process} {
     return sim.alive(receiver) && sim.put_local(sender, 0, value) && sim.send(sender, receiver, value);
 }
+
+fn receive(receiver: Int, key: Int, value: Int) -> Bool effects {Network, Process} {
+    let message = sim.receive(receiver);
+    let cached = sim.get_local(receiver, key);
+    return message == Option::<Int>.Some(value) && cached != Option::<Int>.None;
+}

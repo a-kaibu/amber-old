@@ -48,6 +48,8 @@ struct Parameter {
 enum Sort {
     Int,
     Bool,
+    #[serde(skip)]
+    OptionInt,
 }
 
 impl Sort {
@@ -55,6 +57,7 @@ impl Sort {
         match name {
             "Int" => Ok(Self::Int),
             "Bool" => Ok(Self::Bool),
+            "Variant" => Ok(Self::OptionInt),
             _ => Err(format!("unsupported Go scalar type {name}")),
         }
     }
@@ -63,6 +66,7 @@ impl Sort {
         match self {
             Self::Int => "Int",
             Self::Bool => "Bool",
+            Self::OptionInt => "(AmberOption Int)",
         }
     }
 }

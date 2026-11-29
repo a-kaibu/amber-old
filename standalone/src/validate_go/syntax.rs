@@ -11,6 +11,7 @@ pub(super) enum Expression<'a> {
     Call(&'a str, Vec<Expression<'a>>),
     Intrinsic(&'a str, Vec<Expression<'a>>),
     Effect(Effect, Vec<Expression<'a>>),
+    OptionInt(Option<Box<Expression<'a>>>),
     Choose(
         Box<Expression<'a>>,
         Box<Expression<'a>>,
@@ -74,6 +75,23 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
         ("call", [name, values @ ..]) => Expression::Call(string(name)?, amber_arguments(values)?),
         ("effect", [name, values @ ..]) => {
             Expression::Effect(Effect::amber(string(name)?)?, amber_arguments(values)?)
+        }
+        ("typed-variant", [layout, tag, fields @ ..]) => {
+            let variants = &layout["variants"];
+            if variants["None"]["symbol"] != "amber_none"
+                || variants["Some"]["symbol"] != "amber_some"
+                || variants["None"]["fields"] != serde_json::json!([])
+                || variants["Some"]["fields"] != serde_json::json!(["Int"])
+            {
+                return Err("unsupported Amber option layout in Go trace".into());
+            }
+            match (string(tag)?, fields) {
+                ("amber_none", []) => Expression::OptionInt(None),
+                ("amber_some", [value]) => {
+                    Expression::OptionInt(Some(Box::new(amber_expression(value)?)))
+                }
+                _ => return Err("invalid Amber option constructor".into()),
+            }
         }
         ("!=", [_, _]) => Expression::Not(Box::new(Expression::Intrinsic(
             "Equal",
@@ -245,7 +263,11 @@ impl<'a> Parser<'a, '_> {
             "amber" => {
                 self.take(".")?;
                 let name = self.token()?;
-                Ok(Expression::Intrinsic(name, self.arguments(depth)?))
+                let arguments = self.arguments(depth)?;
+                if name == "NewVariant" {
+                    return go_option(arguments);
+                }
+                Ok(Expression::Intrinsic(name, arguments))
             }
             receiver @ ("amber_sim" | "amber_storage") if self.consume(".") => {
                 let method = self.token()?;
@@ -274,6 +296,21 @@ impl<'a> Parser<'a, '_> {
             }
         }
         Ok(values)
+    }
+}
+
+fn go_option(mut arguments: Vec<Expression<'_>>) -> Answer<Expression<'_>> {
+    match arguments.as_slice() {
+        [
+            Expression::Literal("\"Option$<Int>\""),
+            Expression::Literal("\"None\""),
+        ] => Ok(Expression::OptionInt(None)),
+        [
+            Expression::Literal("\"Option$<Int>\""),
+            Expression::Literal("\"Some\""),
+            _,
+        ] => Ok(Expression::OptionInt(arguments.pop().map(Box::new))),
+        _ => Err("unsupported Go variant constructor".into()),
     }
 }
 

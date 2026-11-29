@@ -148,7 +148,9 @@ jobs:
           sed '/^func a_store_audit(/,/^}/ s/Save(a_key, a_value)/Save(a_value, a_key)/' build/effects.go > build/effects-args.go
           sed '/^func a_deliver(/,/^}/ s/Send(a_sender, a_receiver, a_value)/Send(a_receiver, a_sender, a_value)/' build/effects.go > build/effects-network-route.go
           sed '/^func a_deliver(/,/^}/ s/Alive(a_receiver)/Alive(a_sender)/' build/effects.go > build/effects-process-node.go
-          for candidate in build/effects-reordered.go build/effects-args.go build/effects-network-route.go build/effects-process-node.go; do
+          sed '/^func a_receive(/,/^}/ s/GetLocal(a_receiver, a_key)/GetLocal(a_key, a_receiver)/' build/effects.go > build/effects-local-key.go
+          sed '/^func a_receive(/,/^}/ s/"Some", a_value/"Some", amber.Add(a_value, amber.Integer("1"))/' build/effects.go > build/effects-receive-result.go
+          for candidate in build/effects-reordered.go build/effects-args.go build/effects-network-route.go build/effects-process-node.go build/effects-local-key.go build/effects-receive-result.go; do
             if PATH= "$amber" validate-go "$source" "$candidate" --strict 2> build/effects-error; then
               exit 1
             fi
