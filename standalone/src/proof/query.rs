@@ -67,7 +67,7 @@ pub struct Query {
 }
 
 #[derive(Debug)]
-enum Expr<'a> {
+pub(super) enum Expr<'a> {
     Atom(&'a str),
     List(Vec<Expr<'a>>),
 }
@@ -80,7 +80,7 @@ impl<'a> Expr<'a> {
         }
     }
 
-    fn prefix(&self) -> Answer<(&'a str, &[Expr<'a>])> {
+    pub(super) fn prefix(&self) -> Answer<(&'a str, &[Expr<'a>])> {
         match self {
             Self::List(items) => {
                 let (head, tail) = items.split_first().ok_or("expected a nonempty SMT list")?;
@@ -89,6 +89,15 @@ impl<'a> Expr<'a> {
             _ => Err("expected an SMT application".into()),
         }
     }
+}
+
+pub(super) fn parse_term(text: &str) -> Answer<Expr<'_>> {
+    let mut tokens = Tokens { remainder: text }.peekable();
+    let term = expression(&mut tokens, 0)?;
+    if tokens.peek().is_some() {
+        return Err("unexpected tokens after proof term".into());
+    }
+    Ok(term)
 }
 
 pub fn read(input: &[u8]) -> Answer<Query> {

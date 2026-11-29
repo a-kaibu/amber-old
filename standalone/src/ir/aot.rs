@@ -1,14 +1,29 @@
 use super::{Answer, BTreeSet, Builtin, Op, Program, Value};
 
+pub(in crate::ir) mod aarch64;
+pub(in crate::ir) mod macho;
+pub(in crate::ir) mod pe;
+
 pub(super) fn elf(program: &Program, entry: usize, reachable: &BTreeSet<usize>) -> Answer<Vec<u8>> {
-    let mut code = vec![0xe8]; // call the entry function
-    let mut calls = vec![(relocation(&mut code), entry)];
-    code.extend([
+    let startup = [
         0x89, 0xc7, // mov edi, eax
         0x83, 0xf7, 0x01, // xor edi, 1 (true exits with status zero)
         0xb8, 60, 0, 0, 0, // mov eax, SYS_exit
         0x0f, 0x05, // syscall
-    ]);
+    ];
+    let code = x86_64(program, entry, reachable, &startup)?;
+    Ok(elf_executable(&code, 62, 4096))
+}
+
+fn x86_64(
+    program: &Program,
+    entry: usize,
+    reachable: &BTreeSet<usize>,
+    startup: &[u8],
+) -> Answer<Vec<u8>> {
+    let mut code = vec![0xe8]; // call the entry function
+    let mut calls = vec![(relocation(&mut code), entry)];
+    code.extend_from_slice(startup);
     let mut labels = vec![0; program.functions.len()];
     for &index in reachable {
         labels[index] = code.len();
@@ -70,7 +85,7 @@ pub(super) fn elf(program: &Program, entry: usize, reachable: &BTreeSet<usize>) 
     for (offset, target) in calls {
         relocate(&mut code, offset, labels[target])?;
     }
-    Ok(elf_executable(&code))
+    Ok(code)
 }
 
 fn stack_adjust(code: &mut Vec<u8>, opcode: u8, slots: usize) {
@@ -106,7 +121,7 @@ fn relocate(code: &mut [u8], offset: usize, label: usize) -> Answer<()> {
     Ok(())
 }
 
-fn elf_executable(code: &[u8]) -> Vec<u8> {
+fn elf_executable(code: &[u8], machine: u16, page_alignment: u64) -> Vec<u8> {
     const HEADER_SIZE: u64 = 64;
     const PROGRAM_HEADER_SIZE: u64 = 56;
     const IMAGE_BASE: u64 = 0x400000;
@@ -115,7 +130,7 @@ fn elf_executable(code: &[u8]) -> Vec<u8> {
     let mut elf = Vec::with_capacity(size as usize);
     elf.extend(*b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
     elf.extend(2u16.to_le_bytes()); // ET_EXEC
-    elf.extend(62u16.to_le_bytes()); // EM_X86_64
+    elf.extend(machine.to_le_bytes());
     elf.extend(1u32.to_le_bytes()); // EV_CURRENT
     elf.extend((IMAGE_BASE + entry).to_le_bytes());
     elf.extend(HEADER_SIZE.to_le_bytes());
@@ -128,7 +143,7 @@ fn elf_executable(code: &[u8]) -> Vec<u8> {
 
     elf.extend(1u32.to_le_bytes()); // PT_LOAD
     elf.extend(5u32.to_le_bytes()); // PF_R | PF_X
-    for value in [0, IMAGE_BASE, IMAGE_BASE, size, size, 4096] {
+    for value in [0, IMAGE_BASE, IMAGE_BASE, size, size, page_alignment] {
         elf.extend(value.to_le_bytes());
     }
     elf.extend(0x6474e551u32.to_le_bytes()); // PT_GNU_STACK
@@ -144,14 +159,16 @@ pub(super) fn wasm(
     program: &Program,
     entry: usize,
     reachable: &BTreeSet<usize>,
+    component: bool,
 ) -> Answer<Vec<u8>> {
     let mut function_indexes = vec![0; program.functions.len()];
     let mut types = Vec::new();
     let mut functions = Vec::new();
     let mut bodies = Vec::new();
-    for section in [&mut types, &mut functions, &mut bodies] {
-        uleb(section, reachable.len());
-    }
+    uleb(&mut types, reachable.len());
+    let count = reachable.len() + usize::from(component);
+    uleb(&mut functions, count);
+    uleb(&mut bodies, count);
     for (number, &source_index) in reachable.iter().enumerate() {
         function_indexes[source_index] = number;
         let arity = program.symbols.signatures[source_index].inputs.len();
@@ -184,18 +201,59 @@ pub(super) fn wasm(
         uleb(&mut bodies, body.len());
         bodies.extend(body);
     }
+    let mut exported = function_indexes[entry];
+    if component {
+        // Canonical ABI result<(), ()> uses 0 for success and 1 for error.
+        uleb(&mut functions, function_indexes[entry]);
+        let mut wrapper = vec![0, 0x10]; // zero locals; call
+        uleb(&mut wrapper, function_indexes[entry]);
+        wrapper.extend([0x45, 0x0b]); // i32.eqz; end
+        uleb(&mut bodies, wrapper.len());
+        bodies.extend(wrapper);
+        exported = reachable.len();
+    }
     let mut exports = vec![1, 4];
     exports.extend(b"main");
     exports.push(0); // function export
-    uleb(&mut exports, function_indexes[entry]);
+    uleb(&mut exports, exported);
 
     let mut module = b"\0asm\x01\0\0\0".to_vec();
     for (number, section) in [(1, types), (3, functions), (7, exports), (10, bodies)] {
-        module.push(number);
-        uleb(&mut module, section.len());
-        module.extend(section);
+        wasm_section(&mut module, number, &section);
     }
-    Ok(module)
+    Ok(if component {
+        wasi_component(&module)
+    } else {
+        module
+    })
+}
+
+fn wasm_section(output: &mut Vec<u8>, id: u8, bytes: &[u8]) {
+    output.push(id);
+    uleb(output, bytes.len());
+    output.extend_from_slice(bytes);
+}
+
+fn wasi_component(core: &[u8]) -> Vec<u8> {
+    let mut component = b"\0asm\x0d\0\x01\0".to_vec();
+    wasm_section(&mut component, 1, core); // embed one core module
+    wasm_section(&mut component, 2, &[1, 0, 0, 0]); // instantiate module 0
+    let mut alias = vec![1, 0, 0, 1, 0, 4]; // alias core instance 0's function "main"
+    alias.extend(b"main");
+    wasm_section(&mut component, 6, &alias);
+    wasm_section(&mut component, 7, &[2, 0x6a, 0, 0, 0x40, 0, 0, 0]); // result and () -> result
+    wasm_section(&mut component, 8, &[1, 0, 0, 0, 0, 1]); // lift core function 0 as component type 1
+    let mut instance = vec![1, 1, 1, 0, 3]; // one inline instance with one function export
+    instance.extend(b"run");
+    instance.extend([1, 0]);
+    wasm_section(&mut component, 5, &instance);
+    let interface = b"wasi:cli/run@0.2.0";
+    let mut exports = vec![1, 0];
+    uleb(&mut exports, interface.len());
+    exports.extend(interface);
+    exports.extend([5, 0, 0]); // export instance 0 with its inferred type
+    wasm_section(&mut component, 11, &exports);
+    component
 }
 
 fn wasm_ops(

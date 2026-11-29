@@ -1,5 +1,8 @@
+mod execute;
 mod query;
 mod search;
+
+pub use execute::run;
 
 use crate::ir::{Answer, Program};
 use num_bigint::BigInt;
@@ -161,6 +164,34 @@ fn verify_source(
 ) -> Answer<()> {
     program.text_entry("a_snapshot", &[source], solver)?;
     Ok(())
+}
+
+pub fn verify(program: &Program, source: &[u8]) -> Answer<()> {
+    verify_source(program, source, &mut crate::solver::solve)
+}
+
+pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
+    if let Some(query) = input.strip_suffix(b"(get-model)\n") {
+        let query = query::read(query)?;
+        let evidence = search::prove(&query)?;
+        check(&query, &evidence)?;
+        if let Evidence::Sat { witness } = evidence {
+            let mut model = String::from("sat\n(\n");
+            for (name, value) in witness {
+                let declaration = if query.variables[&name] == Sort::Bool {
+                    format!("  (define-fun {name} () Bool {})\n", value == "1")
+                } else {
+                    format!("  (define-fun {name} () Int {value})\n")
+                };
+                model.push_str(&declaration);
+            }
+            model.push_str(")\n");
+            return Ok(model.into_bytes());
+        }
+        return Err("expected a satisfiable query for a model".into());
+    }
+    let query = query::read(input)?;
+    check(&query, &search::prove(&query)?)
 }
 
 fn digest(bytes: &[u8]) -> String {

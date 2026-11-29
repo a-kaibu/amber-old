@@ -221,7 +221,12 @@ impl Program {
         let reachable = self.aot_functions(entry)?;
         match target {
             "x86_64-linux" => aot::elf(self, entry, &reachable),
-            "wasm32-browser" => aot::wasm(self, entry, &reachable),
+            "aarch64-linux" => aot::aarch64::elf(self, entry, &reachable),
+            "x86_64-windows" => aot::pe::x86_64(self, entry, &reachable),
+            "aarch64-windows" => aot::pe::aarch64(self, entry, &reachable),
+            "aarch64-macos" => aot::macho::executable(self, entry, &reachable),
+            "wasm32-browser" => aot::wasm(self, entry, &reachable, false),
+            "wasm32-wasi" => aot::wasm(self, entry, &reachable, true),
             _ => Err(format!("unsupported AOT target {target}")),
         }
     }

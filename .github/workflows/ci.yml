@@ -52,6 +52,30 @@ jobs:
           wasm_result="$(printf 'balance=' | PATH= "$host" standalone/run-wasi.mjs "$wasm" run-ir build/receipt.ir)"
           test "$native_result" = balance=75
           test "$wasm_result" = "$native_result"
+      - name: Link and run the next native and WASI compiler generation
+        run: |
+          set -eu
+          host="$(command -v node)"
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          "$host" --input-type=module -e '
+            import {readFileSync, writeFileSync} from "node:fs";
+            const source = readFileSync("build/compiler.amber", "utf8");
+            const prefix = `return pair(ir_node("amber-ir-v1", join_comma(identity, declarations)), `;
+            const before = prefix + JSON.stringify("\n") + ");";
+            const after = prefix + JSON.stringify("\n\n") + ");";
+            if (!source.includes(before)) process.exit(1);
+            writeFileSync("build/next.amber", source.replace(before, after));
+          '
+          PATH= "$amber" link-compiler build/next.amber "$amber" build/amber-next
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" link-compiler build/next.amber "$wasm" build/amber-next.wasm
+          PATH= build/amber-next emit-ir examples/bootstrap/receipt.amber build/next-native.ir
+          PATH= "$host" standalone/run-wasi.mjs build/amber-next.wasm emit-ir examples/bootstrap/receipt.amber build/next-wasi.ir
+          cmp build/next-native.ir build/next-wasi.ir
+          if cmp -s build/receipt.ir build/next-native.ir; then
+            exit 1
+          fi
+          test "$(tail -c 2 build/next-native.ir | wc -l)" -eq 2
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu
@@ -71,6 +95,25 @@ jobs:
             const {instance} = await WebAssembly.instantiate(readFileSync("build/truth.wasm"));
             if (instance.exports.main() !== 1) process.exit(1);
           '
+      - name: Generate the remaining native targets and WASI Component
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          source=standalone/tests/truth.amber
+          mkdir -p build/targets
+          PATH= "$amber" build --target aarch64-linux "$source" -o build/targets/aarch64-linux
+          PATH= "$amber" build --target x86_64-windows "$source" -o build/targets/x86_64-windows.exe
+          PATH= "$amber" build --target aarch64-windows "$source" -o build/targets/aarch64-windows.exe
+          PATH= "$amber" build --target aarch64-macos "$source" -o build/targets/aarch64-macos
+          PATH= "$amber" build --target wasm32-wasi "$source" -o build/targets/wasi.wasm
+          curl -fsSL --retry 3 https://github.com/bytecodealliance/wasmtime/releases/download/v31.0.0/wasmtime-v31.0.0-x86_64-linux.tar.xz -o build/wasmtime.tar.xz
+          tar -xJf build/wasmtime.tar.xz -C build
+          PATH= build/wasmtime-v31.0.0-x86_64-linux/wasmtime run build/targets/wasi.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-direct-targets
+          path: build/targets
+          if-no-files-found: error
       - name: Audit proofs and recheck cached evidence without a solver
         run: |
           set -eu
@@ -83,6 +126,12 @@ jobs:
           test "$second" = '{"proved":0,"reused":6}'
           cmp build/ledger.proof.json build/ledger.cached.json
           PATH= "$amber" audit "$project" build/ledger.proof.json
+          PATH= "$amber" check "$project"
+          result="$(PATH= "$amber" run "$project" ledger.debit --args '[100000000000000000025,25]')"
+          test "$result" = '{"result":100000000000000000000,"seed":1,"trace":[]}'
+          if PATH= "$amber" run "$project" ledger.debit --args '[4,5]'; then
+            exit 1
+          fi
           PATH= "$host" --input-type=module -e '
             import {readFileSync, writeFileSync} from "node:fs";
             const certificate = JSON.parse(readFileSync("build/ledger.proof.json"));
@@ -94,3 +143,41 @@ jobs:
             exit 1
           fi
           grep -q E_CERTIFICATE: build/proof-error
+
+  standalone-native-targets:
+    needs: standalone-bootstrap
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            artifact: aarch64-linux
+          - runner: windows-2025
+            artifact: x86_64-windows.exe
+          - runner: windows-11-arm
+            artifact: aarch64-windows.exe
+          - runner: macos-15
+            artifact: aarch64-macos
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-direct-targets
+          path: build/targets
+      - name: Check the arm64 Mach-O signature
+        if: runner.os == 'macOS'
+        run: codesign --verify --strict --verbose=2 build/targets/aarch64-macos
+      - name: Run the native executable with no toolchain on PATH
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -eu
+          chmod +x build/targets/${{ matrix.artifact }}
+          PATH= build/targets/${{ matrix.artifact }}
+      - name: Run the Windows executable with no toolchain on PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:Path = ''
+          & (Join-Path $PWD 'build/targets/${{ matrix.artifact }}')
+          exit $LASTEXITCODE

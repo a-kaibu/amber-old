@@ -18,14 +18,23 @@ cmp build/native.ir build/wasi.ir
 
 各 `self-compile` は同梱のシードから三世代の IR を生成し、第2世代と第3世代が一致した場合に出力を保存します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
 
-実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な真偽値の関数を対象に、Linux x86-64 ELF とブラウザ用 Wasm を生成します。ELF は Linux の終了システムコールを使い、`true` で終了コード 0 を返します。Wasm はインポートを持たず、`main()` から `true` を `1` として返します。
+`link-compiler SOURCE TEMPLATE OUTPUT` は、先ほどの IR を既存のネイティブまたは WASI 実行器に組み込み、次世代のコンパイラ実行ファイルを生成します。生成時に外部コンパイラやリンカーを起動しません。テンプレートのランタイムが組み込まれ、Amber のコンパイラ部分はその中で IR として動きます。
+
+```sh
+"$amber" link-compiler build/compiler.amber "$amber" build/amber-next
+node standalone/run-wasi.mjs "$wasm" link-compiler build/compiler.amber "$wasm" build/amber-next.wasm
+```
+
+実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な真偽値の関数を対象に、Linux ELF、Windows PE、macOS Mach-O、WASI 0.2 Component、ブラウザ用 Wasm を生成します。ネイティブプログラムは `true` で終了コード 0 を返します。WASI Component は `wasi:cli/run@0.2.0` を公開し、ブラウザ用 Wasm は `main()` から `true` を `1` として返します。
 
 ```sh
 "$amber" build --target x86_64-linux standalone/tests/truth.amber -o build/truth
+"$amber" build --target aarch64-windows standalone/tests/truth.amber -o build/truth.exe
+"$amber" build --target wasm32-wasi standalone/tests/truth.amber -o build/truth.component.wasm
 "$amber" build --target wasm32-browser standalone/tests/truth.amber -o build/truth.wasm
 ```
 
-契約付きアプリケーションの通常ビルド、全ての型とエフェクトの AOT、WASI Component、残りのネイティブ形式は移植中です。
+契約付きアプリケーションの通常ビルドと、真偽値以外の型やエフェクトの AOT は移植中です。
 
 ## 証明書
 
@@ -37,3 +46,20 @@ cmp build/native.ir build/wasi.ir
 ```
 
 現在の証明書形式は単一ファイルまたは実装モジュールを含むプロジェクトに対応します。非線形算術やストレージの配列を含む未対応の証明義務があれば、コマンドは失敗します。
+
+同じ検証器で、対応する純粋な関数を検証して実行できます。引数の型、篩型、事前条件を実行時にも検査します。
+
+```sh
+"$amber" check examples/certified
+"$amber" run examples/certified ledger.debit --args '[100,25]'
+```
+
+Linux のブートストラップ作成時に `bundled-z3` を選ぶと、整数算術の証明カーネルが扱えない検証義務を、実行ファイルに静的リンクされた Z3 へ渡します。ビルド済みコマンドは `z3` を起動しません。`audit` は同梱ソルバーを使わず、対応する証明書を独立して検査します。
+
+```sh
+AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
+  cargo build --manifest-path standalone/Cargo.toml --release --locked --features bundled-z3
+"$amber" check examples/billing
+"$amber" run examples/indexed series.final_sample
+"$amber" run examples/linear checkout.pay --args '[42]'
+```
