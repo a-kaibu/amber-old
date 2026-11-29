@@ -11,14 +11,41 @@ mod x86_code;
 
 use x86_code::emit as x86_64;
 
-pub(super) fn elf(module: &ssa::Module) -> Answer<Vec<u8>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Width {
+    Word,
+    Double,
+}
+
+impl Width {
+    fn bytes(self) -> usize {
+        match self {
+            Self::Word => 8,
+            Self::Double => 16,
+        }
+    }
+
+    fn limits(self) -> (i128, i128) {
+        match self {
+            Self::Word => (i128::from(i64::MIN), i128::from(i64::MAX)),
+            Self::Double => (i128::MIN, i128::MAX),
+        }
+    }
+
+    fn supports(self, value: i128) -> bool {
+        let (min, max) = self.limits();
+        (min..=max).contains(&value)
+    }
+}
+
+pub(super) fn elf(module: &ssa::Module, width: Width) -> Answer<Vec<u8>> {
     let startup = [
         0x89, 0xc7, // mov edi, eax
         0x83, 0xf7, 0x01, // xor edi, 1 (true exits with status zero)
         0xb8, 60, 0, 0, 0, // mov eax, SYS_exit
         0x0f, 0x05, // syscall
     ];
-    let code = x86_64(module, &startup)?;
+    let code = x86_64(module, &startup, width)?;
     Ok(elf_executable(&code, 62, 4096))
 }
 

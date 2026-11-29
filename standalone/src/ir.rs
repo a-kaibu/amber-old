@@ -281,17 +281,22 @@ impl Program {
         }
         self.aot_functions(entry)?;
         let module = ssa::Module::lower(self, entry)?;
-        let bounded = aot::bounds::check(self, &module);
+        let bounded = aot::bounds::check(self, &module, aot::Width::Word);
         if matches!(target, "wasm32-browser" | "wasm32-wasi" | "wasm32-wasip3") {
             return aot::wasm(&module, target != "wasm32-browser", bounded.is_err());
         }
-        bounded?;
+        let width = if bounded.is_ok() {
+            aot::Width::Word
+        } else {
+            aot::bounds::check(self, &module, aot::Width::Double)?;
+            aot::Width::Double
+        };
         match target {
-            "x86_64-linux" => aot::elf(&module),
-            "aarch64-linux" => aot::aarch64::elf(&module),
-            "x86_64-windows" => aot::pe::x86_64(&module),
-            "aarch64-windows" => aot::pe::aarch64(&module),
-            "aarch64-macos" => aot::macho::executable(&module),
+            "x86_64-linux" => aot::elf(&module, width),
+            "aarch64-linux" => aot::aarch64::elf(&module, width),
+            "x86_64-windows" => aot::pe::x86_64(&module, width),
+            "aarch64-windows" => aot::pe::aarch64(&module, width),
+            "aarch64-macos" => aot::macho::executable(&module, width),
             _ => Err(format!("unsupported AOT target {target}")),
         }
     }

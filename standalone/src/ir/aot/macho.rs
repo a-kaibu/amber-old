@@ -1,4 +1,4 @@
-use super::{Answer, aarch64, ssa};
+use super::{Answer, Width, aarch64, ssa};
 use sha2::{Digest, Sha256};
 
 const IMAGE_BASE: u64 = 0x1_0000_0000;
@@ -8,7 +8,7 @@ const IDENTIFIER: &[u8] = b"amber.program\0";
 const DYLD: &[u8] = b"/usr/lib/dyld\0";
 const LIB_SYSTEM: &[u8] = b"/usr/lib/libSystem.B.dylib\0";
 
-pub(in crate::ir) fn executable(module: &ssa::Module) -> Answer<Vec<u8>> {
+pub(in crate::ir) fn executable(module: &ssa::Module, width: Width) -> Answer<Vec<u8>> {
     let prologue = [0xa9bf7bfd]; // save fp and the return address supplied by dyld
     let startup = [
         0xd2800021, // mov x1, #1
@@ -16,7 +16,7 @@ pub(in crate::ir) fn executable(module: &ssa::Module) -> Answer<Vec<u8>> {
         0xa8c17bfd, // restore fp and lr
         0xd65f03c0, // return to dyld with the exit status
     ];
-    let instructions = aarch64::machine_code(module, &prologue, &startup)?;
+    let instructions = aarch64::machine_code(module, &prologue, &startup, width)?;
     let code: Vec<u8> = instructions
         .into_iter()
         .flat_map(u32::to_le_bytes)

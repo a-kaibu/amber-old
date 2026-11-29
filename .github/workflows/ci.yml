@@ -195,7 +195,7 @@ jobs:
             const {instance} = await WebAssembly.instantiate(readFileSync("build/truth.wasm"));
             if (instance.exports.main() !== 1) process.exit(1);
           '
-          printf 'module overflow layer app; fn increase(x: Int) -> Int effects {} { return x + 1; } fn main() -> Bool effects {} { return increase(9223372036854775807) > 0; }\n' > build/overflow.amber
+          printf 'module overflow layer app; fn increase(x: Int) -> Int effects {} { return x + 1; } fn main() -> Bool effects {} { return increase(170141183460469231731687303715884105727) > 0; }\n' > build/overflow.amber
           if PATH= "$amber" build --aot --target x86_64-linux build/overflow.amber -o build/overflow 2> build/overflow-error; then
             exit 1
           fi
@@ -203,6 +203,10 @@ jobs:
           printf 'module folded layer app; fn unused() -> Int effects {} { return 340282366920938463463374607431768211455; } fn main() -> Bool effects {} { return ((9223372036854775807 + 1) * 9223372036854775807 > 0) && (true || unused() == 0); }\n' > build/folded.amber
           PATH= "$amber" build --aot --target x86_64-linux build/folded.amber -o build/folded
           PATH= build/folded
+          PATH= "$amber" build --aot --target x86_64-linux standalone/tests/native_int128.amber -o build/native-int128
+          PATH= build/wasmtime run --dir . "$wasm" build --aot --target x86_64-linux standalone/tests/native_int128.amber -o build/native-int128-wasi
+          cmp build/native-int128 build/native-int128-wasi
+          PATH= build/native-int128
       - name: Run arbitrary-precision code on WASI Preview 3 and browser Wasm
         run: |
           set -eu
@@ -259,6 +263,11 @@ jobs:
           PATH= "$amber" build --target x86_64-windows "$source" -o build/targets/x86_64-windows.exe
           PATH= "$amber" build --target aarch64-windows "$source" -o build/targets/aarch64-windows.exe
           PATH= "$amber" build --target aarch64-macos "$source" -o build/targets/aarch64-macos
+          for target in aarch64-linux x86_64-windows aarch64-windows aarch64-macos; do
+            output="build/targets/int128-$target"
+            case "$target" in *windows) output="$output.exe";; esac
+            PATH= "$amber" build --aot --target "$target" standalone/tests/native_int128.amber -o "$output"
+          done
           PATH= "$amber" build --target wasm32-wasi "$source" -o build/targets/wasi.wasm
           grep -aq 'wasi:cli/run@0.3.0' build/targets/wasi.wasm
           PATH= build/wasmtime run build/targets/wasi.wasm
@@ -439,7 +448,9 @@ jobs:
           path: build/targets
       - name: Check the arm64 Mach-O signature
         if: runner.os == 'macOS'
-        run: codesign --verify --strict --verbose=2 build/targets/aarch64-macos
+        run: |
+          codesign --verify --strict --verbose=2 build/targets/aarch64-macos
+          codesign --verify --strict --verbose=2 build/targets/int128-aarch64-macos
       - name: Run the native executable with no toolchain on PATH
         if: runner.os != 'Windows'
         shell: bash
@@ -447,12 +458,16 @@ jobs:
           set -eu
           chmod +x build/targets/${{ matrix.artifact }}
           PATH= build/targets/${{ matrix.artifact }}
+          chmod +x build/targets/int128-${{ matrix.artifact }}
+          PATH= build/targets/int128-${{ matrix.artifact }}
       - name: Run the Windows executable with no toolchain on PATH
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:Path = ''
           & (Join-Path $PWD 'build/targets/${{ matrix.artifact }}')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $PWD 'build/targets/int128-${{ matrix.artifact }}')
           exit $LASTEXITCODE
 
   standalone-browser:

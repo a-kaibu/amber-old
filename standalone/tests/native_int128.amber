@@ -1,0 +1,28 @@
+module native_int128 layer app;
+
+fn carries(value: Int) -> Bool effects {} {
+    let next = value + 1;
+    return next == 18446744073709551616 && next - 1 == value && -next == -18446744073709551616;
+}
+
+fn products(left: Int, right: Int) -> Bool effects {} {
+    let expected = 1329228075322563415436233796241850367;
+    return left * right == expected && -left * right == -expected && -left * -right == expected;
+}
+
+fn ordered(low: Int, high: Int) -> Bool effects {} {
+    let order = low < high && low <= low && high > low && high >= high;
+    return order && !(!order) && low != high && !(high <= low) && !(low >= high);
+}
+
+fn limits(minimum: Int, maximum: Int) -> Bool effects {} {
+    return minimum + maximum == -1 && -maximum == minimum + 1
+        && minimum * 1 == minimum && minimum * 0 == 0 && ordered(minimum, maximum);
+}
+
+fn main() -> Bool effects {} {
+    return carries(18446744073709551615)
+        && products(79228162532711081667253501951, 16777217)
+        && ordered(9223372036854775807, 18446744073709551615)
+        && limits(-170141183460469231731687303715884105728, 170141183460469231731687303715884105727);
+}
