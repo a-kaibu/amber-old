@@ -2,7 +2,7 @@ mod execute;
 mod query;
 mod search;
 
-pub use execute::run;
+pub use execute::{Executable, FaultPlan, Recording, Run};
 
 use crate::ir::{Answer, Program};
 use num_bigint::BigInt;

@@ -18,7 +18,7 @@ fn verified_fuzz(ctx: Core, id: Token, selected: Bool, replay: Bool) -> Verified
     let pre = clauses(pre_ctx, effects_decl.next, "property");
     let body_at = take(source, pre.next, "{");
     let limit = fuzz_limit(source, body_at);
-    let test_ctx = new Core(source, ctx.declarations, params.bindings, 0, true, initial, ctx.schema, effects_decl.code, "", initial, "");
+    let test_ctx = new Core(source, ctx.declarations, params.bindings, 0, true, initial, ctx.schema, effects_decl.code, "", initial, "", ctx.portable);
     let assertions = assertion_list(test_ctx, limit.next);
     if !selected { return new VerifiedTest("", assertions.next); }
     let label = public_symbol(source, id);

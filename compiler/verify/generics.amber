@@ -47,7 +47,7 @@ fn parameter_types(names: String, actual: String, index: Int, abstract: Bool, at
 }
 
 fn type_context(ctx: Core, types: String, schema: String) -> Core effects {} {
-    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, ctx.state, schema, ctx.capabilities, ctx.call_path, ctx.old_state, types);
+    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, ctx.state, schema, ctx.capabilities, ctx.call_path, ctx.old_state, types, ctx.portable);
 }
 
 fn abstract_context(ctx: Core, formals: TypeParameters, at: Token) -> Core effects {} {

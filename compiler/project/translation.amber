@@ -56,17 +56,20 @@ fn translation_function(ctx: Core, id: Token, portable: Bool) -> String effects 
     let key = text.quote(pair("a_", local_symbol(source, id)));
     let first = scan(source, id.end);
     let external = foreign_before(source, source_owner(source, id.start).body, id);
-    if external.id.kind != 0 { return pair(key, ":null"); }
+    if external.id.kind != 0 {
+        if portable { return pair(key, portable_external(ctx, external)); }
+        return pair(key, ":null");
+    }
     if same(first.spelling, "<") { return ""; }
     let params = parameters(ctx, take(source, first, "("), id, false, 0);
     let output = parameter_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     let kind = base(ctx, output.code);
+    if portable { return pair(key, portable_function(ctx, id, params, output.code, effects_decl)); }
     if !same(effects_decl.code, "") {
         return pair(key, ":null");
     }
     if !portable && ((!same(kind, "Int") && !same(kind, "Bool")) || !translation_scalars(ctx, params.bindings, 0)) { return pair(key, ":null"); }
-    if portable && (linear_type(ctx, output.code) || signature_linear(ctx, params.bindings)) { return pair(key, ":null"); }
     let scope = pure_context(source, ctx.declarations, params.bindings, true, "", ctx.schema);
     let pre = clauses(contract_context(scope, params.bindings, ""), effects_decl.next, "requires");
     let body = body_expression(scope, take(source, pre.next, "{"), output.code);
@@ -75,6 +78,52 @@ fn translation_function(ctx: Core, id: Token, portable: Bool) -> String effects 
     let formula = pair(",\"result\":", text.quote(body.value.smt));
     let label = translation_layout_field(ctx, output.code, portable, translation_visibility(ctx, id));
     return three(key, input, three(condition, formula, label));
+}
+
+fn portable_scope(ctx: Core, bindings: String, capabilities: String, calls: Bool) -> Core effects {} {
+    let state = initial_storage(has_word(capabilities, "Storage"));
+    return new Core(ctx.source, ctx.declarations, bindings, 0, calls, state, ctx.schema, capabilities, "", state, ctx.type_bindings, true);
+}
+
+fn portable_signature(ctx: Core, id: Token, params: Parameters, kind: String, pre: Clauses) -> String effects {} {
+    let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, true), "]");
+    let domain = three(",\"domain\":", text.quote(params.domain), pair(",\"requires\":", pre.go_pre));
+    let layout = translation_layout_field(ctx, kind, true, "");
+    if linear_type(ctx, kind) || signature_linear(ctx, params.bindings) || private_function_at(ctx.source, ctx.declarations, id) {
+        return three(input, domain, layout);
+    }
+    let label = pair(",\"label\":", text.quote(public_symbol(ctx.source, id)));
+    return three(input, domain, pair(layout, label));
+}
+
+fn portable_function(ctx: Core, id: Token, params: Parameters, kind: String, effects_decl: Parsed) -> String effects {} {
+    let scope = portable_scope(ctx, params.bindings, effects_decl.code, true);
+    let pure = contract_context(scope, params.bindings, scope.state);
+    let pre = clauses(pure, effects_decl.next, "requires");
+    let body = body_expression(scope, take(ctx.source, pre.next, "{"), kind);
+    let value = body.value;
+    let returns = pair_name("result", kind, value.smt, params.bindings);
+    let post = clauses(contract_context(scope, returns, body.final_state), effects_decl.next, "ensures");
+    let invalid = both(both(params.domain, pre.pre), smt_unary("not", both(value.safe, both(domain(ctx, kind, value), post.post))));
+    let faults = storage_fault_safe(ctx, effects_decl.code, params.smt_declarations, invalid);
+    let header_code = portable_signature(ctx, id, params, kind, pre);
+    let metadata = pair(",\"fault_safe\":", bool_json(faults));
+    return three(pair(header_code, metadata), pair(",\"body\":", ir_list(body.go_code)), "}");
+}
+
+fn portable_external(ctx: Core, decl: ForeignDecl) -> String effects {} {
+    let params = foreign_params(ctx, decl, decl.id, false);
+    let signature = foreign_signature(ctx, params);
+    let scope = portable_scope(ctx, params.bindings, signature.capabilities, false);
+    let pre = foreign_pre(scope, params, signature);
+    let post = foreign_result(scope, params, signature, "a_result");
+    let out = plain_term("", "a_result", signature.output, "true", decl.id);
+    let header_code = portable_signature(ctx, decl.id, params, signature.output, pre);
+    let label = pair(",\"trace_name\":", text.quote(public_symbol(ctx.source, decl.id)));
+    let host = three(pair(label, ",\"foreign\":{\"module\":"), text.quote(decl.module_path), pair(",\"symbol\":", text.quote(decl.symbol)));
+    let abi = three(",\"inputs\":[", names_json(params.abi.names), pair("],\"output\":", text.quote(signature.output_abi)));
+    let guarantees = three(",\"domain\":", text.quote(domain(ctx, signature.output, out)), pair(",\"ensures\":", post.go_pre));
+    return three(pair(header_code, host), abi, pair(guarantees, "}}"));
 }
 
 fn translation_visibility(ctx: Core, id: Token) -> String effects {} {
@@ -90,9 +139,23 @@ fn translation_functions(ctx: Core, at: Token, portable: Bool) -> String effects
     }
     if same(at.spelling, "simulation") {
         let key = text.quote(pair("a_", local_symbol(ctx.source, next)));
-        return append_json(pair(key, ":null"), translation_functions(ctx, scan(ctx.source, next.end), portable));
+        let metadata = portable_scenario(ctx, next, portable);
+        return append_json(pair(key, metadata), translation_functions(ctx, scan(ctx.source, next.end), portable));
     }
     return translation_functions(ctx, next, portable);
+}
+
+fn portable_scenario(ctx: Core, id: Token, enabled: Bool) -> String effects {} {
+    if !enabled { return ":null"; }
+    let spec = scenario_header(ctx, id);
+    let scope = portable_scope(ctx, "", spec.capabilities, true);
+    let value = scenario_predicate(scope, spec.next);
+    let label = text.quote(public_symbol(ctx.source, id));
+    let faults = storage_fault_safe(ctx, spec.capabilities, "", smt_unary("not", value.safe));
+    let safety = pair(",\"fault_safe\":", bool_json(faults));
+    let settings = three(",\"scenario\":{\"seeds\":", spec.count, three(",\"faults\":", fault_plan_json(spec.fault_plan), "}"));
+    let data = three(":{\"parameters\":[],\"layout\":\"Bool\",\"domain\":\"true\",\"requires\":true,\"label\":", label, three(settings, safety, ",\"body\":"));
+    return three(data, ir_list(return_code(scope, value.go_code)), "}");
 }
 
 fn verified_scalar_module(source: String, mode: String) -> String effects {} {

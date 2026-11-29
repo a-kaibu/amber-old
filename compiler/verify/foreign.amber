@@ -11,6 +11,7 @@ struct ForeignBindings {
     quantified: String,
     constraint: String,
     go_constraint: String,
+    names: String,
 }
 
 struct ForeignSignature {
@@ -75,7 +76,7 @@ fn foreign_imports(source: String, at: Token, seen: String) -> String effects {}
 }
 
 fn empty_foreign_bindings() -> ForeignBindings effects {} {
-    return new ForeignBindings("", "", "", "", "true", "true");
+    return new ForeignBindings("", "", "", "", "true", "true", "");
 }
 
 fn foreign_abi(ctx: Core, annotation: Parsed, enabled: Bool) -> Parsed effects {} {
@@ -133,7 +134,7 @@ fn foreign_argument(ctx: Core, abi: String, kind: String, value: Term, name: Str
     if same(abi, "") { return rest; }
     let sort_name = smt_sort(ctx, kind);
     let binds = three(three("(", name, " "), sort_name, ") ");
-    return new ForeignBindings(join_comma(foreign_go_input(abi, name), rest.go_arguments), three(" ", value.smt, rest.smt_arguments), three(" ", sort_name, rest.sorts), pair(binds, rest.quantified), both(foreign_bound(abi, value.smt, true), rest.constraint), go_and(foreign_go_bound(abi, name, true), rest.go_constraint));
+    return new ForeignBindings(join_comma(foreign_go_input(abi, name), rest.go_arguments), three(" ", value.smt, rest.smt_arguments), three(" ", sort_name, rest.sorts), pair(binds, rest.quantified), both(foreign_bound(abi, value.smt, true), rest.constraint), go_and(foreign_go_bound(abi, name, true), rest.go_constraint), three(abi, " ", rest.names));
 }
 
 fn foreign_signature(ctx: Core, params: Parameters) -> ForeignSignature effects {} {
@@ -179,9 +180,14 @@ fn core_foreign_call(ctx: Core, ref: Token, actual: Token, decl: ForeignDecl, ke
     let allowed = check_call_effects(ctx, ref, signature.capabilities);
     let pre = foreign_pre(ctx, params, signature);
     let safe = both(params.domain, both(pre.pre, params.abi.constraint));
-    let call = three(pair("a_", key), "(", pair(join_comma("amber_sim", params.go_args), ")"));
+    let call = foreign_call_code(ctx, key, params.go_args);
     let value = foreign_smt_application(key, text.quote(effect_site(ctx, ref)), params.abi.smt_arguments);
     return new Term(call, value, signature.output, safe, params.argument_next, params.state_after, params.moves);
+}
+
+fn foreign_call_code(ctx: Core, key: String, args: String) -> String effects {} {
+    if ctx.portable { return portable_call(key, args); }
+    return three(pair("a_", key), "(", pair(join_comma("amber_sim", args), ")"));
 }
 
 fn foreign_axiom(ctx: Core, decl: ForeignDecl) -> String effects {} {

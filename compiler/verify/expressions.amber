@@ -5,7 +5,7 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         return typed_hole(ctx, token, after, minimum, expected);
     }
     if token.kind == 2 {
-        let json_int = three("amber.Integer(", text.quote(token.spelling), ")");
+        let json_int = integer_code(ctx, token.spelling);
         return plain_term(json_int, num.format(amber_number(token.spelling)), "Int", "true", after);
     }
     if same(token.spelling, "true") || same(token.spelling, "false") {
@@ -27,7 +27,7 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         let same_type = coerce(ctx, yes, no.kind);
         let selected_type = join_kind(yes.kind, no.kind);
         let go_yes = three(pair(" { return ", yes.go_code), " }; return ", no.go_code);
-        let go_code = three(three("func() amber.", base(ctx, selected_type), " { if "), condition.go_code, pair(go_yes, " }()"));
+        let go_code = choose_code(ctx, selected_type, condition.go_code, yes.go_code, no.go_code, go_yes);
         let smt = smt_choose(condition.smt, yes.smt, no.smt);
         let safety = both(condition.safe, both(guarded(condition.smt, yes.safe), guarded(smt_unary("not", condition.smt), no.safe)));
         let merged = smt_choose(condition.smt, state_after(branch, yes), state_after(branch, no));
@@ -45,11 +45,13 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         if same(token.spelling, "!") {
             let operand = core_primary(ctx, after, 7, "Bool");
             let bool_check = require_kind(operand, "Bool");
-            return new Term(three("(!", operand.go_code, ")"), smt_unary("not", operand.smt), "Bool", operand.safe, operand.next, operand.state_after, operand.moves);
+            let code = unary_code(ctx, "!", operand.go_code, three("(!", operand.go_code, ")"));
+            return new Term(code, smt_unary("not", operand.smt), "Bool", operand.safe, operand.next, operand.state_after, operand.moves);
         }
         let operand = core_primary(ctx, after, 7, "Int");
         let int_check = coerce(ctx, operand, "Int");
-        return new Term(three("amber.Neg(", operand.go_code, ")"), smt_unary("-", operand.smt), "Int", operand.safe, operand.next, operand.state_after, operand.moves);
+        let code = unary_code(ctx, "-", operand.go_code, three("amber.Neg(", operand.go_code, ")"));
+        return new Term(code, smt_unary("-", operand.smt), "Int", operand.safe, operand.next, operand.state_after, operand.moves);
     }
     if same(token.spelling, "sim") && same(after.spelling, ".") {
         let name = scan(source, after.end);
@@ -61,7 +63,7 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         if !ctx.calls {
             let issue = error_at(token.start, "use state(key) in a storage contract");
         }
-        return storage_read(ctx, key, ctx.state);
+        return storage_read(ctx, key, ctx.state, false);
     }
     if same(token.spelling, "state") || same(token.spelling, "old_state") {
         if ctx.calls || same(ctx.state, "") {
@@ -69,9 +71,9 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         }
         let key = take(source, after, "(");
         if same(token.spelling, "old_state") {
-            return storage_read(ctx, key, ctx.old_state);
+            return storage_read(ctx, key, ctx.old_state, true);
         }
-        return storage_read(ctx, key, ctx.state);
+        return storage_read(ctx, key, ctx.state, false);
     }
     if same(after.spelling, "(") && token.kind == 1 {
         if same(token.spelling, "at") || same(token.spelling, "concat") {
@@ -86,20 +88,28 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
     if same(local.kind, "") {
         let unknown = error_at(token.start, pair("unknown value ", token.spelling));
     }
-    if ctx.calls && linear_type(ctx, local.kind) { return move_term(local, pair(token.spelling, " ")); }
-    return local;
+    let value = emitted_term(local, local_code(ctx, local.go_code));
+    if ctx.calls && linear_type(ctx, local.kind) { return move_term(value, pair(token.spelling, " ")); }
+    return value;
 }
 
-fn storage_read(ctx: Core, at: Token, current: String) -> Term effects {} {
+fn storage_read(ctx: Core, at: Token, current: String, history: Bool) -> Term effects {} {
     if same(current, "") {
         let issue = error_at(at.start, "storage operation requires the Storage effect");
     }
     let key = core_expression_as(ctx, at, 1, "Int");
     let checked = coerce(ctx, key, "Int");
-    let code = three(storage_accessor(ctx.calls), key.go_code, ")");
+    let code = storage_read_code(ctx, key.go_code, history);
     let after_key = state_after(state_context(ctx, current), key);
     let smt = smt_binary("select", after_key, key.smt);
     return new Term(code, smt, "Int", key.safe, take(ctx.source, key.next, ")"), key.state_after, key.moves);
+}
+
+fn storage_read_code(ctx: Core, key: String, history: Bool) -> String effects {} {
+    if !ctx.portable { return three(storage_accessor(ctx.calls), key, ")"); }
+    if ctx.calls { return ir_node("effect", join_comma(text.quote("sim.load"), key)); }
+    if history { return ir_node("old_state", key); }
+    return ir_node("state", key);
 }
 
 fn storage_accessor(in_body: Bool) -> String effects {} {
@@ -173,12 +183,40 @@ fn binary_state(op: String, left: String, before: String, after: String) -> Stri
 }
 
 fn core_binary(ctx: Core, op: String, left: Term, right: Term) -> String effects {} {
+    if ctx.portable { return ir_node(op, join_comma(left.go_code, right.go_code)); }
     if is_enum(ctx, left.kind) {
         let eq = three("amber.VariantEqual(", three(left.go_code, ", ", right.go_code), ")");
         if same(op, "!=") { return three("(!", eq, ")"); }
         return eq;
     }
     return binary(op, left.go_code, right.go_code);
+}
+
+fn integer_code(ctx: Core, spelling: String) -> String effects {} {
+    if ctx.portable { return ir_node("int", text.quote(spelling)); }
+    return three("amber.Integer(", text.quote(spelling), ")");
+}
+
+fn local_code(ctx: Core, name: String) -> String effects {} {
+    if ctx.portable { return ir_node("var", text.quote(name)); }
+    return name;
+}
+
+fn choose_code(ctx: Core, kind: String, condition: String, yes: String, no: String, legacy: String) -> String effects {} {
+    if ctx.portable { return ir_node("choose", join_comma(condition, join_comma(yes, no))); }
+    return three(three("func() amber.", base(ctx, kind), " { if "), condition, pair(legacy, " }()"));
+}
+
+fn unary_code(ctx: Core, op: String, value: String, legacy: String) -> String effects {} {
+    if ctx.portable { return ir_node(op, value); }
+    return legacy;
+}
+
+fn condition_code(ctx: Core, left: String, right: String) -> String effects {} {
+    if !ctx.portable { return go_and(left, right); }
+    if same(left, "true") { return right; }
+    if same(right, "true") { return left; }
+    return ir_node("&&", join_comma(left, right));
 }
 
 fn core_expression(ctx: Core, token: Token, minimum: Int) -> Term effects {} {

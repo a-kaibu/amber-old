@@ -48,7 +48,7 @@ fn lane_body(ctx: Core, at: Token, expected: String, interleaved: Bool) -> Paral
         let term = core_expression(step_scope, take(source, local.next, "="), 1);
         let resolved = state_after(step_scope, term);
         let scope = pair_name(id.spelling, term.kind, term.smt, ctx.bindings);
-        let tail_scope = new Core(source, ctx.declarations, scope, ctx.call_depth, ctx.calls, resolved, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings);
+        let tail_scope = new Core(source, ctx.declarations, scope, ctx.call_depth, ctx.calls, resolved, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable);
         let tail = lane_body(tail_scope, take(source, term.next, ";"), expected, interleaved);
         let output = tail.output;
         let remaining = linear_binding(ctx, output.moves, id.spelling, term.kind, id);
@@ -56,7 +56,8 @@ fn lane_body(ctx: Core, at: Token, expected: String, interleaved: Bool) -> Paral
         let all = move_term(plain_term("", output.smt, output.kind, both(term.safe, output.safe), output.next), moves);
         let setup = three(pair("var ", local.code), pair(" amber.", base(ctx, term.kind)), "\n");
         let discard = three("; _ = ", local.code, "; return nil },\n");
-        let step_code = three(three("func() any { ", local.code, " = "), term.go_code, pair(discard, tail.steps));
+        let legacy = three(three("func() any { ", local.code, " = "), term.go_code, discard);
+        let step_code = local_body_code(ctx, local.code, term.go_code, legacy, tail.steps);
         let changed = !same(resolved, step_scope.state) || tail.writes;
         return new ParallelLane(pair(setup, tail.setup), step_code, all, changed);
     }
@@ -65,9 +66,14 @@ fn lane_body(ctx: Core, at: Token, expected: String, interleaved: Bool) -> Paral
     let checked = coerce(ctx, term, kind);
     let safe = both(term.safe, domain(ctx, kind, term));
     let next = take(source, take(source, term.next, ";"), "}");
-    let code = three("func() any { return ", term.go_code, " },\n");
+    let code = lane_return(ctx, term.go_code);
     let changed = !same(state_after(step_scope, term), step_scope.state);
     return new ParallelLane("", code, move_term(plain_term("", term.smt, kind, safe, next), term.moves), changed);
+}
+
+fn lane_return(ctx: Core, value: String) -> String effects {} {
+    if ctx.portable { return return_code(ctx, value); }
+    return three("func() any { return ", value, " },\n");
 }
 
 fn lane_code(branch: ParallelLane) -> String effects {} {
@@ -88,7 +94,7 @@ fn parallel_result(ctx: Core, at: Token, lowered: ParallelBody) -> Term effects 
     let left = lowered.left.output;
     let right = lowered.right.output;
     let kind = pair_type(left.kind, right.kind);
-    let code = three(pair("amber_sim.Parallel(", text.quote(kind)), ", ", three(lane_code(lowered.left), ", ", pair(lane_code(lowered.right), ")")));
+    let code = parallel_code(ctx, kind, lowered);
     let both_values = smt_binary("amber_both", left.smt, right.smt);
     let safe = both(left.safe, right.safe);
     let moves = linear_sequence(left.moves, right.moves, at, "E_LINEAR_PARALLEL");
@@ -96,4 +102,9 @@ fn parallel_result(ctx: Core, at: Token, lowered: ParallelBody) -> Term effects 
         return new Term(code, both_values, kind, safe, right.next, scheduler_store(ctx, at, "_join"), moves);
     }
     return move_term(plain_term(code, both_values, kind, safe, right.next), moves);
+}
+
+fn parallel_code(ctx: Core, kind: String, lanes_code: ParallelBody) -> String effects {} {
+    if ctx.portable { return ir_node("parallel", join_comma(ir_list(lanes_code.left.steps), ir_list(lanes_code.right.steps))); }
+    return three(pair("amber_sim.Parallel(", text.quote(kind)), ", ", three(lane_code(lanes_code.left), ", ", pair(lane_code(lanes_code.right), ")")));
 }

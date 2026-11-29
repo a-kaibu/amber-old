@@ -127,10 +127,14 @@ fn fault_json_field(kind: String, entries: String) -> String effects {} {
 
 fn scenario_fault_entry(label: String, entries: String) -> String effects {} {
     if same(entries, "") { return ""; }
+    let plan = fault_plan_json(entries);
+    return three(text.quote(label), ": ", pair(text.quote(plan), ",\n"));
+}
+
+fn fault_plan_json(entries: String) -> String effects {} {
     let write = fault_json_field("write", entries);
     let delay = fault_json_field("delay", entries);
     let partition = fault_json_field("partition", entries);
     let crash = fault_json_field("crash", entries);
-    let plan = three("{", append_json(append_json(write, delay), append_json(partition, crash)), "}");
-    return three(text.quote(label), ": ", pair(text.quote(plan), ",\n"));
+    return three("{", append_json(append_json(write, delay), append_json(partition, crash)), "}");
 }

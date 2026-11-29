@@ -2,6 +2,7 @@ mod ir;
 mod project;
 mod proof;
 mod seed;
+mod simulate;
 mod solver;
 mod text;
 mod value;
@@ -58,9 +59,12 @@ fn command(args: Vec<PathBuf>) -> Answer<()> {
             println!("Amber source checked");
             Ok(())
         }
-        [mode, source, entry] if mode == Path::new("run") => run(source, entry, Path::new("[]")),
-        [mode, source, entry, flag, json] if mode == Path::new("run") && flag == Path::new("--args") => {
-            run(source, entry, json)
+        [mode, source, entry, options @ ..] if mode == Path::new("run") => run(source, entry, options),
+        [mode, source, entry, options @ ..] if mode == Path::new("sweep") => {
+            simulate::sweep(source, entry, options)
+        }
+        [mode, source, options @ ..] if mode == Path::new("simulate") => {
+            simulate::simulate(source, options)
         }
         [mode, source, output] if mode == Path::new("certify") => {
             certify(source, output, None)
@@ -86,15 +90,62 @@ fn command(args: Vec<PathBuf>) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone build --target TARGET SOURCE -o OUTPUT | check PROJECT | run PROJECT FUNCTION [--args JSON] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone build --target TARGET SOURCE -o OUTPUT | check PROJECT | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 
-fn run(source: &Path, entry: &Path, args: &Path) -> Answer<()> {
+fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
     let entry = entry.to_str().ok_or("function name is not UTF-8")?;
-    let args = args.to_str().ok_or("arguments are not UTF-8")?;
-    let source = project::verification_source(source)?;
-    let result = proof::run(&seed::compiler()?, &source, entry, args)?;
+    let mut args = Vec::new();
+    let mut seed: Option<u32> = None;
+    let mut faults = None;
+    let mut include_tests = false;
+    let mut replay: Option<proof::Recording> = None;
+    let mut options = options.iter();
+    while let Some(flag) = options.next() {
+        let option = flag.to_str().ok_or("run flag is not UTF-8")?;
+        if option == "--tests" {
+            include_tests = true;
+            continue;
+        }
+        let value = options
+            .next()
+            .ok_or_else(|| format!("missing value for {option}"))?;
+        if matches!(option, "--replay" | "--foreign-trace") {
+            replay = Some(proof::Recording::parse(&read(value)?)?);
+            continue;
+        }
+        let value = value.to_str().ok_or("run flag value is not UTF-8")?;
+        match option {
+            "--args" => args = simulate::parse_args(value)?,
+            "--seed" => {
+                seed = Some(
+                    value
+                        .parse()
+                        .map_err(|_| "E_INPUT: seed must be an unsigned 32-bit integer")?,
+                )
+            }
+            "--faults" => faults = Some(simulate::parse_faults(value)?),
+            _ => return Err(format!("unknown run option {option}")),
+        }
+    }
+    let seed = seed
+        .or_else(|| replay.as_ref().map(|input| input.seed))
+        .unwrap_or(1);
+    let faults = faults
+        .or_else(|| replay.as_ref().map(|input| input.faults.clone()))
+        .unwrap_or_default();
+    let source = project::pack(source, include_tests, &read)?;
+    let recording = proof::Executable::load(&seed::compiler()?, &source)?.run(
+        entry,
+        proof::Run {
+            args,
+            seed,
+            faults,
+            replay: replay.as_ref(),
+        },
+    )?;
+    let result = serde_json::to_string(&recording).map_err(|error| error.to_string())?;
     println!("{result}");
     Ok(())
 }

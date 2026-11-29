@@ -47,7 +47,7 @@ fn verified_function_body(ctx: Core, id: Token, formals: TypeParameters) -> Veri
     let storage = has_word(effects_decl.code, "Storage");
     let uses_sim = simulation_effects(effects_decl.code);
     let initial_state = initial_storage(storage);
-    let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema, effects_decl.code, "", initial_state, ctx.type_bindings);
+    let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema, effects_decl.code, "", initial_state, ctx.type_bindings, ctx.portable);
     let pre_context = contract_context(body_context, params.bindings, initial_state);
     let pre = clauses(pre_context, effects_decl.next, "requires");
     let implementation = body_expression(body_context, take(source, pre.next, "{"), output.code);

@@ -133,7 +133,7 @@ fn vector_arguments(ctx: Core, fields: String, token: Token) -> VariantArgument 
     let rest = vector_arguments(after_term(ctx, head), other_words(fields), after_comma(ctx.source, head.next));
     let guard = both(head.safe, both(domain(ctx, item, head), rest.safe));
     let moves = linear_sequence(head.moves, rest.moves, token, "E_LINEAR_USED");
-    return new VariantArgument(pair(pair(", ", head.go_code), rest.go_code), smt_binary("amber_both", head.smt, rest.smt), guard, rest.next, rest.state_after, moves);
+    return new VariantArgument(variant_argument_code(ctx, head.go_code, rest.go_code), smt_binary("amber_both", head.smt, rest.smt), guard, rest.next, rest.state_after, moves);
 }
 
 fn vector_go_decoder(ctx: Core, kind: String) -> String effects {} {
@@ -183,7 +183,8 @@ fn vector_at(ctx: Core, at: Token, vector: Term, index: Term) -> Term effects {}
     let in_range = both(smt_binary("<=", "0", index.smt), smt_binary("<", index.smt, num.format(count)));
     let kind = vector_item(vector.kind);
     let args = three(vector.go_code, ", ", index.go_code);
-    let code = three(pair("amber.VectorAt(", args), ").(amber.", pair(base(ctx, kind), ")"));
+    let legacy = three(pair("amber.VectorAt(", args), ").(amber.", pair(base(ctx, kind), ")"));
+    let code = indexed_code(ctx, "at", args, legacy);
     let formula = vector_smt_at(vector.smt, index.smt, 0, count);
     let safe = both(vector.safe, both(index.safe, in_range));
     let moves = linear_sequence(vector.moves, index.moves, at, "E_LINEAR_USED");
@@ -207,7 +208,12 @@ fn vector_operation(ctx: Core, name: Token, at: Token) -> Term effects {} {
     let length = vector_size(first.kind);
     let kind = vector_type(item, length + vector_size(second.kind), name);
     let params = three(text.quote(kind), ", ", three(first.go_code, ", ", second.go_code));
-    let code = three("amber.ConcatVector(", params, ")");
+    let code = indexed_code(ctx, "concat", join_comma(first.go_code, second.go_code), three("amber.ConcatVector(", params, ")"));
     let moves = linear_sequence(first.moves, second.moves, name, "E_LINEAR_USED");
     return new Term(code, vector_smt_concat(first.smt, second.smt, length), kind, both(first.safe, second.safe), take(ctx.source, second.next, ")"), state_after(after, second), moves);
+}
+
+fn indexed_code(ctx: Core, operator: String, args: String, legacy: String) -> String effects {} {
+    if ctx.portable { return ir_node(operator, args); }
+    return legacy;
 }

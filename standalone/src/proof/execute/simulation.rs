@@ -1,0 +1,417 @@
+use super::{Json, Value};
+use crate::ir::Answer;
+use num_bigint::BigInt;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FaultPlan {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub write: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    delay: Vec<[u32; 2]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    partition: Vec<[u32; 4]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    crash: Vec<[u32; 3]>,
+}
+
+impl FaultPlan {
+    pub fn parse(raw: Json) -> Answer<Self> {
+        let mut plan: Self = if raw.is_array() {
+            serde_json::from_value(raw).map(|write| Self {
+                write,
+                ..Self::default()
+            })
+        } else {
+            serde_json::from_value(raw)
+        }
+        .map_err(|error| format!("E_FAULT_PLAN: {error}"))?;
+        plan.write.sort_unstable();
+        plan.delay.sort_unstable();
+        for row in &mut plan.partition {
+            if row[0] > row[1] {
+                row.swap(0, 1);
+            }
+        }
+        plan.partition.sort_unstable();
+        plan.crash.sort_unstable();
+        if plan.write.first() == Some(&0) || plan.delay.first().is_some_and(|row| row[0] == 0) {
+            return Err("E_FAULT_PLAN: call numbers start at one".into());
+        }
+        if plan
+            .partition
+            .iter()
+            .any(|&[a, b, start, end]| a == b || start == 0 || start >= end)
+            || plan
+                .crash
+                .iter()
+                .any(|&[_, start, end]| start == 0 || start >= end)
+        {
+            return Err("E_FAULT_PLAN: invalid crash or partition interval".into());
+        }
+        if plan.write.windows(2).any(|rows| rows[0] == rows[1])
+            || plan.delay.windows(2).any(|rows| rows[0][0] == rows[1][0])
+            || plan.partition.windows(2).any(|rows| rows[0] == rows[1])
+            || plan.crash.windows(2).any(|rows| rows[0] == rows[1])
+        {
+            return Err("E_FAULT_PLAN: duplicate fault entry".into());
+        }
+        Ok(plan)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.write.is_empty()
+            && self.delay.is_empty()
+            && self.partition.is_empty()
+            && self.crash.is_empty()
+    }
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Recording {
+    result: Json,
+    pub seed: u32,
+    trace: Vec<Event>,
+    #[serde(default, skip_serializing_if = "FaultPlan::is_empty")]
+    pub faults: FaultPlan,
+}
+
+impl Recording {
+    pub(super) fn passed(&self) -> bool {
+        self.result.as_bool() == Some(true)
+    }
+
+    pub fn parse(input: &[u8]) -> Answer<Self> {
+        let mut json: Json =
+            serde_json::from_slice(input).map_err(|error| format!("E_REPLAY: {error}"))?;
+        if let Some(raw) = json.get_mut("faults") {
+            *raw = serde_json::to_value(FaultPlan::parse(raw.take())?)
+                .map_err(|error| error.to_string())?;
+        }
+        serde_json::from_value(json).map_err(|error| format!("E_REPLAY: {error}"))
+    }
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Event {
+    call: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    arguments: Vec<Json>,
+    value: Json,
+}
+
+struct Message {
+    from: BigInt,
+    to: BigInt,
+    value: BigInt,
+    ready: u64,
+}
+
+#[derive(Default)]
+struct Nodes {
+    tick: u64,
+    sends: u64,
+    offline: BTreeSet<u32>,
+    local: BTreeMap<BigInt, BTreeMap<BigInt, BigInt>>,
+    messages: Vec<Message>,
+}
+
+pub(super) struct Simulation<'a> {
+    time: BigInt,
+    random: u32,
+    scheduler: u32,
+    groups: u64,
+    trace: Vec<Event>,
+    faults: FaultPlan,
+    writes: u64,
+    storage: BTreeMap<BigInt, BigInt>,
+    nodes: Nodes,
+    replay: Option<&'a Recording>,
+    replay_cursor: usize,
+}
+
+impl<'a> Simulation<'a> {
+    pub(super) fn new(seed: u32, faults: FaultPlan, replay: Option<&'a Recording>) -> Self {
+        Self {
+            time: 1_700_000_000.into(),
+            random: seed,
+            scheduler: seed ^ 0x9e3779b9,
+            groups: 0,
+            trace: Vec::new(),
+            faults,
+            writes: 0,
+            storage: BTreeMap::new(),
+            nodes: Nodes::default(),
+            replay,
+            replay_cursor: 0,
+        }
+    }
+
+    pub(super) fn finish(self, seed: u32, result: Json) -> Answer<Recording> {
+        let recording = Recording {
+            result,
+            seed,
+            trace: self.trace,
+            faults: self.faults,
+        };
+        if let Some(expected) = self.replay {
+            if expected.trace[self.replay_cursor..]
+                .iter()
+                .any(|event| !event.call.starts_with("sim."))
+            {
+                return Err("E_FOREIGN_REPLAY: recording contains unused foreign calls".into());
+            }
+            if &recording != expected {
+                return Err(
+                    "E_REPLAY_MISMATCH: result, seed, faults or effect trace differs".into(),
+                );
+            }
+        }
+        Ok(recording)
+    }
+
+    pub(super) fn replayed_call(&mut self, name: &str, arguments: &[Json]) -> Answer<Option<Json>> {
+        let Some(replay) = self.replay else {
+            return Ok(None);
+        };
+        let relative = replay.trace[self.replay_cursor..]
+            .iter()
+            .position(|event| !event.call.starts_with("sim."))
+            .ok_or_else(|| format!("E_FOREIGN_REPLAY: missing recorded call to {name}"))?;
+        self.replay_cursor += relative + 1;
+        let event = &replay.trace[self.replay_cursor - 1];
+        if event.call != name || event.arguments != arguments {
+            return Err(format!(
+                "E_FOREIGN_REPLAY: call or arguments differ for {name}"
+            ));
+        }
+        Ok(Some(event.value.clone()))
+    }
+
+    pub(super) fn record(&mut self, call: &str, arguments: Vec<Json>, value: Json) {
+        self.trace.push(Event {
+            call: call.into(),
+            arguments,
+            value,
+        });
+    }
+
+    pub(super) fn start_group(&mut self) -> u64 {
+        let group = self.groups;
+        self.groups += 1;
+        group
+    }
+
+    pub(super) fn schedule(&mut self, group: u64, ready: &[usize], steps: &[usize; 2]) -> usize {
+        self.scheduler = step_random(self.scheduler);
+        let lane = ready[(self.scheduler >> 16) as usize % ready.len()];
+        self.record(
+            "sim.schedule",
+            vec![json!(group), json!(steps[lane])],
+            json!(lane),
+        );
+        lane
+    }
+
+    pub(super) fn stored(&self, key: &BigInt) -> BigInt {
+        self.storage.get(key).cloned().unwrap_or_default()
+    }
+
+    pub(super) fn effect(&mut self, name: &str, args: Vec<Value>) -> Answer<Value> {
+        let arguments = args.iter().map(scalar_json).collect::<Answer<_>>()?;
+        let ints = args
+            .into_iter()
+            .map(Value::integer)
+            .collect::<Answer<Vec<_>>>()?;
+        let result = match (name, ints.as_slice()) {
+            ("sim.now", []) => {
+                let value = self.time.clone();
+                self.time += 1;
+                Value::Int(value)
+            }
+            ("sim.roll", []) => {
+                self.random = step_random(self.random);
+                Value::Int((self.random % 100).into())
+            }
+            ("sim.load", [key]) => Value::Int(self.stored(key)),
+            ("sim.save", [key, value]) => {
+                self.writes += 1;
+                let wrote = u32::try_from(self.writes)
+                    .ok()
+                    .is_none_or(|call| self.faults.write.binary_search(&call).is_err());
+                if wrote {
+                    self.storage.insert(key.clone(), value.clone());
+                }
+                Value::Bool(wrote)
+            }
+            ("sim.alive", [node]) => {
+                self.advance_nodes();
+                Value::Bool(self.nodes.alive(node))
+            }
+            ("sim.send", [from, to, value]) => {
+                self.advance_nodes();
+                Value::Bool(self.send(from, to, value))
+            }
+            ("sim.receive", [node]) => {
+                self.advance_nodes();
+                option_int(self.receive(node))
+            }
+            ("sim.get_local", [node, key]) => {
+                self.advance_nodes();
+                let value = self
+                    .nodes
+                    .alive(node)
+                    .then(|| self.nodes.local.get(node))
+                    .flatten()
+                    .and_then(|local| local.get(key))
+                    .cloned();
+                option_int(value)
+            }
+            ("sim.put_local", [node, key, value]) => {
+                self.advance_nodes();
+                let alive = self.nodes.alive(node);
+                if alive {
+                    self.nodes
+                        .local
+                        .entry(node.clone())
+                        .or_default()
+                        .insert(key.clone(), value.clone());
+                }
+                Value::Bool(alive)
+            }
+            _ => return Err(format!("invalid simulation effect {name}")),
+        };
+        self.record(name, arguments, event_json(&result)?);
+        Ok(result)
+    }
+
+    fn advance_nodes(&mut self) {
+        self.nodes.tick += 1;
+        if self.faults.crash.is_empty() {
+            return;
+        }
+        let tick = self.nodes.tick;
+        let offline = self
+            .faults
+            .crash
+            .iter()
+            .filter(|row| in_interval(tick, row[1], row[2]))
+            .map(|row| row[0])
+            .collect::<BTreeSet<_>>();
+        let previous = std::mem::replace(&mut self.nodes.offline, offline);
+        let stopped = self
+            .nodes
+            .offline
+            .difference(&previous)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        for node in &stopped {
+            self.nodes.local.remove(&BigInt::from(*node));
+            self.record("sim.crash", vec![json!(node), json!(tick)], json!(false));
+        }
+        self.nodes.messages.retain(|message| {
+            u32::try_from(&message.to)
+                .ok()
+                .is_none_or(|node| !stopped.contains(&node))
+        });
+        let restarted = previous
+            .difference(&self.nodes.offline)
+            .copied()
+            .collect::<Vec<_>>();
+        for node in restarted {
+            self.record("sim.restart", vec![json!(node), json!(tick)], json!(true));
+        }
+    }
+
+    fn connected(&self, from: &BigInt, to: &BigInt) -> bool {
+        let (Ok(a), Ok(b)) = (u32::try_from(from), u32::try_from(to)) else {
+            return true;
+        };
+        let [left, right] = [a.min(b), a.max(b)];
+        !self.faults.partition.iter().any(|&[a, b, start, end]| {
+            a == left && b == right && in_interval(self.nodes.tick, start, end)
+        })
+    }
+
+    fn send(&mut self, from: &BigInt, to: &BigInt, value: &BigInt) -> bool {
+        self.nodes.sends += 1;
+        if !self.nodes.alive(from) || !self.nodes.alive(to) || !self.connected(from, to) {
+            return false;
+        }
+        let delay = self
+            .faults
+            .delay
+            .binary_search_by_key(&self.nodes.sends, |row| u64::from(row[0]))
+            .ok()
+            .map(|index| u64::from(self.faults.delay[index][1]))
+            .unwrap_or(0);
+        self.nodes.messages.push(Message {
+            from: from.clone(),
+            to: to.clone(),
+            value: value.clone(),
+            ready: self.nodes.tick + delay,
+        });
+        true
+    }
+
+    fn receive(&mut self, node: &BigInt) -> Option<BigInt> {
+        if !self.nodes.alive(node) {
+            return None;
+        }
+        let index = self.nodes.messages.iter().position(|message| {
+            &message.to == node
+                && message.ready <= self.nodes.tick
+                && self.connected(&message.from, node)
+        })?;
+        Some(self.nodes.messages.remove(index).value)
+    }
+}
+
+impl Nodes {
+    fn alive(&self, node: &BigInt) -> bool {
+        u32::try_from(node)
+            .ok()
+            .is_none_or(|id| !self.offline.contains(&id))
+    }
+}
+
+fn in_interval(tick: u64, start: u32, end: u32) -> bool {
+    (u64::from(start)..u64::from(end)).contains(&tick)
+}
+
+fn step_random(state: u32) -> u32 {
+    state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
+}
+
+fn option_int(value: Option<BigInt>) -> Value {
+    match value {
+        Some(value) => Value::Variant("amber_some".into(), vec![Value::Int(value)]),
+        None => Value::Variant("amber_none".into(), Vec::new()),
+    }
+}
+
+fn event_json(value: &Value) -> Answer<Json> {
+    match value {
+        Value::Variant(symbol, fields) => match (symbol.as_str(), fields.as_slice()) {
+            ("amber_none", []) => Ok(json!("None")),
+            ("amber_some", [value]) => Ok(json!({"tag":"Some", "values":[scalar_json(value)?]})),
+            _ => Err("invalid variant in simulation trace".into()),
+        },
+        _ => scalar_json(value),
+    }
+}
+
+pub(super) fn scalar_json(value: &Value) -> Answer<Json> {
+    match value {
+        Value::Int(value) => {
+            serde_json::from_str(&value.to_string()).map_err(|error| error.to_string())
+        }
+        Value::Bool(value) => Ok(json!(value)),
+        Value::Variant(..) => Err("trace argument requires a scalar value".into()),
+    }
+}

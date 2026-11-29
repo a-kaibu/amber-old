@@ -76,6 +76,22 @@ jobs:
             exit 1
           fi
           test "$(tail -c 2 build/next-native.ir | wc -l)" -eq 2
+      - name: Replay a deterministic failure in native Amber and WASI
+        run: |
+          set -eu
+          host="$(command -v node)"
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          source=examples/verified/sampling.amber
+          if PATH= "$amber" sweep "$source" below_limit --args '[0]' --start-seed 7 --record build/failure.json; then
+            exit 1
+          fi
+          PATH= "$amber" run "$source" below_limit --args '[0]' --replay build/failure.json > build/trace-native.json
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" run "$source" below_limit --args '[0]' --replay build/failure.json > build/trace-wasi.json
+          cmp build/failure.json build/trace-native.json
+          cmp build/trace-native.json build/trace-wasi.json
+          PATH= "$amber" simulate "$source" > build/scenarios.json
+          grep -q '"starts_at_epoch":{"ok":true,"tested":3}' build/scenarios.json
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu

@@ -63,11 +63,16 @@ fn simulation_read(ctx: Core, name: Token) -> Term effects {} {
         let raw = smt_unary("amber_clock", key);
         let below_epoch = smt_binary("<", raw, "1700000000");
         let time = three(pair("(ite ", below_epoch), " 1700000000 ", pair(raw, ")"));
-        return plain_term("amber_sim.Now()", time, "Int", "true", next);
+        return plain_term(effect_code(ctx, "sim.now", "", "amber_sim.Now()"), time, "Int", "true", next);
     }
     let allowed = require_effect(ctx, name, "Random");
     let value = smt_binary("mod", smt_unary("amber_roll", key), "100");
-    return plain_term("amber_sim.Roll()", value, "Int", "true", next);
+    return plain_term(effect_code(ctx, "sim.roll", "", "amber_sim.Roll()"), value, "Int", "true", next);
+}
+
+fn effect_code(ctx: Core, name: String, args: String, legacy: String) -> String effects {} {
+    if ctx.portable { return ir_node("effect", join_comma(text.quote(name), args)); }
+    return legacy;
 }
 
 fn simulation_smt(names: String) -> String effects {} {

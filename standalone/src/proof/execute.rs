@@ -2,9 +2,13 @@ use super::query::{Expr, parse_term};
 use crate::ir::{Answer, Program};
 use crate::solver::solve;
 use num_bigint::BigInt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
+
+mod plan;
+mod simulation;
+pub use simulation::{FaultPlan, Recording};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Value {
@@ -37,10 +41,32 @@ struct Module {
 #[derive(Deserialize)]
 struct Function {
     label: Option<String>,
+    trace_name: Option<String>,
+    scenario: Option<Scenario>,
     parameters: Vec<Parameter>,
     layout: Layout,
-    result: String,
-    assumptions: String,
+    domain: String,
+    requires: Json,
+    #[serde(default)]
+    body: Vec<Json>,
+    fault_safe: Option<bool>,
+    foreign: Option<Foreign>,
+}
+
+#[derive(Deserialize)]
+struct Scenario {
+    seeds: u64,
+    faults: Json,
+}
+
+#[derive(Deserialize)]
+struct Foreign {
+    module: String,
+    symbol: String,
+    inputs: Vec<String>,
+    output: String,
+    domain: String,
+    ensures: Json,
 }
 
 #[derive(Deserialize)]
@@ -68,43 +94,177 @@ struct Constructor {
     fields: Vec<Layout>,
 }
 
-pub fn run(program: &Program, source: &[u8], name: &str, args: &str) -> Answer<String> {
-    let bytes = program.text_entry(
-        "a_verified_scalar_module",
-        &[source, b"portable"],
-        &mut solve,
-    )?;
-    let module: Module = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("invalid verified module: {error}"))?;
-    let function = module
-        .functions
-        .into_values()
-        .flatten()
-        .find(|function| function.label.as_deref() == Some(name))
-        .ok_or_else(|| format!("unknown or unsupported pure entry {name}"))?;
-    let args: Vec<Json> =
-        serde_json::from_str(args).map_err(|_| "expected a JSON array of arguments")?;
-    if args.len() != function.parameters.len() {
-        return Err(format!(
-            "expected {} arguments, got {}",
-            function.parameters.len(),
-            args.len()
-        ));
+pub struct Run<'a> {
+    pub args: Vec<Json>,
+    pub seed: u32,
+    pub faults: FaultPlan,
+    pub replay: Option<&'a Recording>,
+}
+
+pub struct Executable(Module);
+
+#[derive(Serialize)]
+pub struct Sweep {
+    pub ok: bool,
+    tested: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_failure: Option<Recording>,
+}
+
+#[derive(Serialize)]
+pub struct ScenarioResults {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    pub scenarios: BTreeMap<String, Sweep>,
+}
+
+impl Executable {
+    pub fn load(program: &Program, source: &[u8]) -> Answer<Self> {
+        let bytes = program.text_entry(
+            "a_verified_scalar_module",
+            &[source, b"portable"],
+            &mut solve,
+        )?;
+        serde_json::from_slice(&bytes)
+            .map(Self)
+            .map_err(|error| format!("invalid verified module: {error}"))
     }
-    let mut bindings = BTreeMap::new();
-    for (index, (argument, param)) in args.into_iter().zip(function.parameters).enumerate() {
-        let value = decode(argument, &param.layout)
-            .map_err(|error| format!("argument {}: {error}", index + 1))?;
-        bindings.insert(param.name, value);
+
+    fn entry(&self, name: &str) -> Answer<&Function> {
+        self.0
+            .functions
+            .values()
+            .filter_map(Option::as_ref)
+            .find(|function| function.label.as_deref() == Some(name))
+            .ok_or_else(|| format!("unknown or unsupported entry {name}"))
     }
-    if !evaluate(&parse_term(&function.assumptions)?, &bindings)?.boolean()? {
-        return Err("argument violates refinement or precondition".into());
+
+    pub fn run(&self, name: &str, run: Run<'_>) -> Answer<Recording> {
+        self.execute(self.entry(name)?, run)
     }
-    let value = evaluate(&parse_term(&function.result)?, &bindings)?;
-    Ok(format!(
-        "{{\"result\":{},\"seed\":1,\"trace\":[]}}",
-        encode(value, &function.layout)?
-    ))
+
+    pub fn sweep(
+        &self,
+        name: &str,
+        args: &[Json],
+        start: u64,
+        count: u64,
+        faults: &FaultPlan,
+    ) -> Answer<Sweep> {
+        self.sweep_entry(self.entry(name)?, args, start, count, faults)
+    }
+
+    fn sweep_entry(
+        &self,
+        function: &Function,
+        args: &[Json],
+        start: u64,
+        count: u64,
+        faults: &FaultPlan,
+    ) -> Answer<Sweep> {
+        if !matches!(&function.layout, Layout::Scalar(kind) if kind == "Bool") {
+            return Err(
+                "E_INPUT: a sweep scenario must be a runnable function returning Bool".into(),
+            );
+        }
+        let end = start
+            .checked_add(count)
+            .filter(|end| count > 0 && *end <= (1u64 << 32))
+            .ok_or(
+                "E_INPUT: sweep seed range must be nonempty and stay within unsigned 32-bit values",
+            )?;
+        for seed in start..end {
+            let recording = self.execute(
+                function,
+                Run {
+                    args: args.to_vec(),
+                    seed: seed as u32,
+                    faults: faults.clone(),
+                    replay: None,
+                },
+            )?;
+            if !recording.passed() {
+                return Ok(Sweep {
+                    ok: false,
+                    tested: seed - start + 1,
+                    first_failure: Some(recording),
+                });
+            }
+        }
+        Ok(Sweep {
+            ok: true,
+            tested: count,
+            first_failure: None,
+        })
+    }
+
+    pub fn simulate(&self, name: &str) -> Answer<Sweep> {
+        let function = self.entry(name)?;
+        let scenario = function
+            .scenario
+            .as_ref()
+            .ok_or_else(|| format!("E_SIMULATION: unknown simulation {name}"))?;
+        self.sweep_entry(
+            function,
+            &[],
+            0,
+            scenario.seeds,
+            &FaultPlan::parse(scenario.faults.clone())?,
+        )
+    }
+
+    pub fn simulations(&self) -> Answer<ScenarioResults> {
+        let scenarios = self
+            .0
+            .functions
+            .values()
+            .filter_map(Option::as_ref)
+            .filter(|function| function.scenario.is_some())
+            .filter_map(|function| function.label.as_deref())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut report = ScenarioResults {
+            ok: true,
+            failed: None,
+            scenarios: BTreeMap::new(),
+        };
+        for name in scenarios {
+            let result = self.simulate(name)?;
+            report.ok = result.ok;
+            report.scenarios.insert(name.to_owned(), result);
+            if !report.ok {
+                report.failed = Some(name.to_owned());
+                break;
+            }
+        }
+        Ok(report)
+    }
+
+    fn execute(&self, function: &Function, run: Run<'_>) -> Answer<Recording> {
+        if run.args.len() != function.parameters.len() {
+            return Err(format!(
+                "expected {} arguments, got {}",
+                function.parameters.len(),
+                run.args.len()
+            ));
+        }
+        if function.fault_safe == Some(false) && !run.faults.write.is_empty() {
+            return Err("E_FAULT_CONTRACT: storage write failures could violate a contract or call precondition".into());
+        }
+        let args = run
+            .args
+            .into_iter()
+            .zip(&function.parameters)
+            .enumerate()
+            .map(|(index, (argument, param))| {
+                decode(argument, &param.layout)
+                    .map_err(|error| format!("argument {}: {error}", index + 1))
+            })
+            .collect::<Answer<_>>()?;
+        let mut simulation = simulation::Simulation::new(run.seed, run.faults, run.replay);
+        let value = plan::Interpreter::new(&self.0, &mut simulation).invoke(function, args, 0)?;
+        simulation.finish(run.seed, encode(value, &function.layout)?)
+    }
 }
 
 fn decode(input: Json, layout: &Layout) -> Answer<Value> {

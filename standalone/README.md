@@ -47,11 +47,14 @@ node standalone/run-wasi.mjs "$wasm" link-compiler build/compiler.amber "$wasm" 
 
 現在の証明書形式は単一ファイルまたは実装モジュールを含むプロジェクトに対応します。非線形算術やストレージの配列を含む未対応の証明義務があれば、コマンドは失敗します。
 
-同じ検証器で、対応する純粋な関数を検証して実行できます。引数の型、篩型、事前条件を実行時にも検査します。
+同じ検証器で、対応する関数とシミュレーションを検証して実行できます。引数の型、篩型、事前条件を実行時にも検査します。クロック、乱数、ストレージ、スケジューラ、メッセージ配送、ノード障害の実行順序はトレースに記録されます。
 
 ```sh
 "$amber" check examples/certified
 "$amber" run examples/certified ledger.debit --args '[100,25]'
+"$amber" simulate examples/verified/sampling.amber
+"$amber" sweep examples/verified/sampling.amber below_limit --args '[0]' --start-seed 7 --record build/failure.json
+"$amber" run examples/verified/sampling.amber below_limit --args '[0]' --replay build/failure.json
 ```
 
 Linux のブートストラップ作成時に `bundled-z3` を選ぶと、整数算術の証明カーネルが扱えない検証義務を、実行ファイルに静的リンクされた Z3 へ渡します。ビルド済みコマンドは `z3` を起動しません。`audit` は同梱ソルバーを使わず、対応する証明書を独立して検査します。
@@ -62,4 +65,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 "$amber" check examples/billing
 "$amber" run examples/indexed series.final_sample
 "$amber" run examples/linear checkout.pay --args '[42]'
+"$amber" run examples/billing adapter.count_flags --args '[18446744073709551615]'
+"$amber" simulate examples/billing
 ```
+
+スタンドアロン版の実行器は `math/bits.OnesCount64` を内蔵しています。`extern go checked` のトレース再生では、記録した引数、ABI の範囲、結果の契約、トレース全体を照合します。外部シンボルのライブ実行には、対応するホスト実装が必要です。

@@ -24,7 +24,7 @@ fn assertion_list(ctx: Core, at: Token) -> Term effects {} {
     let safe = both(head.safe, guarded(head.smt, tail.safe));
     let final = smt_choose(head.smt, state_after(after, tail), after.state);
     let moves = binary_moves(ctx, "&&", head, tail);
-    return new Term(go_and(head.go_code, tail.go_code), both(head.smt, tail.smt), "Bool", safe, tail.next, final, moves);
+    return new Term(condition_code(ctx, head.go_code, tail.go_code), both(head.smt, tail.smt), "Bool", safe, tail.next, final, moves);
 }
 
 fn test_row(label: String, kind: String, entry: String, cases_code: String) -> String effects {} {
@@ -40,7 +40,7 @@ fn verified_test(ctx: Core, id: Token, keyword: String, selected: Bool, replay: 
     let at = take(ctx.source, effects_decl.next, "{");
     let storage = has_word(effects_decl.code, "Storage");
     let state = initial_storage(storage);
-    let scope = new Core(ctx.source, ctx.declarations, "", 0, true, state, ctx.schema, effects_decl.code, "", state, "");
+    let scope = new Core(ctx.source, ctx.declarations, "", 0, true, state, ctx.schema, effects_decl.code, "", state, "", ctx.portable);
     let value = assertion_list(scope, at);
     let decls = pair(store_smt(storage), simulation_smt(effects_decl.code));
     let label = public_symbol(ctx.source, id);

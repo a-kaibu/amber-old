@@ -29,7 +29,19 @@ fn enum_arguments(ctx: Core, fields: String, token: Token) -> VariantArgument ef
     let next = after_comma(ctx.source, head.next);
     let tail = enum_arguments(after_term(ctx, head), other_words(fields), next);
     let moves = linear_sequence(head.moves, tail.moves, token, "E_LINEAR_USED");
-    return new VariantArgument(pair(pair(", ", head.go_code), tail.go_code), pair(pair(" ", head.smt), tail.smt), both(head.safe, both(domain(ctx, kind, head), tail.safe)), tail.next, tail.state_after, moves);
+    let code = variant_argument_code(ctx, head.go_code, tail.go_code);
+    return new VariantArgument(code, pair(pair(" ", head.smt), tail.smt), both(head.safe, both(domain(ctx, kind, head), tail.safe)), tail.next, tail.state_after, moves);
+}
+
+fn variant_argument_code(ctx: Core, value: String, tail: String) -> String effects {} {
+    if ctx.portable { return join_comma(value, tail); }
+    return three(", ", value, tail);
+}
+
+fn construct_code(ctx: Core, kind: String, tag: String, arguments: String) -> String effects {} {
+    if !ctx.portable { return enum_go_construct(kind, tag, arguments); }
+    if is_vector(kind) { return ir_node("vector", arguments); }
+    return ir_node("variant", join_comma(text.quote(enum_symbol(kind, tag)), arguments));
 }
 
 fn enum_constructor(ctx: Core, kind: String, tag: Token) -> Term effects {} {
@@ -39,20 +51,20 @@ fn enum_constructor(ctx: Core, kind: String, tag: Token) -> Term effects {} {
     if is_vector(kind) {
         if same(args_at.spelling, "(") {
             let args = vector_arguments(ctx, spec.fields, scan(ctx.source, args_at.end));
-            return new Term(enum_go_construct(kind, "Items", args.go_code), args.smt, kind, args.safe, args.next, args.state_after, args.moves);
+            return new Term(construct_code(ctx, kind, "Items", args.go_code), args.smt, kind, args.safe, args.next, args.state_after, args.moves);
         }
         if vector_size(kind) != 0 { let issue = error_at(args_at.start, "Vector.Items requires a payload"); }
-        return plain_term(enum_go_construct(kind, "Items", ""), "false", kind, "true", args_at);
+        return plain_term(construct_code(ctx, kind, "Items", ""), "false", kind, "true", args_at);
     }
     if same(args_at.spelling, "(") {
         let args = enum_arguments(ctx, spec.fields, scan(ctx.source, args_at.end));
         let smt = enum_construct_smt(ctx, kind, tag.spelling, args.smt);
-        return new Term(enum_go_construct(kind, tag.spelling, args.go_code), smt, kind, args.safe, args.next, args.state_after, args.moves);
+        return new Term(construct_code(ctx, kind, tag.spelling, args.go_code), smt, kind, args.safe, args.next, args.state_after, args.moves);
     }
     if !same(spec.fields, "") {
         let issue = error_at(args_at.start, "variant requires a payload");
     }
-    return plain_term(enum_go_construct(kind, tag.spelling, ""), enum_construct_smt(ctx, kind, tag.spelling, ""), kind, "true", args_at);
+    return plain_term(construct_code(ctx, kind, tag.spelling, ""), enum_construct_smt(ctx, kind, tag.spelling, ""), kind, "true", args_at);
 }
 
 fn enum_construct_smt(ctx: Core, kind: String, tag: String, args: String) -> String effects {} {
@@ -84,6 +96,7 @@ fn enum_pattern_fields(ctx: Core, subject: Term, local: String, tag: String, fie
     let component = enum_smt_field(subject.kind, tag, index, subject.smt);
     let env = pair_name(token.spelling, kind, component, scope);
     let rest = enum_pattern_fields(ctx, subject, local, tag, other_words(fields), after_comma(ctx.source, id.next), step(index), env);
+    if ctx.portable { return new Pattern(rest.bindings, join_comma(text.quote(id.code), rest.go_code), rest.next); }
     let read = three(pair(local, ".Field("), num.format(index), three(").(amber.", base(ctx, kind), ")"));
     let assignment = three(three(id.code, " := ", read), pair("\n_ = ", id.code), "\n");
     return new Pattern(rest.bindings, pair(assignment, rest.go_code), rest.next);
@@ -114,7 +127,7 @@ fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, tags: String,
     }
     let spec = find_typed_variant(ctx, subject.kind, token);
     let pattern = enum_pattern(ctx, subject, local, spec, scan(source, token.end));
-    let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings);
+    let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable);
     let value = core_expression_as(scope, take(source, pattern.next, "=>"), 1, expected);
     let moves = linear_scope(scope, pattern.bindings, ctx.bindings, value.moves, token);
     let next = enum_next(source, value.next);
@@ -122,7 +135,7 @@ fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, tags: String,
     let smt_when = enum_test(ctx, subject.kind, tag, subject.smt);
     let safe = guarded(smt_when, value.safe);
     let go_when = three(pair(local, ".Is("), three(text.quote(subject.kind), ", ", text.quote(tag)), ")");
-    let line = three(three("if ", go_when, " {\n"), pattern.go_code, three("return ", value.go_code, "\n}\n"));
+    let line = arm_code(ctx, subject.kind, tag, go_when, pattern.go_code, value.go_code);
     if same(next.spelling, "}") {
         let missing = unmatched(tags, covered);
         if !same(missing, "") {
@@ -136,7 +149,21 @@ fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, tags: String,
     let result_smt = smt_choose(smt_when, value.smt, rest.smt);
     let merged = smt_choose(smt_when, state_after(ctx, value), state_after(ctx, rest));
     let all_moves = linear_join(moves, rest.moves, token);
-    return new Term(pair(line, rest.go_code), result_smt, result_kind, both(safe, rest.safe), rest.next, merged, all_moves);
+    let code = arm_list(ctx, line, rest.go_code);
+    return new Term(code, result_smt, result_kind, both(safe, rest.safe), rest.next, merged, all_moves);
+}
+
+fn arm_code(ctx: Core, kind: String, tag: String, go_when: String, bindings: String, value: String) -> String effects {} {
+    if ctx.portable {
+        let fields = join_comma(ir_list(bindings), value);
+        return ir_list(join_comma(text.quote(enum_symbol(kind, tag)), fields));
+    }
+    return three(three("if ", go_when, " {\n"), bindings, three("return ", value, "\n}\n"));
+}
+
+fn arm_list(ctx: Core, first: String, rest: String) -> String effects {} {
+    if ctx.portable { return join_comma(first, rest); }
+    return pair(first, rest);
 }
 
 fn enum_match(ctx: Core, match_token: Token, after: Token, expected: String) -> Term effects {} {
@@ -154,7 +181,15 @@ fn enum_match(ctx: Core, match_token: Token, after: Token, expected: String) -> 
     let arms = enum_arm(after_term(ctx, subject), subject, local, start, tags, "", expected);
     let header_code = three("func() amber.", base(ctx, arms.kind), " {\n");
     let set_local = three(pair(local, " := "), subject.go_code, "\n");
-    let code = three(pair(header_code, set_local), arms.go_code, "panic(\"unreachable enum match\")\n}()");
+    let legacy = three(pair(header_code, set_local), arms.go_code, "panic(\"unreachable enum match\")\n}()");
+    let code = match_code(ctx, subject, arms.go_code, legacy);
     let moves = linear_sequence(subject.moves, arms.moves, match_token, "E_LINEAR_USED");
     return new Term(code, arms.smt, arms.kind, both(subject.safe, arms.safe), arms.next, arms.state_after, moves);
+}
+
+fn match_code(ctx: Core, subject: Term, arms: String, legacy: String) -> String effects {} {
+    if !ctx.portable { return legacy; }
+    let arguments = join_comma(subject.go_code, ir_list(arms));
+    if is_vector(subject.kind) { return ir_node("match-vector", arguments); }
+    return ir_node("match", arguments);
 }

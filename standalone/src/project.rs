@@ -43,9 +43,24 @@ fn unique_layers<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeMap<String,
 }
 
 pub fn verification_source(path: &Path) -> Answer<Vec<u8>> {
+    pack(path, false, &read)
+}
+
+pub fn with_tests(path: &Path) -> Answer<Vec<u8>> {
+    pack(path, true, &read)
+}
+
+pub fn pack(path: &Path, tests: bool, read: &impl Fn(&Path) -> Answer<Vec<u8>>) -> Answer<Vec<u8>> {
     let kind = fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if !kind.is_dir() {
-        return Ok(checked_source(&read(path)?)?.to_vec());
+        if is_test(path) {
+            return Err("E_TEST_FILE: select the owning implementation file or directory".into());
+        }
+        let mut source = checked_source(&read(path)?)?.to_vec();
+        if tests {
+            append_tests(&mut source, path, read)?;
+        }
+        return Ok(source);
     }
 
     let policy_path = path.join("policy.json");
@@ -66,11 +81,19 @@ pub fn verification_source(path: &Path) -> Answer<Vec<u8>> {
         {
             continue;
         }
-        if module
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with("_test.amber"))
-        {
+        if is_test(&module) {
+            if tests {
+                let owner = test_owner(&module).ok_or("E_TEST_FILE: expected a UTF-8 file name")?;
+                let is_regular =
+                    fs::symlink_metadata(&owner).is_ok_and(|metadata| metadata.is_file());
+                if !is_regular {
+                    return Err(format!(
+                        "E_TEST_FILE: {} has no implementation file {}",
+                        module.display(),
+                        owner.display()
+                    ));
+                }
+            }
             continue;
         }
         if !entry
@@ -92,8 +115,58 @@ pub fn verification_source(path: &Path) -> Answer<Vec<u8>> {
         }
         source.extend(checked_source(&read(module)?)?);
         source.push(b'\n');
+        if tests {
+            append_tests(&mut source, module, read)?;
+        }
     }
     Ok(source)
+}
+
+fn is_test(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with("_test.amber"))
+}
+
+fn test_owner(path: &Path) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix("_sim_test.amber")
+        .or_else(|| name.strip_suffix("_test.amber"))?;
+    Some(path.with_file_name(format!("{stem}.amber")))
+}
+
+fn append_tests(
+    source: &mut Vec<u8>,
+    owner: &Path,
+    read: &impl Fn(&Path) -> Answer<Vec<u8>>,
+) -> Answer<()> {
+    let stem = owner
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("expected a UTF-8 Amber filename")?;
+    let stem = stem.strip_suffix(".amber").unwrap_or(stem);
+    for suffix in ["_test.amber", "_sim_test.amber"] {
+        let path = owner.with_file_name(format!("{stem}{suffix}"));
+        if test_owner(&path).as_deref() != Some(owner) {
+            continue;
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(info) if info.is_file() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(_) => {
+                return Err(format!(
+                    "E_TEST_FILE: {} must be a regular file",
+                    path.display()
+                ));
+            }
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+        source.extend([b'\n', 28]);
+        source.extend(checked_source(&read(&path)?)?);
+        source.push(b'\n');
+    }
+    Ok(())
 }
 
 fn policy_header(policy: &Policy) -> Answer<String> {

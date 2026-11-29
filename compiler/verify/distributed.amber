@@ -19,11 +19,16 @@ fn distributed_expression(ctx: Core, name: Token, op: DistributedOperation) -> T
     let source = ctx.source;
     let at = take(source, scan(source, name.end), "(");
     let args = enum_arguments(ctx, op.arguments, at);
-    let values = text.slice(args.go_code, 2, text.length(args.go_code));
-    let code = three(three("amber_sim.", op.method, "("), values, ")");
+    let code = distributed_code(ctx, name.spelling, op.method, args.go_code);
     let solver_op = distributed_solver_operation(op.output);
     let formula = smt_unary(solver_op, text.quote(effect_site(ctx, name)));
     return new Term(code, formula, op.output, args.safe, args.next, args.state_after, args.moves);
+}
+
+fn distributed_code(ctx: Core, name: String, method: String, args: String) -> String effects {} {
+    if ctx.portable { return effect_code(ctx, pair("sim.", name), args, ""); }
+    let values = text.slice(args, 2, text.length(args));
+    return three(three("amber_sim.", method, "("), values, ")");
 }
 
 fn distributed_solver_operation(kind: String) -> String effects {} {
