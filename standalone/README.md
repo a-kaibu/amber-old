@@ -25,7 +25,7 @@ cmp build/native.ir build/wasi.ir
 node standalone/run-wasi.mjs "$wasm" link-compiler build/compiler.amber "$wasm" build/amber-next.wasm
 ```
 
-実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な真偽値の関数を対象に、Linux ELF、Windows PE、macOS Mach-O、WASI 0.2 Component、ブラウザ用 Wasm を生成します。ネイティブプログラムは `true` で終了コード 0 を返します。WASI Component は `wasi:cli/run@0.2.0` を公開し、ブラウザ用 Wasm は `main()` から `true` を `1` として返します。
+実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な関数の `Bool` と `Int` を扱います。`Int` は中間値も符号付き 64 ビットに収まると確認できた場合にコード生成します。ビルドは Linux ELF、Windows PE、macOS Mach-O、WASI 0.2 Component、ブラウザ用 Wasm に対応します。ネイティブプログラムは `true` で終了コード 0 を返します。WASI Component は `wasi:cli/run@0.2.0` を公開し、ブラウザ用 Wasm は `main()` から `true` を `1` として返します。
 
 ```sh
 "$amber" build --target x86_64-linux standalone/tests/truth.amber -o build/truth
@@ -34,7 +34,7 @@ node standalone/run-wasi.mjs "$wasm" link-compiler build/compiler.amber "$wasm" 
 "$amber" build --target wasm32-browser standalone/tests/truth.amber -o build/truth.wasm
 ```
 
-契約付きアプリケーションの通常ビルドと、真偽値以外の型やエフェクトの AOT は移植中です。
+`build PROJECT` は実行中のプラットフォーム向けにビルドします。スカラー型の契約付きプロジェクトも対象です。任意精度整数、集成型、エフェクトの AOT は移植中です。
 
 ## 証明書
 

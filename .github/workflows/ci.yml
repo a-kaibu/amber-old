@@ -141,6 +141,30 @@ jobs:
             const {instance} = await WebAssembly.instantiate(readFileSync("build/truth.wasm"));
             if (instance.exports.main() !== 1) process.exit(1);
           '
+          printf 'module overflow layer app; fn main() -> Bool effects {} { return 9223372036854775807 + 1 > 0; }\n' > build/overflow.amber
+          if PATH= "$amber" build --target x86_64-linux build/overflow.amber -o build/overflow 2> build/overflow-error; then
+            exit 1
+          fi
+          grep -q E_AOT_RANGE build/overflow-error
+      - name: Compile a verified project to the host executable format
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          mkdir -p build/verified-app
+          printf '{"layers":{"domain":{"depends_on":[],"effects":[]}}}\n' > build/verified-app/policy.json
+          cat > build/verified-app/ledger.amber <<'EOF'
+          module ledger layer domain;
+          type Amount = Int where self >= 0 && self <= 100;
+          fn add(balance: Amount, delta: Amount) -> Int effects {} ensures result == balance + delta; {
+              return balance + delta;
+          }
+          fn main() -> Bool effects {} {
+              let initial = 40;
+              return if initial > 0 { add(initial, 2) == 42 } else { false };
+          }
+          EOF
+          PATH= "$amber" build build/verified-app -o build/verified-ledger
+          PATH= build/verified-ledger
       - name: Generate the remaining native targets and WASI Component
         run: |
           set -eu

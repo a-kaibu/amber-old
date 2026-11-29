@@ -12,8 +12,22 @@ fn implies(premise: Bool, conclusion: Bool) -> Bool effects {} {
     }
 }
 
+fn scaled(value: Int, offset: Int) -> Int effects {} {
+    return value * -3 + offset;
+}
+
+fn integers_are_exact() -> Bool effects {} {
+    let high = 4294967296;
+    let minimum = -9223372036854775807 - 1;
+    let maximum = 9223372036854775807;
+    let computed = scaled(high, 7);
+    return high != 0 && maximum == maximum + 0 && minimum < computed
+        && computed == -12884901881 && computed <= -12884901881
+        && high > computed && minimum >= minimum;
+}
+
 fn main() -> Bool effects {} {
     let first = implies(false, false) && implies(true, true);
     let second = !implies(true, false) && (true || never_returns());
-    return first == second && second != (false && never_returns());
+    return first == second && second != (false && never_returns()) && integers_are_exact();
 }

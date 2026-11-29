@@ -1,3 +1,4 @@
+mod build_command;
 mod filesystem;
 mod gate;
 mod ir;
@@ -31,18 +32,7 @@ fn main() -> ExitCode {
 
 fn command(args: Vec<PathBuf>) -> Answer<()> {
     match args.as_slice() {
-        [mode, flag, target, source, output_flag, output]
-            if mode == Path::new("build") && flag == Path::new("--target") && output_flag == Path::new("-o") =>
-        {
-            let target = target.to_str().ok_or("target name is not UTF-8")?;
-            let compiled = compile(&seed::compiler()?, &read(source)?)?;
-            let artifact = Program::read(&compiled)?.emit_aot(target)?;
-            write(output, &artifact)?;
-            if target.ends_with("-linux") || target.ends_with("-macos") {
-                mark_executable(output)?;
-            }
-            Ok(())
-        }
+        [mode, options @ ..] if mode == Path::new("build") => build_command::run(options),
         [mode, source, output] if mode == Path::new("emit-ir") => {
             let input = read(source)?;
             let compiled = compile(&seed::compiler()?, &input)?;
@@ -116,7 +106,7 @@ fn command(args: Vec<PathBuf>) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone build --target TARGET SOURCE -o OUTPUT | check PROJECT | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT OUTPUT | gate PROJECT BASELINE [OUTPUT] | patch PROJECT CANDIDATE --baseline FILE [--write] | protocols PROJECT | emit-go PROJECT OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone build PROJECT [--target TARGET] [-o OUTPUT] | check PROJECT | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--replay FILE] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT OUTPUT | gate PROJECT BASELINE [OUTPUT] | patch PROJECT CANDIDATE --baseline FILE [--write] | protocols PROJECT | emit-go PROJECT OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 

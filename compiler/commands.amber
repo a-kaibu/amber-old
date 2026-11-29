@@ -52,6 +52,14 @@ fn compile_execution(source: String) -> String effects {} {
     return verified_module(source, module_start(source));
 }
 
+fn verified_source_mode(source: String) -> String effects {} {
+    if source_is_project(source) { return "verified"; }
+    let header = read_module_header(source, scan(source, 0));
+    let compiler_module = same(header.name.spelling, "compiler") && same(header.layer_token.spelling, "bootstrap");
+    if !compiler_module && is_verified(source, header.body) { return "verified"; }
+    return "portable";
+}
+
 fn compile_tests(source: String, selection: String) -> String effects {} {
     let start = module_start(source);
     let ctx = verification_context(source, start);

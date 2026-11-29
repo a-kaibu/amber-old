@@ -107,7 +107,8 @@ fn portable_function(ctx: Core, id: Token, params: Parameters, kind: String, eff
     let invalid = both(both(params.domain, pre.pre), smt_unary("not", both(value.safe, both(domain(ctx, kind, value), post.post))));
     let faults = storage_fault_safe(ctx, effects_decl.code, params.smt_declarations, invalid);
     let header_code = portable_signature(ctx, id, params, kind, pre);
-    let metadata = pair(",\"fault_safe\":", bool_json(faults));
+    let facts = three(",\"effects\":[", names_json(effects_decl.code), "]");
+    let metadata = three(",\"fault_safe\":", bool_json(faults), facts);
     return three(pair(header_code, metadata), pair(",\"body\":", ir_list(body.go_code)), "}");
 }
 

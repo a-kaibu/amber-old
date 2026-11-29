@@ -7,6 +7,7 @@ use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
 mod plan;
+mod scalar;
 mod simulation;
 mod tests;
 pub use simulation::{FaultPlan, Recording};
@@ -53,6 +54,8 @@ struct Function {
     requires: Json,
     #[serde(default)]
     body: Vec<Json>,
+    #[serde(default)]
+    effects: Vec<String>,
     fault_safe: Option<bool>,
     foreign: Option<Foreign>,
 }
@@ -132,7 +135,11 @@ impl Executable {
     }
 
     pub fn emit(program: &Program, source: &[u8]) -> Answer<Vec<u8>> {
-        program.text_entry("a_verified_scalar_module", &[source, b"portable"], &mut solve)
+        program.text_entry(
+            "a_verified_scalar_module",
+            &[source, b"portable"],
+            &mut solve,
+        )
     }
 
     pub fn load_tests(program: &Program, source: &[u8], selection: &str) -> Answer<Self> {

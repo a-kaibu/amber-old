@@ -1,6 +1,7 @@
 use super::{Answer, BTreeSet, Builtin, Op, Program, Value};
 
 pub(in crate::ir) mod aarch64;
+pub(super) mod bounds;
 pub(in crate::ir) mod macho;
 pub(in crate::ir) mod pe;
 
@@ -42,6 +43,12 @@ fn x86_64(
             offsets.push(code.len());
             match *op {
                 Op::Constant(Value::Bool(value)) => code.extend([0x6a, u8::from(value)]),
+                Op::Constant(Value::Int(ref value)) => {
+                    let value = i64::try_from(value.as_ref()).expect("bounded scalar constant");
+                    code.extend([0x48, 0xb8]); // movabs rax, immediate
+                    code.extend(value.to_le_bytes());
+                    code.push(0x50); // push rax
+                }
                 Op::Local(local) => {
                     code.extend([0xff, 0xb5]); // push [rbp + disp32]
                     emit_disp(&mut code, local_disp(local));
@@ -65,15 +72,8 @@ fn x86_64(
                     branches.push((relocation(&mut code), to));
                 }
                 Op::Return => code.extend([0x58, 0xc9, 0xc3]), // pop rax; leave; ret
-                Op::Builtin(Builtin::Not, _) => code.extend([0x58, 0x83, 0xf0, 0x01, 0x50]),
-                Op::Builtin(operation @ (Builtin::Equal | Builtin::Different), _) => {
-                    code.extend([0x59, 0x58, 0x31, 0xc8]); // pop rcx; pop rax; xor eax, ecx
-                    if matches!(operation, Builtin::Equal) {
-                        code.extend([0x83, 0xf0, 0x01]);
-                    }
-                    code.push(0x50);
-                }
-                _ => unreachable!("validated Boolean operations"),
+                Op::Builtin(operation, _) => x86_scalar(&mut code, operation),
+                _ => unreachable!("validated scalar AOT operation"),
             }
         }
         offsets.push(code.len());
@@ -86,6 +86,35 @@ fn x86_64(
         relocate(&mut code, offset, labels[target])?;
     }
     Ok(code)
+}
+
+fn x86_scalar(code: &mut Vec<u8>, operation: Builtin) {
+    use Builtin::*;
+    match operation {
+        Not => code.extend([0x58, 0x83, 0xf0, 0x01]), // pop rax; xor eax, 1
+        Neg => code.extend([0x58, 0x48, 0xf7, 0xd8]), // pop rax; neg rax
+        _ => {
+            code.extend([0x59, 0x58]); // pop rcx; pop rax
+            match operation {
+                Add => code.extend([0x48, 0x01, 0xc8]),
+                Sub => code.extend([0x48, 0x29, 0xc8]),
+                Mul => code.extend([0x48, 0x0f, 0xaf, 0xc1]),
+                comparison => {
+                    let condition = match comparison {
+                        Equal | IntEqual => 0x94, // sete
+                        Different => 0x95,
+                        Less => 0x9c,
+                        LessEqual => 0x9e,
+                        Greater => 0x9f,
+                        GreaterEqual => 0x9d,
+                        _ => unreachable!("validated comparison"),
+                    };
+                    code.extend([0x48, 0x39, 0xc8, 0x0f, condition, 0xc0, 0x0f, 0xb6, 0xc0]); // cmp rax, rcx; setcc al; movzx eax, al
+                }
+            }
+        }
+    }
+    code.push(0x50); // push rax
 }
 
 fn stack_adjust(code: &mut Vec<u8>, opcode: u8, slots: usize) {
@@ -165,8 +194,8 @@ pub(super) fn wasm(
     let mut types = Vec::new();
     let mut functions = Vec::new();
     let mut bodies = Vec::new();
-    uleb(&mut types, reachable.len());
-    let count = reachable.len() + usize::from(component);
+    let count = reachable.len() + 1;
+    uleb(&mut types, count);
     uleb(&mut functions, count);
     uleb(&mut bodies, count);
     for (number, &source_index) in reachable.iter().enumerate() {
@@ -174,8 +203,8 @@ pub(super) fn wasm(
         let arity = program.symbols.signatures[source_index].inputs.len();
         types.push(0x60); // function type
         uleb(&mut types, arity);
-        types.extend(std::iter::repeat_n(0x7f, arity)); // i32 parameters
-        types.extend([1, 0x7f]); // one i32 result
+        types.extend(std::iter::repeat_n(0x7e, arity)); // one i64 per scalar
+        types.extend([1, 0x7e]);
         uleb(&mut functions, number);
     }
     for &index in reachable {
@@ -188,7 +217,7 @@ pub(super) fn wasm(
         } else {
             body.push(1);
             uleb(&mut body, locals);
-            body.push(0x7f);
+            body.push(0x7e);
         }
         wasm_ops(
             &mut body,
@@ -201,17 +230,15 @@ pub(super) fn wasm(
         uleb(&mut bodies, body.len());
         bodies.extend(body);
     }
-    let mut exported = function_indexes[entry];
-    if component {
-        // Canonical ABI result<(), ()> uses 0 for success and 1 for error.
-        uleb(&mut functions, function_indexes[entry]);
-        let mut wrapper = vec![0, 0x10]; // zero locals; call
-        uleb(&mut wrapper, function_indexes[entry]);
-        wrapper.extend([0x45, 0x0b]); // i32.eqz; end
-        uleb(&mut bodies, wrapper.len());
-        bodies.extend(wrapper);
-        exported = reachable.len();
-    }
+    let exported = reachable.len();
+    types.extend([0x60, 0, 1, 0x7f]); // exported () -> i32
+    uleb(&mut functions, exported);
+    let mut wrapper = vec![0, 0x10]; // zero locals; call
+    uleb(&mut wrapper, function_indexes[entry]);
+    // The component ABI uses zero for success. The browser API exposes the Bool.
+    wrapper.extend([if component { 0x50 } else { 0xa7 }, 0x0b]); // i64.eqz or i32.wrap_i64; end
+    uleb(&mut bodies, wrapper.len());
+    bodies.extend(wrapper);
     let mut exports = vec![1, 4];
     exports.extend(b"main");
     exports.push(0); // function export
@@ -265,7 +292,14 @@ fn wasm_ops(
 ) -> Answer<()> {
     while start < stop {
         match ops[start] {
-            Op::Constant(Value::Bool(value)) => code.extend([0x41, u8::from(value)]),
+            Op::Constant(Value::Bool(value)) => code.extend([0x42, u8::from(value)]),
+            Op::Constant(Value::Int(ref value)) => {
+                code.push(0x42); // i64.const
+                sleb(
+                    code,
+                    i64::try_from(value.as_ref()).expect("bounded scalar constant"),
+                );
+            }
             Op::Local(index) => {
                 code.push(0x20);
                 uleb(code, index);
@@ -279,21 +313,20 @@ fn wasm_ops(
                 uleb(code, functions[index]);
             }
             Op::Return => code.push(0x0f),
-            Op::Builtin(Builtin::Not, _) => code.push(0x45),
-            Op::Builtin(Builtin::Equal, _) => code.push(0x46),
-            Op::Builtin(Builtin::Different, _) => code.push(0x47),
+            Op::Builtin(operation, _) => wasm_scalar(code, operation),
             Op::Branch {
                 when,
                 to,
-                yields_bool,
+                yields_value,
             } => {
                 let Op::Jump(end) = ops[to - 1] else {
                     return Err("invalid structured branch".into());
                 };
-                if when {
+                code.push(0x50); // i64.eqz
+                if !when {
                     code.push(0x45); // i32.eqz
                 }
-                code.extend([0x04, if yields_bool { 0x7f } else { 0x40 }]);
+                code.extend([0x04, if yields_value { 0x7e } else { 0x40 }]);
                 wasm_ops(code, ops, start + 1, to - 1, functions)?;
                 code.push(0x05); // else
                 wasm_ops(code, ops, to, end, functions)?;
@@ -308,10 +341,46 @@ fn wasm_ops(
     Ok(())
 }
 
+fn wasm_scalar(code: &mut Vec<u8>, op: Builtin) {
+    use Builtin::*;
+    match op {
+        Add => code.push(0x7c), // i64.add
+        Sub => code.push(0x7d),
+        Mul => code.push(0x7e),
+        Neg => code.extend([0x42, 0x7f, 0x7e]), // i64.const -1; i64.mul
+        comparison => {
+            let instruction = match comparison {
+                Not => 0x50, // i64.eqz
+                Equal | IntEqual => 0x51,
+                Different => 0x52,
+                Less => 0x53,
+                Greater => 0x55,
+                LessEqual => 0x57,
+                GreaterEqual => 0x59,
+                _ => unreachable!("validated comparison"),
+            };
+            code.extend([instruction, 0xad]); // i64.extend_i32_u
+        }
+    }
+}
+
 fn uleb(bytes: &mut Vec<u8>, mut value: usize) {
     while value >= 0x80 {
         bytes.push((value as u8 & 0x7f) | 0x80);
         value >>= 7;
     }
     bytes.push(value as u8);
+}
+
+fn sleb(bytes: &mut Vec<u8>, mut value: i64) {
+    loop {
+        let low = value as u8 & 0x7f;
+        value >>= 7;
+        let negative = low & 0x40 != 0;
+        if (value == 0 && !negative) || (value == -1 && negative) {
+            bytes.push(low);
+            return;
+        }
+        bytes.push(low | 0x80);
+    }
 }

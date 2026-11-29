@@ -61,6 +61,11 @@ pub(super) fn machine_code(
                     movz(&mut code, 0, u32::from(value));
                     push(&mut code);
                 }
+                Op::Constant(Value::Int(ref value)) => {
+                    let value = i64::try_from(value.as_ref()).expect("bounded scalar constant");
+                    materialize(&mut code, value as u64);
+                    push(&mut code);
+                }
                 Op::Local(slot) => {
                     adjust(&mut code, SCRATCH, FRAME, local_offset(slot));
                     code.push(0xf9400120); // ldr x0, [x9]
@@ -89,21 +94,8 @@ pub(super) fn machine_code(
                     pop(&mut code, 0);
                     code.extend([0x910003bf, 0xa8c17bfd, 0xd65f03c0]); // mov sp, fp; ldp fp, lr, [sp], #16; ret
                 }
-                Op::Builtin(Builtin::Not, _) => {
-                    pop(&mut code, 0);
-                    invert(&mut code);
-                    push(&mut code);
-                }
-                Op::Builtin(operation @ (Builtin::Equal | Builtin::Different), _) => {
-                    pop(&mut code, 1);
-                    pop(&mut code, 0);
-                    code.push(0xca010000); // eor x0, x0, x1
-                    if matches!(operation, Builtin::Equal) {
-                        invert(&mut code);
-                    }
-                    push(&mut code);
-                }
-                _ => unreachable!("validated Boolean operations"),
+                Op::Builtin(operation, _) => scalar(&mut code, operation),
+                _ => unreachable!("validated scalar AOT operation"),
             }
         }
         offsets.push(code.len());
@@ -116,6 +108,53 @@ pub(super) fn machine_code(
         relocate(&mut code, at, labels[target], false)?;
     }
     Ok(code)
+}
+
+fn scalar(code: &mut Vec<u32>, operation: Builtin) {
+    use Builtin::*;
+    match operation {
+        Not => {
+            pop(code, 0);
+            invert(code);
+        }
+        Neg => {
+            pop(code, 0);
+            code.push(0xcb0003e0); // neg x0, x0
+        }
+        _ => {
+            pop(code, 1);
+            pop(code, 0);
+            match operation {
+                Add => code.push(0x8b010000),
+                Sub => code.push(0xcb010000),
+                Mul => code.push(0x9b017c00),
+                comparison => {
+                    let condition = match comparison {
+                        Equal | IntEqual => 0,
+                        Different => 1,
+                        Less => 0xb,
+                        LessEqual => 0xd,
+                        Greater => 0xc,
+                        GreaterEqual => 0xa,
+                        _ => unreachable!("validated comparison"),
+                    };
+                    code.push(0xeb01001f); // cmp x0, x1
+                    code.push(0x9a9f07e0 | ((condition ^ 1) << 12)); // cset x0, condition
+                }
+            }
+        }
+    }
+    push(code);
+}
+
+fn materialize(code: &mut Vec<u32>, value: u64) {
+    movz(code, 0, u32::from(value as u16));
+    for halfword in 1..4 {
+        let part = (value >> (halfword * 16)) as u16;
+        if part != 0 {
+            code.push(0xf2800000 | (halfword << 21) | (u32::from(part) << 5)); // movk x0, part, lsl shift
+        }
+    }
 }
 
 fn movz(code: &mut Vec<u32>, dest: u32, immediate: u32) {

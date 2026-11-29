@@ -46,7 +46,7 @@ enum Op {
     Branch {
         when: bool,
         to: usize,
-        yields_bool: bool,
+        yields_value: bool,
     },
     Return,
 }
@@ -215,10 +215,12 @@ impl Program {
 
     pub fn emit_aot(&self, target: &str) -> Answer<Vec<u8>> {
         let entry = self.symbols.lookup_function("a_main")?;
-        if !self.symbols.signatures[entry].inputs.is_empty() {
+        let signature = &self.symbols.signatures[entry];
+        if !signature.inputs.is_empty() || signature.output != Kind::Bool {
             return Err("the AOT entry must be main() -> Bool".into());
         }
         let reachable = self.aot_functions(entry)?;
+        aot::bounds::check(self, entry)?;
         match target {
             "x86_64-linux" => aot::elf(self, entry, &reachable),
             "aarch64-linux" => aot::aarch64::elf(self, entry, &reachable),
@@ -242,25 +244,50 @@ impl Program {
             let function = &self.functions[index];
             let excluded = || {
                 format!(
-                    "AOT currently supports Bool values only (in {})",
+                    "AOT supports Bool and bounded Int values (in {})",
                     signature.name
                 )
             };
-            if signature.output != Kind::Bool
-                || function.locals.iter().any(|&kind| kind != Kind::Bool)
+            if !matches!(signature.output, Kind::Bool | Kind::Int)
+                || function
+                    .locals
+                    .iter()
+                    .any(|kind| !matches!(kind, Kind::Bool | Kind::Int))
             {
                 return Err(excluded());
             }
             for op in &function.code {
                 match op {
                     Op::Call(callee, _) => work.push(*callee),
+                    Op::Constant(Value::Int(value)) => {
+                        i64::try_from(value.as_ref()).map_err(|_| {
+                            format!(
+                                "E_AOT_RANGE: integer constant exceeds signed 64-bit range in {}",
+                                signature.name
+                            )
+                        })?;
+                    }
                     Op::Constant(Value::Bool(_))
                     | Op::Local(_)
                     | Op::Bind(_)
                     | Op::Jump(_)
                     | Op::Branch { .. }
                     | Op::Return
-                    | Op::Builtin(Builtin::Not | Builtin::Equal | Builtin::Different, _) => {}
+                    | Op::Builtin(
+                        Builtin::Not
+                        | Builtin::Equal
+                        | Builtin::Different
+                        | Builtin::IntEqual
+                        | Builtin::Add
+                        | Builtin::Sub
+                        | Builtin::Mul
+                        | Builtin::Neg
+                        | Builtin::Less
+                        | Builtin::LessEqual
+                        | Builtin::Greater
+                        | Builtin::GreaterEqual,
+                        _,
+                    ) => {}
                     _ => return Err(excluded()),
                 }
             }
@@ -424,7 +451,7 @@ impl Lowering<'_> {
                     let branch = self.emit(Op::Branch {
                         when: false,
                         to: 0,
-                        yields_bool: false,
+                        yields_value: false,
                     });
                     let yes_returns = self.block(
                         yes,
@@ -505,13 +532,27 @@ impl Lowering<'_> {
                 self.emit(Op::Field(index));
                 Ok(field.kind)
             }
+            ("choose", [condition, yes, no]) => {
+                require(self.expression(condition, scope)?, Kind::Bool)?;
+                let branch = self.emit(Op::Branch {
+                    when: false,
+                    to: 0,
+                    yields_value: true,
+                });
+                let kind = self.expression(yes, scope)?;
+                let jump = self.emit(Op::Jump(0));
+                self.fix_jump(branch);
+                require(self.expression(no, scope)?, kind)?;
+                self.fix_jump(jump);
+                Ok(kind)
+            }
             ("&&" | "||", [left, right]) => {
                 let when = tag == "||";
                 require(self.expression(left, scope)?, Kind::Bool)?;
                 let branch = self.emit(Op::Branch {
                     when,
                     to: 0,
-                    yields_bool: true,
+                    yields_value: true,
                 });
                 require(self.expression(right, scope)?, Kind::Bool)?;
                 let jump = self.emit(Op::Jump(0));
