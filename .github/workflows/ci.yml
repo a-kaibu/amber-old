@@ -486,11 +486,13 @@ jobs:
           result="$(PATH= "$amber" certify "$project" build/ledger-build.proof.json --cache "$cache")"
           test "$result" = '{"proved":0,"reused":6}'
           PATH= "$node" --input-type=module -e '
-            import {readFileSync, writeFileSync} from "node:fs";
-            const {obligations: [first]} = JSON.parse(readFileSync("build/ledger-build.proof.json"));
-            writeFileSync(
-              "build/normal-build-cache/amber-proof-ir-v1-" + first.query_hash + ".json",
-              JSON.stringify({answer: "sat", witness: {a_self: "-1"}}));
+            import {readdirSync, writeFileSync} from "node:fs";
+            const cache = "build/normal-build-cache";
+            const entries = readdirSync(cache).filter(name => name.startsWith("amber-proof-normalized-v1-"));
+            if (entries.length === 0) process.exit(1);
+            for (const entry of entries) {
+              writeFileSync(cache + "/" + entry, JSON.stringify({answer: "unsat", contradictions: [[[999999, "1"]]]}));
+            }
           '
           PATH= build/wasmtime run --dir . "$wasm" check "$project" --cache "$cache"
           result="$(PATH= "$amber" certify "$project" build/ledger-repaired.proof.json --cache "$cache")"
@@ -499,6 +501,22 @@ jobs:
           PATH= build/wasmtime run --dir . "$wasm" build "$project" --target wasm32-wasip3 --runtime-template "$wasm" --cache "$cache" -o build/ledger-cached.wasm
           printf '%s' '{"function":"ledger.debit","args":[100000000000000000025,25]}' | PATH= build/wasmtime run build/ledger-cached.wasm > build/ledger-wasi-result.json
           grep -qx '100000000000000000000' build/ledger-wasi-result.json
+      - name: Reuse verified evidence after obligation normalization
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          cache=build/normalized-evidence
+          printf '%s\n' 'module example layer app;' 'fn add(x: Int) -> Int effects {} ensures result == x + 1; { return x + 1; }' 'fn forward(x: Int) -> Int effects {} ensures result == x + 1; { return add(x); }' > build/before-proof.amber
+          sed 's/return x + 1;/return 1 + x;/' build/before-proof.amber > build/after-proof.amber
+          first="$(PATH= "$amber" certify build/before-proof.amber build/before-proof.json --cache "$cache")"
+          test "$first" = '{"proved":4,"reused":0}'
+          next="$(PATH= build/wasmtime run --dir . "$wasm" certify build/after-proof.amber build/after-proof.json --cache "$cache")"
+          test "$next" = '{"proved":0,"reused":4}'
+          PATH= "$amber" audit build/after-proof.amber build/after-proof.json
+          if PATH= "$amber" audit build/after-proof.amber build/before-proof.json; then
+            exit 1
+          fi
       - name: Reuse cached executable artifacts across compiler hosts
         run: |
           set -eu

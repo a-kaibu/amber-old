@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 const FORMAT: &str = "amber-proof-ir-v1";
+const CACHE_FORMAT: &str = "amber-proof-normalized-v1";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -68,9 +68,20 @@ impl<'a> ProofCache<'a> {
     fn prove(&mut self, input: &[u8]) -> Answer<(Obligation, Vec<u8>, bool)> {
         let query = query::read(input)?;
         let query_hash = digest(input);
-        if let Some(evidence) = self.directory.and_then(|dir| read_cache(dir, &query_hash))
-            && let Ok(answer) = check(&query, &evidence)
-        {
+        let normalized = self.directory.map(|_| normalized_hash(&query));
+        let cached = self
+            .directory
+            .zip(normalized.as_ref())
+            .and_then(|(directory, key)| {
+                [(CACHE_FORMAT, key), (FORMAT, &query_hash)]
+                    .into_iter()
+                    .find_map(|(format, key)| {
+                        let evidence = read_cache(directory, format, key)?;
+                        let answer = check(&query, &evidence).ok()?;
+                        Some((evidence, answer))
+                    })
+            });
+        if let Some((evidence, answer)) = cached {
             return Ok((
                 Obligation {
                     query_hash,
@@ -82,8 +93,8 @@ impl<'a> ProofCache<'a> {
         }
         let evidence = search::prove(&query)?;
         let answer = check(&query, &evidence)?;
-        if self.directory.is_some() {
-            self.pending.insert(query_hash.clone(), evidence.clone());
+        if let Some(normalized) = normalized {
+            self.pending.insert(normalized, evidence.clone());
         }
         Ok((
             Obligation {
@@ -131,38 +142,42 @@ pub fn certify(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer
     })
 }
 
-fn read_cache(dir: &Path, query: &str) -> Option<Evidence> {
-    let bytes = fs::read(dir.join(format!("{FORMAT}-{query}.json"))).ok()?;
+fn read_cache(directory: &Path, format: &str, query: &str) -> Option<Evidence> {
+    let bytes = fs::read(directory.join(format!("{format}-{query}.json"))).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 fn write_cache(dir: &Path, query: &str, evidence: &Evidence) -> Answer<()> {
     let data = serde_json::to_vec(evidence).map_err(|error| error.to_string())?;
-    let target = dir.join(format!("{FORMAT}-{query}.json"));
-    for attempt in 0..32 {
-        let temporary = dir.join(format!(".{query}-{attempt}.tmp"));
-        let mut file = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("{}: {error}", temporary.display())),
-        };
-        let result = file.write_all(&data);
-        drop(file);
-        let result = result.and_then(|_| fs::rename(&temporary, &target));
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temporary);
-            return Err(format!("{}: {error}", target.display()));
-        }
-        return Ok(());
+    let target = dir.join(format!("{CACHE_FORMAT}-{query}.json"));
+    crate::filesystem::atomic_write(&target, &data, None)
+}
+
+fn normalized_hash(query: &Query) -> String {
+    let mut hash = Sha256::new();
+    hash.update((query.variables.len() as u64).to_le_bytes());
+    for (name, sort) in &query.variables {
+        hash_field(&mut hash, name.as_bytes());
+        hash.update([u8::from(*sort == Sort::Bool)]);
     }
-    Err(format!(
-        "could not reserve a temporary file in {}",
-        dir.display()
-    ))
+    hash.update((query.branches.len() as u64).to_le_bytes());
+    for branch in &query.branches {
+        hash.update((branch.len() as u64).to_le_bytes());
+        for row in branch {
+            hash_field(&mut hash, &row.bound.to_signed_bytes_le());
+            hash.update((row.coefficients.len() as u64).to_le_bytes());
+            for (variable, coefficient) in &row.coefficients {
+                hash_field(&mut hash, variable.as_bytes());
+                hash_field(&mut hash, &coefficient.to_signed_bytes_le());
+            }
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
+fn hash_field(hash: &mut Sha256, bytes: &[u8]) {
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
 }
 
 pub fn audit(program: &Program, source: &[u8], bytes: &[u8]) -> Answer<usize> {
