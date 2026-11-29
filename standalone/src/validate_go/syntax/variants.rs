@@ -1,0 +1,107 @@
+use super::{Expression, Parser, Sort, amber_arguments, amber_expression, array, lex, string};
+use crate::ir::Answer;
+use serde_json::Value as Json;
+
+pub(in crate::validate_go) struct Arm<'a> {
+    pub symbol: &'a str,
+    pub names: Vec<&'a str>,
+    pub result: Expression<'a>,
+}
+
+pub(super) fn amber_match<'a>(subject: &'a Json, arms: &'a Json) -> Answer<Expression<'a>> {
+    let arms = array(arms)?
+        .iter()
+        .map(|arm| {
+            let [symbol, names, result] = array(arm)? else {
+                return Err("invalid Amber trace pattern".into());
+            };
+            Ok(Arm {
+                symbol: string(symbol)?,
+                names: array(names)?.iter().map(string).collect::<Answer<_>>()?,
+                result: amber_expression(result)?,
+            })
+        })
+        .collect::<Answer<_>>()?;
+    Ok(Expression::Match(
+        Box::new(amber_expression(subject)?),
+        arms,
+    ))
+}
+
+pub(super) fn amber_construct<'a>(
+    layout: &Json,
+    symbol: &str,
+    fields: &'a [Json],
+) -> Answer<Expression<'a>> {
+    let kind = if let Some(kind) = layout["kind"].as_str() {
+        kind
+    } else if layout["variants"]["None"]["symbol"] == "amber_none"
+        && layout["variants"]["Some"]["symbol"] == "amber_some"
+        && layout["variants"]["Some"]["fields"] == serde_json::json!(["Int"])
+    {
+        "Option$<Int>"
+    } else {
+        return Err("Amber trace variant has no recognized layout".into());
+    };
+    let (tag, _) = layout["variants"]
+        .as_object()
+        .and_then(|variants| {
+            variants
+                .iter()
+                .find(|(_, variant)| variant["symbol"] == symbol)
+        })
+        .ok_or("unknown Amber trace variant")?;
+    Ok(Expression::Construct(
+        kind.to_owned(),
+        tag.clone(),
+        amber_arguments(fields)?,
+    ))
+}
+
+pub(super) fn go_construct(arguments: Vec<Expression<'_>>) -> Answer<Expression<'_>> {
+    let mut args = arguments.into_iter();
+    let (Some(Expression::Literal(kind)), Some(Expression::Literal(tag))) =
+        (args.next(), args.next())
+    else {
+        return Err("Go variant construction needs literal kind and tag".into());
+    };
+    Ok(Expression::Construct(
+        label(kind)?,
+        label(tag)?,
+        args.collect(),
+    ))
+}
+
+impl<'a> Parser<'a, '_> {
+    pub(super) fn variant_member(&mut self, name: &'a str) -> Answer<Expression<'a>> {
+        match self.token()? {
+            "Is" => {
+                self.take("(")?;
+                let kind = label(self.token()?)?;
+                self.take(",")?;
+                let tag = label(self.token()?)?;
+                self.take(")")?;
+                Ok(Expression::VariantTest(name, kind, tag))
+            }
+            "Field" => {
+                self.take("(")?;
+                let numeral = self.token()?;
+                let field = numeral
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|number| number.to_string() == numeral)
+                    .ok_or("unsupported Go variant field index")?;
+                self.expect(&[")", ".", "(", "amber", "."])?;
+                let sort = Sort::read(self.token()?)?;
+                self.take(")")?;
+                Ok(Expression::VariantField(name, field, sort))
+            }
+            method => Err(format!("unsupported Go value method {method}")),
+        }
+    }
+}
+
+fn label(token: &str) -> Answer<String> {
+    String::from_utf8(lex::string_literal(token)?)
+        .map_err(|_| "Go variant label is not UTF-8".into())
+}

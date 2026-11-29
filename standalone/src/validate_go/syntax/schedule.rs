@@ -25,26 +25,6 @@ pub(super) fn amber_lane(body: &Json) -> Answer<Vec<LaneStep<'_>>> {
         .collect()
 }
 
-pub(super) fn amber_pair_match<'a>(subject: &'a Json, arms: &'a Json) -> Answer<Expression<'a>> {
-    let [arm] = array(arms)? else {
-        return Err("only a single Bool pair arm is supported in a Go trace".into());
-    };
-    let [tag, names, value] = array(arm)? else {
-        return Err("invalid Amber pair pattern".into());
-    };
-    let [left, right] = array(names)? else {
-        return Err("invalid Amber pair pattern bindings".into());
-    };
-    if tag != "amber_both" {
-        return Err("unsupported Amber match variant in a Go trace".into());
-    }
-    Ok(Expression::MatchBoolPair(
-        Box::new(amber_expression(subject)?),
-        [string(left)?, string(right)?],
-        Box::new(amber_expression(value)?),
-    ))
-}
-
 impl<'a> Parser<'a, '_> {
     pub(super) fn parallel(&mut self, depth: usize) -> Answer<Expression<'a>> {
         self.take("(")?;
@@ -109,32 +89,5 @@ impl<'a> Parser<'a, '_> {
         self.consume(";");
         self.expect(&["}", "(", ")"])?;
         Ok(steps)
-    }
-
-    pub(super) fn pair_member(&mut self, name: &'a str) -> Answer<Expression<'a>> {
-        match self.token()? {
-            "Is" => {
-                self.expect(&["(", PAIR, ",", "\"Both\"", ")"])?;
-                Ok(Expression::IsBoolPair(name))
-            }
-            "Field" => {
-                self.take("(")?;
-                let field = match self.token()? {
-                    "0" => 0,
-                    "1" => 1,
-                    _ => return Err("unsupported Go Bool pair field".into()),
-                };
-                self.expect(&[")", ".", "(", "amber", ".", "Bool", ")"])?;
-                Ok(Expression::BoolPairField(name, field))
-            }
-            method => Err(format!("unsupported Go value method {method}")),
-        }
-    }
-
-    fn expect(&mut self, tokens: &[&str]) -> Answer<()> {
-        for token in tokens {
-            self.take(token)?;
-        }
-        Ok(())
     }
 }

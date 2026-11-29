@@ -3,7 +3,9 @@ use crate::ir::Answer;
 use serde_json::Value as Json;
 
 mod schedule;
+mod variants;
 pub(super) use schedule::LaneStep;
+pub(super) use variants::Arm;
 
 pub(super) enum Expression<'a> {
     Name(&'a str),
@@ -15,17 +17,24 @@ pub(super) enum Expression<'a> {
     Call(&'a str, Vec<Expression<'a>>),
     Intrinsic(&'a str, Vec<Expression<'a>>),
     Effect(Effect, Vec<Expression<'a>>),
-    OptionInt(Option<Box<Expression<'a>>>),
+    Construct(String, String, Vec<Expression<'a>>),
     Parallel([Vec<LaneStep<'a>>; 2]),
-    IsBoolPair(&'a str),
-    BoolPairField(&'a str, usize),
-    MatchBoolPair(Box<Expression<'a>>, [&'a str; 2], Box<Expression<'a>>),
+    VariantTest(&'a str, String, String),
+    VariantField(&'a str, usize, Sort),
+    Match(Box<Expression<'a>>, Vec<Arm<'a>>),
     Choose(
         Box<Expression<'a>>,
         Box<Expression<'a>>,
         Box<Expression<'a>>,
     ),
-    Inline(Sort, Block<'a>),
+    Lambda(Box<Inline<'a>>),
+    Inline(Box<Inline<'a>>, Vec<Expression<'a>>),
+}
+
+pub(super) struct Inline<'a> {
+    pub parameters: Vec<(&'a str, Option<Sort>)>,
+    pub returns: Option<Sort>,
+    pub body: Block<'a>,
 }
 
 pub(super) type Block<'a> = Vec<Statement<'a>>;
@@ -83,29 +92,27 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
             Box::new(amber_expression(no)?),
         ),
         ("call", [name, values @ ..]) => Expression::Call(string(name)?, amber_arguments(values)?),
+        ("inline", [names, args, body]) => {
+            let parameters = array(names)?
+                .iter()
+                .map(|name| Ok((string(name)?, None)))
+                .collect::<Answer<_>>()?;
+            let code = Inline {
+                parameters,
+                returns: None,
+                body: amber_body(body)?,
+            };
+            Expression::Inline(Box::new(code), amber_arguments(array(args)?)?)
+        }
         ("effect", [name, values @ ..]) => {
             Expression::Effect(Effect::amber(string(name)?)?, amber_arguments(values)?)
         }
         ("parallel", [left, right]) => {
             Expression::Parallel([schedule::amber_lane(left)?, schedule::amber_lane(right)?])
         }
-        ("match", [subject, arms]) => schedule::amber_pair_match(subject, arms)?,
+        ("match", [subject, arms]) => variants::amber_match(subject, arms)?,
         ("typed-variant", [layout, tag, fields @ ..]) => {
-            let variants = &layout["variants"];
-            if variants["None"]["symbol"] != "amber_none"
-                || variants["Some"]["symbol"] != "amber_some"
-                || variants["None"]["fields"] != serde_json::json!([])
-                || variants["Some"]["fields"] != serde_json::json!(["Int"])
-            {
-                return Err("unsupported Amber option layout in Go trace".into());
-            }
-            match (string(tag)?, fields) {
-                ("amber_none", []) => Expression::OptionInt(None),
-                ("amber_some", [value]) => {
-                    Expression::OptionInt(Some(Box::new(amber_expression(value)?)))
-                }
-                _ => return Err("invalid Amber option constructor".into()),
-            }
+            variants::amber_construct(layout, string(tag)?, fields)?
         }
         ("!=", [_, _]) => Expression::Not(Box::new(Expression::Intrinsic(
             "Equal",
@@ -167,6 +174,13 @@ impl<'a> Parser<'a, '_> {
     fn take(&mut self, expected: &str) -> Answer<()> {
         if self.token()? != expected {
             return Err(format!("expected Go token {expected}"));
+        }
+        Ok(())
+    }
+
+    fn expect(&mut self, tokens: &[&str]) -> Answer<()> {
+        for token in tokens {
+            self.take(token)?;
         }
         Ok(())
     }
@@ -239,7 +253,7 @@ impl<'a> Parser<'a, '_> {
 
     fn expression(&mut self, minimum: u8, depth: usize) -> Answer<Expression<'a>> {
         nesting(depth)?;
-        let mut value = self.primary(depth + 1)?;
+        let mut value = self.postfix(depth + 1)?;
         let mut chain = 0;
         loop {
             let priority = match self.peek() {
@@ -264,33 +278,33 @@ impl<'a> Parser<'a, '_> {
         Ok(value)
     }
 
+    fn postfix(&mut self, depth: usize) -> Answer<Expression<'a>> {
+        let value = self.primary(depth)?;
+        if self.peek() == "("
+            && let Expression::Lambda(code) = value
+        {
+            return Ok(Expression::Inline(code, self.arguments(depth)?));
+        }
+        Ok(value)
+    }
+
     fn primary(&mut self, depth: usize) -> Answer<Expression<'a>> {
         nesting(depth)?;
         let token = self.token()?;
         match token {
-            "!" => Ok(Expression::Not(Box::new(self.primary(depth + 1)?))),
+            "!" => Ok(Expression::Not(Box::new(self.postfix(depth + 1)?))),
             "(" => {
                 let inner = self.expression(0, depth)?;
                 self.take(")")?;
                 Ok(inner)
             }
-            "func" => {
-                self.take("(")?;
-                self.take(")")?;
-                self.take("amber")?;
-                self.take(".")?;
-                let sort = Sort::read(self.token()?)?;
-                let body = self.block(depth)?;
-                self.take("(")?;
-                self.take(")")?;
-                Ok(Expression::Inline(sort, body))
-            }
+            "func" => self.lambda(depth),
             "amber" => {
                 self.take(".")?;
                 let name = self.token()?;
                 let arguments = self.arguments(depth)?;
                 if name == "NewVariant" {
-                    return go_option(arguments);
+                    return variants::go_construct(arguments);
                 }
                 Ok(Expression::Intrinsic(name, arguments))
             }
@@ -306,7 +320,7 @@ impl<'a> Parser<'a, '_> {
                 if self.peek() == "(" {
                     Ok(Expression::Call(name, self.arguments(depth)?))
                 } else if self.consume(".") {
-                    self.pair_member(name)
+                    self.variant_member(name)
                 } else {
                     Ok(Expression::Name(name))
                 }
@@ -314,6 +328,42 @@ impl<'a> Parser<'a, '_> {
             literal if literal.starts_with(['"', '`']) => Ok(Expression::Literal(literal)),
             _ => Err(format!("unsupported Go expression beginning with {token}")),
         }
+    }
+
+    fn lambda(&mut self, depth: usize) -> Answer<Expression<'a>> {
+        self.take("(")?;
+        let mut parameters = Vec::new();
+        while !self.consume(")") {
+            let name = self.token()?;
+            if !lex::identifier(name)
+                || matches!(
+                    name,
+                    "_" | "amber"
+                        | "amber_sim"
+                        | "amber_storage"
+                        | "true"
+                        | "false"
+                        | "nil"
+                        | "panic"
+                        | "any"
+                )
+                || parameters.iter().any(|(previous, _)| *previous == name)
+            {
+                return Err("invalid or duplicate Go closure parameter".into());
+            }
+            self.expect(&["amber", "."])?;
+            parameters.push((name, Some(Sort::read(self.token()?)?)));
+            if self.peek() != ")" {
+                self.take(",")?;
+            }
+        }
+        self.expect(&["amber", "."])?;
+        let returns = Some(Sort::read(self.token()?)?);
+        Ok(Expression::Lambda(Box::new(Inline {
+            parameters,
+            returns,
+            body: self.block(depth)?,
+        })))
     }
 
     fn arguments(&mut self, depth: usize) -> Answer<Vec<Expression<'a>>> {
@@ -326,21 +376,6 @@ impl<'a> Parser<'a, '_> {
             }
         }
         Ok(values)
-    }
-}
-
-fn go_option(mut arguments: Vec<Expression<'_>>) -> Answer<Expression<'_>> {
-    match arguments.as_slice() {
-        [
-            Expression::Literal("\"Option$<Int>\""),
-            Expression::Literal("\"None\""),
-        ] => Ok(Expression::OptionInt(None)),
-        [
-            Expression::Literal("\"Option$<Int>\""),
-            Expression::Literal("\"Some\""),
-            _,
-        ] => Ok(Expression::OptionInt(arguments.pop().map(Box::new))),
-        _ => Err("unsupported Go variant constructor".into()),
     }
 }
 

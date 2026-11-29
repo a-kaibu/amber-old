@@ -1,15 +1,32 @@
-fn translation_scalars(ctx: Core, bindings: String, offset: Int) -> Bool effects {} {
+fn translation_inputs(ctx: Core, bindings: String, offset: Int, trace: Bool) -> Bool effects {} {
     if offset == text.length(bindings) { return true; }
     let name_end = until_byte(bindings, offset, 9);
     let kind_start = step(name_end);
     let kind_end = until_byte(bindings, kind_start, 9);
     let entry_end = until_byte(bindings, step(kind_end), 10);
-    let kind = base(ctx, text.slice(bindings, kind_start, kind_end));
-    return translation_scalar(kind) && translation_scalars(ctx, bindings, step(entry_end));
+    let kind = text.slice(bindings, kind_start, kind_end);
+    return translation_comparable(ctx, kind, trace) && translation_inputs(ctx, bindings, step(entry_end), trace);
 }
 
 fn translation_scalar(kind: String) -> Bool effects {} {
     return same(kind, "Int") || same(kind, "Bool") || same(kind, "String");
+}
+
+fn translation_comparable(ctx: Core, kind: String, trace: Bool) -> Bool effects {} {
+    if translation_scalar(base(ctx, kind)) { return true; }
+    if !trace || is_vector(kind) || !is_enum(ctx, kind) { return false; }
+    return translation_comparable_arms(ctx, kind, enum_tags(ctx, kind));
+}
+
+fn translation_comparable_arms(ctx: Core, kind: String, tags: String) -> Bool effects {} {
+    if same(tags, "") { return true; }
+    let variant = find_typed_variant(ctx, kind, new Token(1, first_word(tags), 0, 0));
+    return translation_comparable_fields(ctx, variant.fields) && translation_comparable_arms(ctx, kind, other_words(tags));
+}
+
+fn translation_comparable_fields(ctx: Core, fields: String) -> Bool effects {} {
+    if same(fields, "") { return true; }
+    return translation_comparable(ctx, first_word(fields), true) && translation_comparable_fields(ctx, other_words(fields));
 }
 
 fn translation_layout_fields(ctx: Core, fields: String) -> String effects {} {
@@ -23,8 +40,21 @@ fn translation_layout_arms(ctx: Core, kind: String, tags: String) -> String effe
     let variant = find_typed_variant(ctx, kind, new Token(1, tag, 0, 0));
     let symbol = text.quote(enum_symbol(kind, tag));
     let fields = translation_layout_fields(ctx, variant.fields);
-    let entry = three(text.quote(tag), ":{\"symbol\":", three(symbol, ",\"fields\":[", pair(fields, "]}")));
+    let layout = three(",\"fields\":[", fields, "]");
+    let extra = translation_field_selectors(ctx, kind, tag, variant.fields);
+    let entry = three(text.quote(tag), ":{\"symbol\":", three(symbol, layout, pair(extra, "}")));
     return append_json(entry, translation_layout_arms(ctx, kind, other_words(tags)));
+}
+
+fn translation_field_selectors(ctx: Core, kind: String, tag: String, fields: String) -> String effects {} {
+    if !ctx.trace { return ""; }
+    return three(",\"selectors\":[", translation_selectors(kind, tag, fields, 0), "]");
+}
+
+fn translation_selectors(kind: String, tag: String, fields: String, index: Int) -> String effects {} {
+    if same(fields, "") { return ""; }
+    let selector = text.quote(enum_field_symbol(kind, tag, index));
+    return append_json(selector, translation_selectors(kind, tag, other_words(fields), step(index)));
 }
 
 fn translation_layout(ctx: Core, kind: String) -> String effects {} {
@@ -32,11 +62,16 @@ fn translation_layout(ctx: Core, kind: String) -> String effects {} {
         let count = num.format(vector_size(kind));
         return three(three("{\"length\":", count, ",\"item\":"), translation_layout(ctx, vector_item(kind)), "}");
     }
-    if is_enum(ctx, kind) { return three("{\"variants\":{", translation_layout_arms(ctx, kind, enum_tags(ctx, kind)), "}}"); }
+    if is_enum(ctx, kind) {
+        let variants = three("\"variants\":{", translation_layout_arms(ctx, kind, enum_tags(ctx, kind)), "}}");
+        if !ctx.trace { return pair("{", variants); }
+        let header = three("{\"kind\":", text.quote(kind), pair(",\"smt\":", text.quote(smt_sort(ctx, kind))));
+        return three(header, ",", variants);
+    }
     return text.quote(base(ctx, kind));
 }
 
-fn translation_parameters(ctx: Core, bindings: String, offset: Int, portable: Bool) -> String effects {} {
+fn translation_parameters(ctx: Core, bindings: String, offset: Int, portable: Bool, trace: Bool) -> String effects {} {
     if offset == text.length(bindings) { return ""; }
     let name_end = until_byte(bindings, offset, 9);
     let kind_start = step(name_end);
@@ -44,10 +79,15 @@ fn translation_parameters(ctx: Core, bindings: String, offset: Int, portable: Bo
     let entry_end = until_byte(bindings, step(kind_end), 10);
     let label = text.quote(pair("a_", text.slice(bindings, offset, name_end)));
     let kind = text.slice(bindings, kind_start, kind_end);
-    let sort_name = text.quote(base(ctx, kind));
+    let sort_name = translation_sort(ctx, kind, trace);
     let field = three("{\"name\":", label, pair(",\"sort\":", sort_name));
     let item = pair(field, translation_layout_field(ctx, kind, portable, "}"));
-    return append_json(item, translation_parameters(ctx, bindings, step(entry_end), portable));
+    return append_json(item, translation_parameters(ctx, bindings, step(entry_end), portable, trace));
+}
+
+fn translation_sort(ctx: Core, kind: String, trace: Bool) -> String effects {} {
+    if trace { return translation_layout(ctx, kind); }
+    return text.quote(base(ctx, kind));
 }
 
 fn translation_layout_field(ctx: Core, kind: String, portable: Bool, tail: String) -> String effects {} {
@@ -69,15 +109,14 @@ fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> St
     let params = parameters(ctx, take(source, first, "("), id, false, 0);
     let output = parameter_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
-    let kind = base(ctx, output.code);
     if portable { return pair(key, portable_function(ctx, id, params, output.code, effects_decl)); }
     if !same(effects_decl.code, "") && (!trace || !translation_trace_effects(effects_decl.code)) { return pair(key, ":null"); }
-    if !translation_scalar(kind) || !translation_scalars(ctx, params.bindings, 0) { return pair(key, ":null"); }
+    if !translation_comparable(ctx, output.code, trace) || !translation_inputs(ctx, params.bindings, 0, trace) { return pair(key, ":null"); }
     let scope = translation_scope(ctx, params.bindings, effects_decl.code, trace);
     let pre = clauses(contract_context(scope, params.bindings, scope.state), effects_decl.next, "requires");
     let body = body_expression(scope, take(source, pre.next, "{"), output.code);
-    let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, false), "]");
-    let condition = three(",\"assumptions\":", text.quote(both(params.domain, pre.pre)), pair(",\"sort\":", text.quote(kind)));
+    let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, false, trace), "]");
+    let condition = three(",\"assumptions\":", text.quote(both(params.domain, pre.pre)), pair(",\"sort\":", translation_sort(ctx, output.code, trace)));
     let formula = pair(",\"result\":", text.quote(body.value.smt));
     let label = pair(translation_trace_body(trace, effects_decl.code, body.go_code), translation_visibility(ctx, id));
     return three(key, input, three(condition, formula, label));
@@ -104,7 +143,7 @@ fn translation_trace_body(trace: Bool, names: String, code: String) -> String ef
 fn translation_trace_external(ctx: Core, decl: ForeignDecl) -> String effects {} {
     let params = foreign_params(ctx, decl, decl.id, false);
     let signature = foreign_signature(ctx, params);
-    if !translation_trace_effects(signature.capabilities) || !translation_scalars(ctx, params.bindings, 0) {
+    if !translation_trace_effects(signature.capabilities) || !translation_inputs(ctx, params.bindings, 0, false) {
         return ":null";
     }
     let kind = base(ctx, signature.output);
@@ -113,7 +152,7 @@ fn translation_trace_external(ctx: Core, decl: ForeignDecl) -> String effects {}
     let post = foreign_result(ctx, params, signature, "a_result");
     let allowed = both(params.domain, both(pre.pre, params.abi.constraint));
     let guarantee = foreign_guarantee(ctx, decl.id, signature, "a_result", post);
-    let parameters = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, false), "]");
+    let parameters = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, false, false), "]");
     let assumptions = three(",\"assumptions\":", text.quote(allowed), pair(",\"sort\":", text.quote(kind)));
     let capabilities = three(",\"effects\":[", names_json(signature.capabilities), "]");
     let promises = three(",\"foreign_guarantee\":", text.quote(guarantee), "}");
@@ -122,11 +161,11 @@ fn translation_trace_external(ctx: Core, decl: ForeignDecl) -> String effects {}
 
 fn portable_scope(ctx: Core, bindings: String, capabilities: String, calls: Bool) -> Core effects {} {
     let state = initial_storage(has_word(capabilities, "Storage"));
-    return new Core(ctx.source, ctx.declarations, bindings, 0, calls, state, ctx.schema, capabilities, "", state, ctx.type_bindings, true);
+    return new Core(ctx.source, ctx.declarations, bindings, 0, calls, state, ctx.schema, capabilities, "", state, ctx.type_bindings, true, ctx.trace);
 }
 
 fn portable_signature(ctx: Core, id: Token, params: Parameters, kind: String, pre: Clauses) -> String effects {} {
-    let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, true), "]");
+    let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, true, false), "]");
     let domain = three(",\"domain\":", text.quote(params.domain), pair(",\"requires\":", pre.go_pre));
     let layout = translation_layout_field(ctx, kind, true, "");
     if linear_type(ctx, kind) || signature_linear(ctx, params.bindings) || private_function_at(ctx.source, ctx.declarations, id) {
@@ -204,7 +243,8 @@ fn verified_scalar_module(source: String, mode: String) -> String effects {} {
     let ctx = verification_context(source, start);
     let checked = verified_declarations(ctx, start);
     let schema = three("{\"schema\":", text.quote(ctx.schema), ",\"functions\":{");
-    return three(schema, translation_functions(ctx, start, same(mode, "portable"), same(mode, "trace")), "}}");
+    let trace = same(mode, "trace");
+    return three(schema, translation_functions(trace_context(ctx, trace), start, same(mode, "portable"), trace), "}}");
 }
 
 fn verified_test_module(source: String, selection: String) -> String effects {} {

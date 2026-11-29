@@ -1,5 +1,6 @@
 mod lex;
 mod semantics;
+mod sort;
 mod syntax;
 mod trace;
 
@@ -8,6 +9,7 @@ use crate::ir::{Answer, Program};
 use crate::{project, read, seed, solver};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
+use sort::Sort;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,22 @@ use std::path::{Path, PathBuf};
 struct Oracle {
     schema: String,
     functions: BTreeMap<String, Option<Function>>,
+    #[serde(skip)]
+    types: BTreeMap<String, Sort>,
+}
+
+impl Oracle {
+    fn index_types(&mut self) {
+        sort::index(&Sort::OptionInt, &mut self.types);
+        sort::index(&Sort::PairBool, &mut self.types);
+        for function in self.functions.values().flatten() {
+            sort::index(&function.sort, &mut self.types);
+            for parameter in &function.parameters {
+                sort::index(&parameter.sort, &mut self.types);
+            }
+            sort::index_constructors(&function.trace_body, &mut self.types);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -42,39 +60,6 @@ impl Function {
 struct Parameter {
     name: String,
     sort: Sort,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-enum Sort {
-    Int,
-    Bool,
-    String,
-    #[serde(skip)]
-    OptionInt,
-    #[serde(skip)]
-    PairBool,
-}
-
-impl Sort {
-    fn read(name: &str) -> Answer<Self> {
-        match name {
-            "Int" => Ok(Self::Int),
-            "Bool" => Ok(Self::Bool),
-            "String" => Ok(Self::String),
-            "Variant" => Ok(Self::OptionInt),
-            _ => Err(format!("unsupported Go scalar type {name}")),
-        }
-    }
-
-    fn smt(self) -> &'static str {
-        match self {
-            Self::Int => "Int",
-            Self::Bool => "Bool",
-            Self::String => "String",
-            Self::OptionInt => "(AmberOption Int)",
-            Self::PairBool => "(AmberPair Bool Bool)",
-        }
-    }
 }
 
 pub fn emit(project: &Path, output: &Path) -> Answer<()> {
@@ -114,8 +99,9 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
         &[&source, b"trace"],
         &mut solver::solve,
     )?;
-    let reference: Oracle = serde_json::from_slice(&reference)
+    let mut reference: Oracle = serde_json::from_slice(&reference)
         .map_err(|error| format!("invalid Amber equivalence conditions: {error}"))?;
+    reference.index_types();
     let generated = go_source(&program, &source)?;
     let candidate = read(candidate)?;
     let expected = Layout::read(go_text(&generated)?, &reference.functions)?;
@@ -224,13 +210,13 @@ fn compare(
     go: &BTreeMap<&str, syntax::Block<'_>>,
 ) -> Answer<String> {
     if function.effects.is_empty() {
-        let value = semantics::derive(name, &reference.functions, go)?;
+        let value = semantics::derive(name, reference, go)?;
         return obligation(&reference.schema, function, &value, &function.result, None);
     }
     let (original, expected) =
-        semantics::derive_trace(name, &reference.functions, amber, semantics::Dialect::Amber)?;
+        semantics::derive_trace(name, reference, amber, semantics::Dialect::Amber)?;
     let (candidate, proposed) =
-        semantics::derive_trace(name, &reference.functions, go, semantics::Dialect::Go)?;
+        semantics::derive_trace(name, reference, go, semantics::Dialect::Go)?;
     let trace = expected.equivalent(&proposed)?;
     let assumptions = expected.assumptions();
     obligation(

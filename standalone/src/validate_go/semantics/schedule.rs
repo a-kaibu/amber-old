@@ -2,8 +2,6 @@ use super::{Binding, Candidate, Scope, Sort, Value, and};
 use crate::ir::Answer;
 use crate::validate_go::syntax::LaneStep;
 use crate::validate_go::trace::{Capability, choose};
-use std::cell::Cell;
-use std::rc::Rc;
 
 const MAX_STEPS: usize = 16;
 
@@ -117,15 +115,16 @@ impl<'a> Candidate<'a> {
         let value = match step {
             LaneStep::Bind(name, kind, expression) => {
                 let value = self.expression(expression, &lane.scope, depth)?;
-                if kind.is_some_and(|kind| kind != value.sort) || lane.scope.contains_key(name) {
+                if kind
+                    .as_ref()
+                    .is_some_and(|kind| !kind.accepts_go_type(&value.sort))
+                    || lane.scope.contains_key(name)
+                {
                     return Err("incompatible Go lane assignment".into());
                 }
                 lane.scope.insert(
                     name,
-                    Binding {
-                        value: Value::atom(&value.term, value.sort),
-                        used: Rc::new(Cell::new(true)),
-                    },
+                    Binding::new(Value::atom(&value.term, value.sort.clone()), true),
                 );
                 value
             }
@@ -134,7 +133,7 @@ impl<'a> Candidate<'a> {
                 if value.sort != Sort::Bool {
                     return Err("checked Go parallel lanes must return Bool".into());
                 }
-                lane.result = Some(Value::atom(&value.term, value.sort));
+                lane.result = Some(Value::atom(&value.term, value.sort.clone()));
                 value
             }
         };
@@ -142,20 +141,4 @@ impl<'a> Candidate<'a> {
         state.safe = and(state.safe, value.safe);
         self.interleave(code, group, state, depth)
     }
-}
-
-pub(super) fn pair_field(value: &Value, field: usize) -> Answer<Value> {
-    if value.sort != Sort::PairBool {
-        return Err("Go Bool pair field access requires a Bool pair".into());
-    }
-    let select = if field == 0 {
-        "amber_left"
-    } else {
-        "amber_right"
-    };
-    Value::bounded(
-        format!("({select} {})", value.term),
-        Sort::Bool,
-        value.safe.clone(),
-    )
 }

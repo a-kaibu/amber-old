@@ -1,6 +1,6 @@
 use super::syntax::{Block, Expression, Statement};
 use super::trace::{Capability, Trace};
-use super::{Function, Sort};
+use super::{Function, Oracle, Sort, lex};
 use crate::ir::Answer;
 use crate::proof;
 use num_bigint::BigInt;
@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 mod schedule;
+mod variants;
 
 const MAX_FORMULA_BYTES: usize = 1_048_576;
 
@@ -40,16 +41,27 @@ impl Value {
 struct Binding {
     value: Value,
     used: Rc<Cell<bool>>,
+    case: Option<String>,
+}
+
+impl Binding {
+    fn new(value: Value, used: bool) -> Self {
+        Self {
+            value,
+            used: Rc::new(Cell::new(used)),
+            case: None,
+        }
+    }
 }
 
 type Scope<'a> = BTreeMap<&'a str, Binding>;
 
 pub(super) fn derive<'a>(
     name: &str,
-    functions: &'a BTreeMap<String, Option<Function>>,
+    oracle: &'a Oracle,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
 ) -> Answer<Value> {
-    interpret(name, functions, bodies, Dialect::Go, None).map(|(value, _)| value)
+    interpret(name, oracle, bodies, Dialect::Go, None).map(|(value, _)| value)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,23 +72,23 @@ pub(super) enum Dialect {
 
 pub(super) fn derive_trace<'a>(
     name: &str,
-    functions: &'a BTreeMap<String, Option<Function>>,
+    oracle: &'a Oracle,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     dialect: Dialect,
 ) -> Answer<(Value, Trace)> {
-    let (value, trace) = interpret(name, functions, bodies, dialect, Some(Trace::new()))?;
+    let (value, trace) = interpret(name, oracle, bodies, dialect, Some(Trace::new()))?;
     Ok((value, trace.expect("trace was enabled")))
 }
 
 fn interpret<'a>(
     name: &str,
-    functions: &'a BTreeMap<String, Option<Function>>,
+    oracle: &'a Oracle,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     dialect: Dialect,
     trace: Option<Trace>,
 ) -> Answer<(Value, Option<Trace>)> {
     let mut candidate = Candidate {
-        functions,
+        oracle,
         bodies,
         fuel: 100_000,
         dialect,
@@ -87,14 +99,14 @@ fn interpret<'a>(
     let args = function
         .parameters
         .iter()
-        .map(|parameter| Value::atom(&parameter.name, parameter.sort))
+        .map(|parameter| Value::atom(&parameter.name, parameter.sort.clone()))
         .collect();
     let value = candidate.call(name, args, 0)?;
     Ok((value, candidate.trace))
 }
 
 struct Candidate<'a> {
-    functions: &'a BTreeMap<String, Option<Function>>,
+    oracle: &'a Oracle,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     fuel: usize,
     dialect: Dialect,
@@ -104,7 +116,8 @@ struct Candidate<'a> {
 
 impl<'a> Candidate<'a> {
     fn function(&self, name: &str) -> Answer<&'a Function> {
-        self.functions
+        self.oracle
+            .functions
             .get(name)
             .and_then(Option::as_ref)
             .ok_or_else(|| format!("unsupported call to {name}"))
@@ -134,10 +147,7 @@ impl<'a> Candidate<'a> {
             safe = and(safe, arg.safe);
             scope.insert(
                 &parameter.name,
-                Binding {
-                    value: Value::atom(&arg.term, arg.sort),
-                    used: Rc::new(Cell::new(true)),
-                },
+                Binding::new(Value::atom(&arg.term, arg.sort), true),
             );
         }
         let precondition = proof::instantiate(&function.assumptions, &values)?;
@@ -148,13 +158,13 @@ impl<'a> Candidate<'a> {
                 .map(|parameter| values[&parameter.name].clone())
                 .collect();
             let trace = self.trace.as_mut().ok_or("foreign calls require a trace")?;
-            let term = trace.external(name, function.sort, arguments)?;
+            let term = trace.external(name, &function.sort, arguments)?;
             if self.dialect == Dialect::Amber {
                 values.insert("a_result".into(), term.clone());
                 let guarantee = proof::instantiate(guarantee, &values)?;
                 trace.guarantee(&precondition, &guarantee)?;
             }
-            return Value::bounded(term, function.sort, and(safe, precondition));
+            return Value::bounded(term, function.sort.clone(), and(safe, precondition));
         }
         let code = self
             .bodies
@@ -194,15 +204,9 @@ impl<'a> Candidate<'a> {
                         if scope.contains_key(name) {
                             return Err(format!("unsupported Go local redeclaration of {name}"));
                         }
-                        let used = Rc::new(Cell::new(false));
-                        declared.push((*name, Rc::clone(&used)));
-                        scope.insert(
-                            name,
-                            Binding {
-                                used,
-                                value: Value::atom(&value.term, value.sort),
-                            },
-                        );
+                        let binding = Binding::new(Value::atom(&value.term, value.sort), false);
+                        declared.push((*name, Rc::clone(&binding.used)));
+                        scope.insert(name, binding);
                     }
                     continue;
                 }
@@ -213,42 +217,35 @@ impl<'a> Candidate<'a> {
                     self.expression(expression, &scope, depth)?
                 }
                 Statement::PanicMatch => return Err("Go match can reach panic".into()),
+                Statement::If(Expression::VariantTest(name, kind, _), _, None)
+                    if matches!(remaining.last(), Some(Statement::PanicMatch)) =>
+                {
+                    self.go_match(name, kind, &statements[index..], scope, depth)?
+                }
                 Statement::If(condition, yes, no) => {
                     let condition = self.expression(condition, &scope, depth)?;
                     if condition.sort != Sort::Bool {
                         return Err("Go if requires a Bool condition".into());
                     }
-                    if no.is_none() && matches!(remaining, [Statement::PanicMatch]) {
-                        if condition.term != "true" || scope.contains_key("panic") {
-                            return Err("Go match can reach panic".into());
-                        }
-                        let matched = self.block(yes, scope, depth)?;
-                        Value::bounded(
-                            matched.term,
-                            matched.sort,
-                            and(condition.safe, matched.safe),
-                        )?
-                    } else {
-                        if let Some(no) = no.as_ref()
-                            && !no.is_empty()
-                            && !remaining.is_empty()
-                        {
-                            return Err("unsupported continuation after Go if/else".into());
-                        }
-                        let yes_scope = scope.clone();
-                        let no = no.as_deref().unwrap_or(remaining);
-                        let (yes, no) = self.branches(
-                            &condition.term,
-                            |candidate| candidate.block(yes, yes_scope, depth),
-                            |candidate| candidate.block(no, scope, depth),
-                        )?;
-                        if yes.sort != no.sort {
-                            return Err("incompatible Go if branches".into());
-                        }
-                        let checked = format!("(ite {} {} {})", condition.term, yes.safe, no.safe);
-                        let term = format!("(ite {} {} {})", condition.term, yes.term, no.term);
-                        Value::bounded(term, yes.sort, and(condition.safe, checked))?
+                    if let Some(no) = no.as_ref()
+                        && !no.is_empty()
+                        && !remaining.is_empty()
+                    {
+                        return Err("unsupported continuation after Go if/else".into());
                     }
+                    let yes_scope = scope.clone();
+                    let no = no.as_deref().unwrap_or(remaining);
+                    let (yes, no) = self.branches(
+                        &condition.term,
+                        |candidate| candidate.block(yes, yes_scope, depth),
+                        |candidate| candidate.block(no, scope, depth),
+                    )?;
+                    if yes.sort != no.sort {
+                        return Err("incompatible Go if branches".into());
+                    }
+                    let checked = format!("(ite {} {} {})", condition.term, yes.safe, no.safe);
+                    let term = format!("(ite {} {} {})", condition.term, yes.term, no.term);
+                    Value::bounded(term, yes.sort, and(condition.safe, checked))?
                 }
             };
             if self.dialect == Dialect::Go
@@ -283,7 +280,7 @@ impl<'a> Candidate<'a> {
                 Err(format!("unknown Go value {name}"))
             }
             Expression::Literal(literal) => {
-                let term = proof::text_literal(&string_bytes(literal)?);
+                let term = proof::text_literal(&lex::string_literal(literal)?);
                 Value::bounded(term, Sort::String, "true".into())
             }
             Expression::Integer(digits) => integer_digits(digits),
@@ -356,46 +353,17 @@ impl<'a> Candidate<'a> {
             Expression::Intrinsic(name, expressions) => {
                 intrinsic(name, self.values(expressions, scope, depth)?, self.dialect)
             }
-            Expression::OptionInt(None) => Ok(Value::atom(super::trace::NONE, Sort::OptionInt)),
-            Expression::OptionInt(Some(expression)) => {
-                let value = self.expression(expression, scope, depth)?;
-                if value.sort != Sort::Int {
-                    return Err("Go Option<Int> requires an Int payload".into());
-                }
-                Value::bounded(
-                    format!("(amber_some {})", value.term),
-                    Sort::OptionInt,
-                    value.safe,
-                )
+            Expression::Construct(kind, tag, fields) => {
+                self.construct(kind, tag, fields, scope, depth)
             }
             Expression::Parallel(lanes) => self.parallel(lanes, scope, depth),
-            Expression::IsBoolPair(name) => {
-                let value = self.expression(&Expression::Name(name), scope, depth)?;
-                if value.sort != Sort::PairBool {
-                    return Err("Go Bool pair test requires a Bool pair".into());
-                }
-                Value::bounded("true".into(), Sort::Bool, value.safe)
+            Expression::VariantTest(name, kind, tag) => {
+                self.variant_test(name, kind, tag, scope, depth)
             }
-            Expression::BoolPairField(name, field) => {
-                let value = self.expression(&Expression::Name(name), scope, depth)?;
-                schedule::pair_field(&value, *field)
+            Expression::VariantField(name, index, sort) => {
+                self.variant_field(name, *index, sort, scope)
             }
-            Expression::MatchBoolPair(subject, names, arm) => {
-                let value = self.expression(subject, scope, depth)?;
-                let mut matched = scope.clone();
-                for (field, name) in names.iter().enumerate() {
-                    let field = schedule::pair_field(&value, field)?;
-                    matched.insert(
-                        name,
-                        Binding {
-                            value: Value::atom(&field.term, field.sort),
-                            used: Rc::new(Cell::new(true)),
-                        },
-                    );
-                }
-                let result = self.expression(arm, &matched, depth)?;
-                Value::bounded(result.term, result.sort, and(value.safe, result.safe))
-            }
+            Expression::Match(subject, arms) => self.amber_match(subject, arms, scope, depth),
             Expression::Effect(effect, expressions) => {
                 let (arity, sort) = effect.signature();
                 if self.trace.is_none() || !self.capabilities.contains(&effect.capability()) {
@@ -431,12 +399,40 @@ impl<'a> Candidate<'a> {
                 let term = format!("(ite {} {} {})", condition.term, yes.term, no.term);
                 Value::bounded(term, yes.sort, and(condition.safe, checked))
             }
-            Expression::Inline(sort, body) => {
-                let value = self.block(body, scope.clone(), depth)?;
-                if value.sort != *sort {
+            Expression::Lambda(_) => Err("Go candidate must invoke a closure immediately".into()),
+            Expression::Inline(code, expressions) => {
+                if expressions.len() != code.parameters.len() {
+                    return Err("incorrect Go closure argument count".into());
+                }
+                let values = self.values(expressions, scope, depth)?;
+                let mut inner = if self.dialect == Dialect::Go {
+                    scope.clone()
+                } else {
+                    Scope::new()
+                };
+                let mut safety = "true".to_owned();
+                for ((name, expected), argument) in code.parameters.iter().zip(values) {
+                    if expected
+                        .as_ref()
+                        .is_some_and(|expected| !expected.accepts_go_type(&argument.sort))
+                    {
+                        return Err("incorrect Go closure argument type".into());
+                    }
+                    safety = and(safety, argument.safe);
+                    inner.insert(
+                        name,
+                        Binding::new(Value::atom(&argument.term, argument.sort), true),
+                    );
+                }
+                let value = self.block(&code.body, inner, depth + 1)?;
+                if code
+                    .returns
+                    .as_ref()
+                    .is_some_and(|sort| !sort.accepts_go_type(&value.sort))
+                {
                     return Err("Go inline function result type differs".into());
                 }
-                Ok(value)
+                Value::bounded(value.term, value.sort, and(safety, value.safe))
             }
         }
     }
@@ -496,19 +492,8 @@ impl<'a> Candidate<'a> {
 }
 
 fn integer(literal: &str) -> Answer<Value> {
-    let contents = string_bytes(literal)?;
+    let contents = lex::string_literal(literal)?;
     integer_digits(str::from_utf8(&contents).map_err(|_| "invalid Go integer literal")?)
-}
-
-fn string_bytes(literal: &str) -> Answer<Vec<u8>> {
-    if let Some(raw) = literal
-        .strip_prefix('`')
-        .and_then(|text| text.strip_suffix('`'))
-    {
-        Ok(raw.bytes().filter(|byte| *byte != b'\r').collect())
-    } else {
-        crate::text::unquote(literal.as_bytes()).ok_or_else(|| "invalid Go String literal".into())
-    }
 }
 
 fn integer_digits(contents: &str) -> Answer<Value> {
@@ -542,14 +527,13 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
         return Err(format!("incorrect Go intrinsic arity for {name}"));
     }
     let input = match name {
-        "VariantEqual" => Sort::OptionInt,
-        "Equal"
-            if dialect == Dialect::Go
-                && matches!(args[0].sort, Sort::OptionInt | Sort::PairBool) =>
-        {
+        "VariantEqual" if args[0].sort.datatype().is_none() => {
+            return Err("Go VariantEqual requires variant operands".into());
+        }
+        "Equal" if dialect == Dialect::Go && args[0].sort.datatype().is_some() => {
             return Err("Go Equal requires scalar operands".into());
         }
-        "Equal" => args[0].sort,
+        "Equal" | "VariantEqual" => args[0].sort.clone(),
         _ => Sort::Int,
     };
     let mut safe = "true".to_owned();

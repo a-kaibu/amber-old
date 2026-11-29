@@ -195,13 +195,13 @@ impl Trace {
     pub(super) fn external(
         &mut self,
         name: &str,
-        sort: Sort,
+        sort: &Sort,
         arguments: Vec<String>,
     ) -> Answer<String> {
         let stream = match sort {
             Sort::Int => "amber_trace_foreign_int",
             Sort::Bool => "amber_trace_foreign_bool",
-            Sort::OptionInt | Sort::PairBool | Sort::String => {
+            _ => {
                 return Err("unsupported Go foreign result type".into());
             }
         };

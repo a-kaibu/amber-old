@@ -43,7 +43,7 @@ fn test_metadata_list(ctx: Core, first: String, rest: String) -> String effects 
 }
 
 fn portable_test_body(scope: Core, args: String, domain: String, pre: String, value: Term) -> String effects {} {
-    let params = translation_parameters(scope, args, 0, true);
+    let params = translation_parameters(scope, args, 0, true, false);
     let params_code = three(",\"function\":{\"parameters\":[", params, "],\"layout\":\"Bool\"");
     let guards = three(",\"domain\":", text.quote(domain), pair(",\"requires\":", pre));
     let body_code = three(",\"body\":", ir_list(return_code(scope, value.go_code)), "}");
@@ -58,7 +58,7 @@ fn verified_test(ctx: Core, id: Token, keyword: String, selected: Bool, replay: 
     let at = take(ctx.source, effects_decl.next, "{");
     let storage = has_word(effects_decl.code, "Storage");
     let state = initial_storage(storage);
-    let scope = new Core(ctx.source, ctx.declarations, "", 0, true, state, ctx.schema, effects_decl.code, "", state, "", ctx.portable);
+    let scope = new Core(ctx.source, ctx.declarations, "", 0, true, state, ctx.schema, effects_decl.code, "", state, "", ctx.portable, ctx.trace);
     let value = assertion_list(scope, at);
     let decls = pair(store_smt(storage), simulation_smt(effects_decl.code));
     let label = public_symbol(ctx.source, id);

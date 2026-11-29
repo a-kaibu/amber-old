@@ -12,7 +12,7 @@ application-runtime = []
 num-bigint = "0.4"
 num-integer = "0.1"
 num-traits = "0.2"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
 unicode-general-category = "1"

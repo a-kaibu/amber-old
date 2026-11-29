@@ -328,6 +328,31 @@ jobs:
             exit 1
           fi
           grep -q E_GO_EQUIVALENCE build/schedule-error
+      - name: Prove strict Go equivalence for the full billing project
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          PATH= "$amber" emit-go examples/billing build/billing-checked.go
+          PATH= "$amber" validate-go examples/billing build/billing-checked.go --strict > build/billing-checked-native.json
+          PATH= build/wasmtime run --dir . "$wasm" validate-go examples/billing build/billing-checked.go --strict > build/billing-checked-wasi.json
+          cmp build/billing-checked-native.json build/billing-checked-wasi.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("build/billing-checked-native.json").read_text())
+          assert len(report["verified"]) == 16 and report["unverified"] == {}
+          assert report["checked_externals"] == ["a_project_7_adapter_count_flags"]
+          source = Path("build/billing-checked.go").read_text()
+          before = 'a_remaining, amber_sim.Now(), amber_sim.Roll()'
+          after = 'a_remaining, amber.Add(amber_sim.Now(), amber.Integer("1")), amber_sim.Roll()'
+          assert source.count(before) == 1
+          Path("build/billing-bad-receipt.go").write_text(source.replace(before, after))
+          PY
+          if PATH= "$amber" validate-go examples/billing build/billing-bad-receipt.go --strict 2>build/billing-go-error; then
+            exit 1
+          fi
+          grep -q E_GO_EQUIVALENCE build/billing-go-error
       - name: Initialize projects and analyze contracts without Go
         run: |
           set -eu
@@ -1029,6 +1054,8 @@ jobs:
           cmp build/gate-smoke/fuzz-replay.json fuzz-wasi.json
           PATH= ./amber-next emit-go certified ledger.go
           PATH= ./wasmtime run --dir . amber-next.wasm validate-go certified ledger.go --strict
+          PATH= ./amber-next emit-go billing billing.go
+          PATH= ./wasmtime run --dir . amber-next.wasm validate-go billing billing.go --strict
           EOF
       - uses: actions/upload-artifact@v4
         with:

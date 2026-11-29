@@ -87,6 +87,16 @@ pub(super) fn identifier(name: &str) -> bool {
     chars.next().is_some_and(identifier_start) && chars.all(identifier_part) && !keyword(name)
 }
 
+pub(super) fn string_literal(literal: &str) -> Answer<Vec<u8>> {
+    if let Some(raw) = literal
+        .strip_prefix('`')
+        .and_then(|text| text.strip_suffix('`'))
+    {
+        return Ok(raw.bytes().filter(|byte| *byte != b'\r').collect());
+    }
+    crate::text::unquote(literal.as_bytes()).ok_or_else(|| "invalid Go String literal".into())
+}
+
 fn identifier_start(ch: char) -> bool {
     ch == '_'
         || matches!(

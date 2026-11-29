@@ -129,7 +129,7 @@ fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, tags: String,
     }
     let spec = find_typed_variant(ctx, subject.kind, token);
     let pattern = enum_pattern(ctx, subject, local, spec, scan(source, token.end));
-    let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable);
+    let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable, ctx.trace);
     let value = core_expression_as(scope, take(source, pattern.next, "=>"), 1, expected);
     let moves = linear_scope(scope, pattern.bindings, ctx.bindings, value.moves, token);
     let next = enum_next(source, value.next);

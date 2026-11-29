@@ -144,7 +144,7 @@ fn body_expression(ctx: Core, token: Token, expected: String) -> CheckedBody eff
 
 fn continue_body(ctx: Core, id: Token, value: Term, expected: String) -> CheckedBody effects {} {
     let scope = pair_name(id.spelling, value.kind, value.smt, ctx.bindings);
-    let inner = new Core(ctx.source, ctx.declarations, scope, ctx.call_depth, ctx.calls, state_after(ctx, value), ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable);
+    let inner = new Core(ctx.source, ctx.declarations, scope, ctx.call_depth, ctx.calls, state_after(ctx, value), ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable, ctx.trace);
     let tail = body_expression(inner, take(ctx.source, value.next, ";"), expected);
     let final = tail.value;
     let rest = linear_binding(ctx, final.moves, id.spelling, value.kind, id);
@@ -221,7 +221,7 @@ fn core_call_types(ctx: Core, token: Token, actual: Token, key: String, argument
     let allowed = check_call_effects(ctx, token, effects_decl.code);
     let storage = has_word(effects_decl.code, "Storage");
     let initial = callee_storage(storage, params.state_after);
-    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, initial, ctx.schema, effects_decl.code, effect_site(ctx, token), initial, substitutions, ctx.portable);
+    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, initial, ctx.schema, effects_decl.code, effect_site(ctx, token), initial, substitutions, ctx.portable, ctx.trace);
     let pure = contract_context(callee, params.bindings, initial);
     let pre = clauses(pure, effects_decl.next, "requires");
     let implementation = body_expression(callee, take(source, pre.next, "{"), output.code);
@@ -284,5 +284,5 @@ fn call_postcondition(ctx: Core, at: Token, kind: String, body: CheckedBody, sto
 }
 
 fn contract_context(ctx: Core, bindings: String, state: String) -> Core effects {} {
-    return new Core(ctx.source, ctx.declarations, bindings, 0, false, state, ctx.schema, "", "", ctx.old_state, ctx.type_bindings, ctx.portable);
+    return new Core(ctx.source, ctx.declarations, bindings, 0, false, state, ctx.schema, "", "", ctx.old_state, ctx.type_bindings, ctx.portable, ctx.trace);
 }
