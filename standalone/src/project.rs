@@ -17,6 +17,8 @@ struct Policy {
     layers: BTreeMap<String, Layer>,
     #[serde(default, deserialize_with = "unique_policy_map")]
     extern_go: BTreeMap<String, String>,
+    #[serde(default)]
+    stdlib: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -154,8 +156,9 @@ fn pack_sources(
     }
 
     let policy_path = path.join("policy.json");
-    let policy = serde_json::from_slice(&read(&policy_path)?)
+    let mut policy: Policy = serde_json::from_slice(&read(&policy_path)?)
         .map_err(|error| format!("{}: invalid policy: {error}", policy_path.display()))?;
+    let libraries = standard_modules(&mut policy)?;
     let mut source = vec![30];
     source.extend(policy_header(&policy)?.bytes());
     source.push(31);
@@ -216,7 +219,41 @@ fn pack_sources(
             append_tests(&mut source, module, virtual_files, read, on_file)?;
         }
     }
+    for module in libraries {
+        source.push(29);
+        source.extend_from_slice(module);
+        source.push(b'\n');
+    }
     Ok(source)
+}
+
+fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
+    let mut names = BTreeSet::new();
+    for name in &policy.stdlib {
+        if !names.insert(name.as_str()) {
+            return Err(format!("E_POLICY: repeated standard module {name}"));
+        }
+    }
+    let modules = names
+        .into_iter()
+        .map(|name| match name {
+            "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
+            _ => Err(format!("E_POLICY: unknown standard module {name}")),
+        })
+        .collect::<Answer<Vec<_>>>()?;
+    if !modules.is_empty() {
+        let layer = policy
+            .layers
+            .entry("stdlib".to_owned())
+            .or_insert_with(|| Layer {
+                depends_on: Vec::new(),
+                effects: Vec::new(),
+            });
+        if !layer.depends_on.is_empty() || !layer.effects.is_empty() {
+            return Err("E_POLICY: the standard library layer must be pure and independent".into());
+        }
+    }
+    Ok(modules)
 }
 
 pub fn is_test(path: &Path) -> bool {

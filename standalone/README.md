@@ -158,6 +158,14 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `amber lsp` は標準入出力で Language Server Protocol 3.17 を使います。エディターの言語サーバー設定に実行器のパスと引数 `["lsp"]` を指定します。保存前の変更と新規ファイルを含めてプロジェクトを検証し、開いているファイルへ診断を返します。検証済みの関数の呼び出しと宣言ではホバー表示と定義への移動を利用できます。 [LSP 3.17 の仕様](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
+## 標準ライブラリ
+
+`policy.json` の `stdlib` で同梱モジュールを選びます。利用するレイヤーは `stdlib` への依存を宣言します。`math` は Amber で実装した `abs`、`min`、`max`、`clamp` を提供します。呼び出し元とライブラリの契約は同じ検査器で検証されます。
+
+```json
+{"stdlib":["math"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}
+```
+
 ```sh
 "$amber" api examples/billing checkout.attempt
 "$amber" api examples/linear transaction.Payment

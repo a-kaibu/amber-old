@@ -110,12 +110,14 @@ impl Snapshot {
         if symbol.public == Some(false) && module != Some(symbol.module.as_str()) {
             return None;
         }
-        let (_, declaration) = modules
+        let declaration = modules
             .into_iter()
-            .find(|(module, _)| module.name == symbol.module)?;
+            .find(|(module, _)| module.name == symbol.module)
+            .map(|(_, file)| file);
         let [start, end] = symbol.name_bytes;
-        let is_declaration =
-            declaration.path == document.path && selection.start == start + declaration.bom_bytes;
+        let is_declaration = declaration.is_some_and(|file| {
+            file.path == document.path && selection.start == start + file.bom_bytes
+        });
         let following = document.text[selection.end..].trim_start();
         if !is_declaration
             && !word.contains('.')
@@ -125,6 +127,7 @@ impl Snapshot {
             return None;
         }
         if definition {
+            let declaration = declaration?;
             return Some(json!({
                 "uri": uri(&declaration.path)?,
                 "range": text_range(self.text(declaration), start..end, declaration.bom_bytes),

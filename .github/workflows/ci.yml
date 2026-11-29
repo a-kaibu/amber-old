@@ -253,6 +253,27 @@ jobs:
           set -eu
           python3 standalone/tests/lsp.py standalone/target/release/amber-standalone
           python3 standalone/tests/lsp.py build/wasmtime run --dir "$PWD" standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Verify and compile the bundled Amber math module
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          project=build/stdlib-math
+          mkdir -p "$project"
+          printf '%s\n' '{"layers":{"app":{"depends_on":["stdlib"],"effects":[]}},"stdlib":["math"]}' > "$project/policy.json"
+          printf '%s\n' 'module main layer app;' 'fn main() -> Bool effects {} { return math.abs(-15) == 15 && math.min(5, 9) == 5 && math.max(5, 9) == 9 && math.clamp(50, 0, 40) == 40; }' > "$project/main.amber"
+          PATH= "$amber" certify "$project" build/math-native.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" certify "$project" build/math-wasi.proof.json
+          cmp build/math-native.proof.json build/math-wasi.proof.json
+          PATH= "$amber" build --aot "$project" -o build/math-native
+          PATH= build/math-native
+          PATH= build/wasmtime run --dir . "$wasm" build --aot "$project" -o build/math.wasm
+          PATH= build/wasmtime run build/math.wasm
+          printf '%s\n' '{"layers":{"app":{"depends_on":[],"effects":[]}},"stdlib":["math"]}' > "$project/policy.json"
+          if PATH= "$amber" check "$project" 2> build/math-architecture; then
+            exit 1
+          fi
+          grep -q E_ARCHITECTURE build/math-architecture
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu
