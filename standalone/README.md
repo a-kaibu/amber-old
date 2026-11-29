@@ -20,6 +20,8 @@ WASI 版の作成には Rust 1.100 以降を使います。コンパイラは Wa
 
 各 `self-compile` は同梱のシードから三世代の IR を生成し、第2世代と第3世代が一致した場合に出力を保存します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
 
+`emit-core PROJECT OUTPUT` は型、契約、エフェクトを含む検証済みの実行 IR を JSON で保存します。`gate PROJECT BASELINE OUTPUT` が保存する IR も同形式です。`run-ir IMAGE` は実行ファイルと同じ引数形式でこの IR を実行できます。
+
 GitHub Actions の `amber-standalone-<arch>-<os>` 成果物から Linux と Windows の x86-64・ARM64 版、macOS の ARM64 版を取得できます。Linux 版は外部共有ライブラリを必要としません。Linux x86-64 版をソースから作る場合は `rustup target add x86_64-unknown-linux-musl` を実行し、Cargo に `--target x86_64-unknown-linux-musl` を指定します。
 
 `link-compiler SOURCE TEMPLATE OUTPUT` は、先ほどの IR を既存のネイティブまたは WASI 実行器に組み込み、次世代のコンパイラ実行ファイルを生成します。生成時に外部コンパイラやリンカーを起動しません。テンプレートのランタイムが組み込まれ、Amber のコンパイラ部分はその中で IR として動きます。

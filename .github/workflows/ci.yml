@@ -144,6 +144,11 @@ jobs:
           wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
           bash standalone/tests/gate.sh "$amber"
           PATH= build/wasmtime run --dir . "$wasm" gate build/gate-smoke/project
+          request='{"function":"value","trace":true}'
+          printf '%s' "$request" | PATH= "$amber" run-ir build/gate-smoke/output.ir > build/gate-ir-native.json
+          printf '%s' "$request" | PATH= build/wasmtime run --dir . "$wasm" run-ir build/gate-smoke/output.ir > build/gate-ir-wasi.json
+          cmp build/gate-ir-native.json build/gate-ir-wasi.json
+          grep -q '"result":4' build/gate-ir-native.json
           for kind in fuzz property; do
             if PATH= build/wasmtime run --dir . "$wasm" test build/gate-smoke/counter.amber --replay "build/gate-smoke/$kind.json" > "build/gate-smoke/$kind-wasi.json"; then
               exit 1
@@ -218,6 +223,11 @@ jobs:
           grep -q '"unique_result":true' build/api-spec.json
           PATH= "$amber" package build/api-old.amber api build/api.go
           grep -q '^package api$' build/api.go
+          PATH= "$amber" emit-core build/api-old.amber build/api-native.ir
+          PATH= build/wasmtime run --dir . "$wasm" emit-core build/api-old.amber build/api-wasi.ir
+          cmp build/api-native.ir build/api-wasi.ir
+          result="$(printf '%s' '{"function":"f","args":[3]}' | PATH= "$amber" run-ir build/api-wasi.ir)"
+          test "$result" = 3
           PATH= "$amber" api examples/indexed series.nth > build/api-indexed.json
           grep -q '"type":"Index"' build/api-indexed.json
           PATH= "$amber" api examples/linear transaction.Payment > build/api-protocol.json

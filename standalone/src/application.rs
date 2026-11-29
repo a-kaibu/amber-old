@@ -201,6 +201,17 @@ pub fn run_project(path: &Path, options: Options<'_>) -> Answer<bool> {
     run(image, options)
 }
 
+pub fn run_ir(bytes: &[u8], options: Options<'_>) -> Answer<bool> {
+    let image = if is_application(bytes) {
+        Image::read(bytes)?
+    } else if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+        Image::Verified(Executable::read(bytes)?)
+    } else {
+        Image::Basic(Program::read(bytes)?)
+    };
+    run(image, options)
+}
+
 fn run(program: Image, options: Options<'_>) -> Answer<bool> {
     let mut input = Vec::new();
     if program.needs_input()? {

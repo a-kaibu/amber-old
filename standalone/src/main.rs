@@ -27,7 +27,7 @@ mod wasm_format;
 use crate::ir::{Answer, Program};
 use std::env;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -74,6 +74,9 @@ fn command(args: &[PathBuf]) -> Answer<bool> {
                     .is_none_or(|option| option.to_string_lossy().starts_with("--")) =>
         {
             return application::run_project(project, application::Options::parse(options)?);
+        }
+        [mode, image, options @ ..] if mode == Path::new("run-ir") => {
+            return application::run_ir(&read(image)?, application::Options::parse(options)?);
         }
         _ => {}
     }
@@ -122,12 +125,11 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             Program::read(&compiled)?;
             write(output, &compiled)
         }
-        [mode, image] if mode == Path::new("run-ir") => {
-            let program = Program::read(&read(image)?)?;
-            let mut input = Vec::new();
-            io::stdin().read_to_end(&mut input).map_err(|error| error.to_string())?;
-            let output = program.text_entry("a_main", &[&input], &mut no_solver)?;
-            io::stdout().write_all(&output).map_err(|error| error.to_string())
+        [mode, project, output] if mode == Path::new("emit-core") => {
+            emit_core(project, output, None)
+        }
+        [mode, project, output, flag, cache] if mode == Path::new("emit-core") && flag == Path::new("--cache") => {
+            emit_core(project, output, Some(cache))
         }
         [mode, directory, output] if mode == Path::new("assemble") => {
             write(output, &compiler_source(directory)?)
@@ -203,7 +205,7 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | run-ir IMAGE | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt PATH [--check] | build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | emit-core PROJECT OUTPUT [--cache DIR] | run-ir IMAGE [OPTIONS] | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 
@@ -289,6 +291,12 @@ fn certify(source: &Path, output: &Path, cache: Option<&Path>) -> Answer<()> {
         report.proved, report.reused
     );
     Ok(())
+}
+
+fn emit_core(source: &Path, output: &Path, cache: Option<&Path>) -> Answer<()> {
+    let input = project::verification_source(source)?;
+    let image = proof::Executable::emit(&seed::compiler()?, &input, cache)?;
+    filesystem::atomic_write(output, &image, None)
 }
 
 fn self_compile(input: &[u8]) -> Answer<Vec<u8>> {
