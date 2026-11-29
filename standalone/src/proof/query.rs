@@ -89,6 +89,22 @@ impl<'a> Expr<'a> {
             _ => Err("expected an SMT application".into()),
         }
     }
+
+    pub(super) fn instantiate(&self, values: &BTreeMap<String, String>) -> String {
+        match self {
+            Self::Atom(name) => values
+                .get(*name)
+                .cloned()
+                .unwrap_or_else(|| (*name).to_owned()),
+            Self::List(items) => {
+                let terms = items
+                    .iter()
+                    .map(|term| term.instantiate(values))
+                    .collect::<Vec<_>>();
+                format!("({})", terms.join(" "))
+            }
+        }
+    }
 }
 
 pub(super) fn parse_term(text: &str) -> Answer<Expr<'_>> {

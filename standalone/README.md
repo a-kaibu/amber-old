@@ -83,3 +83,12 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 ```
 
 `gate` は承認済みインターフェースを照合し、承認済みテストを通した後に検証済み IR を出力します。`patch PROJECT CANDIDATE --baseline FILE` は、指定した本体ハッシュ、契約、承認済みテストを検査します。`--write` を指定すると、検査を通過した関数本体だけを保存します。
+
+## Go 変換の検証
+
+`validate-go` は生成した Go コードのインポート、エントリーポイント、シグネチャを照合し、純粋な `Int` と `Bool` の関数が Amber と同じ結果を返すことを事前条件の下で検査します。差があれば反例を出力します。`--strict` はエフェクトや非スカラーの値などで未検証の関数がある場合に失敗します。Go コンパイラの起動は不要です。
+
+```sh
+"$amber" emit-go examples/certified build/ledger.go
+"$amber" validate-go examples/certified build/ledger.go --strict
+```

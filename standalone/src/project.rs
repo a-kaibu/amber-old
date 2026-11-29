@@ -201,7 +201,7 @@ fn policy_items(items: &[String], valid: impl Fn(&str) -> bool) -> Answer<String
     Ok(ordered.into_iter().flat_map(|item| [item, " "]).collect())
 }
 
-pub fn identifier(value: &str) -> bool {
+fn identifier(value: &str) -> bool {
     let mut bytes = value.bytes();
     bytes
         .next()

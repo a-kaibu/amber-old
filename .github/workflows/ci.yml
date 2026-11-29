@@ -105,6 +105,23 @@ jobs:
             fi
             cmp "build/gate-smoke/$kind-replay.json" "build/gate-smoke/$kind-wasi.json"
           done
+      - name: Prove Go translation equivalence without the Go toolchain
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          host="$(command -v node)"
+          source=examples/certified
+          PATH= "$amber" emit-go "$source" build/reference.go
+          sed 's/return amber.Sub(a_balance, a_amount)/return amber.Add(amber.Sub(a_balance, a_amount), amber.Integer("0"))/' build/reference.go > build/equivalent.go
+          PATH= "$amber" validate-go "$source" build/equivalent.go --strict > build/go-native.json
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" validate-go "$source" build/equivalent.go --strict > build/go-wasi.json
+          cmp build/go-native.json build/go-wasi.json
+          sed 's/return amber.Sub(a_balance, a_amount)/return amber.Add(a_balance, a_amount)/' build/reference.go > build/different.go
+          if PATH= "$amber" validate-go "$source" build/different.go --strict 2> build/go-error; then
+            exit 1
+          fi
+          grep -q E_GO_EQUIVALENCE build/go-error
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu

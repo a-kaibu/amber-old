@@ -174,6 +174,10 @@ pub fn snapshot(program: &Program, source: &[u8]) -> Answer<Vec<u8>> {
     program.text_entry("a_snapshot", &[source], &mut crate::solver::solve)
 }
 
+pub fn instantiate(formula: &str, bindings: &BTreeMap<String, String>) -> Answer<String> {
+    query::parse_term(formula).map(|term| term.instantiate(bindings))
+}
+
 pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
     if let Some(marker) = input
         .windows(b"\n(get-value ".len())
