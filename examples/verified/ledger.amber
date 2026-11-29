@@ -17,3 +17,11 @@ fn debit_or_keep(balance: Balance, amount: Amount) -> Balance
 {
     return if balance >= amount { debit(balance, amount) } else { balance };
 }
+
+property debit_conserves_balance(balance: Balance, amount: Amount)
+    effects {}
+    requires balance >= amount;
+{
+    cases 64;
+    expect debit(balance, amount) + amount == balance;
+}

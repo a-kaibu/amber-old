@@ -1,0 +1,23 @@
+name: Amber
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap-and-verify:
+    runs-on: ubuntu-latest
+    env:
+      AMBER_REQUIRE_Z3: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - run: go vet ./...
+      - run: go test -count=1 ./...

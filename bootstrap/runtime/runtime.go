@@ -75,7 +75,7 @@ type amberError string
 
 func Fail(s String) String { panic(amberError(s)) }
 
-func Main(entry func(String) String) {
+func runEntry(run func()) {
 	defer func() {
 		if raised := recover(); raised != nil {
 			if err, ok := raised.(amberError); ok {
@@ -85,27 +85,24 @@ func Main(entry func(String) String) {
 			panic(raised)
 		}
 	}()
+	run()
+}
 
-	var input []byte
-	var err error
-	switch len(os.Args) {
-	case 1:
-		input, err = io.ReadAll(os.Stdin)
-	case 3:
-		input, err = os.ReadFile(os.Args[1])
-	default:
-		panic(amberError("usage: PROGRAM [INPUT OUTPUT]"))
-	}
-	if err != nil {
-		panic(amberError(err.Error()))
-	}
-	output := entry(string(input))
-	if len(os.Args) == 3 {
-		err = os.WriteFile(os.Args[2], []byte(output), 0o666)
-	} else {
-		_, err = io.WriteString(os.Stdout, output)
-	}
-	if err != nil {
-		panic(amberError(err.Error()))
-	}
+func Main(entry func(String) String) {
+	runEntry(func() {
+		switch len(os.Args) {
+		case 1:
+			input, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				Fail(err.Error())
+			}
+			if _, err := io.WriteString(os.Stdout, entry(string(input))); err != nil {
+				Fail(err.Error())
+			}
+		case 3:
+			save(os.Args[2], entry(load(os.Args[1])))
+		default:
+			Fail("usage: PROGRAM [INPUT OUTPUT]")
+		}
+	})
 }

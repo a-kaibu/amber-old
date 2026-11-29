@@ -1,0 +1,12 @@
+module storage layer domain;
+
+fn write_and_read(key: Int, amount: Int, other: Int) -> Int
+    effects {Storage}
+    requires key != other;
+    ensures result == amount;
+    ensures state(key) == amount;
+    ensures state(other) == old_state(other);
+{
+    let saved = sim.save(key, amount);
+    return sim.load(key);
+}

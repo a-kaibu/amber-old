@@ -1,5 +1,0 @@
-{
-  "function": "ledger.debit",
-  "expected_body_hash": "a9de5fed83992b43245d17edcb2b5c9f71c2d911fb9bbf299900aa0f85c165da",
-  "body": "{\n    let remaining = balance - amount;\n    return remaining;\n}"
-}
