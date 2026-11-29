@@ -338,6 +338,40 @@ jobs:
             exit 1
           fi
           grep -q E_GO_EQUIVALENCE build/schedule-error
+      - name: Run independent lanes concurrently with the same seeded trace
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=build/isolated-lanes.amber
+          cat > "$source" <<'EOF'
+          module lanes layer app;
+          fn bump(value: Int) -> Int effects {} ensures result == value + 1; {
+              return value + 1;
+          }
+          fn workload(start: Int) -> Bool effects {Schedule} {
+              let result_pair = parallel {
+                  let first = bump(start);
+                  let second = bump(first);
+                  let diff = second - start;
+                  return diff == 2;
+              } and {
+                  let first = bump(start + 1);
+                  let second = bump(first);
+                  let diff = second - start;
+                  return diff == 3;
+              };
+              return match result_pair { Both(left, right) => left && right };
+          }
+          EOF
+          for seed in 1 7 23; do
+            PATH= "$amber" run "$source" workload --args '[18446744073709551616]' --seed "$seed" > build/isolated-native.json
+            PATH= build/wasmtime run --dir . "$wasm" run "$source" workload --args '[18446744073709551616]' --seed "$seed" > build/isolated-wasi.json
+            PATH= "$amber" run "$source" workload --args '[18446744073709551616]' --replay build/isolated-wasi.json > build/isolated-replay.json
+            cmp build/isolated-native.json build/isolated-wasi.json
+            cmp build/isolated-replay.json build/isolated-wasi.json
+            grep -Fq '"result":true' build/isolated-native.json
+          done
       - name: Prove Go equivalence for indexed and nested vector operations
         run: |
           set -eu

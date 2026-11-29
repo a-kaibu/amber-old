@@ -4,6 +4,9 @@ use crate::ir::Answer;
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
+#[cfg(not(target_family = "wasm"))]
+mod isolated;
+
 type Bindings = BTreeMap<String, Value>;
 
 pub(super) struct Interpreter<'a, 'replay> {
@@ -311,18 +314,24 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
     }
 
     fn parallel(&mut self, lanes: [&[Json]; 2], scope: &Bindings, depth: usize) -> Answer<Value> {
+        #[cfg(not(target_family = "wasm"))]
+        let isolated = self.isolated_lanes(lanes, scope, depth);
+        #[cfg(target_family = "wasm")]
+        let isolated: Option<[Value; 2]> = None;
         let group = self.simulation.start_group();
         let mut ready = vec![0, 1];
         let mut steps = [0, 0];
-        let mut scopes = [scope.clone(), scope.clone()];
+        let mut scopes = isolated.is_none().then(|| [scope.clone(), scope.clone()]);
         let mut results = [None, None];
         while !ready.is_empty() {
             let lane = self.simulation.schedule(group, &ready, &steps);
             let step = steps[lane];
-            let operation = lanes[lane]
-                .get(step)
-                .ok_or("parallel lane did not return")?;
-            results[lane] = self.statement(operation, &mut scopes[lane], depth)?;
+            if let Some(scopes) = &mut scopes {
+                let operation = lanes[lane]
+                    .get(step)
+                    .ok_or("parallel lane did not return")?;
+                results[lane] = self.statement(operation, &mut scopes[lane], depth)?;
+            }
             steps[lane] += 1;
             if steps[lane] == lanes[lane].len() {
                 ready.retain(|candidate| *candidate != lane);
@@ -330,10 +339,13 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                 return Err("parallel lane returned before its final step".into());
             }
         }
-        let values = results
-            .into_iter()
-            .map(|result| result.ok_or("parallel lane did not return".into()))
-            .collect::<Answer<_>>()?;
+        let values = match isolated {
+            Some(values) => Vec::from(values),
+            None => results
+                .into_iter()
+                .map(|result| result.ok_or("parallel lane did not return".into()))
+                .collect::<Answer<_>>()?,
+        };
         Ok(Value::Variant("amber_both".into(), values))
     }
 }

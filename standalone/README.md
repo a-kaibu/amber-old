@@ -115,6 +115,8 @@ printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run bui
 
 同じ検証器で、対応する関数とシミュレーションを検証して実行できます。引数の型、篩型、事前条件を実行時にも検査します。クロック、乱数、ストレージ、スケジューラ、メッセージ配送、ノード障害の実行順序はトレースに記録されます。
 
+ネイティブの `parallel` は、外部状態を使わないレーンを複数の CPU で実行できます。シードから計算する実行順序を記録するため、WASI Preview 3 の逐次実行でも同じトレースを再生できます。
+
 ```sh
 "$amber" check examples/certified
 "$amber" run examples/certified ledger.debit --args '[100,25]'

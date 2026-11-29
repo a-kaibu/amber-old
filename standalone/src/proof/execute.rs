@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 
 mod direct;
 mod plan;
@@ -20,7 +20,7 @@ pub use tests::{TestRecording, TestReport};
 enum Value {
     Int(BigInt),
     Bool(bool),
-    Text(Rc<[u8]>),
+    Text(Arc<[u8]>),
     Variant(String, Vec<Value>),
 }
 
