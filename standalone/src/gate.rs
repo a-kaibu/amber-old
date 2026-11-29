@@ -19,7 +19,11 @@ pub fn run(project: &Path, baseline: &Path, options: &[PathBuf]) -> Answer<()> {
     validate(&compiler, &input, &read(baseline)?)?;
     if let Some(output) = options.first() {
         let implementation = without_tests(&input);
-        atomic_write(output, &Executable::emit(&compiler, &implementation)?, None)?;
+        atomic_write(
+            output,
+            &Executable::emit(&compiler, &implementation, None)?,
+            None,
+        )?;
     }
     println!("Amber gate passed");
     Ok(())

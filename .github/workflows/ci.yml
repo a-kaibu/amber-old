@@ -294,6 +294,31 @@ jobs:
             exit 1
           fi
           grep -q E_CERTIFICATE: build/proof-error
+      - name: Reuse independently checked proofs across builds
+        run: |
+          set -eu
+          node="$(command -v node)"
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          project=examples/certified
+          cache=build/normal-build-cache
+          PATH= "$amber" build "$project" --cache "$cache" -o build/ledger-cached
+          result="$(PATH= "$amber" certify "$project" build/ledger-build.proof.json --cache "$cache")"
+          test "$result" = '{"proved":0,"reused":6}'
+          PATH= "$node" --input-type=module -e '
+            import {readFileSync, writeFileSync} from "node:fs";
+            const {obligations: [first]} = JSON.parse(readFileSync("build/ledger-build.proof.json"));
+            writeFileSync(
+              "build/normal-build-cache/amber-proof-ir-v1-" + first.query_hash + ".json",
+              JSON.stringify({answer: "sat", witness: {a_self: "-1"}}));
+          '
+          PATH= build/wasmtime run --dir . "$wasm" check "$project" --cache "$cache"
+          result="$(PATH= "$amber" certify "$project" build/ledger-repaired.proof.json --cache "$cache")"
+          test "$result" = '{"proved":0,"reused":6}'
+          cmp build/ledger-build.proof.json build/ledger-repaired.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" build "$project" --target wasm32-wasip3 --runtime-template "$wasm" --cache "$cache" -o build/ledger-cached.wasm
+          printf '%s' '{"function":"ledger.debit","args":[100000000000000000025,25]}' | PATH= build/wasmtime run build/ledger-cached.wasm > build/ledger-wasi-result.json
+          grep -qx '100000000000000000000' build/ledger-wasi-result.json
       - name: Independently check storage and random-number proofs
         run: |
           set -eu

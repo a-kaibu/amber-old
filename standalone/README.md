@@ -62,8 +62,12 @@ printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run bui
 
 `certify` はプロジェクトの検証義務を再生成し、線形整数算術と真偽値の範囲で証明書を作ります。整数ストレージの読み書き、有限個のスカラー関数呼び出し、正の定数による剰余も線形の検証義務に変換します。`audit` は同じ検証義務に証明書を照合し、充足例と線形不等式の矛盾を独立して検査します。両コマンドは外部ソルバーを起動しません。`--cache` から読み出した証拠も再検査してから使います。
 
+`check` と `build` にも `--cache DIR` を指定できます。ネイティブ版と WASI 版は同じ検証義務の証拠を共有します。破損した証拠は独立検査で検出し、再検証します。
+
 ```sh
 "$amber" certify examples/certified build/ledger.proof.json --cache build/proof-cache
+"$amber" check examples/certified --cache build/proof-cache
+"$amber" build examples/certified --cache build/proof-cache -o build/ledger
 "$amber" audit examples/certified build/ledger.proof.json
 "$amber" certify examples/indexed build/indexed.proof.json
 "$amber" certify examples/linear build/linear.proof.json

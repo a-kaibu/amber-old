@@ -11,6 +11,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     let mut output = None;
     let mut target = None;
     let mut template = None;
+    let mut cache = None;
     let mut aot_only = false;
     let mut options = options.iter();
     while let Some(option) = options.next() {
@@ -30,6 +31,13 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
                     .ok_or("missing runtime template path")?
                     .as_path(),
             );
+        } else if option == Path::new("--cache") && cache.is_none() {
+            cache = Some(
+                options
+                    .next()
+                    .ok_or("missing proof cache directory")?
+                    .as_path(),
+            );
         } else if option == Path::new("--aot") {
             aot_only = true;
         } else if !option.to_string_lossy().starts_with('-') && source.is_none() {
@@ -38,7 +46,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
             return Err(format!("unexpected build argument {}", option.display()));
         }
     }
-    let source = source.ok_or("usage: amber-standalone build PROJECT [--target TARGET] [-o OUTPUT] [--aot | --runtime-template FILE]")?;
+    let source = source.ok_or("usage: amber-standalone build PROJECT [--target TARGET] [-o OUTPUT] [--cache DIRECTORY] [--aot | --runtime-template FILE]")?;
     let default_target = if ARCH == "wasm32" {
         "wasm32-wasi".to_owned()
     } else {
@@ -58,7 +66,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     let source = project::verification_source(source)?;
     let verified = project::is_verified(&compiler, &source)?;
     let (artifact, program) = if verified {
-        let manifest = Executable::emit(&compiler, &source)?;
+        let manifest = Executable::emit(&compiler, &source, cache)?;
         let executable = Executable::read(&manifest)?;
         let artifact = if template.is_none() {
             executable

@@ -3,11 +3,18 @@ use crate::ir::Answer;
 pub fn solve(input: &[u8]) -> Answer<Vec<u8>> {
     match crate::proof::solve_linear(input) {
         Ok(answer) => Ok(answer),
-        #[cfg(feature = "bundled-z3")]
-        Err(_) => z3::solve(input),
-        #[cfg(not(feature = "bundled-z3"))]
-        Err(error) => Err(error),
+        Err(error) => fallback(input, error),
     }
+}
+
+#[cfg(feature = "bundled-z3")]
+pub(crate) fn fallback(input: &[u8], _error: String) -> Answer<Vec<u8>> {
+    z3::solve(input)
+}
+
+#[cfg(not(feature = "bundled-z3"))]
+pub(crate) fn fallback(_input: &[u8], error: String) -> Answer<Vec<u8>> {
+    Err(error)
 }
 
 #[cfg(feature = "bundled-z3")]

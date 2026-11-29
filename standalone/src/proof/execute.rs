@@ -5,6 +5,7 @@ use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 mod plan;
 mod scalar;
@@ -128,7 +129,7 @@ pub struct ScenarioResults {
 
 impl Executable {
     pub fn load(program: &Program, source: &[u8]) -> Answer<Self> {
-        let bytes = Self::emit(program, source)?;
+        let bytes = Self::emit(program, source, None)?;
         Self::read(&bytes)
     }
 
@@ -166,12 +167,10 @@ impl Executable {
             })
     }
 
-    pub fn emit(program: &Program, source: &[u8]) -> Answer<Vec<u8>> {
-        program.text_entry(
-            "a_verified_scalar_module",
-            &[source, b"portable"],
-            &mut solve,
-        )
+    pub fn emit(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer<Vec<u8>> {
+        super::with_cache(cache, |solver| {
+            program.text_entry("a_verified_scalar_module", &[source, b"portable"], solver)
+        })
     }
 
     pub fn load_tests(program: &Program, source: &[u8], selection: &str) -> Answer<Self> {

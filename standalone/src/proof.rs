@@ -49,6 +49,60 @@ pub struct Result {
     pub reused: usize,
 }
 
+struct ProofCache<'a> {
+    directory: Option<&'a Path>,
+    pending: BTreeMap<String, Evidence>,
+}
+
+impl<'a> ProofCache<'a> {
+    fn new(directory: Option<&'a Path>) -> Self {
+        Self {
+            directory,
+            pending: BTreeMap::new(),
+        }
+    }
+
+    fn prove(&mut self, input: &[u8]) -> Answer<(Obligation, Vec<u8>, bool)> {
+        let query = query::read(input)?;
+        let query_hash = digest(input);
+        if let Some(evidence) = self.directory.and_then(|dir| read_cache(dir, &query_hash))
+            && let Ok(answer) = check(&query, &evidence)
+        {
+            return Ok((
+                Obligation {
+                    query_hash,
+                    evidence,
+                },
+                answer,
+                true,
+            ));
+        }
+        let evidence = search::prove(&query)?;
+        let answer = check(&query, &evidence)?;
+        if self.directory.is_some() {
+            self.pending.insert(query_hash.clone(), evidence.clone());
+        }
+        Ok((
+            Obligation {
+                query_hash,
+                evidence,
+            },
+            answer,
+            false,
+        ))
+    }
+
+    fn save(self) -> Answer<()> {
+        if let Some(dir) = self.directory {
+            fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            for (hash, evidence) in self.pending {
+                write_cache(dir, &hash, &evidence)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn certify(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer<Result> {
     let mut certificate = Certificate {
         format: FORMAT.into(),
@@ -57,42 +111,15 @@ pub fn certify(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer
     };
     let mut proved = 0;
     let mut reused = 0;
-    let mut pending = BTreeMap::new();
+    let mut proofs = ProofCache::new(cache);
     verify_source(program, source, &mut |input| {
-        let query = query::read(input)?;
-        let hash = digest(input);
-        let cached = cache.and_then(|dir| read_cache(dir, &hash));
-        let (answer, evidence) = match cached.and_then(|evidence| {
-            check(&query, &evidence)
-                .ok()
-                .map(|answer| (answer, evidence))
-        }) {
-            Some(value) => {
-                reused += 1;
-                value
-            }
-            None => {
-                let evidence = search::prove(&query)?;
-                let answer = check(&query, &evidence)?;
-                if cache.is_some() {
-                    pending.insert(hash.clone(), evidence.clone());
-                }
-                proved += 1;
-                (answer, evidence)
-            }
-        };
-        certificate.obligations.push(Obligation {
-            query_hash: hash,
-            evidence,
-        });
+        let (obligation, answer, from_cache) = proofs.prove(input)?;
+        reused += usize::from(from_cache);
+        proved += usize::from(!from_cache);
+        certificate.obligations.push(obligation);
         Ok(answer)
     })?;
-    if let Some(dir) = cache {
-        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        for (hash, evidence) in pending {
-            write_cache(dir, &hash, &evidence)?;
-        }
-    }
+    proofs.save()?;
     let certificate = serde_json::to_vec_pretty(&certificate).map_err(|error| error.to_string())?;
     Ok(Result {
         certificate,
@@ -166,8 +193,29 @@ fn verify_source(
     Ok(())
 }
 
-pub fn verify(program: &Program, source: &[u8]) -> Answer<()> {
-    verify_source(program, source, &mut crate::solver::solve)
+pub fn verify(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer<()> {
+    with_cache(cache, |solver| verify_source(program, source, solver))
+}
+
+fn with_cache<T>(
+    cache: Option<&Path>,
+    verify: impl FnOnce(&mut crate::value::Solver<'_>) -> Answer<T>,
+) -> Answer<T> {
+    if cache.is_none() {
+        return verify(&mut crate::solver::solve);
+    }
+    let mut proofs = ProofCache::new(cache);
+    let result = verify(&mut |input| {
+        if !input.ends_with(b"(check-sat)\n") {
+            return crate::solver::solve(input);
+        }
+        match proofs.prove(input) {
+            Ok((_, answer, _)) => Ok(answer),
+            Err(error) => crate::solver::fallback(input, error),
+        }
+    })?;
+    proofs.save()?;
+    Ok(result)
 }
 
 pub fn snapshot(program: &Program, source: &[u8]) -> Answer<Vec<u8>> {
