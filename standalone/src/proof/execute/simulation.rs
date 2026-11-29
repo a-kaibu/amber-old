@@ -81,6 +81,10 @@ pub struct Recording {
 }
 
 impl Recording {
+    pub fn result(&self) -> &Json {
+        &self.result
+    }
+
     pub(super) fn passed(&self) -> bool {
         self.result.as_bool() == Some(true)
     }

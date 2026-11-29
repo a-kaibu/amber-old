@@ -6,6 +6,11 @@ mod aot;
 
 pub type Answer<T> = Result<T, String>;
 
+pub enum ApplicationEntry {
+    Status,
+    Text,
+}
+
 struct Binding {
     name: String,
     kind: Kind,
@@ -176,6 +181,31 @@ impl Program {
             ));
         }
         Ok(())
+    }
+
+    pub fn application_entry(&self) -> Answer<ApplicationEntry> {
+        let entry = self.symbols.lookup_function("a_main")?;
+        match (
+            self.symbols.signatures[entry].inputs.as_slice(),
+            self.symbols.signatures[entry].output,
+        ) {
+            ([], Kind::Bool) => Ok(ApplicationEntry::Status),
+            ([input], Kind::Text) if input.kind == Kind::Text => Ok(ApplicationEntry::Text),
+            _ => Err("expected main() -> Bool or main(String) -> String".into()),
+        }
+    }
+
+    pub fn status_entry(&self) -> Answer<bool> {
+        if !matches!(self.application_entry()?, ApplicationEntry::Status) {
+            return Err("expected main() -> Bool".into());
+        }
+        let entry = self.symbols.lookup_function("a_main")?;
+        let mut invocation = Invocation {
+            stack: Vec::new(),
+            frames: vec![self.frame(entry, Vec::new())],
+        };
+        self.run(&mut invocation, &mut crate::no_solver)
+            .map(|value| value.boolean())
     }
 
     fn frame(&self, function: usize, mut locals: Vec<Value>) -> Frame {
@@ -531,6 +561,14 @@ impl Lowering<'_> {
                     .parse::<num_bigint::BigInt>()
                     .map_err(|_| "invalid integer in Amber IR")?;
                 self.emit(Op::Constant(Value::integer(value)));
+                Ok(Kind::Int)
+            }
+            ("-", [literal]) if literal.as_array().is_some_and(|parts| {
+                matches!(parts.as_slice(), [tag, digits] if tag.as_str() == Some("int") && digits.is_string())
+            }) => {
+                let digits = string(&array(literal)?[1])?;
+                let value = digits.parse::<num_bigint::BigInt>().map_err(|_| "invalid integer in Amber IR")?;
+                self.emit(Op::Constant(Value::integer(-value)));
                 Ok(Kind::Int)
             }
             ("str", [text]) => {

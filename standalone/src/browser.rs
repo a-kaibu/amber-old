@@ -1,5 +1,5 @@
 use crate::ir::{Answer, Invocation, Program};
-use crate::{checked_source, seed, solver};
+use crate::{application, checked_source, seed, solver};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
@@ -22,6 +22,15 @@ struct Pending {
 impl Browser {
     fn start(&mut self, mode: u32, source: &[u8], expression: &[u8]) -> Answer<Value> {
         self.pending = None;
+        if mode == 3 {
+            let execution = application::Image::read(seed::embedded()?)?.execute(source)?;
+            if !execution.success {
+                return Err("Amber application returned false".into());
+            }
+            let output = String::from_utf8(execution.output)
+                .map_err(|_| "Amber application output is not UTF-8")?;
+            return Ok(json!({ "output": output }));
+        }
         let source = checked_source(source)?;
         let expression = checked_source(expression)?;
         let inputs = [source, expression];

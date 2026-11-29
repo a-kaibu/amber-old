@@ -39,7 +39,16 @@ wasmtime run build/truth.component.wasm
 "$amber" build --target wasm32-browser standalone/tests/truth.amber -o build/truth.wasm
 ```
 
-`build PROJECT` は実行中のプラットフォーム向けにビルドします。`wasm32-wasip3` は `wasm32-wasi` と同じ出力を生成します。スカラー型の契約付きプロジェクトも対象です。任意精度整数、集成型、エフェクトの AOT は移植中です。
+`build PROJECT` は実行中のプラットフォーム向けにビルドします。`wasm32-wasip3` は `wasm32-wasi` と同じ出力を生成します。直接コード生成の対象外では、検証済みの実行計画とスタンドアロン実行器を成果物に組み込みます。`--aot` を指定すると直接コード生成が可能な場合だけビルドします。
+
+請求プロジェクトは、標準入力から公開関数名と引数を受け取る実行ファイルとして生成できます。異なるターゲット向けの実行計画を組み込む場合は、対象ターゲットの実行器を `--runtime-template` に渡します。
+
+```sh
+"$amber" build examples/billing -o build/billing
+printf '%s' '{"function":"adapter.count_flags","args":[255],"trace":true}' | build/billing
+"$amber" build examples/billing --target wasm32-wasip3 --runtime-template "$wasm" -o build/billing.wasm
+printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run build/billing.wasm
+```
 
 ## 証明書
 

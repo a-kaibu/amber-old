@@ -145,7 +145,7 @@ jobs:
             if (instance.exports.main() !== 1) process.exit(1);
           '
           printf 'module overflow layer app; fn main() -> Bool effects {} { return 9223372036854775807 + 1 > 0; }\n' > build/overflow.amber
-          if PATH= "$amber" build --target x86_64-linux build/overflow.amber -o build/overflow 2> build/overflow-error; then
+          if PATH= "$amber" build --aot --target x86_64-linux build/overflow.amber -o build/overflow 2> build/overflow-error; then
             exit 1
           fi
           grep -q E_AOT_RANGE build/overflow-error
@@ -272,6 +272,20 @@ jobs:
           PATH= "$amber" simulate "$source" > build/billing-scenarios.json
           grep -q '"concurrency.receipt_write_retry":{"ok":true,"tested":100}' build/billing-scenarios.json
           grep -q '"replication.recover_replica":{"ok":true,"tested":32}' build/billing-scenarios.json
+      - name: Package verified applications for native execution and Preview 3
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasi=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          PATH= "$amber" build examples/billing -o build/billing
+          PATH= "$amber" build examples/billing --target wasm32-wasi --runtime-template "$wasi" -o build/billing.wasm
+          request='{"function":"adapter.count_flags","args":[18446744073709551615],"trace":true}'
+          printf '%s' "$request" | PATH= build/billing > build/billing-native.json
+          printf '%s' "$request" | PATH= build/wasmtime run build/billing.wasm > build/billing-wasm.json
+          cmp build/adapter-trace.json build/billing-native.json
+          cmp build/billing-native.json build/billing-wasm.json
+          PATH= "$amber" build examples/bootstrap/receipt.amber -o build/receipt
+          test "$(printf 'balance=' | PATH= build/receipt)" = balance=75
       - name: Package the static Linux compiler and exercise its next generation
         run: |
           set -eu
@@ -362,3 +376,30 @@ jobs:
           PATH= "$amber" self-compile build/browser-test/compiler.amber build/browser-test/native.ir
           PATH= "$amber" link-compiler build/browser-test/compiler.amber "$browser" build/browser-test/linked.wasm
           PATH= "$host" standalone/tests/browser.mjs build/browser-test/linked.wasm build/browser-test/compiler.amber build/browser-test/native.ir
+          PATH= "$amber" build examples/bootstrap/receipt.amber --target wasm32-browser --runtime-template "$browser" -o build/browser-test/receipt.wasm
+          PATH= "$host" --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            import {createBrowserCompiler} from "./standalone/browser.mjs";
+            const run = await createBrowserCompiler(readFileSync("build/browser-test/receipt.wasm"));
+            if (await run("application", "balance=") !== "balance=75") process.exit(1);
+          '
+
+  standalone-darwin-bootstrap:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo build --manifest-path standalone/Cargo.toml --release --locked
+      - name: Link an application and the next compiler under ad-hoc signatures
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          mkdir -p build
+          PATH= "$amber" assemble compiler build/compiler.amber
+          PATH= "$amber" link-compiler build/compiler.amber "$amber" build/amber-next
+          codesign --verify --strict build/amber-next
+          PATH= build/amber-next check examples/certified
+          PATH= build/amber-next build examples/bootstrap/receipt.amber -o build/receipt
+          codesign --verify --strict build/receipt
+          test "$(printf 'balance=' | PATH= build/receipt)" = balance=75

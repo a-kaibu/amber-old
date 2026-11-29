@@ -1,3 +1,4 @@
+mod application;
 #[cfg(all(feature = "browser", target_arch = "wasm32", target_os = "unknown"))]
 mod browser;
 mod build_command;
@@ -23,8 +24,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match command(env::args_os().skip(1).map(PathBuf::from).collect()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let outcome = seed::embedded().and_then(|bytes| {
+        if application::is_application(bytes) {
+            application::installed(bytes)
+        } else {
+            command(env::args_os().skip(1).map(PathBuf::from).collect()).map(|()| true)
+        }
+    });
+    match outcome {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("amber: {error}");
             ExitCode::FAILURE

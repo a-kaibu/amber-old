@@ -18,7 +18,7 @@ fn scaled(value: Int, offset: Int) -> Int effects {} {
 
 fn integers_are_exact() -> Bool effects {} {
     let high = 4294967296;
-    let minimum = -9223372036854775807 - 1;
+    let minimum = -9223372036854775808;
     let maximum = 9223372036854775807;
     let computed = scaled(high, 7);
     return high != 0 && maximum == maximum + 0 && minimum < computed

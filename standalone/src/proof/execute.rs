@@ -129,9 +129,42 @@ pub struct ScenarioResults {
 impl Executable {
     pub fn load(program: &Program, source: &[u8]) -> Answer<Self> {
         let bytes = Self::emit(program, source)?;
-        serde_json::from_slice(&bytes)
+        Self::read(&bytes)
+    }
+
+    pub fn read(bytes: &[u8]) -> Answer<Self> {
+        serde_json::from_slice(bytes)
             .map(Self)
             .map_err(|error| format!("invalid verified module: {error}"))
+    }
+
+    fn main_function(&self) -> Answer<Option<(&str, &Function)>> {
+        let mut entries = self.0.functions.iter().filter_map(|(name, function)| {
+            let function = function.as_ref()?;
+            let label = function.label.as_deref()?;
+            (label == "main" || label.ends_with(".main")).then_some((name.as_str(), function))
+        });
+        let first = entries.next();
+        if entries.next().is_some() {
+            return Err("multiple public main functions in verified project".into());
+        }
+        Ok(first)
+    }
+
+    pub fn status_entry(&self) -> Option<&str> {
+        self
+            .main_function()
+            .ok()
+            .flatten()
+            .and_then(|(_, function)| {
+                if function.parameters.is_empty()
+                    && matches!(&function.layout, Layout::Scalar(kind) if kind == "Bool")
+                {
+                    function.label.as_deref()
+                } else {
+                    None
+                }
+            })
     }
 
     pub fn emit(program: &Program, source: &[u8]) -> Answer<Vec<u8>> {

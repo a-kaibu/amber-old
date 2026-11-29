@@ -5,16 +5,9 @@ use std::collections::BTreeSet;
 
 impl Executable {
     pub fn scalar_program(&self) -> Answer<Program> {
-        let mut entries = self.0.functions.iter().filter_map(|(name, function)| {
-            let label = function.as_ref()?.label.as_deref()?;
-            (label == "main" || label.ends_with(".main")).then_some(name.as_str())
-        });
-        let entry = entries
-            .next()
+        let (entry, _) = self
+            .main_function()?
             .ok_or("a verified AOT project needs a public main() -> Bool")?;
-        if entries.next().is_some() {
-            return Err("multiple public main functions in verified AOT project".into());
-        }
         let mut next = vec![entry.to_owned()];
         let mut visited = BTreeSet::new();
         let mut declarations = Vec::new();
