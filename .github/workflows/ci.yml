@@ -413,6 +413,31 @@ jobs:
           printf 'module sample layer application; fn roll() -> Int effects {Random} ensures result >= 0 && result < 100; { return sim.roll(); }\n' > build/roll.amber
           PATH= "$amber" certify build/roll.amber build/roll.proof.json
           PATH= build/wasmtime run --dir . "$wasm" audit build/roll.amber build/roll.proof.json
+      - name: Certify nonlinear integer signs with the independent checker
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          cat > build/product-signs.amber <<'EOF'
+          module products layer app;
+          fn square(x: Int) -> Int effects {} ensures result >= 0; { return x * x; }
+          fn triple(x: Int, y: Int, z: Int) -> Int effects {}
+              requires x < 0 && y < 0 && z > 0;
+              ensures result > 0;
+          { return x * (y * z); }
+          fn nonzero(x: Int, y: Int) -> Bool effects {}
+              ensures result == (x != 0 && y != 0);
+          { return x * y != 0; }
+          EOF
+          PATH= "$amber" certify build/product-signs.amber build/product-signs.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" certify build/product-signs.amber build/product-signs-wasi.proof.json
+          cmp build/product-signs.proof.json build/product-signs-wasi.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit build/product-signs.amber build/product-signs.proof.json
+          sed 's/x \* x;/x * (x - 2);/' build/product-signs.amber > build/product-signs-invalid.amber
+          if PATH= "$amber" check build/product-signs-invalid.amber 2> build/product-signs-error; then
+            exit 1
+          fi
+          grep -q '(define-fun a_x () Int 1)' build/product-signs-error
       - name: Verify linear protocols and indexed values with the built-in prover
         run: |
           set -eu

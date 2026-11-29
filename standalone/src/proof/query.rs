@@ -403,6 +403,71 @@ fn compare<const COMPACT: bool>(
     strict: bool,
     variables: &BTreeMap<String, Sort>,
 ) -> Answer<Choices> {
+    compare_affine::<COMPACT>(left, right, strict, variables).or_else(|error| {
+        let (product, below_zero) = match (left, right) {
+            (product, Expr::Atom("0")) => (product, true),
+            (Expr::Atom("0"), product) => (product, false),
+            _ => return Err(error),
+        };
+        if !matches!(product.prefix(), Ok(("*", [_, _]))) {
+            return Err(error);
+        }
+        let signs = product_signs::<COMPACT>(product, variables)?;
+        let nonzero = if below_zero {
+            signs.negative
+        } else {
+            signs.positive
+        };
+        if strict {
+            Ok(nonzero)
+        } else {
+            either::<COMPACT>(nonzero, signs.zero)
+        }
+    })
+}
+
+struct Signs {
+    positive: Choices,
+    negative: Choices,
+    zero: Choices,
+}
+
+fn product_signs<const COMPACT: bool>(
+    term: &Expr<'_>,
+    variables: &BTreeMap<String, Sort>,
+) -> Answer<Signs> {
+    if let Ok(("*", [left, right])) = term.prefix() {
+        let left = product_signs::<COMPACT>(left, variables)?;
+        let right = product_signs::<COMPACT>(right, variables)?;
+        return Ok(Signs {
+            positive: either::<COMPACT>(
+                meet::<COMPACT>(&left.positive, &right.positive)?,
+                meet::<COMPACT>(&left.negative, &right.negative)?,
+            )?,
+            negative: either::<COMPACT>(
+                meet::<COMPACT>(&left.positive, &right.negative)?,
+                meet::<COMPACT>(&left.negative, &right.positive)?,
+            )?,
+            zero: either::<COMPACT>(left.zero, right.zero)?,
+        });
+    }
+    let zero = Expr::Atom("0");
+    Ok(Signs {
+        positive: compare_affine::<COMPACT>(&zero, term, true, variables)?,
+        negative: compare_affine::<COMPACT>(term, &zero, true, variables)?,
+        zero: meet::<COMPACT>(
+            &compare_affine::<COMPACT>(&zero, term, false, variables)?,
+            &compare_affine::<COMPACT>(term, &zero, false, variables)?,
+        )?,
+    })
+}
+
+fn compare_affine<const COMPACT: bool>(
+    left: &Expr<'_>,
+    right: &Expr<'_>,
+    strict: bool,
+    variables: &BTreeMap<String, Sort>,
+) -> Answer<Choices> {
     let mut result = Vec::new();
     for (left_guard, left) in integer::<COMPACT>(left, variables)? {
         for (right_guard, right) in integer::<COMPACT>(right, variables)? {
