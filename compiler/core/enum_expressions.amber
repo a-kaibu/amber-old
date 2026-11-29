@@ -95,7 +95,7 @@ fn enum_arm(ctx: Core, subject: Term, local: String, token: Token, variants: Tok
     }
     let spec = find_variant(ctx, variants, token);
     let pattern = enum_pattern(ctx, subject, local, spec, scan(source, token.end));
-    let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema);
+    let scope = new Core(source, ctx.declarations, pattern.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path);
     let value = core_expression_as(scope, take(source, pattern.next, "=>"), 1, expected);
     let next = enum_next(source, value.next);
     let covered = three(seen, tag, " ");

@@ -44,6 +44,7 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
     }
     if same(token.spelling, "sim") && same(after.spelling, ".") {
         let name = scan(source, after.end);
+        if same(name.spelling, "now") || same(name.spelling, "roll") { return simulation_read(ctx, name); }
         let key = take(source, take(source, name, "load"), "(");
         if !ctx.calls {
             let issue = error_at(token.start, "use state(key) in a storage contract");
@@ -79,9 +80,14 @@ fn storage_read(ctx: Core, at: Token, current: String) -> Term effects {} {
     }
     let key = core_expression_as(ctx, at, 1, "Int");
     let checked = coerce(ctx, key, "Int");
-    let code = three("amber_storage.Load(", key.go_code, ")");
+    let code = three(storage_accessor(ctx.calls), key.go_code, ")");
     let smt = smt_binary("select", current, key.smt);
     return new Term(code, smt, "Int", key.safe, take(ctx.source, key.next, ")"));
+}
+
+fn storage_accessor(in_body: Bool) -> String effects {} {
+    if in_body { return "amber_storage.Load("; }
+    return "amber_storage.Read(";
 }
 
 fn join_kind(left: String, right: String) -> String effects {} {

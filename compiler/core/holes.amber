@@ -51,6 +51,6 @@ fn typed_hole(ctx: Core, at: Token, id: Token, minimum: Int, expected: String) -
 }
 
 fn hole_effects(ctx: Core) -> String effects {} {
-    if ctx.calls && !same(ctx.state, "") { return "\nallowed effects: {Storage}"; }
+    if ctx.calls { return three("\nallowed effects: {", effect_names(ctx.capabilities), "}"); }
     return "\nallowed effects: {}";
 }

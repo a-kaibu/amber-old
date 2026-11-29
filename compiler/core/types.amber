@@ -6,6 +6,12 @@ struct Core {
     calls: Bool,
     state: String,
     schema: String,
+    capabilities: String,
+    call_path: String,
+}
+
+fn pure_context(source: String, declarations: Token, bindings: String, calls: Bool, state: String, schema: String) -> Core effects {} {
+    return new Core(source, declarations, bindings, 0, calls, state, schema, "", "");
 }
 
 struct Term {
@@ -118,7 +124,7 @@ fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} 
     let integer_token = take(ctx.source, equal_token, "=");
     let where_token = take(ctx.source, integer_token, "Int");
     let formal = pair_name("self", "Int", value, "");
-    let pure = new Core(ctx.source, ctx.declarations, formal, ctx.call_depth, false, "", ctx.schema);
+    let pure = pure_context(ctx.source, ctx.declarations, formal, false, "", ctx.schema);
     let pred = core_expression_as(pure, take(ctx.source, where_token, "where"), 1, "Bool");
     let check = require_kind(pred, "Bool");
     return new Term(pred.go_code, pred.smt, pred.kind, pred.safe, take(ctx.source, pred.next, ";"));

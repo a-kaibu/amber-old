@@ -4,11 +4,6 @@ struct CheckedBody {
     final_state: String,
 }
 
-struct Effects {
-    storage: Bool,
-    next: Token,
-}
-
 struct Clauses {
     pre: String,
     post: String,
@@ -137,7 +132,7 @@ fn body_expression(ctx: Core, token: Token, expected: String) -> CheckedBody eff
 
 fn continue_body(ctx: Core, id: Token, value: Term, state_after: String, expected: String) -> CheckedBody effects {} {
     let scope = pair_name(id.spelling, value.kind, value.smt, ctx.bindings);
-    let inner = new Core(ctx.source, ctx.declarations, scope, ctx.call_depth, ctx.calls, state_after, ctx.schema);
+    let inner = new Core(ctx.source, ctx.declarations, scope, ctx.call_depth, ctx.calls, state_after, ctx.schema, ctx.capabilities, ctx.call_path);
     let tail = body_expression(inner, take(ctx.source, value.next, ";"), expected);
     let final = tail.value;
     let all = new Term(final.go_code, final.smt, final.kind, both(value.safe, final.safe), final.next);
@@ -165,15 +160,6 @@ fn effects_end(source: String, token: Token) -> Token effects {} {
     return take(source, take(source, take(source, token, "effects"), "{"), "}");
 }
 
-fn function_effects(source: String, token: Token) -> Effects effects {} {
-    let inside = take(source, take(source, token, "effects"), "{");
-    if same(inside.spelling, "Storage") {
-        let allowed = check_layer_effect(source, inside);
-        return new Effects(true, take(source, scan(source, inside.end), "}"));
-    }
-    return new Effects(false, take(source, inside, "}"));
-}
-
 fn core_call(ctx: Core, token: Token, actual: Token, key: String) -> Term effects {} {
     if !ctx.calls || ctx.call_depth >= 16 {
         return new Term(error_at(token.start, "calls in contracts and recursive or deeply nested calls are unsupported"), "", "", "", token);
@@ -186,14 +172,16 @@ fn core_call(ctx: Core, token: Token, actual: Token, key: String) -> Term effect
     let visibility = check_function_visibility(source, token, id);
     let params = parameters(ctx, take(source, scan(source, id.end), "("), actual, true, 0);
     let output = recognized_type(ctx, take(source, params.next, "->"));
-    let from = effects_end(source, output.next);
-    let pure = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), false, "", ctx.schema);
-    let pre = clauses(pure, from, "requires");
-    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, "", ctx.schema);
+    let effects_decl = function_effects(source, output.next);
+    let allowed = check_call_effects(ctx, token, effects_decl.code);
+    let pure = pure_context(source, ctx.declarations, params.bindings, false, "", ctx.schema);
+    let pre = clauses(pure, effects_decl.next, "requires");
+    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, "", ctx.schema, effects_decl.code, effect_site(ctx, token));
     let implementation = body_expression(callee, take(source, pre.next, "{"), output.code);
     let value = implementation.value;
     let output_ok = coerce(ctx, value, output.code);
     let safe = both(params.domain, both(pre.pre, both(value.safe, domain(ctx, output.code, value))));
-    let call = three(pair("a_", key), "(", pair(params.go_args, ")"));
+    let arguments = parameter_prefix(simulation_effects(effects_decl.code), "amber_sim", params.go_args);
+    let call = three(pair("a_", key), "(", pair(arguments, ")"));
     return new Term(call, value.smt, output.code, safe, params.argument_next);
 }

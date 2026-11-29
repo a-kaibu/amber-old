@@ -1,0 +1,74 @@
+fn effect_supported(name: String) -> Bool effects {} {
+    return same(name, "Storage") || same(name, "Clock") || same(name, "Random");
+}
+
+fn function_effects(source: String, token: Token) -> Parsed effects {} {
+    return effect_list(source, take(source, take(source, token, "effects"), "{"), "");
+}
+
+fn effect_list(source: String, at: Token, names: String) -> Parsed effects {} {
+    if same(at.spelling, "}") { return new Parsed(names, scan(source, at.end)); }
+    if !effect_supported(at.spelling) {
+        let issue = error_at(at.start, pair("E_EFFECT: unsupported effect ", at.spelling));
+    }
+    if has_word(names, at.spelling) {
+        let issue = error_at(at.start, pair("E_EFFECT: duplicate effect ", at.spelling));
+    }
+    let allowed = check_layer_effect(source, at);
+    let next = scan(source, at.end);
+    let collected = three(names, at.spelling, " ");
+    if same(next.spelling, ",") { return effect_list(source, scan(source, next.end), collected); }
+    return new Parsed(collected, take(source, next, "}"));
+}
+
+fn simulation_effects(names: String) -> Bool effects {} {
+    return has_word(names, "Clock") || has_word(names, "Random");
+}
+
+fn effect_names(names: String) -> String effects {} {
+    if same(names, "") { return ""; }
+    return join_comma(first_word(names), effect_names(other_words(names)));
+}
+
+fn require_effect(ctx: Core, at: Token, name: String) -> String effects {} {
+    if !ctx.calls || !has_word(ctx.capabilities, name) {
+        return error_at(at.start, three("E_EFFECT: operation requires the ", name, " effect"));
+    }
+    return "";
+}
+
+fn check_call_effects(ctx: Core, at: Token, names: String) -> String effects {} {
+    if same(names, "") { return ""; }
+    let name = first_word(names);
+    let declared = require_effect(ctx, at, name);
+    if same(name, "Storage") {
+        return error_at(at.start, "calls to functions declaring Storage are unsupported");
+    }
+    return check_call_effects(ctx, at, other_words(names));
+}
+
+// Include each caller's byte offset so two inlined calls have independent SMT inputs.
+fn effect_site(ctx: Core, at: Token) -> String effects {} {
+    return three(ctx.call_path, "_", num.format(at.start));
+}
+
+fn simulation_read(ctx: Core, name: Token) -> Term effects {} {
+    let at = take(ctx.source, scan(ctx.source, name.end), "(");
+    let next = take(ctx.source, at, ")");
+    let key = text.quote(effect_site(ctx, name));
+    if same(name.spelling, "now") {
+        let allowed = require_effect(ctx, name, "Clock");
+        let raw = smt_unary("amber_clock", key);
+        let below_epoch = smt_binary("<", raw, "1700000000");
+        let time = three(pair("(ite ", below_epoch), " 1700000000 ", pair(raw, ")"));
+        return new Term("amber_sim.Now()", time, "Int", "true", next);
+    }
+    let allowed = require_effect(ctx, name, "Random");
+    let value = smt_binary("mod", smt_unary("amber_roll", key), "100");
+    return new Term("amber_sim.Roll()", value, "Int", "true", next);
+}
+
+fn simulation_smt(names: String) -> String effects {} {
+    if !simulation_effects(names) { return ""; }
+    return "(declare-fun amber_clock (String) Int)\n(declare-fun amber_roll (String) Int)\n";
+}

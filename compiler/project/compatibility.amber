@@ -11,6 +11,7 @@ struct ContractView {
     args: ContractInputs,
     result_kind: String,
     storage: Bool,
+    capabilities: String,
     pre: String,
     post: String,
     clauses_start: Token,
@@ -51,15 +52,16 @@ fn comparison_view(ctx: Core, id: Token) -> ContractView effects {} {
     let args = comparison_parameters(ctx, take(source, scan(source, id.end), "("), 0);
     let output = recognized_type(ctx, take(source, args.next, "->"));
     let capability = function_effects(source, output.next);
-    let pre_scope = new Core(source, ctx.declarations, args.bindings, 0, false, initial_storage(capability.storage), ctx.schema);
+    let storage = has_word(capability.code, "Storage");
+    let pre_scope = pure_context(source, ctx.declarations, args.bindings, false, initial_storage(storage), ctx.schema);
     let pre = clauses(pre_scope, capability.next, "requires");
-    let post = contract_guarantee(ctx, args, output.code, capability.next, "compat_result", comparison_final_state(capability.storage));
-    return new ContractView(args, output.code, capability.storage, pre.pre, post, capability.next);
+    let post = contract_guarantee(ctx, args, output.code, capability.next, "compat_result", comparison_final_state(storage));
+    return new ContractView(args, output.code, storage, capability.code, pre.pre, post, capability.next);
 }
 
 fn contract_guarantee(ctx: Core, args: ContractInputs, kind: String, at: Token, output_symbol: String, final_state: String) -> String effects {} {
     let outputs = pair_name("result", kind, output_symbol, args.bindings);
-    let scope = new Core(ctx.source, ctx.declarations, outputs, 0, false, final_state, ctx.schema);
+    let scope = pure_context(ctx.source, ctx.declarations, outputs, false, final_state, ctx.schema);
     return clauses(scope, at, "ensures").post;
 }
 
@@ -111,8 +113,17 @@ fn comparison_post_state(old: ContractView, current: ContractView) -> String eff
 }
 
 fn compare_added_effect(old: ContractView, current: ContractView) -> String effects {} {
-    if !old.storage && current.storage { return "{\"code\":\"E_ADDED_EFFECTS\",\"added\":[\"Storage\"]}"; }
-    return "";
+    let added = added_effect_names(old.capabilities, current.capabilities);
+    if same(added, "") { return ""; }
+    return three("{\"code\":\"E_ADDED_EFFECTS\",\"added\":[", added, "]}");
+}
+
+fn added_effect_names(old: String, current: String) -> String effects {} {
+    if same(current, "") { return ""; }
+    let name = first_word(current);
+    let tail = added_effect_names(old, other_words(current));
+    if has_word(old, name) { return tail; }
+    return append_json(text.quote(name), tail);
 }
 
 fn bool_json(value: Bool) -> String effects {} {

@@ -14,6 +14,7 @@ import (
 )
 
 type CheckedEntry func([]json.RawMessage) any
+type SimulationEntry func(Arguments, *Simulation) any
 type Arguments = []json.RawMessage
 
 func ContractError() error { return fmt.Errorf("argument violates refinement or precondition") }
@@ -51,9 +52,21 @@ func WithStorage[T any](s *Storage, entry func(*StorageState) (T, error)) (T, er
 
 // StorageState is a per-invocation view. Generated functions use it while the
 // enclosing Go wrapper holds the lock, or when running with private CLI state.
-type StorageState struct{ entries map[string]Int }
+type StorageState struct {
+	entries    map[string]Int
+	simulation *Simulation
+}
 
 func (s *StorageState) Load(key Int) Int {
+	value := s.Read(key)
+	if s.simulation != nil {
+		s.simulation.recordStorage("sim.load", new(big.Int).Set(value), key)
+	}
+	return value
+}
+
+// Read takes a storage snapshot for a contract without generating an event.
+func (s *StorageState) Read(key Int) Int {
 	if value, ok := s.entries[key.String()]; ok {
 		return new(big.Int).Set(value)
 	}
@@ -65,6 +78,9 @@ func (s *StorageState) Save(key, value Int) Bool {
 		s.entries = make(map[string]Int)
 	}
 	s.entries[key.String()] = new(big.Int).Set(value)
+	if s.simulation != nil {
+		s.simulation.recordStorage("sim.save", true, key, value)
+	}
 	return true
 }
 
@@ -74,12 +90,18 @@ func validateGenerated(code string) {
 		Fail(err.Error())
 	}
 	defer os.RemoveAll(dir)
+	buildGenerated(dir, code)
+}
+
+func buildGenerated(dir string, code string) string {
 	source := filepath.Join(dir, "generated.go")
+	binary := filepath.Join(dir, "output.exe")
 	save(source, code)
-	cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "output"), source)
+	cmd := exec.Command("go", "build", "-o", binary, source)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		Fail(fmt.Sprintf("Go backend rejected the program: %v\n%s", err, output))
 	}
+	return binary
 }
 
 func load(path string) string {
@@ -128,11 +150,16 @@ func ReadBool(values Arguments, index int) Bool {
 
 // CheckedMain is the JSON boundary for verified functions exported by a module.
 func CheckedMain(entries map[string]CheckedEntry) {
+	runs := make(map[string]SimulationEntry, len(entries))
+	for name, entry := range entries {
+		runs[name] = func(args Arguments, _ *Simulation) any { return entry(args) }
+	}
+	SimulationMain(runs)
+}
+
+func SimulationMain(entries map[string]SimulationEntry) {
 	Main(func(input String) String {
-		var invocation struct {
-			Function string    `json:"function"`
-			Args     Arguments `json:"args"`
-		}
+		var invocation simulationInvocation
 		decoder := json.NewDecoder(strings.NewReader(input))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&invocation); err != nil {
@@ -146,7 +173,20 @@ func CheckedMain(entries map[string]CheckedEntry) {
 		if !exists {
 			return Fail(fmt.Sprintf("unknown function %q", invocation.Function))
 		}
-		value, err := json.Marshal(fn(invocation.Args))
+		seed := uint32(defaultSimulationSeed)
+		if invocation.Seed != nil {
+			seed = *invocation.Seed
+		}
+		simulation := NewSimulation(seed)
+		result := fn(invocation.Args, simulation)
+		if invocation.Trace {
+			result = struct {
+				Result any               `json:"result"`
+				Seed   uint32            `json:"seed"`
+				Trace  []SimulationEvent `json:"trace"`
+			}{result, seed, simulation.Trace()}
+		}
+		value, err := json.Marshal(result)
 		if err != nil {
 			return Fail(fmt.Sprintf("could not encode result: %v", err))
 		}

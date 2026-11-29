@@ -8,12 +8,13 @@ fn is_verified(source: String, token: Token) -> Bool effects {} {
         return false;
     }
     if same(token.spelling, "?") { return true; }
+    if same(token.spelling, "sim") && same(scan(source, token.end).spelling, ".") { return true; }
     if same(token.spelling, "type") || same(token.spelling, "enum") || same(token.spelling, "requires") || same(token.spelling, "ensures") || same(token.spelling, "property") || same(token.spelling, "private") {
         return true;
     }
     if same(token.spelling, "effects") {
         let open = scan(source, token.end);
-        if same(open.spelling, "{") && same(scan(source, open.end).spelling, "Storage") {
+        if same(open.spelling, "{") && !same(scan(source, open.end).spelling, "}") {
             return true;
         }
     }
@@ -74,12 +75,12 @@ fn verification_context(source: String, start: Token) -> Core effects {} {
     if source_is_project(source) {
         let checked = validate_modules(source, scan(source, 0));
     }
-    let initial = new Core(source, start, "", 0, false, "", "");
+    let initial = pure_context(source, start, "", false, "", "");
     let schema = schema_preamble(initial);
-    return new Core(source, start, "", 0, false, "", schema);
+    return pure_context(source, start, "", false, "", schema);
 }
 
 fn verified_executable(program: VerifiedModule) -> String effects {} {
-    let dispatch = three("func main() { amber.CheckedMain(map[string]amber.CheckedEntry{\n", program.entries, "}) }\n");
+    let dispatch = three("func main() { amber.SimulationMain(map[string]amber.SimulationEntry{\n", program.entries, "}) }\n");
     return three(header(), program.code, dispatch);
 }

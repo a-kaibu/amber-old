@@ -28,6 +28,14 @@ go build -o build/ledger.exe build/ledger.go
 
 [列挙型サンプル](examples/verified/outcome.amber)では、ペイロード付きの列挙値を返し、入れ子の `match` で篩型の情報を使います。
 
+`run` で検証から実行まで行い、戻り値、シード、エフェクトのトレースをJSONで受け取れます。
+
+```powershell
+.\build\amber.exe run examples/verified/ledger.amber debit --args '[100,25]' --seed 7
+```
+
+`sim.now()` と `sim.roll()` は、実行ごとに初期化される仮想時計と乱数を使います。保存した実行結果を `--replay FILE` で照合できます。
+
 ## 変更を検査する
 
 ```powershell
