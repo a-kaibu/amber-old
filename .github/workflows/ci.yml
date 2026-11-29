@@ -113,6 +113,18 @@ jobs:
           grep -Fq '"values":["雪😀\u0000"]' build/text-native.json
           PATH= build/wasmtime run --dir . "$wasm" build standalone/tests/text.amber --runtime-template "$wasm" -o build/text.wasm
           PATH= build/wasmtime run build/text.wasm
+          PATH= "$amber" build --aot standalone/tests/text.amber -o build/text-native
+          PATH= build/text-native
+          PATH= "$amber" build --aot --target wasm32-wasip3 standalone/tests/text.amber -o build/text-direct.wasm
+          PATH= build/wasmtime run --dir . "$wasm" build --aot standalone/tests/text.amber -o build/text-direct-wasi.wasm
+          cmp build/text-direct.wasm build/text-direct-wasi.wasm
+          PATH= build/wasmtime run build/text-direct.wasm
+          PATH= "$amber" build --aot --target wasm32-browser standalone/tests/text.amber -o build/text-browser.wasm
+          node --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            const {instance} = await WebAssembly.instantiate(readFileSync("build/text-browser.wasm"));
+            if (instance.exports.main() !== 1) process.exit(1);
+          '
           cp standalone/tests/text.amber build/text.amber
           cat > build/text_test.amber <<'EOF'
           fuzz rejects_label(value: String) effects {} requires value == "雪😀\a\v\x00"; {
@@ -477,6 +489,7 @@ jobs:
             cmp "build/targets/$name" build/wasi-native-target
             PATH= "$amber" build --aot --target "$target" standalone/tests/native_int128.amber -o "build/targets/int128-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/records.amber -o "build/targets/records-$name"
+            PATH= "$amber" build --aot --target "$target" standalone/tests/text.amber -o "build/targets/text-$name"
           done
           PATH= "$amber" build --target wasm32-wasi "$source" -o build/targets/wasi.wasm
           grep -aq 'wasi:cli/run@0.3.0' build/targets/wasi.wasm
@@ -928,12 +941,13 @@ jobs:
           codesign --verify --strict --verbose=2 build/targets/aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/int128-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/records-aarch64-macos
+          codesign --verify --strict --verbose=2 build/targets/text-aarch64-macos
       - name: Run the native executable with no toolchain on PATH
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -eu
-          for prefix in '' int128- records-; do
+          for prefix in '' int128- records- text-; do
             output="build/targets/${prefix}${{ matrix.artifact }}"
             chmod +x "$output"
             PATH= "$output"
@@ -943,7 +957,7 @@ jobs:
         shell: pwsh
         run: |
           $env:Path = ''
-          foreach ($prefix in @('', 'int128-', 'records-')) {
+          foreach ($prefix in @('', 'int128-', 'records-', 'text-')) {
             & (Join-Path $PWD ("build/targets/" + $prefix + "${{ matrix.artifact }}"))
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

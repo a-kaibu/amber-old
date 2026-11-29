@@ -14,9 +14,12 @@ type Scope = BTreeMap<String, Typed>;
 
 impl Executable {
     pub fn direct_program(&self) -> Answer<Program> {
-        let (entry, _) = self
+        let (entry, main) = self
             .main_function()?
             .ok_or("a verified AOT project needs a public main() -> Bool")?;
+        if !main.parameters.is_empty() || main.layout != bool_layout() {
+            return Err("a verified AOT project needs a public main() -> Bool".into());
+        }
         Lower::new(&self.0, entry).program()
     }
 }
@@ -26,6 +29,7 @@ struct Lower<'a> {
     entry: &'a str,
     pending: BTreeSet<String>,
     records: BTreeMap<Layout, String>,
+    literals: BTreeMap<Vec<u8>, usize>,
     declarations: Vec<Json>,
     counter: usize,
 }
@@ -37,6 +41,7 @@ impl<'a> Lower<'a> {
             entry,
             pending: BTreeSet::from([entry.to_owned()]),
             records: BTreeMap::new(),
+            literals: BTreeMap::new(),
             declarations: Vec::new(),
             counter: 0,
         }
@@ -109,6 +114,7 @@ impl<'a> Lower<'a> {
             Layout::Scalar(kind) if matches!(kind.as_str(), "Int" | "Bool") => {
                 return Ok(kind.clone());
             }
+            Layout::Scalar(kind) if kind == "String" => return Ok("Int".into()),
             Layout::Vector { length, item } => {
                 let item = self.kind(item)?;
                 (0..*length)
@@ -193,6 +199,19 @@ impl<'a> Lower<'a> {
                 .cloned()
                 .ok_or_else(|| "unknown verified variable".into()),
             ("int", [_]) => Ok(typed(&int_layout(), value.clone())),
+            ("text", [spelling]) => {
+                let bytes = crate::text::unquote(string(spelling)?.as_bytes())
+                    .ok_or("invalid verified String literal")?;
+                // Pure code reached from main() -> Bool can only obtain text
+                // from literals. Preserve byte equality with an identity per
+                // distinct byte sequence. Zero remains reserved for padding.
+                let next = self.literals.len() + 1;
+                let identity = *self.literals.entry(bytes).or_insert(next);
+                Ok(Typed {
+                    layout: Layout::Scalar("String".into()),
+                    code: integer(identity),
+                })
+            }
             ("call", [name, args @ ..]) => self.call(string(name)?, args, scope),
             ("inline", [names, args, body]) => {
                 self.inline(array(names)?, array(args)?, array(body)?, scope, expected)
@@ -365,7 +384,7 @@ impl<'a> Lower<'a> {
     fn zero(&mut self, layout: &Layout) -> Answer<Json> {
         match layout {
             Layout::Scalar(kind) if kind == "Bool" => Ok(Json::Bool(false)),
-            Layout::Scalar(kind) if kind == "Int" => Ok(integer(0)),
+            Layout::Scalar(kind) if matches!(kind.as_str(), "Int" | "String") => Ok(integer(0)),
             Layout::Vector { length, item } => {
                 let fields = (0..*length)
                     .map(|_| self.zero(item))

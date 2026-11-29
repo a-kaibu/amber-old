@@ -34,6 +34,8 @@ fn main() -> Bool effects {}
 ensures result; {
     return recognized("雪😀\a\v\x00")
         && payload(Option::<String>.Some("雪")) == "雪"
+        && payload(Option::<String>.None) == "none"
+        && wrap("") != Label.Missing
         && "\xff" != "\u00ff"
         && only_empty("") == "";
 }
