@@ -689,6 +689,7 @@ jobs:
             PATH= "$amber" build --aot --target "$target" standalone/tests/native_wide.amber -o "build/targets/wide-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/records.amber -o "build/targets/records-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/text.amber -o "build/targets/text-$name"
+            PATH= "$amber" build --aot --target "$target" standalone/tests/native_division.amber -o "build/targets/division-$name"
           done
           PATH= "$amber" build --target wasm32-wasi "$source" -o build/targets/wasi.wasm
           grep -aq 'wasi:cli/run@0.3.0' build/targets/wasi.wasm
@@ -922,6 +923,31 @@ jobs:
             exit 1
           fi
           grep -q 'contract or call obligation failed for invalid' build/division-error
+      - name: Generate bounded dynamic division on native and WebAssembly targets
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=standalone/tests/native_division.amber
+          targets=(--target x86_64-linux --target aarch64-linux --target x86_64-windows --target aarch64-windows
+                   --target aarch64-macos --target wasm32-wasip3 --target wasm32-browser)
+          PATH= "$amber" build --aot "$source" "${targets[@]}" --out-dir build/word-division-native
+          PATH= build/wasmtime run --dir . "$wasm" build --aot "$source" "${targets[@]}" --out-dir build/word-division-wasi
+          diff -rq build/word-division-native build/word-division-wasi
+          PATH= build/word-division-native/x86_64-linux
+          PATH= build/wasmtime run build/word-division-native/wasm32-wasip3.wasm
+          node --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            const {instance} = await WebAssembly.instantiate(readFileSync("build/word-division-native/wasm32-browser.wasm"));
+            if (instance.exports.main() !== 1) process.exit(1);
+          '
+          sed 's/remainder(-9223372036854775808, 3) == 1/remainder(-9223372036854775808, -1) == 0/' "$source" > build/word-division-overflow.amber
+          if PATH= "$amber" build --aot build/word-division-overflow.amber -o build/invalid-division 2>build/word-overflow-error; then
+            exit 1
+          fi
+          grep -q 'division requires the Amber runtime' build/word-overflow-error
+          PATH= "$amber" build build/word-division-overflow.amber -o build/word-division-fallback
+          PATH= build/word-division-fallback
       - name: Independently check storage and random-number proofs
         run: |
           set -eu
@@ -1291,12 +1317,13 @@ jobs:
           codesign --verify --strict --verbose=2 build/targets/wide-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/records-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/text-aarch64-macos
+          codesign --verify --strict --verbose=2 build/targets/division-aarch64-macos
       - name: Run the native executable with no toolchain on PATH
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -eu
-          for prefix in '' int128- wide- records- text-; do
+          for prefix in '' int128- wide- records- text- division-; do
             output="build/targets/${prefix}${{ matrix.artifact }}"
             chmod +x "$output"
             PATH= "$output"
@@ -1306,7 +1333,7 @@ jobs:
         shell: pwsh
         run: |
           $env:Path = ''
-          foreach ($prefix in @('', 'int128-', 'wide-', 'records-', 'text-')) {
+          foreach ($prefix in @('', 'int128-', 'wide-', 'records-', 'text-', 'division-')) {
             & (Join-Path $PWD ("build/targets/" + $prefix + "${{ matrix.artifact }}"))
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

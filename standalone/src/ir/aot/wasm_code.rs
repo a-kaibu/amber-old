@@ -15,9 +15,11 @@ pub(super) fn emit(
         functions,
         slots,
         runtime,
+        uses_division: false,
     };
     let mut operations = Vec::new();
     lowering.block(&mut operations, &function.body, None)?;
+    let locals = locals + if lowering.uses_division { 3 } else { 0 };
     encoder.object(
         "a_wasm_function_body",
         &[&locals.to_le_bytes(), &operations],
@@ -54,6 +56,7 @@ struct Lowering<'a, 'runtime> {
     functions: &'a BTreeMap<usize, usize>,
     slots: Slots,
     runtime: &'runtime mut Option<Wide>,
+    uses_division: bool,
 }
 
 impl Lowering<'_, '_> {
@@ -62,7 +65,7 @@ impl Lowering<'_, '_> {
             match operation {
                 Instruction::Primitive(result, primitive, arguments) => {
                     self.arguments(code, arguments)?;
-                    self.primitive(code, *primitive);
+                    self.primitive(code, *primitive)?;
                     self.save(code, &[*result]);
                 }
                 Instruction::Call(results, function, arguments) => {
@@ -100,11 +103,21 @@ impl Lowering<'_, '_> {
         Ok(())
     }
 
-    fn primitive(&self, code: &mut Vec<u8>, builtin: Builtin) {
+    fn primitive(&mut self, code: &mut Vec<u8>, builtin: Builtin) -> Answer<()> {
         let helper = match builtin {
             Builtin::Add => Some("add"),
             Builtin::Sub => Some("sub"),
             Builtin::Mul => Some("mul"),
+            Builtin::Div | Builtin::Mod => {
+                if self.runtime.is_some() {
+                    return Err(
+                        "arbitrary-precision Wasm division requires the Amber runtime".into(),
+                    );
+                }
+                self.uses_division = true;
+                self.word_division(code, builtin);
+                return Ok(());
+            }
             Builtin::Neg => Some("neg"),
             Builtin::Not => None,
             Builtin::Equal | Builtin::IntEqual | Builtin::Different => Some("equal"),
@@ -119,6 +132,58 @@ impl Lowering<'_, '_> {
             .zip(helper)
             .map_or(0, |(runtime, name)| runtime.helper_index(name) as i64 + 1);
         record(code, numeric_tag(builtin), index);
+        Ok(())
+    }
+
+    fn word_division(&self, code: &mut Vec<u8>, builtin: Builtin) {
+        let dividend = self.slots.count as i64;
+        let divisor = dividend + 1;
+        let remainder = dividend + 2;
+        Operation::Set.encode(code, divisor);
+        Operation::Set.encode(code, dividend);
+        Operation::Get.encode(code, dividend);
+        Operation::Get.encode(code, divisor);
+        record(code, numeric_tag(Builtin::Mod), 0);
+        Operation::Set.encode(code, remainder);
+
+        let output = if builtin == Builtin::Div {
+            Operation::Get.encode(code, dividend);
+            Operation::Get.encode(code, divisor);
+            record(code, numeric_tag(Builtin::Div), 0);
+            Operation::Set.encode(code, dividend);
+            dividend
+        } else {
+            remainder
+        };
+        Operation::Get.encode(code, remainder);
+        Operation::Const.encode(code, 0);
+        record(code, numeric_tag(Builtin::Less), 0);
+        Operation::If.encode(code, 0);
+        Operation::Get.encode(code, divisor);
+        Operation::Const.encode(code, 0);
+        record(code, numeric_tag(Builtin::Less), 0);
+        Operation::If.encode(code, 0);
+        for negative in [true, false] {
+            Operation::Get.encode(code, output);
+            if builtin == Builtin::Div {
+                Operation::Const.encode(code, 1);
+            } else {
+                Operation::Get.encode(code, divisor);
+            }
+            let adjustment = if (builtin == Builtin::Div) == negative {
+                Builtin::Add
+            } else {
+                Builtin::Sub
+            };
+            record(code, numeric_tag(adjustment), 0);
+            Operation::Set.encode(code, output);
+            if negative {
+                Operation::Else.encode(code, 0);
+            }
+        }
+        Operation::End.encode(code, 0);
+        Operation::End.encode(code, 0);
+        Operation::Get.encode(code, output);
     }
 
     fn save(&self, code: &mut Vec<u8>, outputs: &[Id]) {

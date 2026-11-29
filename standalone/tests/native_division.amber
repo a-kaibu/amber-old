@@ -1,0 +1,25 @@
+module native_division layer app;
+
+fn quotient(value: Int, divisor: Int) -> Int effects {}
+    requires divisor != 0;
+{
+    return if value == 0 { 0 } else { value / divisor };
+}
+
+fn remainder(value: Int, divisor: Int) -> Int effects {}
+    requires divisor != 0;
+{
+    return if value == 0 { 0 } else { value % divisor };
+}
+
+fn main() -> Bool effects {} {
+    return quotient(17, 5) == 3 && remainder(17, 5) == 2
+        && quotient(-17, 5) == -4 && remainder(-17, 5) == 3
+        && quotient(17, -5) == -3 && remainder(17, -5) == 2
+        && quotient(-17, -5) == 4 && remainder(-17, -5) == 3
+        && quotient(-1, -9223372036854775808) == 1
+        && remainder(-1, -9223372036854775808) == 9223372036854775807
+        && quotient(-9223372036854775808, 3) == -3074457345618258603
+        && remainder(-9223372036854775808, 3) == 1
+        && quotient(-15, -5) == 3 && remainder(-15, -5) == 0;
+}

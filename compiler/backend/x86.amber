@@ -32,6 +32,16 @@ fn x86_number(tag: Int, wide: Bool) -> String effects {} {
         if tag == 22 { return "\x48\xc1\xf8\x1e"; } // arithmetic shift right by 30
         if tag == 23 { return "\x48\x21\xc8"; } // and rax, rcx
         if tag == 24 { return "\x48\x09\xc8"; } // or rax, rcx
+        if tag == 25 {
+            // cqo; idiv rcx; test rdx, rdx; jns done; test rcx, rcx; js negative.
+            let divide = "\x48\x99\x48\xf7\xf9\x48\x85\xd2\x79\x0d\x48\x85\xc9\x78\x05";
+            return pair(divide, "\x48\xff\xc8\xeb\x03\x48\xff\xc0"); // dec; jmp done; negative: inc.
+        }
+        if tag == 26 {
+            // Divide, move the remainder into rax, and test its sign and the divisor's.
+            let remainder = "\x48\x99\x48\xf7\xf9\x48\x89\xd0\x48\x85\xc0\x79\x0d\x48\x85\xc9\x78\x05";
+            return pair(remainder, "\x48\x01\xc8\xeb\x03\x48\x29\xc8"); // add rcx; jmp done; negative: sub rcx.
+        }
         return pair("\x48\x39\xc8", x86_set_condition(x86_condition(tag, true)));
     }
     if tag == 10 { return "\x48\x01\xc8\x4c\x11\xc2"; } // add; adc

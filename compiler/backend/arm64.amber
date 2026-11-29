@@ -32,6 +32,18 @@ fn arm_number(tag: Int, wide: Bool) -> String effects {} {
         if tag == 22 { return "\x00\xfc\x5e\x93"; } // asr x0, x0, #30
         if tag == 23 { return "\x00\x00\x01\x8a"; } // and x0, x0, x1
         if tag == 24 { return "\x00\x00\x01\xaa"; } // orr x0, x0, x1
+        if tag == 25 {
+            // sdiv x2, x0, x1; msub x3, x2, x1, x0; mov x0, x2.
+            let encoded = "\x02\x0c\xc1\x9a\x43\x80\x01\x9b\xe0\x03\x02\xaa";
+            // Test the remainder and divisor sign bits, then decrement or increment x0.
+            return pair(encoded, "\xa3\x00\xf8\xb6\x61\x00\xf8\xb7\x00\x04\x00\xd1\x02\x00\x00\x14\x00\x04\x00\x91");
+        }
+        if tag == 26 {
+            // sdiv x2, x0, x1; msub x0, x2, x1, x0.
+            let encoded = "\x02\x0c\xc1\x9a\x40\x80\x01\x9b";
+            // Test the remainder and divisor sign bits, then add or subtract x1.
+            return pair(encoded, "\xa0\x00\xf8\xb6\x61\x00\xf8\xb7\x00\x00\x01\x8b\x02\x00\x00\x14\x00\x00\x01\xcb");
+        }
         return pair("\x1f\x00\x01\xeb", arm_set_condition(arm_condition(tag, true)));
     }
     // The signed 128-bit ABI loads x1:x0 and x3:x2.

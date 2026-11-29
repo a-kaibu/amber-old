@@ -2,7 +2,7 @@ use super::{Answer, Builtin, Value, Width, ssa};
 use crate::ir::Program;
 use crate::value::Kind;
 use num_bigint::{BigInt, Sign};
-use num_traits::{One, Zero};
+use num_traits::{One, Signed, Zero};
 use ssa::{Block, Exit, Function, Id, Instruction};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -211,7 +211,11 @@ impl Bounds<'_> {
                 .ok_or("AOT range analysis exceeded its instruction budget")?;
             match instruction {
                 Instruction::Primitive(id, operation, arguments) => {
-                    let range = builtin(*operation, &frame.arguments(arguments)?);
+                    let operands = frame.arguments(arguments)?;
+                    let range = match operation {
+                        Builtin::Div | Builtin::Mod => division(*operation, &operands, self.width)?,
+                        _ => builtin(*operation, &operands),
+                    };
                     let bits = range.bits();
                     if bits > self.width {
                         return Err(
@@ -370,4 +374,40 @@ fn builtin(op: Builtin, args: &[Range]) -> Range {
         GreaterEqual => truth(a >= d, b < c),
         _ => unreachable!("validated binary AOT operation"),
     }
+}
+
+fn division(operation: Builtin, arguments: &[Range], width: u64) -> Answer<Range> {
+    if width != 64 {
+        return Err("arbitrary-precision division requires the Amber runtime".into());
+    }
+    let [left, right] = arguments else {
+        return Err("invalid AOT division arity".into());
+    };
+    if right.low <= BigInt::zero() && right.high >= BigInt::zero() {
+        return Err("AOT could not prove that a divisor excludes zero".into());
+    }
+    // The signed x86-64 divide instruction traps on this pair even when the
+    // program only needs the remainder.
+    let minus_one = BigInt::from(-1);
+    if left.low == BigInt::from(i64::MIN) && right.low <= minus_one && right.high >= minus_one {
+        return Err("AOT division could overflow the signed machine word".into());
+    }
+    if operation == Builtin::Mod {
+        return Ok(Range {
+            low: BigInt::zero(),
+            high: right.low.abs().max(right.high.abs()) - 1,
+        });
+    }
+    let quotient = |value, divisor| {
+        crate::value::euclidean_division(value, divisor).map(|(quotient, _)| quotient)
+    };
+    let mut ends = [
+        quotient(&left.low, &right.low)?,
+        quotient(&left.low, &right.high)?,
+        quotient(&left.high, &right.low)?,
+        quotient(&left.high, &right.high)?,
+    ];
+    ends.sort_unstable();
+    let [low, _, _, high] = ends;
+    Ok(Range { low, high })
 }

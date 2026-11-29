@@ -94,6 +94,8 @@ fn numeric_tag(builtin: Builtin) -> u8 {
         Builtin::LimbHigh => 22,
         Builtin::BoolAnd => 23,
         Builtin::BoolOr => 24,
+        Builtin::Div => 25,
+        Builtin::Mod => 26,
         _ => unreachable!("validated AOT numeric operation"),
     }
 }

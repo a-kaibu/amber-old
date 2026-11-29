@@ -106,6 +106,11 @@ impl Lowering<'_> {
         for operation in &block.code {
             match operation {
                 Instruction::Primitive(result, primitive, arguments) => {
+                    if self.width != Width::Word
+                        && matches!(primitive, super::Builtin::Div | super::Builtin::Mod)
+                    {
+                        return Err("wide x86-64 division requires the Amber runtime".into());
+                    }
                     for (register, value) in arguments.iter().enumerate() {
                         self.value(*value, register as u8)?;
                     }

@@ -546,9 +546,6 @@ impl<'a> Lower<'a> {
         let id = if let Some(constant) = self.fold(operation, &key.1)? {
             self.constant(constant)?.scalar()?
         } else {
-            if matches!(operation, Div | Mod) {
-                return Err("dynamic integer division requires the Amber runtime".into());
-            }
             let id = self.define(kind, None);
             code.push(Instruction::Primitive(id, operation, key.1.clone()));
             id
