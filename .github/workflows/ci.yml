@@ -156,6 +156,27 @@ jobs:
             exit 1
           fi
           grep -q E_AOT_RANGE build/overflow-error
+      - name: Run arbitrary-precision code on WASI Preview 3 and browser Wasm
+        run: |
+          set -eu
+          host="$(command -v node)"
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=standalone/tests/wide.amber
+          PATH= "$amber" build "$source" -o build/wide
+          PATH= "$amber" build --aot --target wasm32-browser "$source" -o build/wide.wasm
+          PATH= "$amber" build --aot --target wasm32-wasip3 "$source" -o build/wide.component.wasm
+          PATH= build/wasmtime run --dir . "$wasm" build --aot --target wasm32-wasip3 "$source" -o build/wide-next.component.wasm
+          cmp build/wide.component.wasm build/wide-next.component.wasm
+          PATH= build/wide
+          PATH= build/wasmtime run build/wide.component.wasm
+          PATH= "$host" --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            const {instance} = await WebAssembly.instantiate(readFileSync("build/wide.wasm"));
+            for (let i = 0; i < 10; i++) {
+              if (instance.exports.main() !== 1) process.exit(1);
+            }
+          '
       - name: Compile a verified project to the host executable format
         run: |
           set -eu

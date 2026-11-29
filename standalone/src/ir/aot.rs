@@ -4,6 +4,7 @@ pub(in crate::ir) mod aarch64;
 pub(super) mod bounds;
 pub(in crate::ir) mod macho;
 pub(in crate::ir) mod pe;
+mod wide;
 
 pub(super) fn elf(program: &Program, entry: usize, reachable: &BTreeSet<usize>) -> Answer<Vec<u8>> {
     let startup = [
@@ -189,23 +190,34 @@ pub(super) fn wasm(
     entry: usize,
     reachable: &BTreeSet<usize>,
     component: bool,
+    arbitrary: bool,
 ) -> Answer<Vec<u8>> {
+    let mut runtime = arbitrary.then(wide::Wide::load).transpose()?;
+    let function_base = runtime
+        .as_ref()
+        .map_or(0, |runtime| runtime.functions.count);
+    let type_base = runtime.as_ref().map_or(0, |runtime| runtime.types.count);
     let mut function_indexes = vec![0; program.functions.len()];
     let mut types = Vec::new();
     let mut functions = Vec::new();
     let mut bodies = Vec::new();
-    let count = reachable.len() + 1;
-    uleb(&mut types, count);
+    let count = reachable.len() + 1 + function_base;
+    uleb(&mut types, reachable.len() + 1 + type_base);
     uleb(&mut functions, count);
     uleb(&mut bodies, count);
+    if let Some(runtime) = &runtime {
+        types.extend(runtime.types.data);
+        functions.extend(runtime.functions.data);
+        bodies.extend(runtime.bodies.data);
+    }
     for (number, &source_index) in reachable.iter().enumerate() {
-        function_indexes[source_index] = number;
+        function_indexes[source_index] = function_base + number;
         let arity = program.symbols.signatures[source_index].inputs.len();
         types.push(0x60); // function type
         uleb(&mut types, arity);
         types.extend(std::iter::repeat_n(0x7e, arity)); // one i64 per scalar
         types.extend([1, 0x7e]);
-        uleb(&mut functions, number);
+        uleb(&mut functions, type_base + number);
     }
     for &index in reachable {
         let arity = program.symbols.signatures[index].inputs.len();
@@ -225,15 +237,20 @@ pub(super) fn wasm(
             0,
             instructions.len(),
             &function_indexes,
+            &mut runtime,
         )?;
         body.extend([0x00, 0x0b]); // unreachable fallthrough; end the function
         uleb(&mut bodies, body.len());
         bodies.extend(body);
     }
-    let exported = reachable.len();
+    let exported = function_base + reachable.len();
     types.extend([0x60, 0, 1, 0x7f]); // exported () -> i32
-    uleb(&mut functions, exported);
-    let mut wrapper = vec![0, 0x10]; // zero locals; call
+    uleb(&mut functions, type_base + reachable.len());
+    let mut wrapper = vec![0]; // zero locals
+    if let Some(runtime) = &runtime {
+        runtime.reset(&mut wrapper);
+    }
+    wrapper.push(0x10); // call
     uleb(&mut wrapper, function_indexes[entry]);
     // The component ABI uses zero for success. The browser API exposes the Bool.
     wrapper.extend([if component { 0x50 } else { 0xa7 }, 0x0b]); // i64.eqz or i32.wrap_i64; end
@@ -245,8 +262,17 @@ pub(super) fn wasm(
     uleb(&mut exports, exported);
 
     let mut module = b"\0asm\x01\0\0\0".to_vec();
-    for (number, section) in [(1, types), (3, functions), (7, exports), (10, bodies)] {
-        wasm_section(&mut module, number, &section);
+    wasm_section(&mut module, 1, &types);
+    wasm_section(&mut module, 3, &functions);
+    let memory = runtime.map(|runtime| runtime.memory());
+    if let Some((memory, globals, _)) = &memory {
+        wasm_section(&mut module, 5, memory);
+        wasm_section(&mut module, 6, globals);
+    }
+    wasm_section(&mut module, 7, &exports);
+    wasm_section(&mut module, 10, &bodies);
+    if let Some((_, _, data)) = &memory {
+        wasm_section(&mut module, 11, data);
     }
     Ok(if component {
         wasi_component(&module)
@@ -291,16 +317,19 @@ fn wasm_ops(
     mut start: usize,
     stop: usize,
     functions: &[usize],
+    wide: &mut Option<wide::Wide>,
 ) -> Answer<()> {
     while start < stop {
         match ops[start] {
             Op::Constant(Value::Bool(value)) => code.extend([0x42, u8::from(value)]),
             Op::Constant(Value::Int(ref value)) => {
                 code.push(0x42); // i64.const
-                sleb(
-                    code,
-                    i64::try_from(value.as_ref()).expect("bounded scalar constant"),
-                );
+                let value = if let Some(runtime) = wide {
+                    runtime.constant(value)?
+                } else {
+                    i64::try_from(value.as_ref()).expect("bounded scalar constant")
+                };
+                sleb(code, value);
             }
             Op::Local(index) => {
                 code.push(0x20);
@@ -315,7 +344,13 @@ fn wasm_ops(
                 uleb(code, functions[index]);
             }
             Op::Return => code.push(0x0f),
-            Op::Builtin(operation, _) => wasm_scalar(code, operation),
+            Op::Builtin(operation, _) => {
+                if let Some(runtime) = wide {
+                    runtime.operation(code, operation);
+                } else {
+                    wasm_scalar(code, operation);
+                }
+            }
             Op::Branch {
                 when,
                 to,
@@ -329,9 +364,9 @@ fn wasm_ops(
                     code.push(0x45); // i32.eqz
                 }
                 code.extend([0x04, if yields_value { 0x7e } else { 0x40 }]);
-                wasm_ops(code, ops, start + 1, to - 1, functions)?;
+                wasm_ops(code, ops, start + 1, to - 1, functions, wide)?;
                 code.push(0x05); // else
-                wasm_ops(code, ops, to, end, functions)?;
+                wasm_ops(code, ops, to, end, functions, wide)?;
                 code.push(0x0b); // end
                 start = end;
                 continue;

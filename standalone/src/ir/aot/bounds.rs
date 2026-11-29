@@ -63,7 +63,23 @@ struct Bounds<'a> {
     fuel: usize,
 }
 
-pub(in crate::ir) fn check(program: &Program, entry: usize) -> Answer<()> {
+pub(in crate::ir) fn check(
+    program: &Program,
+    entry: usize,
+    reachable: &BTreeSet<usize>,
+) -> Answer<()> {
+    for index in reachable {
+        for op in &program.functions[*index].code {
+            if let Op::Constant(Value::Int(value)) = op {
+                i64::try_from(value.as_ref()).map_err(|_| {
+                    format!(
+                        "E_AOT_RANGE: integer constant exceeds signed 64-bit range in {}",
+                        program.symbols.signatures[*index].name
+                    )
+                })?;
+            }
+        }
+    }
     let mut bounds = Bounds {
         program,
         active: BTreeSet::new(),

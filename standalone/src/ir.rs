@@ -279,15 +279,23 @@ impl Program {
             return Err("the AOT entry must be main() -> Bool".into());
         }
         let reachable = self.aot_functions(entry)?;
-        aot::bounds::check(self, entry)?;
+        let bounded = aot::bounds::check(self, entry, &reachable);
+        if matches!(target, "wasm32-browser" | "wasm32-wasi" | "wasm32-wasip3") {
+            return aot::wasm(
+                self,
+                entry,
+                &reachable,
+                target != "wasm32-browser",
+                bounded.is_err(),
+            );
+        }
+        bounded?;
         match target {
             "x86_64-linux" => aot::elf(self, entry, &reachable),
             "aarch64-linux" => aot::aarch64::elf(self, entry, &reachable),
             "x86_64-windows" => aot::pe::x86_64(self, entry, &reachable),
             "aarch64-windows" => aot::pe::aarch64(self, entry, &reachable),
             "aarch64-macos" => aot::macho::executable(self, entry, &reachable),
-            "wasm32-browser" => aot::wasm(self, entry, &reachable, false),
-            "wasm32-wasi" | "wasm32-wasip3" => aot::wasm(self, entry, &reachable, true),
             _ => Err(format!("unsupported AOT target {target}")),
         }
     }
@@ -303,7 +311,7 @@ impl Program {
             let function = &self.functions[index];
             let excluded = || {
                 format!(
-                    "AOT supports Bool and bounded Int values (in {})",
+                    "AOT supports Bool and Int values (in {})",
                     signature.name
                 )
             };
@@ -318,15 +326,8 @@ impl Program {
             for op in &function.code {
                 match op {
                     Op::Call(callee, _) => work.push(*callee),
-                    Op::Constant(Value::Int(value)) => {
-                        i64::try_from(value.as_ref()).map_err(|_| {
-                            format!(
-                                "E_AOT_RANGE: integer constant exceeds signed 64-bit range in {}",
-                                signature.name
-                            )
-                        })?;
-                    }
                     Op::Constant(Value::Bool(_))
+                    | Op::Constant(Value::Int(_))
                     | Op::Local(_)
                     | Op::Bind(_)
                     | Op::Jump(_)

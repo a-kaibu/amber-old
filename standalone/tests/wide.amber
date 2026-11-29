@@ -1,0 +1,23 @@
+module wide layer app;
+
+fn multiply(left: Int, right: Int) -> Int effects {} {
+    return left * right;
+}
+
+fn sum_is_exact(left: Int, right: Int) -> Bool effects {} {
+    return left + right == 340282366841710300949110269838224261120
+        && left - right == 340282367000166625977638945025312161790
+        && left + 1 == 340282366920938463463374607431768211456
+        && left - left == 0;
+}
+
+fn main() -> Bool effects {} {
+    let left = 340282366920938463463374607431768211455;
+    let right = -79228162514264337593543950335;
+    let product = multiply(left, right);
+    let expected = -26959946667150639794667015086679348306636977796562933536078298087425;
+    let ordered = product < right && right <= 0 && left > 0 && -product >= left;
+    return ordered && ordered != false && product == expected && product != -expected
+        && sum_is_exact(left, right) && multiply(left, 0) == -0
+        && multiply(-left, right) == -expected;
+}

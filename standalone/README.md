@@ -29,7 +29,7 @@ GitHub Actions の `amber-standalone-<arch>-<os>` 成果物から Linux と Wind
 wasmtime run --dir . "$wasm" link-compiler build/compiler.amber "$wasm" build/amber-next.wasm
 ```
 
-実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な関数の `Bool` と `Int` を扱います。`Int` は中間値も符号付き 64 ビットに収まると確認できた場合にコード生成します。ビルドは Linux ELF、Windows PE、macOS Mach-O、WASI Preview 3 Component、ブラウザ用 Wasm に対応します。ネイティブプログラムは `true` で終了コード 0 を返します。WASI Component は `wasi:cli/run@0.3.0` を公開し、ブラウザ用 Wasm は `main()` から `true` を `1` として返します。
+実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な関数の `Bool` と `Int` を扱います。WASI Preview 3 とブラウザ用 Wasm は任意精度の加減乗算と比較に対応します。Linux ELF、Windows PE、macOS Mach-O への直接コード生成では、中間値も符号付き 64 ビットに収まることを確認します。ネイティブプログラムは `true` で終了コード 0 を返します。WASI Component は `wasi:cli/run@0.3.0` を公開し、ブラウザ用 Wasm は `main()` から `true` を `1` として返します。
 
 ```sh
 "$amber" build --target x86_64-linux standalone/tests/truth.amber -o build/truth
@@ -40,6 +40,12 @@ wasmtime run build/truth.component.wasm
 ```
 
 `build PROJECT` は実行中のプラットフォーム向けにビルドします。`wasm32-wasip3` は `wasm32-wasi` と同じ出力を生成します。直接コード生成の対象外では、検証済みの実行計画とスタンドアロン実行器を成果物に組み込みます。`--aot` を指定すると直接コード生成が可能な場合だけビルドします。
+
+Wasm の任意精度演算を変更したら、同梱するバイトコードも更新します。
+
+```sh
+wasm-tools parse standalone/src/ir/aot/wide/integers.wat -o standalone/src/ir/aot/wide/integers.wasm
+```
 
 請求プロジェクトは、標準入力から公開関数名と引数を受け取る実行ファイルとして生成できます。異なるターゲット向けの実行計画を組み込む場合は、対象ターゲットの実行器を `--runtime-template` に渡します。
 

@@ -15,6 +15,7 @@ mod test_command;
 mod text;
 mod validate_go;
 mod value;
+mod wasm_format;
 
 use crate::ir::{Answer, Program};
 use std::env;

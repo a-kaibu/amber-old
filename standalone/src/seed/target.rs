@@ -40,14 +40,7 @@ pub(super) fn macho(file: &[u8]) -> bool {
 
 fn exported(file: &[u8], section_id: u8, name: &[u8]) -> bool {
     let mut sections = &file[8..];
-    while let Some((&id, tail)) = sections.split_first() {
-        sections = tail;
-        let Some(len) = uleb(&mut sections) else {
-            return false;
-        };
-        let Some((data, rest)) = sections.split_at_checked(len as usize) else {
-            return false;
-        };
+    while let Some((id, data)) = crate::wasm_format::section(&mut sections) {
         if id == section_id
             && data
                 .windows(name.len() + 1)
@@ -55,23 +48,6 @@ fn exported(file: &[u8], section_id: u8, name: &[u8]) -> bool {
         {
             return true;
         }
-        sections = rest;
     }
     false
-}
-
-fn uleb(bytes: &mut &[u8]) -> Option<u32> {
-    let mut value = 0;
-    for shift in (0..35).step_by(7) {
-        let (&byte, tail) = bytes.split_first()?;
-        *bytes = tail;
-        if shift == 28 && byte >= 16 {
-            return None;
-        }
-        value |= u32::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-    }
-    None
 }
