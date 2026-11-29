@@ -1,10 +1,12 @@
 # Amber
 
+[日本語ドキュメント](https://a-kaibu.github.io/amber/) · [Amberソースを読む](https://a-kaibu.github.io/amber/source/)
+
 Amberは、関数の型、契約、プロパティをソースに記述できるプログラミング言語です。コンパイラは [Amber自身](compiler/compiler.amber) で実装し、Goを生成します。
 
 ## ビルド
 
-Go 1.18以降を用意し、リポジトリのルートで実行します。篩型や契約を含むプログラムの検証には、別途 `z3` をPATHに置きます。
+Go 1.27を用意し、リポジトリのルートで実行します。篩型や契約を含むプログラムの検証には、別途 `z3` をPATHに置きます。
 
 ```powershell
 go run ./bootstrap
@@ -44,3 +46,15 @@ go test ./build/ledgerpkg
 生成するパッケージは公開関数を `Amber_debit` のような名前で公開します。事前条件と篩型をGoとの境界で検査し、違反をGoの `error` として返します。外部のGoモジュールでは、ランタイムを依存関係に追加します。
 
 [現行の言語仕様](SPEC.md)に、受理する文法、状態の意味、検証の信頼範囲を記載しています。`examples/billing`、`examples/indexed`、`examples/linear` は0.18の設計例です。そこに含まれるADT、依存型、線形型、スケジューラは現行コンパイラの対象外です。
+
+## ドキュメントサイト
+
+Node.js 26とpnpmを使います。サイトの仕様ページはリポジトリの仕様書から、ソース閲覧ページは `.amber` ファイルから生成します。
+
+```sh
+cd web
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+`pnpm build` で静的サイトを生成し、`pnpm test` でリンクとAmberの構文ハイライトを検査します。

@@ -1,0 +1,15 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+const frontmatter = {
+  title: 'ページが見つかりません',
+  template: 'splash' as const,
+  head: [{ tag: 'meta' as const, attrs: { name: 'robots', content: 'noindex' } }],
+  hero: {
+    tagline: 'ページのアドレスをご確認ください。',
+    actions: [{ text: 'Amberのトップへ', link: import.meta.env.BASE_URL, icon: 'right-arrow' }],
+  },
+};
+---
+
+<StarlightPage frontmatter={frontmatter} />

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,7 +61,10 @@ func bootstrap(root, destination string) error {
 	}
 	defer os.RemoveAll(work)
 
-	source := filepath.Join(root, "compiler", "compiler.amber")
+	source := filepath.Join(work, "compiler.amber")
+	if err := assembleCompiler(root, source); err != nil {
+		return err
+	}
 	seed := filepath.Join(work, executable("seed"))
 	first := filepath.Join(work, executable("stage1"))
 	second := filepath.Join(work, executable("stage2"))
@@ -97,4 +101,34 @@ func bootstrap(root, destination string) error {
 		return fmt.Errorf("Go output changed between stage 2 and stage 3")
 	}
 	return os.Rename(second, destination)
+}
+
+func assembleCompiler(root, destination string) error {
+	dir := filepath.Join(root, "compiler")
+	entry := filepath.Join(dir, "compiler.amber")
+	var source bytes.Buffer
+	appendFile := func(path string) error {
+		part, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read compiler source: %w", err)
+		}
+		source.Write(part)
+		source.WriteByte('\n')
+		return nil
+	}
+	if err := appendFile(entry); err != nil {
+		return err
+	}
+	if err := filepath.WalkDir(dir, func(path string, item fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path != entry && item.Type().IsRegular() && filepath.Ext(path) == ".amber" {
+			return appendFile(path)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return os.WriteFile(destination, source.Bytes(), 0o600)
 }

@@ -1,0 +1,10 @@
+{
+  "name": "ebnf",
+  "scopeName": "source.ebnf",
+  "patterns": [
+    { "name": "string.quoted.double.ebnf", "begin": "\"", "end": "\"" },
+    { "name": "entity.name.type.ebnf", "match": "^\\s*[a-z][a-z-]*(?=\\s*=)" },
+    { "name": "constant.language.ebnf", "match": "\\b[A-Z][A-Z-]*\\b" },
+    { "name": "keyword.operator.ebnf", "match": "[=|;{}()\\[\\]]" }
+  ]
+}

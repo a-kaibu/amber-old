@@ -1,0 +1,101 @@
+fn statement(source: String, token: Token) -> Parsed effects {} {
+    if same(token.spelling, "let") {
+        let name = identifier(source, scan(source, token.end));
+        let value = expression(source, take(source, name.next, "="), 1);
+        let binding = three(name.code, " := ", value.code);
+        let use = three("\n_ = ", name.code, "\n");
+        return new Parsed(pair(binding, use), take(source, value.next, ";"));
+    }
+    if same(token.spelling, "return") {
+        let value = expression(source, scan(source, token.end), 1);
+        return new Parsed(three("return ", value.code, "\n"), take(source, value.next, ";"));
+    }
+    if same(token.spelling, "if") {
+        let condition = expression(source, scan(source, token.end), 1);
+        let yes = block(source, condition.next);
+        let code = three("if ", condition.code, yes.code);
+        if same(yes.next.spelling, "else") {
+            let no = block(source, scan(source, yes.next.end));
+            return new Parsed(three(code, " else", pair(no.code, "\n")), no.next);
+        }
+        return new Parsed(pair(code, "\n"), yes.next);
+    }
+    return new Parsed(error_at(token.start, pair("expected let, return, or if; found ", text.quote(token.spelling))), token);
+}
+
+fn statements(source: String, token: Token) -> Parsed effects {} {
+    if same(token.spelling, "}") {
+        return new Parsed("", scan(source, token.end));
+    }
+    let first = statement(source, token);
+    let rest = statements(source, first.next);
+    return new Parsed(pair(first.code, rest.code), rest.next);
+}
+
+fn block(source: String, token: Token) -> Parsed effects {} {
+    let content = statements(source, take(source, token, "{"));
+    return new Parsed(three(" {\n", content.code, "}"), content.next);
+}
+
+fn field_list(source: String, token: Token, closing: String) -> Fields effects {} {
+    if same(token.spelling, closing) {
+        return new Fields("", "", "", scan(source, token.end));
+    }
+    let field = identifier(source, token);
+    let kind = type_name(source, take(source, field.next, ":"));
+    let field_decl = three(field.code, " ", kind.code);
+    if same(kind.next.spelling, ",") {
+        let rest = field_list(source, scan(source, kind.next.end), closing);
+        if !same(rest.parameters, "") {
+            let declaration = three(field_decl, "\n", rest.declaration);
+            let parameters = three(field_decl, ", ", rest.parameters);
+            let arguments = three(field.code, ", ", rest.arguments);
+            return new Fields(declaration, parameters, arguments, rest.next);
+        }
+        return new Fields(pair(field_decl, "\n"), field_decl, field.code, rest.next);
+    }
+    let next = take(source, kind.next, closing);
+    return new Fields(pair(field_decl, "\n"), field_decl, field.code, next);
+}
+
+fn record(source: String, token: Token) -> Parsed effects {} {
+    let kind = identifier(source, token);
+    if same(token.spelling, "String") || same(token.spelling, "Bool") || same(token.spelling, "Int") {
+        return new Parsed(error_at(token.start, "cannot redeclare a built-in type"), kind.next);
+    }
+    let first = take(source, kind.next, "{");
+    let fields = field_list(source, first, "}");
+    let declaration = three(three("type ", kind.code, " struct {\n"), fields.declaration, "}\n");
+    let constructor = three(three("func ctor_", kind.code, "("), fields.parameters, ") ");
+    let body = three(pair(kind.code, " { return "), kind.code, three("{", fields.arguments, "} }\n"));
+    return new Parsed(three(declaration, constructor, body), fields.next);
+}
+
+fn function(source: String, token: Token) -> Parsed effects {} {
+    let name = identifier(source, token);
+    let params = field_list(source, take(source, name.next, "("), ")");
+    let output = type_name(source, take(source, params.next, "->"));
+    let from = take(source, take(source, take(source, output.next, "effects"), "{"), "}");
+    let body = block(source, from);
+    let head = three(three("func ", name.code, "("), params.parameters, pair(") ", output.code));
+    return new Parsed(three(head, body.code, "\n"), body.next);
+}
+
+fn declarations(source: String, token: Token) -> String effects {} {
+    return pair(basic_declarations(source, token), "func main() { amber.Main(a_main) }\n");
+}
+
+fn basic_declarations(source: String, token: Token) -> String effects {} {
+    if num.equal(token.kind, 0) {
+        return "";
+    }
+    if same(token.spelling, "struct") {
+        let decl = record(source, scan(source, token.end));
+        return pair(decl.code, basic_declarations(source, decl.next));
+    }
+    if same(token.spelling, "fn") {
+        let decl = function(source, scan(source, token.end));
+        return pair(decl.code, basic_declarations(source, decl.next));
+    }
+    return error_at(token.start, pair("expected a struct or fn declaration, found ", text.quote(token.spelling)));
+}

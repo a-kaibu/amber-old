@@ -1,0 +1,124 @@
+fn core_primary(ctx: Core, token: Token) -> Term effects {} {
+    let source = ctx.source;
+    let after = scan(source, token.end);
+    if token.kind == 2 {
+        let json_int = three("amber.Integer(", text.quote(token.spelling), ")");
+        return new Term(json_int, num.format(amber_number(token.spelling)), "Int", "true", after);
+    }
+    if same(token.spelling, "true") || same(token.spelling, "false") {
+        return new Term(token.spelling, token.spelling, "Bool", "true", after);
+    }
+    if same(token.spelling, "if") {
+        let condition = core_expression(ctx, after, 1);
+        let cond_check = require_kind(condition, "Bool");
+        let yes = core_expression(ctx, take(source, condition.next, "{"), 1);
+        let opposite = take(source, take(source, yes.next, "}"), "else");
+        let no = core_expression(ctx, take(source, opposite, "{"), 1);
+        let same_type = coerce(yes, no.kind);
+        let selected_type = join_kind(yes.kind, no.kind);
+        let go_yes = three(pair(" { return ", yes.go_code), " }; return ", no.go_code);
+        let go_code = three(three("func() amber.", base(selected_type), " { if "), condition.go_code, pair(go_yes, " }()"));
+        let smt = three(three("(ite ", condition.smt, " "), three(yes.smt, " ", no.smt), ")");
+        let safety = both(condition.safe, both(guarded(condition.smt, yes.safe), guarded(smt_unary("not", condition.smt), no.safe)));
+        return new Term(go_code, smt, selected_type, safety, take(source, no.next, "}"));
+    }
+    if same(token.spelling, "(") {
+        let term = core_expression(ctx, after, 1);
+        return new Term(term.go_code, term.smt, term.kind, term.safe, take(source, term.next, ")"));
+    }
+    if same(token.spelling, "!") || same(token.spelling, "-") {
+        let operand = core_primary(ctx, after);
+        if same(token.spelling, "!") {
+            let bool_check = require_kind(operand, "Bool");
+            return new Term(three("(!", operand.go_code, ")"), smt_unary("not", operand.smt), "Bool", operand.safe, operand.next);
+        }
+        let int_check = coerce(operand, "Int");
+        return new Term(three("amber.Neg(", operand.go_code, ")"), smt_unary("-", operand.smt), "Int", operand.safe, operand.next);
+    }
+    if same(token.spelling, "sim") && same(after.spelling, ".") {
+        let name = scan(source, after.end);
+        let key = take(source, take(source, name, "load"), "(");
+        if !ctx.calls {
+            let issue = error_at(token.start, "use state(key) in a storage contract");
+        }
+        return storage_read(ctx, key, ctx.state);
+    }
+    if same(token.spelling, "state") || same(token.spelling, "old_state") {
+        if ctx.calls || same(ctx.state, "") {
+            let issue = error_at(token.start, "state and old_state require a storage contract");
+        }
+        let key = take(source, after, "(");
+        if same(token.spelling, "old_state") {
+            return storage_read(ctx, key, "amber_store_initial");
+        }
+        return storage_read(ctx, key, ctx.state);
+    }
+    if same(after.spelling, "(") && token.kind == 1 {
+        return core_call(ctx, token, scan(source, after.end));
+    }
+    let local = binding(ctx.bindings, token.spelling, 0, after);
+    if same(local.kind, "") {
+        let unknown = error_at(token.start, pair("unknown scalar value ", token.spelling));
+    }
+    return local;
+}
+
+fn storage_read(ctx: Core, at: Token, current: String) -> Term effects {} {
+    if same(current, "") {
+        let issue = error_at(at.start, "storage operation requires the Storage effect");
+    }
+    let key = core_expression(ctx, at, 1);
+    let checked = coerce(key, "Int");
+    let code = three("amber_storage.Load(", key.go_code, ")");
+    let smt = smt_binary("select", current, key.smt);
+    return new Term(code, smt, "Int", key.safe, take(ctx.source, key.next, ")"));
+}
+
+fn join_kind(left: String, right: String) -> String effects {} {
+    if same(left, right) { return left; }
+    return "Int";
+}
+
+fn smt_op(op: String) -> String effects {} {
+    if same(op, "==") { return "="; }
+    if same(op, "!=") { return "distinct"; }
+    if same(op, "&&") { return "and"; }
+    if same(op, "||") { return "or"; }
+    return op;
+}
+
+fn operand_kind(op: String, left: Term, right: Term) -> String effects {} {
+    if same(op, "==") || same(op, "!=") {
+        let check = coerce(left, right.kind);
+        return "Bool";
+    }
+    if same(op, "&&") || same(op, "||") {
+        let lhs_ok = require_kind(left, "Bool");
+        let rhs_ok = require_kind(right, "Bool");
+        return "Bool";
+    }
+    let left_int = coerce(left, "Int");
+    let right_int = coerce(right, "Int");
+    if precedence(op) == 4 { return "Bool"; }
+    return "Int";
+}
+
+fn binary_safety(op: String, left: Term, right: Term) -> String effects {} {
+    if same(op, "&&") { return both(left.safe, guarded(left.smt, right.safe)); }
+    if same(op, "||") { return both(left.safe, guarded(smt_unary("not", left.smt), right.safe)); }
+    return both(left.safe, right.safe);
+}
+
+fn core_infix(ctx: Core, left: Term, minimum: Int) -> Term effects {} {
+    let op = left.next.spelling;
+    let priority = precedence(op);
+    if priority < minimum { return left; }
+    let right = core_expression(ctx, scan(ctx.source, left.next.end), step(priority));
+    let kind = operand_kind(op, left, right);
+    let term = new Term(binary(op, left.go_code, right.go_code), smt_binary(smt_op(op), left.smt, right.smt), kind, binary_safety(op, left, right), right.next);
+    return core_infix(ctx, term, minimum);
+}
+
+fn core_expression(ctx: Core, token: Token, minimum: Int) -> Term effects {} {
+    return core_infix(ctx, core_primary(ctx, token), minimum);
+}

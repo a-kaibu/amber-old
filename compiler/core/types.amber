@@ -1,0 +1,118 @@
+struct Core {
+    source: String,
+    declarations: Token,
+    bindings: String,
+    call_depth: Int,
+    calls: Bool,
+    state: String,
+}
+
+struct Term {
+    go_code: String,
+    smt: String,
+    kind: String,
+    safe: String,
+    next: Token,
+}
+
+struct Parameters {
+    bindings: String,
+    go_code: String,
+    smt_declarations: String,
+    domain: String,
+    go_check: String,
+    go_args: String,
+    go_decode: String,
+    count: Int,
+    next: Token,
+    argument_next: Token,
+}
+
+fn base(kind: String) -> String effects {} {
+    if same(kind, "Bool") { return "Bool"; }
+    return "Int";
+}
+
+fn pair_name(name: String, kind: String, value: String, bindings: String) -> String effects {} {
+    return pair(three(name, "\t", kind), three(pair("\t", value), "\n", bindings));
+}
+
+fn until_byte(data: String, at: Int, wanted: Int) -> Int effects {} {
+    let c = text.byte(data, at);
+    if c < 0 || c == wanted { return at; }
+    return until_byte(data, step(at), wanted);
+}
+
+fn binding(data: String, name: String, from: Int, token: Token) -> Term effects {} {
+    if from == text.length(data) {
+        return new Term("", "", "", "true", token);
+    }
+    let first = until_byte(data, from, 9);
+    let stop = until_byte(data, step(first), 9);
+    let end = until_byte(data, step(stop), 10);
+    if same(text.slice(data, from, first), name) {
+        return new Term(pair("a_", name), text.slice(data, step(stop), end), text.slice(data, step(first), stop), "true", token);
+    }
+    return binding(data, name, step(end), token);
+}
+
+fn declaration(ctx: Core, token: Token, keyword: String, name: String) -> Token effects {} {
+    if token.kind == 0 { return token; }
+    if same(token.spelling, keyword) {
+        let id = scan(ctx.source, token.end);
+        if same(id.spelling, name) { return id; }
+    }
+    return declaration(ctx, scan(ctx.source, token.end), keyword, name);
+}
+
+fn recognized_type(ctx: Core, token: Token) -> Token effects {} {
+    if same(token.spelling, "Int") || same(token.spelling, "Bool") { return scan(ctx.source, token.end); }
+    let found = declaration(ctx, ctx.declarations, "type", token.spelling);
+    if token.kind != 1 || found.kind == 0 {
+        let issue = error_at(token.start, pair("unknown scalar type ", token.spelling));
+    }
+    return scan(ctx.source, token.end);
+}
+
+fn require_kind(value: Term, expected: String) -> String effects {} {
+    if same(value.kind, expected) { return ""; }
+    return error_at(value.next.start, three(pair("expected ", expected), ", got ", value.kind));
+}
+
+fn coerce(value: Term, expected: String) -> String effects {} {
+    if same(value.kind, expected) { return ""; }
+    if same(base(value.kind), "Int") && same(base(expected), "Int") && (same(value.kind, "Int") || same(expected, "Int")) { return ""; }
+    return require_kind(value, expected);
+}
+
+fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} {
+    let equal_token = scan(ctx.source, id.end);
+    let integer_token = take(ctx.source, equal_token, "=");
+    let where_token = take(ctx.source, integer_token, "Int");
+    let formal = pair_name("self", "Int", value, "");
+    let pure = new Core(ctx.source, ctx.declarations, formal, ctx.call_depth, false, "");
+    let pred = core_expression(pure, take(ctx.source, where_token, "where"), 1);
+    let check = require_kind(pred, "Bool");
+    return new Term(pred.go_code, pred.smt, pred.kind, pred.safe, take(ctx.source, pred.next, ";"));
+}
+
+fn domain(ctx: Core, kind: String, value: Term) -> String effects {} {
+    if same(kind, "Int") || same(kind, "Bool") { return "true"; }
+    let id = declaration(ctx, ctx.declarations, "type", kind);
+    return refinement_predicate(ctx, id, value.smt).smt;
+}
+
+fn go_domain(kind: String, name: String) -> String effects {} {
+    if same(kind, "Bool") { return "true"; }
+    let present = pair(name, " != nil");
+    if same(kind, "Int") { return present; }
+    let predicate = three(pair("refine_", kind), "(", pair(name, ")"));
+    return go_and(present, predicate);
+}
+
+fn check_name(source: String, token: Token) -> Parsed effects {} {
+    if same(token.spelling, "property") || same(token.spelling, "cases") || same(token.spelling, "expect") || same(token.spelling, "private") || same(token.spelling, "state") || same(token.spelling, "old_state") || same(token.spelling, "sim") {
+        return new Parsed(error_at(token.start, "reserved verified keyword"), token);
+    }
+    return identifier(source, token);
+}

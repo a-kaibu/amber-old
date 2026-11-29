@@ -1,0 +1,42 @@
+fn smt_unary(op: String, value: String) -> String effects {} {
+    return three(pair("(", op), pair(" ", value), ")");
+}
+
+fn smt_binary(op: String, left: String, right: String) -> String effects {} {
+    return three(pair("(", op), three(pair(" ", left), " ", right), ")");
+}
+
+fn both(left: String, right: String) -> String effects {} {
+    if same(left, "true") { return right; }
+    if same(right, "true") { return left; }
+    return smt_binary("and", left, right);
+}
+
+fn guarded(path: String, required: String) -> String effects {} {
+    if same(required, "true") { return required; }
+    return smt_binary("=>", path, required);
+}
+
+fn go_and(left: String, right: String) -> String effects {} {
+    if same(left, "true") { return right; }
+    return three(pair("(", left), " && ", pair(right, ")"));
+}
+
+fn solver_preamble(declarations_code: String, assertion: String) -> String effects {} {
+    return three("(set-option :timeout 5000)\n", declarations_code, three("(assert ", assertion, ")\n(check-sat)\n"));
+}
+
+fn solved(answer: String, expected: String) -> Bool effects {} {
+    let length = text.length(expected);
+    return text.length(answer) > length && same(text.slice(answer, 0, length), expected) && (text.byte(answer, length) == 10 || text.byte(answer, length) == 13);
+}
+
+fn establish(position: Int, declarations_code: String, formula: String, expected: String, description: String) -> String effects {} {
+    let query = solver_preamble(declarations_code, formula);
+    let answer = text.solve(query);
+    if solved(answer, expected) { return ""; }
+    if solved(answer, "sat") {
+        return error_at(position, three(description, "\n", text.solve(pair(query, "(get-model)\n"))));
+    }
+    return error_at(position, three(description, "\nsolver: ", answer));
+}

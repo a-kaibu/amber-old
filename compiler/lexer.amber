@@ -1,0 +1,149 @@
+struct Token {
+    kind: Int,
+    spelling: String,
+    start: Int,
+    end: Int,
+}
+
+struct Parsed {
+    code: String,
+    next: Token,
+}
+
+struct Fields {
+    declaration: String,
+    parameters: String,
+    arguments: String,
+    next: Token,
+}
+
+fn pair(left: String, right: String) -> String effects {} {
+    return text.concat(left, right);
+}
+
+fn three(left: String, middle: String, right: String) -> String effects {} {
+    return text.concat(left, text.concat(middle, right));
+}
+
+fn step(at: Int) -> Int effects {} {
+    return num.add(at, 1);
+}
+
+fn same(left: String, right: String) -> Bool effects {} {
+    return text.equal(left, right);
+}
+
+fn digit(c: Int) -> Bool effects {} {
+    return !num.less(c, 48) && !num.less(57, c);
+}
+
+fn letter(c: Int) -> Bool effects {} {
+    return (!num.less(c, 65) && !num.less(90, c)) || (!num.less(c, 97) && !num.less(122, c)) || num.equal(c, 95);
+}
+
+fn identifier_end(source: String, at: Int) -> Int effects {} {
+    let c = text.byte(source, at);
+    if digit(c) || letter(c) {
+        return identifier_end(source, step(at));
+    }
+    return at;
+}
+
+fn integer_end(source: String, at: Int) -> Int effects {} {
+    if digit(text.byte(source, at)) {
+        return integer_end(source, step(at));
+    }
+    return at;
+}
+
+fn line_end(source: String, at: Int) -> Int effects {} {
+    let c = text.byte(source, at);
+    if num.less(c, 0) || num.equal(c, 10) || num.equal(c, 13) {
+        return at;
+    }
+    return line_end(source, step(at));
+}
+
+fn skip(source: String, at: Int) -> Int effects {} {
+    let c = text.byte(source, at);
+    if num.equal(c, 32) || num.equal(c, 9) || num.equal(c, 10) || num.equal(c, 13) {
+        return skip(source, step(at));
+    }
+    if num.equal(c, 47) && num.equal(text.byte(source, step(at)), 47) {
+        return skip(source, line_end(source, num.add(at, 2)));
+    }
+    return at;
+}
+
+fn error_at(at: Int, message: String) -> String effects {} {
+    return text.fail(three(pair("byte ", num.format(at)), ": ", message));
+}
+
+fn string_end(source: String, at: Int, start: Int) -> Int effects {} {
+    let c = text.byte(source, at);
+    if num.less(c, 0) || num.equal(c, 10) || num.equal(c, 13) {
+        let message = error_at(start, "unterminated string literal");
+        return at;
+    }
+    if num.equal(c, 34) {
+        return step(at);
+    }
+    if num.equal(c, 92) {
+        return string_end(source, num.add(at, 2), start);
+    }
+    return string_end(source, step(at), start);
+}
+
+fn scan(source: String, from: Int) -> Token effects {} {
+    let at = skip(source, from);
+    let c = text.byte(source, at);
+    if num.less(c, 0) {
+        return new Token(0, "<eof>", at, at);
+    }
+    if letter(c) {
+        let end = identifier_end(source, step(at));
+        return new Token(1, text.slice(source, at, end), at, end);
+    }
+    if digit(c) {
+        let end = integer_end(source, step(at));
+        if num.less(1000, num.sub(end, at)) {
+            let message = error_at(at, "integer literal exceeds 1000 digits");
+        }
+        return new Token(2, text.slice(source, at, end), at, end);
+    }
+    if num.equal(c, 34) {
+        let end = string_end(source, step(at), at);
+        let literal = text.literal(text.slice(source, at, end), at);
+        return new Token(3, literal, at, end);
+    }
+    let after = step(at);
+    let char = text.slice(source, at, after);
+    if num.less(after, text.length(source)) {
+        let two = text.slice(source, at, step(after));
+        if same(two, "->") || same(two, "=>") || same(two, "==") || same(two, "!=") || same(two, "<=") || same(two, ">=") || same(two, "&&") || same(two, "||") {
+            return new Token(4, two, at, step(after));
+        }
+    }
+    if same(char, "(") || same(char, ")") || same(char, "{") || same(char, "}") || same(char, ",") || same(char, ":") || same(char, ";") || same(char, ".") || same(char, "=") || same(char, "+") || same(char, "-") || same(char, "*") || same(char, "<") || same(char, ">") || same(char, "!") {
+        return new Token(4, char, at, after);
+    }
+    return new Token(4, error_at(at, pair("unexpected character ", text.quote(char))), at, after);
+}
+
+fn take(source: String, token: Token, expected: String) -> Token effects {} {
+    if same(token.spelling, expected) {
+        return scan(source, token.end);
+    }
+    return new Token(0, error_at(token.start, three(pair("expected ", text.quote(expected)), ", found ", text.quote(token.spelling))), token.start, token.end);
+}
+
+fn reserved(name: String) -> Bool effects {} {
+    return same(name, "module") || same(name, "layer") || same(name, "struct") || same(name, "fn") || same(name, "effects") || same(name, "let") || same(name, "return") || same(name, "if") || same(name, "else") || same(name, "new") || same(name, "true") || same(name, "false") || same(name, "requires") || same(name, "ensures") || same(name, "type") || same(name, "enum") || same(name, "extern") || same(name, "match") || same(name, "self") || same(name, "result") || same(name, "text") || same(name, "num");
+}
+
+fn identifier(source: String, token: Token) -> Parsed effects {} {
+    if num.equal(token.kind, 1) && !reserved(token.spelling) {
+        return new Parsed(pair("a_", token.spelling), scan(source, token.end));
+    }
+    return new Parsed(error_at(token.start, pair("expected identifier, found ", text.quote(token.spelling))), token);
+}

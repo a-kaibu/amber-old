@@ -1,0 +1,130 @@
+{
+  "name": "amber",
+  "displayName": "Amber",
+  "scopeName": "source.amber",
+  "fileTypes": [
+    "amber"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.amber",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.amber",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "name": "constant.character.escape.amber",
+              "match": "\\\\(?:[abfnrtv\\\\\"']|[0-7]{3}|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})"
+            }
+          ]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn|type|enum|struct|property|simulation|protocol)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.amber"
+            },
+            "2": {
+              "name": "entity.name.function.amber"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.amber",
+          "match": "\\b(?:module|layer|private|let|return|if|else|match|where|new|requires|ensures|effects|extern|go|checked|trusted|as|parallel|and|linear|seeds|fail_writes|faults|invariant|cases|expect|states|initial|via|terminal|forbid|transition|finish)\\b"
+        },
+        {
+          "name": "variable.language.amber",
+          "match": "\\b(?:self|result)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.amber",
+          "match": "\\b(?:true|false)\\b"
+        },
+        {
+          "name": "constant.numeric.integer.amber",
+          "match": "\\b[0-9]+\\b"
+        },
+        {
+          "name": "invalid.deprecated.hole.amber",
+          "match": "\\?[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.amber",
+          "match": "\\b(?:Int|Bool|String|Option|Result|Pair|Index|Vector)\\b"
+        },
+        {
+          "name": "entity.name.type.amber",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "name": "entity.name.function.amber",
+          "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*(?:\\(|::<))"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.amber",
+          "match": "::|->|=>|==|!=|<=|>=|&&|\\|\\||[=!<>+*\\-]"
+        }
+      ]
+    }
+  }
+}

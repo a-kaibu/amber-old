@@ -1,0 +1,150 @@
+fn type_name(source: String, token: Token) -> Parsed effects {} {
+    if same(token.spelling, "String") || same(token.spelling, "Int") || same(token.spelling, "Bool") {
+        return new Parsed(pair("amber.", token.spelling), scan(source, token.end));
+    }
+    return identifier(source, token);
+}
+
+fn primitive(source: String, token: Token) -> Parsed effects {} {
+    let name = take(source, scan(source, token.end), ".");
+    let op = name.spelling;
+    if same(token.spelling, "text") && same(op, "solve") {
+        let module_name = take(source, scan(source, 0), "module");
+        if !same(module_name.spelling, "compiler") {
+            return new Parsed(error_at(name.start, "solver access is reserved for the compiler module"), name);
+        }
+    }
+    let helper = if_primitive(token.spelling, op);
+    if !same(helper, "") {
+        return new Parsed(pair("amber.", helper), scan(source, name.end));
+    }
+    return new Parsed(error_at(name.start, pair("unknown primitive ", op)), name);
+}
+
+fn if_primitive(namespace: String, op: String) -> String effects {} {
+    if same(namespace, "text") {
+        if same(op, "byte") { return "Byte"; }
+        if same(op, "concat") { return "Concat"; }
+        if same(op, "equal") { return "TextEqual"; }
+        if same(op, "fail") { return "Fail"; }
+        if same(op, "length") { return "Length"; }
+        if same(op, "literal") { return "Literal"; }
+        if same(op, "quote") { return "Quote"; }
+        if same(op, "slice") { return "Slice"; }
+        if same(op, "solve") { return "Solve"; }
+        return "";
+    }
+    if same(op, "add") { return "Add"; }
+    if same(op, "sub") { return "Sub"; }
+    if same(op, "mul") { return "Mul"; }
+    if same(op, "less") { return "Less"; }
+    if same(op, "equal") { return "IntEqual"; }
+    if same(op, "format") { return "Format"; }
+    return "";
+}
+
+fn args(source: String, token: Token) -> Parsed effects {} {
+    if same(token.spelling, ")") {
+        return new Parsed("", scan(source, token.end));
+    }
+    let value = expression(source, token, 1);
+    if same(value.next.spelling, ",") {
+        let rest = args(source, scan(source, value.next.end));
+        if same(rest.code, "") {
+            return new Parsed(value.code, rest.next);
+        }
+        return new Parsed(three(value.code, ", ", rest.code), rest.next);
+    }
+    return new Parsed(value.code, take(source, value.next, ")"));
+}
+
+fn primary(source: String, token: Token) -> Parsed effects {} {
+    if num.equal(token.kind, 2) {
+        return new Parsed(three("amber.Integer(", text.quote(token.spelling), ")"), scan(source, token.end));
+    }
+    if num.equal(token.kind, 3) || same(token.spelling, "true") || same(token.spelling, "false") {
+        return new Parsed(token.spelling, scan(source, token.end));
+    }
+    if same(token.spelling, "(") {
+        let nested = expression(source, scan(source, token.end), 1);
+        return new Parsed(three("(", nested.code, ")"), take(source, nested.next, ")"));
+    }
+    if same(token.spelling, "new") {
+        let kind = identifier(source, scan(source, token.end));
+        let values = args(source, take(source, kind.next, "("));
+        return new Parsed(three(pair("ctor_", kind.code), "(", pair(values.code, ")")), values.next);
+    }
+    if same(token.spelling, "text") || same(token.spelling, "num") {
+        return primitive(source, token);
+    }
+    return identifier(source, token);
+}
+
+fn postfix(source: String, value: Parsed) -> Parsed effects {} {
+    if same(value.next.spelling, "(") {
+        let values = args(source, scan(source, value.next.end));
+        return postfix(source, new Parsed(three(value.code, "(", pair(values.code, ")")), values.next));
+    }
+    if same(value.next.spelling, ".") {
+        let field = identifier(source, scan(source, value.next.end));
+        return postfix(source, new Parsed(three(value.code, ".", field.code), field.next));
+    }
+    return value;
+}
+
+fn prefix(source: String, token: Token) -> Parsed effects {} {
+    if same(token.spelling, "!") || same(token.spelling, "-") {
+        let value = prefix(source, scan(source, token.end));
+        if same(token.spelling, "!") {
+            return new Parsed(three("(!", value.code, ")"), value.next);
+        }
+        return new Parsed(three("amber.Neg(", value.code, ")"), value.next);
+    }
+    return postfix(source, primary(source, token));
+}
+
+fn precedence(op: String) -> Int effects {} {
+    if same(op, "||") { return 1; }
+    if same(op, "&&") { return 2; }
+    if same(op, "==") || same(op, "!=") { return 3; }
+    if same(op, "<") || same(op, "<=") || same(op, ">") || same(op, ">=") { return 4; }
+    if same(op, "+") || same(op, "-") { return 5; }
+    if same(op, "*") { return 6; }
+    return 0;
+}
+
+fn binary_helper(op: String) -> String effects {} {
+    if same(op, "+") { return "amber.Add"; }
+    if same(op, "-") { return "amber.Sub"; }
+    if same(op, "*") { return "amber.Mul"; }
+    if same(op, "<") { return "amber.Less"; }
+    if same(op, "<=") { return "amber.LessEqual"; }
+    if same(op, ">") { return "amber.Greater"; }
+    if same(op, ">=") { return "amber.GreaterEqual"; }
+    return "amber.Equal";
+}
+
+fn binary(op: String, left: String, right: String) -> String effects {} {
+    if same(op, "&&") || same(op, "||") {
+        return three(pair("(", left), three(" ", op, " "), pair(right, ")"));
+    }
+    let call = three(pair(binary_helper(op), "("), three(left, ", ", right), ")");
+    if same(op, "!=") {
+        return three("(!", call, ")");
+    }
+    return call;
+}
+
+fn infix(source: String, left: Parsed, minimum: Int) -> Parsed effects {} {
+    let priority = precedence(left.next.spelling);
+    if num.less(priority, minimum) {
+        return left;
+    }
+    let right = expression(source, scan(source, left.next.end), step(priority));
+    let value = binary(left.next.spelling, left.code, right.code);
+    return infix(source, new Parsed(value, right.next), minimum);
+}
+
+fn expression(source: String, token: Token, minimum: Int) -> Parsed effects {} {
+    return infix(source, prefix(source, token), minimum);
+}

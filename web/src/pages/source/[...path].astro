@@ -1,0 +1,29 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { Code } from '@astrojs/starlight/components';
+import { readSource, sourceGroups, sourceSlug } from '../../lib/amber-source.mjs';
+
+export function getStaticPaths() {
+  return sourceGroups.flatMap(({ files }) =>
+    files.map((file) => ({ params: { path: sourceSlug(file) }, props: { file } })),
+  );
+}
+
+const { file } = Astro.props;
+const code = await readSource(file);
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const title = file.split('/').at(-1);
+const github = 'https://github.com/a-kaibu/amber/blob/main/' + file.split('/').map(encodeURIComponent).join('/');
+---
+
+<StarlightPage frontmatter={{ title, description: `${file} のAmberソースコード。`, tableOfContents: false }}>
+  <nav class="source-nav" aria-label="ソースのナビゲーション">
+    <a href={`${base}/source/`}>ソース一覧</a>
+    <a href={github}>GitHubで開く</a>
+  </nav>
+  <Code lang="amber" code={code} title={file} />
+</StarlightPage>
+
+<style>
+  .source-nav { display: flex; flex-wrap: wrap; gap: 1.2rem; margin-bottom: 1.2rem; }
+</style>

@@ -1,0 +1,94 @@
+:root {
+  --sl-color-accent-low: #392415;
+  --sl-color-accent: #e89f49;
+  --sl-color-accent-high: #ffdbac;
+  --sl-color-bg: #151311;
+  --sl-color-bg-nav: #1c1814;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #ffead2;
+  --sl-color-accent: #99520d;
+  --sl-color-accent-high: #643108;
+  --sl-color-bg: #fffdf8;
+  --sl-color-bg-nav: #faf4e9;
+}
+
+.hero h1 {
+  letter-spacing: -0.055em;
+  line-height: 1.15;
+}
+
+.hero:has(.amber-hero-code) > .hero-html {
+  order: 2;
+  width: 100%;
+  max-width: 31rem;
+  min-width: 0;
+}
+
+@media (max-width: 49.99rem) {
+  .hero:has(.amber-hero-code) { gap: 1.8rem; }
+}
+
+.amber-hero-code {
+  width: 100%;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid #4d3626;
+  border-radius: 1rem;
+  background: #1b1714;
+  color: #f0dcc4;
+  box-shadow: 0 1.5rem 4rem #301b1340;
+  text-align: start;
+}
+
+.amber-hero-code figcaption {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.7rem 1rem;
+  border-bottom: 1px solid #493429;
+  background: #292017;
+  color: #e2c9ad;
+  font: 0.813rem var(--sl-font-mono);
+}
+
+.amber-mark {
+  width: 0.57rem;
+  height: 0.57rem;
+  transform: rotate(45deg);
+  border-radius: 2px;
+  background: #f0b15e;
+}
+
+.amber-hero-code pre {
+  margin: 0;
+  overflow-x: auto;
+  padding: clamp(0.8rem, 3vw, 1.45rem);
+  font: clamp(0.73rem, 1.25vw, 0.9rem)/1.65 var(--sl-font-mono);
+}
+
+.amber-hero-code code { font: inherit; }
+.amber-keyword { color: #ffc579; }
+.amber-function { color: #f7dbb1; }
+.amber-number { color: #b7d698; }
+
+.amber-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+}
+
+.amber-links a {
+  display: grid;
+  gap: 0.35rem;
+  padding: 1.2rem 1.35rem;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.7rem;
+  background: var(--sl-color-bg-nav);
+  text-decoration: none !important;
+}
+
+.amber-links a:hover { border-color: var(--sl-color-accent); }
+.amber-links strong { color: var(--sl-color-white); }
+.amber-links span { color: var(--sl-color-gray-2); font-size: 0.94rem; }

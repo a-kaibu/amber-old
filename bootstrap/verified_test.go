@@ -99,7 +99,7 @@ property fee_is_correct() effects {} {
 		library := t.TempDir()
 		generated := filepath.Join(library, "generated.go")
 		invoke(t, "", "package", example, "storageexample", generated)
-		writeFile(t, filepath.Join(library, "go.mod"), "module storageexample\n\ngo 1.18\n\n"+
+		writeFile(t, filepath.Join(library, "go.mod"), "module storageexample\n\ngo 1.27.0\n\n"+
 			"require github.com/a-kaibu/amber v0.0.0\n"+
 			"replace github.com/a-kaibu/amber => "+strconv.Quote(filepath.ToSlash(root))+"\n")
 		writeFile(t, filepath.Join(library, "storage_test.go"), `
