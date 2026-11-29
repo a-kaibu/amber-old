@@ -65,7 +65,7 @@ impl Lowering<'_, '_> {
             match operation {
                 Instruction::Primitive(result, primitive, arguments) => {
                     self.arguments(code, arguments)?;
-                    self.primitive(code, *primitive)?;
+                    self.primitive(code, *primitive);
                     self.save(code, &[*result]);
                 }
                 Instruction::Call(results, function, arguments) => {
@@ -103,21 +103,18 @@ impl Lowering<'_, '_> {
         Ok(())
     }
 
-    fn primitive(&mut self, code: &mut Vec<u8>, builtin: Builtin) -> Answer<()> {
+    fn primitive(&mut self, code: &mut Vec<u8>, builtin: Builtin) {
         let helper = match builtin {
             Builtin::Add => Some("add"),
             Builtin::Sub => Some("sub"),
             Builtin::Mul => Some("mul"),
-            Builtin::Div | Builtin::Mod => {
-                if self.runtime.is_some() {
-                    return Err(
-                        "arbitrary-precision Wasm division requires the Amber runtime".into(),
-                    );
-                }
+            Builtin::Div | Builtin::Mod if self.runtime.is_none() => {
                 self.uses_division = true;
                 self.word_division(code, builtin);
-                return Ok(());
+                return;
             }
+            Builtin::Div => Some("div"),
+            Builtin::Mod => Some("mod"),
             Builtin::Neg => Some("neg"),
             Builtin::Not => None,
             Builtin::Equal | Builtin::IntEqual | Builtin::Different => Some("equal"),
@@ -132,7 +129,6 @@ impl Lowering<'_, '_> {
             .zip(helper)
             .map_or(0, |(runtime, name)| runtime.helper_index(name) as i64 + 1);
         record(code, numeric_tag(builtin), index);
-        Ok(())
     }
 
     fn word_division(&self, code: &mut Vec<u8>, builtin: Builtin) {

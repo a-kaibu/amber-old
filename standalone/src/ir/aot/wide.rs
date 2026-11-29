@@ -47,7 +47,7 @@ impl Wide {
             }
         }
         if runtime.functions.count != runtime.bodies.count
-            || ["add", "sub", "mul", "neg", "compare", "equal"]
+            || ["add", "sub", "mul", "div", "mod", "neg", "compare", "equal"]
                 .iter()
                 .any(|name| {
                     runtime

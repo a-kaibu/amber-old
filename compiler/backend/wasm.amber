@@ -29,7 +29,7 @@ fn wasm_numeric_operation(tag: Int, helper: Int) -> String effects {} {
         if tag == 26 { return "\x81"; } // i64.rem_s
     } else {
         let call = pair("\x10", binary_uleb(helper - 1));
-        if 10 <= tag && tag <= 13 { return call; }
+        if (10 <= tag && tag <= 13) || tag == 25 || tag == 26 { return call; }
         if tag == 15 { return pair(call, "\xad"); }
         if tag == 16 { return pair(call, "\x45\xad"); }
         if tag == 17 { return pair(call, "\x41\x00\x48\xad"); }

@@ -948,6 +948,44 @@ jobs:
           grep -q 'division requires the Amber runtime' build/word-overflow-error
           PATH= "$amber" build build/word-division-overflow.amber -o build/word-division-fallback
           PATH= build/word-division-fallback
+      - name: Generate arbitrary-precision Wasm quotient and remainder
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=build/wide-division.amber
+          python3 - "$source" <<'PY'
+          import sys
+          from pathlib import Path
+          from random import Random
+          helpers = Path("standalone/tests/native_division.amber").read_text().split("fn main()", 1)[0]
+          a, b = (1 << 521) + 19, (1 << 131) + 7
+          cases = [(a, b), (-a, b), (a, -b), (-a, -b), (0, b), (7, a), (-7, a),
+                   (-a * b, -b), (-((1 << 256) - 1) * b - 1, b), (-a, 1), (a, -1)]
+          prng = Random(20261130)
+          for _ in range(16):
+              x = prng.randint(-(1 << 500), 1 << 500)
+              y = prng.randint(-(1 << 150), 1 << 150) or 1
+              cases.append((x, y))
+          checks = []
+          for x, y in cases:
+              remainder = x % abs(y)
+              quotient = (x - remainder) // y
+              checks.append(f"quotient({x}, {y}) == {quotient} && remainder({x}, {y}) == {remainder}")
+          Path(sys.argv[1]).write_text(helpers + "fn main() -> Bool effects {} { return "
+                                      + "\n    && ".join(checks) + "; }\n", encoding="utf-8")
+          PY
+          targets=(--target wasm32-wasip3 --target wasm32-browser)
+          PATH= "$amber" build "$source" --aot "${targets[@]}" --out-dir build/wide-division-native
+          PATH= build/wasmtime run --dir . "$wasm" build "$source" --aot "${targets[@]}" --out-dir build/wide-division-wasi
+          diff -rq build/wide-division-native build/wide-division-wasi
+          PATH= build/wasmtime run build/wide-division-native/wasm32-wasip3.wasm
+          PATH= "$amber" run "$source" main | grep -Fq '"result":true'
+          node --input-type=module -e '
+            import {readFileSync} from "node:fs";
+            const {instance} = await WebAssembly.instantiate(readFileSync("build/wide-division-native/wasm32-browser.wasm"));
+            if (instance.exports.main() !== 1 || instance.exports.main() !== 1) process.exit(1);
+          '
       - name: Independently check storage and random-number proofs
         run: |
           set -eu

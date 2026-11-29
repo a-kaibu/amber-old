@@ -96,9 +96,15 @@
     (call $finish (local.get $out)))
 
   (func $absolute-sub (param $left i32) (param $right i32) (param $negative i32) (result i64)
-    (local $size i32) (local $out i32) (local $i i32) (local $borrow i64) (local $a i64) (local $b i64)
+    (local $out i32)
+    (local.set $out (call $new (i32.load (local.get $left)) (local.get $negative)))
+    (call $subtract-words (local.get $out) (local.get $left) (local.get $right))
+    (call $finish (local.get $out)))
+
+  ;; out may alias left. The caller has established |left| >= |right|.
+  (func $subtract-words (param $out i32) (param $left i32) (param $right i32)
+    (local $size i32) (local $i i32) (local $borrow i64) (local $a i64) (local $b i64)
     (local.set $size (i32.load (local.get $left)))
-    (local.set $out (call $new (local.get $size) (local.get $negative)))
     (block $done
       (loop $step
         (br_if $done (i32.ge_u (local.get $i) (local.get $size)))
@@ -108,8 +114,7 @@
           (i32.wrap_i64 (i64.sub (local.get $a) (local.get $b))))
         (local.set $borrow (i64.extend_i32_u (i64.lt_u (local.get $a) (local.get $b))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
-        (br $step)))
-    (call $finish (local.get $out)))
+        (br $step))))
 
   (func $add-or-sub (param $left i32) (param $right i32) (param $subtract i32) (result i64)
     (local $left-sign i32) (local $right-sign i32)
@@ -173,4 +178,88 @@
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $rows)))
     (call $finish (local.get $out)))
+
+  ;; The remainder has space for one carry word beyond the divisor's length.
+  (func $shift-in (param $remainder i32) (param $carry i32)
+    (local $size i32) (local $i i32) (local $address i32) (local $word i32)
+    (local.set $size (i32.load (local.get $remainder)))
+    (block $done
+      (loop $step
+        (br_if $done (i32.eq (local.get $i) (local.get $size)))
+        (local.set $address (call $address (local.get $remainder) (local.get $i)))
+        (local.set $word (i32.load (local.get $address)))
+        (i32.store (local.get $address)
+          (i32.or (i32.shl (local.get $word) (i32.const 1)) (local.get $carry)))
+        (local.set $carry (i32.shr_u (local.get $word) (i32.const 31)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $step)))
+    (if (local.get $carry)
+      (then
+        (i32.store (call $address (local.get $remainder) (local.get $size)) (local.get $carry))
+        (i32.store (local.get $remainder) (i32.add (local.get $size) (i32.const 1))))))
+
+  (func $increment (param $number i32)
+    (local $i i32) (local $address i32) (local $digit i32)
+    (block $done
+      (loop $carry
+        (local.set $address (call $address (local.get $number) (local.get $i)))
+        (local.set $digit (i32.add (i32.load (local.get $address)) (i32.const 1)))
+        (i32.store (local.get $address) (local.get $digit))
+        (br_if $done (local.get $digit))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $carry))))
+
+  (func $divide (param $left i32) (param $right i32) (result i64 i64)
+    (local $quotient i32) (local $remainder i32) (local $qlen i32) (local $rlen i32)
+    (local $i i32) (local $bit i32) (local $word i32) (local $digit i32)
+    (local.set $i (i32.load (local.get $left)))
+    (local.set $rlen (i32.load (local.get $right)))
+    (if (i32.eqz (local.get $rlen)) (then unreachable))
+    (local.set $qlen (i32.add (local.get $i) (i32.const 1)))
+    (local.set $quotient
+      (call $new (local.get $qlen)
+        (i32.xor (i32.load offset=4 (local.get $left)) (i32.load offset=4 (local.get $right)))))
+    (memory.fill (call $address (local.get $quotient) (i32.const 0))
+      (i32.const 0) (i32.shl (local.get $qlen) (i32.const 2)))
+    (local.set $remainder (call $new (i32.add (local.get $rlen) (i32.const 1)) (i32.const 0)))
+    (i32.store (local.get $remainder) (i32.const 0))
+    (block $done
+      (loop $words
+        (br_if $done (i32.eqz (local.get $i)))
+        (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+        (local.set $word (i32.load (call $address (local.get $left) (local.get $i))))
+        (local.set $bit (i32.const 32))
+        (local.set $digit (i32.const 0))
+        (loop $bits
+          (local.set $bit (i32.sub (local.get $bit) (i32.const 1)))
+          (call $shift-in (local.get $remainder)
+            (i32.and (i32.shr_u (local.get $word) (local.get $bit)) (i32.const 1)))
+          (if (i32.ge_s (call $absolute-compare (local.get $remainder) (local.get $right)) (i32.const 0))
+            (then
+              (call $subtract-words (local.get $remainder) (local.get $remainder) (local.get $right))
+              (drop (call $finish (local.get $remainder)))
+              (local.set $digit (i32.or (local.get $digit) (i32.shl (i32.const 1) (local.get $bit))))))
+          (br_if $bits (local.get $bit)))
+        (i32.store (call $address (local.get $quotient) (local.get $i)) (local.get $digit))
+        (br $words)))
+    ;; A negative dividend with a nonzero remainder needs one more unit of
+    ;; quotient magnitude. Replace the remainder by |right| - remainder.
+    (if (i32.and (i32.load offset=4 (local.get $left))
+                 (i32.ne (i32.load (local.get $remainder)) (i32.const 0)))
+      (then
+        (call $increment (local.get $quotient))
+        (local.set $remainder (i32.wrap_i64 (call $absolute-sub (local.get $right) (local.get $remainder) (i32.const 0))))))
+    (call $finish (local.get $quotient))
+    (i64.extend_i32_u (local.get $remainder)))
+
+  (func (export "div") (param $left i64) (param $right i64) (result i64)
+    (call $divide (i32.wrap_i64 (local.get $left)) (i32.wrap_i64 (local.get $right)))
+    (drop))
+
+  (func (export "mod") (param $left i64) (param $right i64) (result i64)
+    (local $remainder i64)
+    (call $divide (i32.wrap_i64 (local.get $left)) (i32.wrap_i64 (local.get $right)))
+    (local.set $remainder)
+    (drop)
+    (local.get $remainder))
 )
