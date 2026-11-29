@@ -1,10 +1,14 @@
-use super::{Answer, BTreeSet, Builtin, Op, Program, Value};
+use super::{Answer, BTreeSet, Builtin, Program, Value, ssa};
 
 pub(in crate::ir) mod aarch64;
 pub(super) mod bounds;
 pub(in crate::ir) mod macho;
 pub(in crate::ir) mod pe;
+mod wasm_code;
 mod wide;
+mod x86_code;
+
+use x86_code::emit as x86_64;
 
 pub(super) fn elf(program: &Program, entry: usize, reachable: &BTreeSet<usize>) -> Answer<Vec<u8>> {
     let startup = [
@@ -15,140 +19,6 @@ pub(super) fn elf(program: &Program, entry: usize, reachable: &BTreeSet<usize>) 
     ];
     let code = x86_64(program, entry, reachable, &startup)?;
     Ok(elf_executable(&code, 62, 4096))
-}
-
-fn x86_64(
-    program: &Program,
-    entry: usize,
-    reachable: &BTreeSet<usize>,
-    startup: &[u8],
-) -> Answer<Vec<u8>> {
-    let mut code = vec![0xe8]; // call the entry function
-    let mut calls = vec![(relocation(&mut code), entry)];
-    code.extend_from_slice(startup);
-    let mut labels = vec![0; program.functions.len()];
-    for &index in reachable {
-        labels[index] = code.len();
-        let function = &program.functions[index];
-        let arity = program.symbols.signatures[index].inputs.len();
-        code.extend([0x55, 0x48, 0x89, 0xe5]); // push rbp; mov rbp, rsp
-        stack_adjust(&mut code, 0xec, function.locals.len());
-        for local in 0..arity {
-            code.extend([0x48, 0x8b, 0x85]); // mov rax, [rbp + disp32]
-            emit_disp(&mut code, (16 + (arity - 1 - local) * 8) as i32);
-            store_local(&mut code, local);
-        }
-        let mut offsets = Vec::with_capacity(function.code.len() + 1);
-        let mut branches = Vec::new();
-        for op in &function.code {
-            offsets.push(code.len());
-            match *op {
-                Op::Constant(Value::Bool(value)) => code.extend([0x6a, u8::from(value)]),
-                Op::Constant(Value::Int(ref value)) => {
-                    let value = i64::try_from(value.as_ref()).expect("bounded scalar constant");
-                    code.extend([0x48, 0xb8]); // movabs rax, immediate
-                    code.extend(value.to_le_bytes());
-                    code.push(0x50); // push rax
-                }
-                Op::Local(local) => {
-                    code.extend([0xff, 0xb5]); // push [rbp + disp32]
-                    emit_disp(&mut code, local_disp(local));
-                }
-                Op::Bind(local) => {
-                    code.push(0x58);
-                    store_local(&mut code, local);
-                }
-                Op::Call(target, count) => {
-                    code.push(0xe8);
-                    calls.push((relocation(&mut code), target));
-                    stack_adjust(&mut code, 0xc4, count);
-                    code.push(0x50);
-                }
-                Op::Jump(target) => {
-                    code.push(0xe9);
-                    branches.push((relocation(&mut code), target));
-                }
-                Op::Branch { when, to, .. } => {
-                    code.extend([0x58, 0x85, 0xc0, 0x0f, if when { 0x85 } else { 0x84 }]);
-                    branches.push((relocation(&mut code), to));
-                }
-                Op::Return => code.extend([0x58, 0xc9, 0xc3]), // pop rax; leave; ret
-                Op::Builtin(operation, _) => x86_scalar(&mut code, operation),
-                _ => unreachable!("validated scalar AOT operation"),
-            }
-        }
-        offsets.push(code.len());
-        code.extend([0x0f, 0x0b]); // ud2 if execution reaches an invalid fallthrough
-        for (offset, target) in branches {
-            relocate(&mut code, offset, offsets[target])?;
-        }
-    }
-    for (offset, target) in calls {
-        relocate(&mut code, offset, labels[target])?;
-    }
-    Ok(code)
-}
-
-fn x86_scalar(code: &mut Vec<u8>, operation: Builtin) {
-    use Builtin::*;
-    match operation {
-        Not => code.extend([0x58, 0x83, 0xf0, 0x01]), // pop rax; xor eax, 1
-        Neg => code.extend([0x58, 0x48, 0xf7, 0xd8]), // pop rax; neg rax
-        _ => {
-            code.extend([0x59, 0x58]); // pop rcx; pop rax
-            match operation {
-                Add => code.extend([0x48, 0x01, 0xc8]),
-                Sub => code.extend([0x48, 0x29, 0xc8]),
-                Mul => code.extend([0x48, 0x0f, 0xaf, 0xc1]),
-                comparison => {
-                    let condition = match comparison {
-                        Equal | IntEqual => 0x94, // sete
-                        Different => 0x95,
-                        Less => 0x9c,
-                        LessEqual => 0x9e,
-                        Greater => 0x9f,
-                        GreaterEqual => 0x9d,
-                        _ => unreachable!("validated comparison"),
-                    };
-                    code.extend([0x48, 0x39, 0xc8, 0x0f, condition, 0xc0, 0x0f, 0xb6, 0xc0]); // cmp rax, rcx; setcc al; movzx eax, al
-                }
-            }
-        }
-    }
-    code.push(0x50); // push rax
-}
-
-fn stack_adjust(code: &mut Vec<u8>, opcode: u8, slots: usize) {
-    if slots != 0 {
-        code.extend([0x48, 0x81, opcode]);
-        emit_disp(code, (slots * 8) as i32);
-    }
-}
-
-fn local_disp(slot: usize) -> i32 {
-    -((slot as i32 + 1) * 8)
-}
-
-fn store_local(code: &mut Vec<u8>, slot: usize) {
-    code.extend([0x48, 0x89, 0x85]); // mov [rbp + disp32], rax
-    emit_disp(code, local_disp(slot));
-}
-
-fn emit_disp(code: &mut Vec<u8>, displacement: i32) {
-    code.extend(displacement.to_le_bytes());
-}
-
-fn relocation(code: &mut Vec<u8>) -> usize {
-    let offset = code.len();
-    emit_disp(code, 0);
-    offset
-}
-
-fn relocate(code: &mut [u8], offset: usize, label: usize) -> Answer<()> {
-    let relative = i32::try_from(label as i64 - (offset as i64 + 4))
-        .map_err(|_| "x86-64 branch is out of range")?;
-    code[offset..offset + 4].copy_from_slice(&relative.to_le_bytes());
-    Ok(())
 }
 
 fn elf_executable(code: &[u8], machine: u16, page_alignment: u64) -> Vec<u8> {
@@ -220,26 +90,8 @@ pub(super) fn wasm(
         uleb(&mut functions, type_base + number);
     }
     for &index in reachable {
-        let arity = program.symbols.signatures[index].inputs.len();
-        let instructions = &program.functions[index].code;
-        let locals = program.functions[index].locals.len() - arity;
-        let mut body = Vec::new();
-        if locals == 0 {
-            body.push(0);
-        } else {
-            body.push(1);
-            uleb(&mut body, locals);
-            body.push(0x7e);
-        }
-        wasm_ops(
-            &mut body,
-            instructions,
-            0,
-            instructions.len(),
-            &function_indexes,
-            &mut runtime,
-        )?;
-        body.extend([0x00, 0x0b]); // unreachable fallthrough; end the function
+        let function = ssa::Function::lower(program, index, !arbitrary)?;
+        let body = wasm_code::emit(&function, &function_indexes, &mut runtime)?;
         uleb(&mut bodies, body.len());
         bodies.extend(body);
     }
@@ -309,73 +161,6 @@ fn wasi_component(core: &[u8]) -> Vec<u8> {
     exports.extend([5, 0, 0]); // export instance 0 with its inferred type
     wasm_section(&mut component, 11, &exports);
     component
-}
-
-fn wasm_ops(
-    code: &mut Vec<u8>,
-    ops: &[Op],
-    mut start: usize,
-    stop: usize,
-    functions: &[usize],
-    wide: &mut Option<wide::Wide>,
-) -> Answer<()> {
-    while start < stop {
-        match ops[start] {
-            Op::Constant(Value::Bool(value)) => code.extend([0x42, u8::from(value)]),
-            Op::Constant(Value::Int(ref value)) => {
-                code.push(0x42); // i64.const
-                let value = if let Some(runtime) = wide {
-                    runtime.constant(value)?
-                } else {
-                    i64::try_from(value.as_ref()).expect("bounded scalar constant")
-                };
-                sleb(code, value);
-            }
-            Op::Local(index) => {
-                code.push(0x20);
-                uleb(code, index);
-            }
-            Op::Bind(index) => {
-                code.push(0x21);
-                uleb(code, index);
-            }
-            Op::Call(index, _) => {
-                code.push(0x10);
-                uleb(code, functions[index]);
-            }
-            Op::Return => code.push(0x0f),
-            Op::Builtin(operation, _) => {
-                if let Some(runtime) = wide {
-                    runtime.operation(code, operation);
-                } else {
-                    wasm_scalar(code, operation);
-                }
-            }
-            Op::Branch {
-                when,
-                to,
-                yields_value,
-            } => {
-                let Op::Jump(end) = ops[to - 1] else {
-                    return Err("invalid structured branch".into());
-                };
-                code.push(0x50); // i64.eqz
-                if !when {
-                    code.push(0x45); // i32.eqz
-                }
-                code.extend([0x04, if yields_value { 0x7e } else { 0x40 }]);
-                wasm_ops(code, ops, start + 1, to - 1, functions, wide)?;
-                code.push(0x05); // else
-                wasm_ops(code, ops, to, end, functions, wide)?;
-                code.push(0x0b); // end
-                start = end;
-                continue;
-            }
-            _ => return Err("unexpected instruction in a structured branch".into()),
-        }
-        start += 1;
-    }
-    Ok(())
 }
 
 fn wasm_scalar(code: &mut Vec<u8>, op: Builtin) {

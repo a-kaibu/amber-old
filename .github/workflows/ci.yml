@@ -233,12 +233,18 @@ jobs:
           fn add(balance: Amount, delta: Amount) -> Int effects {} ensures result == balance + delta; {
               return balance + delta;
           }
+          fn select(use_first: Bool, first: Amount, second: Amount) -> Int effects {} {
+              let offset = add(first, second);
+              return offset + (if use_first { first } else { second });
+          }
           fn main() -> Bool effects {} {
               let initial = 40;
-              return if initial > 0 { add(initial, 2) == 42 } else { false };
+              return if initial > 0 {
+                  add(initial, 2) == 42 && select(true, 1, 2) == 4 && select(false, 1, 2) == 5
+              } else { false };
           }
           EOF
-          PATH= "$amber" build build/verified-app -o build/verified-ledger
+          PATH= "$amber" build --aot build/verified-app -o build/verified-ledger
           PATH= build/verified-ledger
       - name: Generate the remaining native targets and WASI Component
         run: |

@@ -26,8 +26,26 @@ fn integers_are_exact() -> Bool effects {} {
         && high > computed && minimum >= minimum;
 }
 
+fn branch_value(flag: Bool, quantity: Int) -> Int effects {} {
+    if flag {
+        return quantity;
+    }
+    return quantity * 2;
+}
+
+fn joined(flag: Bool, quantity: Int) -> Int effects {} {
+    let left = quantity + 2;
+    let total = left + branch_value(flag, quantity);
+    if flag {
+        let only_true = total + left;
+        return only_true;
+    }
+    return total + left * 2;
+}
+
 fn main() -> Bool effects {} {
     let first = implies(false, false) && implies(true, true);
     let second = !implies(true, false) && (true || never_returns());
-    return first == second && second != (false && never_returns()) && integers_are_exact();
+    return first == second && second != (false && never_returns()) && integers_are_exact()
+        && joined(true, 3) == 13 && joined(false, 3) == 21;
 }

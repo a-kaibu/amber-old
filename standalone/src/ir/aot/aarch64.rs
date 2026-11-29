@@ -1,4 +1,5 @@
-use super::{Answer, BTreeSet, Builtin, Op, Program, Value, elf_executable};
+use super::{Answer, BTreeSet, Builtin, Program, Value, elf_executable, ssa};
+use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 
 const FRAME: u32 = 29;
 const STACK: u32 = 31;
@@ -33,15 +34,11 @@ pub(super) fn machine_code(
     let mut labels = vec![0; program.functions.len()];
     for &index in reachable {
         labels[index] = code.len();
-        let function = &program.functions[index];
-        let params = program.symbols.signatures[index].inputs.len();
+        let function = Function::lower(program, index, true)?;
+        let slots = function.slots();
+        let params = function.parameters;
         code.extend([0xa9bf7bfd, 0x910003fd]); // stp fp, lr, [sp, #-16]!; mov fp, sp
-        adjust(
-            &mut code,
-            STACK,
-            STACK,
-            -(function.locals.len() as i32 * 16),
-        );
+        reserve_frame(&mut code, slots.count);
         for local in 0..params {
             adjust(
                 &mut code,
@@ -50,59 +47,15 @@ pub(super) fn machine_code(
                 (16 + (params - 1 - local) * 16) as i32,
             );
             code.push(0xf9400120); // ldr x0, [x9]
-            store(&mut code, local);
+            store(&mut code, slots.get(local));
         }
-        let mut offsets = Vec::with_capacity(function.code.len() + 1);
-        let mut branches = Vec::new();
-        for op in &function.code {
-            offsets.push(code.len());
-            match *op {
-                Op::Constant(Value::Bool(value)) => {
-                    movz(&mut code, 0, u32::from(value));
-                    push(&mut code);
-                }
-                Op::Constant(Value::Int(ref value)) => {
-                    let value = i64::try_from(value.as_ref()).expect("bounded scalar constant");
-                    materialize(&mut code, value as u64);
-                    push(&mut code);
-                }
-                Op::Local(slot) => {
-                    adjust(&mut code, SCRATCH, FRAME, local_offset(slot));
-                    code.push(0xf9400120); // ldr x0, [x9]
-                    push(&mut code);
-                }
-                Op::Bind(slot) => {
-                    pop(&mut code, 0);
-                    store(&mut code, slot);
-                }
-                Op::Call(target, count) => {
-                    calls.push((code.len(), target));
-                    code.push(0x94000000);
-                    adjust(&mut code, STACK, STACK, count as i32 * 16);
-                    push(&mut code);
-                }
-                Op::Jump(target) => {
-                    branches.push((code.len(), target, false));
-                    code.push(0x14000000);
-                }
-                Op::Branch { when, to, .. } => {
-                    pop(&mut code, 0);
-                    branches.push((code.len(), to, true));
-                    code.push(if when { 0xb5000000 } else { 0xb4000000 });
-                }
-                Op::Return => {
-                    pop(&mut code, 0);
-                    code.extend([0x910003bf, 0xa8c17bfd, 0xd65f03c0]); // mov sp, fp; ldp fp, lr, [sp], #16; ret
-                }
-                Op::Builtin(operation, _) => scalar(&mut code, operation),
-                _ => unreachable!("validated scalar AOT operation"),
-            }
-        }
-        offsets.push(code.len());
-        code.push(0xd4200000); // brk if a function falls through
-        for (at, target, conditional) in branches {
-            relocate(&mut code, at, offsets[target], conditional)?;
-        }
+        let mut lowering = Lowering {
+            code: &mut code,
+            calls: &mut calls,
+            function: &function,
+            slots,
+        };
+        lowering.block(&function.body, None)?;
     }
     for (at, target) in calls {
         relocate(&mut code, at, labels[target], false)?;
@@ -110,49 +63,135 @@ pub(super) fn machine_code(
     Ok(code)
 }
 
-fn scalar(code: &mut Vec<u32>, operation: Builtin) {
-    use Builtin::*;
-    match operation {
-        Not => {
-            pop(code, 0);
-            invert(code);
-        }
-        Neg => {
-            pop(code, 0);
-            code.push(0xcb0003e0); // neg x0, x0
-        }
-        _ => {
-            pop(code, 1);
-            pop(code, 0);
+struct Lowering<'a> {
+    code: &'a mut Vec<u32>,
+    calls: &'a mut Vec<(usize, usize)>,
+    function: &'a Function,
+    slots: Slots,
+}
+
+impl Lowering<'_> {
+    fn block(&mut self, block: &Block, output: Option<Id>) -> Answer<()> {
+        for operation in &block.code {
             match operation {
-                Add => code.push(0x8b010000),
-                Sub => code.push(0xcb010000),
-                Mul => code.push(0x9b017c00),
-                comparison => {
-                    let condition = match comparison {
-                        Equal | IntEqual => 0,
-                        Different => 1,
-                        Less => 0xb,
-                        LessEqual => 0xd,
-                        Greater => 0xc,
-                        GreaterEqual => 0xa,
-                        _ => unreachable!("validated comparison"),
+                Instruction::Primitive(result, primitive, arguments) => {
+                    for (register, value) in arguments.iter().enumerate() {
+                        self.value(*value, register as u32)?;
+                    }
+                    scalar(self.code, *primitive);
+                    store(self.code, self.slots.get(*result));
+                }
+                Instruction::Call(result, function, arguments) => {
+                    for value in arguments {
+                        self.value(*value, 0)?;
+                        push(self.code);
+                    }
+                    self.calls.push((self.code.len(), *function));
+                    self.code.push(0x94000000); // bl
+                    adjust(self.code, STACK, STACK, arguments.len() as i32 * 16);
+                    store(self.code, self.slots.get(*result));
+                }
+                Instruction::If {
+                    condition,
+                    yes,
+                    no,
+                    result,
+                } => {
+                    self.value(*condition, 0)?;
+                    let alternate = self.code.len();
+                    self.code.push(0xb4000000); // cbz x0, alternate
+                    self.block(yes, *result)?;
+                    let join = if matches!(yes.exit, Exit::Continue | Exit::Yield(_)) {
+                        let join = self.code.len();
+                        self.code.push(0x14000000); // b join
+                        Some(join)
+                    } else {
+                        None
                     };
-                    code.push(0xeb01001f); // cmp x0, x1
-                    code.push(0x9a9f07e0 | ((condition ^ 1) << 12)); // cset x0, condition
+                    self.relocate_here(alternate, true)?;
+                    self.block(no, *result)?;
+                    if let Some(join) = join {
+                        self.relocate_here(join, false)?;
+                    }
                 }
             }
         }
+        match block.exit {
+            Exit::Continue => {}
+            Exit::Yield(value) => {
+                self.value(value, 0)?;
+                store(
+                    self.code,
+                    self.slots.get(output.ok_or("unexpected SSA yield")?),
+                );
+            }
+            Exit::Return(value) => {
+                self.value(value, 0)?;
+                self.code.extend([0x910003bf, 0xa8c17bfd, 0xd65f03c0]); // mov sp, fp; ldp fp, lr, [sp], #16; ret
+            }
+            Exit::Unreachable => self.code.push(0xd4200000), // brk
+        }
+        Ok(())
     }
-    push(code);
+
+    fn relocate_here(&mut self, offset: usize, conditional: bool) -> Answer<()> {
+        let label = self.code.len();
+        relocate(self.code, offset, label, conditional)
+    }
+
+    fn value(&mut self, value: Id, register: u32) -> Answer<()> {
+        match &self.function.values[value].constant {
+            Some(Value::Bool(value)) => movz(self.code, register, u32::from(*value)),
+            Some(Value::Int(value)) => {
+                let value = i64::try_from(value.as_ref())
+                    .map_err(|_| "AArch64 SSA constant exceeds signed 64-bit range")?;
+                materialize(self.code, register, value as u64);
+            }
+            None => {
+                adjust(
+                    self.code,
+                    SCRATCH,
+                    FRAME,
+                    local_offset(self.slots.get(value)),
+                );
+                self.code.push(0xf9400120 | register); // ldr xN, [x9]
+            }
+            _ => return Err("unsupported AArch64 SSA value".into()),
+        }
+        Ok(())
+    }
 }
 
-fn materialize(code: &mut Vec<u32>, value: u64) {
-    movz(code, 0, u32::from(value as u16));
+fn scalar(code: &mut Vec<u32>, operation: Builtin) {
+    use Builtin::*;
+    match operation {
+        Not => invert(code),
+        Neg => code.push(0xcb0003e0), // neg x0, x0
+        Add => code.push(0x8b010000),
+        Sub => code.push(0xcb010000),
+        Mul => code.push(0x9b017c00),
+        comparison => {
+            let condition = match comparison {
+                Equal | IntEqual => 0,
+                Different => 1,
+                Less => 0xb,
+                LessEqual => 0xd,
+                Greater => 0xc,
+                GreaterEqual => 0xa,
+                _ => unreachable!("validated comparison"),
+            };
+            code.push(0xeb01001f); // cmp x0, x1
+            code.push(0x9a9f07e0 | ((condition ^ 1) << 12)); // cset x0, condition
+        }
+    }
+}
+
+fn materialize(code: &mut Vec<u32>, register: u32, value: u64) {
+    movz(code, register, u32::from(value as u16));
     for halfword in 1..4 {
         let part = (value >> (halfword * 16)) as u16;
         if part != 0 {
-            code.push(0xf2800000 | (halfword << 21) | (u32::from(part) << 5)); // movk x0, part, lsl shift
+            code.push(0xf2800000 | (halfword << 21) | (u32::from(part) << 5) | register);
         }
     }
 }
@@ -170,8 +209,14 @@ fn push(code: &mut Vec<u32>) {
     code.push(0xf81f0fe0); // str x0, [sp, #-16]!
 }
 
-fn pop(code: &mut Vec<u32>, dest: u32) {
-    code.push(0xf84107e0 | dest); // ldr xN, [sp], #16
+fn reserve_frame(code: &mut Vec<u32>, mut slots: usize) {
+    const PAGE: usize = 4096 / 16;
+    while slots >= PAGE {
+        adjust(code, STACK, STACK, -4096);
+        code.push(0xf94003ff); // ldr xzr, [sp] probes the next page
+        slots -= PAGE;
+    }
+    adjust(code, STACK, STACK, -(slots as i32 * 16));
 }
 
 fn local_offset(slot: usize) -> i32 {

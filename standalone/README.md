@@ -31,6 +31,8 @@ wasmtime run --dir . "$wasm" link-compiler build/compiler.amber "$wasm" build/am
 
 実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な関数の `Bool` と `Int` を扱います。WASI Preview 3 とブラウザ用 Wasm は任意精度の加減乗算と比較に対応します。Linux ELF、Windows PE、macOS Mach-O への直接コード生成では、中間値も符号付き 64 ビットに収まることを確認します。ネイティブプログラムは `true` で終了コード 0 を返します。WASI Component は `wasi:cli/run@0.3.0` を公開し、ブラウザ用 Wasm は `main()` から `true` を `1` として返します。
 
+x86-64、ARM64、Wasm の直接コード生成は共通の型付き SSA を使います。定数演算と条件が確定した分岐をコンパイル時に簡約し、値が使われる範囲をもとにスタックや Wasm のローカルを再利用します。
+
 ```sh
 "$amber" build --target x86_64-linux standalone/tests/truth.amber -o build/truth
 "$amber" build --target aarch64-windows standalone/tests/truth.amber -o build/truth.exe

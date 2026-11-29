@@ -1,4 +1,5 @@
-use super::{Answer, Builtin, Op, Program, Value};
+use super::{Answer, Builtin, Program, Value};
+use crate::ir::Op;
 use crate::value::Kind;
 use std::collections::{BTreeMap, BTreeSet};
 

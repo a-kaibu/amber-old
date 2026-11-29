@@ -3,6 +3,7 @@ use serde_json::Value as Json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod aot;
+mod ssa;
 
 pub type Answer<T> = Result<T, String>;
 
@@ -309,12 +310,7 @@ impl Program {
             }
             let signature = &self.symbols.signatures[index];
             let function = &self.functions[index];
-            let excluded = || {
-                format!(
-                    "AOT supports Bool and Int values (in {})",
-                    signature.name
-                )
-            };
+            let excluded = || format!("AOT supports Bool and Int values (in {})", signature.name);
             if !matches!(signature.output, Kind::Bool | Kind::Int)
                 || function
                     .locals
