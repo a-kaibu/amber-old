@@ -226,6 +226,47 @@ pub fn instantiate(formula: &str, bindings: &BTreeMap<String, String>) -> Answer
     query::parse_term(formula).map(|term| term.instantiate(bindings))
 }
 
+pub fn counterexample(message: &str) -> Option<BTreeMap<&str, serde_json::Value>> {
+    use query::Expr;
+
+    let (_, model) = message
+        .split_once("\nsat\n")
+        .or_else(|| message.split_once("\nsat\r\n"))?;
+    let Expr::List(definitions) = query::parse_term(model.trim()).ok()? else {
+        return None;
+    };
+    let mut values = BTreeMap::new();
+    for definition in &definitions {
+        let Ok(("define-fun", [Expr::Atom(name), Expr::List(args), Expr::Atom(sort), value])) =
+            definition.prefix()
+        else {
+            continue;
+        };
+        if !args.is_empty() {
+            continue;
+        }
+        let value = match (*sort, value) {
+            ("Bool", Expr::Atom("true")) => serde_json::Value::Bool(true),
+            ("Bool", Expr::Atom("false")) => serde_json::Value::Bool(false),
+            ("Int", value) => {
+                let number: BigInt = match value {
+                    Expr::Atom(numeral) => numeral.parse().ok()?,
+                    value => {
+                        let Ok(("-", [Expr::Atom(numeral)])) = value.prefix() else {
+                            continue;
+                        };
+                        -numeral.parse::<BigInt>().ok()?
+                    }
+                };
+                serde_json::from_str(&number.to_string()).ok()?
+            }
+            _ => continue,
+        };
+        values.insert(*name, value);
+    }
+    Some(values)
+}
+
 pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
     if let Some(marker) = final_form(input, b"\n(eval ") {
         let query = query::read(&input[..=marker])?;

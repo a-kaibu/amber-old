@@ -18,6 +18,8 @@ pub struct Diagnostic<'a> {
     pub code: Option<&'a str>,
     pub message: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub counterexample: Option<BTreeMap<&'a str, serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     hole: Option<Hole<'a>>,
 }
 
@@ -98,6 +100,7 @@ pub fn diagnostic(message: &str) -> Diagnostic<'_> {
         byte,
         code,
         message,
+        counterexample: proof::counterexample(message),
         hole: read_hole(message),
     }
 }

@@ -64,6 +64,8 @@ at(1, 16, "textDocument/hover", 4)
 change(math_uri, 2, source.replace("return x + x", "return ?finish"))
 change(math_uri, 3, source)
 change(math_uri, 2, source.replace("return x + x", "return 1"))
+change(math_uri, 4, source + "fn wrong(x: Int) -> Int effects {} ensures result == x; { return x + 1; }")
+change(math_uri, 5, source)
 opened(scratch_uri, "module scratch layer app; fn draft() -> Int effects {} ensures result == 0; { return ?later; }")
 send("textDocument/didClose", {"textDocument": {"uri": scratch_uri}})
 send("textDocument/didClose", {"textDocument": {"uri": math_uri}})
@@ -98,6 +100,8 @@ error, = failed["diagnostics"]
 assert error["code"] == "E_HOLE" and "expected type: Int" in error["message"], failed
 assert error["range"]["start"] == {"line": 1, "character": source.splitlines()[1].index("x + x; }")}
 assert not [report for report in math_reports if report.get("version") == 3 and report["diagnostics"]]
+mismatch, = [report for report in math_reports if report.get("version") == 4]
+assert isinstance(mismatch["diagnostics"][0]["data"]["counterexample"]["a_x"], int)
 assert math_reports[-1] == {"uri": math_uri, "diagnostics": []}
 assert math.read_bytes() == source.encode()
 assert not scratch.exists()

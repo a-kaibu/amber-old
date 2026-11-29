@@ -241,6 +241,9 @@ fn format_diagnostic(error: &str, range: TextRange) -> Json {
     if let Some(code) = diagnostic.code {
         result["code"] = json!(code);
     }
+    if let Some(model) = diagnostic.counterexample {
+        result["data"] = json!({"counterexample": model});
+    }
     result
 }
 

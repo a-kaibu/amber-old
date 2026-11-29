@@ -483,6 +483,10 @@ jobs:
             exit 1
           fi
           grep -q '(define-fun a_x () Int 1)' build/product-signs-error
+          if PATH= "$amber" check build/product-signs-invalid.amber --json > build/product-signs-counterexample.json; then
+            exit 1
+          fi
+          grep -Fq '"counterexample":{"a_x":1}' build/product-signs-counterexample.json
       - name: Verify linear protocols and indexed values with the built-in prover
         run: |
           set -eu
