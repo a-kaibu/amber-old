@@ -1,6 +1,5 @@
 use super::query::{Expr, parse_term};
 use crate::ir::{Answer, Program};
-use crate::solver::solve;
 use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -46,7 +45,7 @@ struct Module {
     tests: Vec<tests::Target>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Function {
     label: Option<String>,
     trace_name: Option<String>,
@@ -63,13 +62,13 @@ struct Function {
     foreign: Option<Foreign>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Scenario {
     seeds: u64,
     faults: Json,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Foreign {
     module: String,
     symbol: String,
@@ -96,13 +95,13 @@ impl Foreign {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Parameter {
     name: String,
     layout: Layout,
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(untagged)]
 enum Layout {
     Scalar(String),
@@ -115,7 +114,7 @@ enum Layout {
     },
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 struct Constructor {
     symbol: String,
     fields: Vec<Layout>,
@@ -223,12 +222,19 @@ impl Executable {
         })
     }
 
-    pub fn load_tests(program: &Program, source: &[u8], selection: &str) -> Answer<Self> {
-        let bytes = program.text_entry(
-            "a_verified_test_module",
-            &[source, selection.as_bytes()],
-            &mut solve,
-        )?;
+    pub fn load_tests(
+        program: &Program,
+        source: &[u8],
+        selection: &str,
+        cache: Option<&Path>,
+    ) -> Answer<Self> {
+        let bytes = super::with_cache(cache, |solver| {
+            program.text_entry(
+                "a_verified_test_module",
+                &[source, selection.as_bytes()],
+                solver,
+            )
+        })?;
         Self::read(&bytes)
     }
 

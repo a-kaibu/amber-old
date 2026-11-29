@@ -214,6 +214,11 @@ jobs:
           grep -q '"inventory.stock_never_increases","kind":"fuzz","ok":true,"tested":12' build/inventory-tests.json
           PATH= "$amber" snapshot examples/verified/inventory build/inventory.approved
           PATH= "$amber" gate examples/verified/inventory build/inventory.approved
+      - name: Reuse deterministic test results and detect changed dependencies
+        run: |
+          python3 standalone/tests/test-cache.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Prove Go translation equivalence without the Go toolchain
         run: |
           set -eu

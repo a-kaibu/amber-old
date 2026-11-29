@@ -9,6 +9,7 @@ pub fn run(source: &Path, options: &[PathBuf], benchmark: bool) -> Answer<()> {
     let mut iterations = 100;
     let mut record = None;
     let mut replay = None;
+    let mut cache = None;
     let mut options = options.iter();
     while let Some(flag) = options.next() {
         let flag = flag.to_str().ok_or("test option is not UTF-8")?;
@@ -18,6 +19,7 @@ pub fn run(source: &Path, options: &[PathBuf], benchmark: bool) -> Answer<()> {
         match flag {
             "--record" if !benchmark => record = Some(value.as_path()),
             "--replay" if !benchmark => replay = Some(TestRecording::parse(&read(value)?)?),
+            "--cache" if !benchmark && cache.is_none() => cache = Some(value.as_path()),
             "--filter" => filter = value.to_str().ok_or("test filter is not UTF-8")?,
             "--kind" if !benchmark => {
                 kind = value.to_str().ok_or("test kind is not UTF-8")?;
@@ -53,8 +55,8 @@ pub fn run(source: &Path, options: &[PathBuf], benchmark: bool) -> Answer<()> {
         )
     };
     let input = project::with_tests(source)?;
-    let executable = Executable::load_tests(&seed::compiler()?, &input, &selection)?;
-    let report = executable.test(iterations, replay.as_ref())?;
+    let executable = Executable::load_tests(&seed::compiler()?, &input, &selection, cache)?;
+    let report = executable.test(iterations, replay.as_ref(), cache)?;
     if let (Some(path), Some(failure)) = (record, report.failure()) {
         simulate::write_record(path, &failure)?;
     }

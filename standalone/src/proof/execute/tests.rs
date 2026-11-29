@@ -1,11 +1,14 @@
 use super::simulation::{Event, parse_record};
-use super::{EffectSources, Executable, FaultPlan, Function, Json, Recording, Run};
+use super::{EffectSources, Executable, FaultPlan, Function, Json, Layout, Recording, Run};
 use crate::ir::Answer;
 use crate::project::qualified_name;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::time::Instant;
 
-#[derive(Deserialize)]
+mod cache;
+
+#[derive(Deserialize, Serialize)]
 pub(super) struct Target {
     name: String,
     kind: String,
@@ -49,16 +52,17 @@ impl TestRecording {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Outcome {
     name: String,
     kind: String,
     ok: bool,
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     tested: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ns: Option<u64>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     arguments: Vec<Json>,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_failure: Option<Recording>,
@@ -88,7 +92,12 @@ impl TestReport {
 }
 
 impl Executable {
-    pub fn test(&self, iterations: u32, replay: Option<&TestRecording>) -> Answer<TestReport> {
+    pub fn test(
+        &self,
+        iterations: u32,
+        replay: Option<&TestRecording>,
+        cache: Option<&Path>,
+    ) -> Answer<TestReport> {
         let mut targets = self.0.tests.iter().collect::<Vec<_>>();
         targets.sort_by(|a, b| (&a.name, &a.kind).cmp(&(&b.name, &b.kind)));
         if let Some(record) = replay {
@@ -102,9 +111,13 @@ impl Executable {
                 results: vec![result],
             });
         }
+        let cache = cache.map(cache::Cache::new).transpose()?;
         let results = targets
             .into_iter()
-            .map(|target| self.run_test(target, iterations))
+            .map(|target| match &cache {
+                Some(cache) if target.kind != "benchmark" => cache.run(self, target, iterations),
+                _ => self.run_test(target, iterations),
+            })
             .collect::<Answer<Vec<_>>>()?;
         Ok(TestReport {
             ok: results.iter().all(|result| result.ok),
@@ -170,10 +183,14 @@ impl Executable {
         let start = (target.kind == "benchmark").then(Instant::now);
         for seed in 0..count {
             let args = if generated {
-                target.cases[seed as usize]
-                    .iter()
+                let row = &target.cases[seed as usize];
+                if row.len() != function.parameters.len() {
+                    return Err("invalid generated test input arity".into());
+                }
+                row.iter()
                     .cloned()
-                    .map(case_argument)
+                    .zip(&function.parameters)
+                    .map(|(value, parameter)| case_argument(value, &parameter.layout))
                     .collect::<Answer<_>>()?
             } else {
                 Vec::new()
@@ -230,16 +247,29 @@ fn is_zero(tested: &u64) -> bool {
     *tested == 0
 }
 
-fn case_argument(mut raw: Json) -> Answer<Json> {
-    if let Some(number) = raw
-        .as_str()
-        .and_then(|text| text.parse::<num_bigint::BigInt>().ok())
+fn case_argument(mut raw: Json, layout: &Layout) -> Answer<Json> {
+    if matches!(layout, Layout::Scalar(sort) if sort == "Int")
+        && let Some(number) = raw
+            .as_str()
+            .and_then(|text| text.parse::<num_bigint::BigInt>().ok())
     {
         return serde_json::from_str(&number.to_string()).map_err(|error| error.to_string());
     }
+    let constructor = match layout {
+        Layout::Enum { variants } => raw
+            .get("tag")
+            .and_then(Json::as_str)
+            .and_then(|tag| variants.get(tag)),
+        _ => None,
+    };
     if let Some(fields) = raw.get_mut("values").and_then(Json::as_array_mut) {
-        for field in fields {
-            *field = case_argument(field.take())?;
+        for (index, field) in fields.iter_mut().enumerate() {
+            let layout = match layout {
+                Layout::Vector { item, .. } => Some(item.as_ref()),
+                _ => constructor.and_then(|ctor| ctor.fields.get(index)),
+            };
+            let Some(layout) = layout else { break };
+            *field = case_argument(field.take(), layout)?;
         }
     }
     Ok(raw)

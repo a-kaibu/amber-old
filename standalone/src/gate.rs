@@ -45,7 +45,8 @@ pub fn validate(program: &Program, input: &[u8], approved: &[u8]) -> Answer<()> 
         );
     }
     if input.contains(&28) {
-        let report: TestReport = Executable::load_tests(program, input, "\n")?.test(100, None)?;
+        let report: TestReport =
+            Executable::load_tests(program, input, "\n", None)?.test(100, None, None)?;
         if !report.ok {
             let report = serde_json::to_string(&report).map_err(|error| error.to_string())?;
             return Err(format!("E_GATE_TEST: approved tests failed\n{report}"));
