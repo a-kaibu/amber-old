@@ -158,7 +158,7 @@ fn portable_external(ctx: Core, decl: ForeignDecl) -> String effects {} {
     let label = pair(",\"trace_name\":", text.quote(public_symbol(ctx.source, decl.id)));
     let host = three(pair(label, ",\"foreign\":{\"module\":"), text.quote(decl.module_path), pair(",\"symbol\":", text.quote(decl.symbol)));
     let abi = three(",\"inputs\":[", names_json(params.abi.names), pair("],\"output\":", text.quote(signature.output_abi)));
-    let guarantees = three(",\"domain\":", text.quote(domain(ctx, signature.output, out)), pair(",\"ensures\":", post.go_pre));
+    let guarantees = three(",\"domain\":", text.quote(domain(ctx, signature.output, out)), three(",\"ensures\":", post.go_pre, portable_provider(ctx, decl.id)));
     return three(pair(header_code, host), abi, pair(guarantees, "}}"));
 }
 

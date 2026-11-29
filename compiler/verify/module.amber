@@ -171,6 +171,7 @@ fn verification_context(source: String, start: Token) -> Core effects {} {
     let schema = schema_preamble(initial);
     let ctx = pure_context(source, start, "", false, "", schema);
     let protocols = protocol_checks(ctx);
+    let providers = check_foreign_providers(ctx);
     return ctx;
 }
 

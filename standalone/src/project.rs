@@ -6,13 +6,16 @@ use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
+use std::marker::PhantomData;
 use std::path::Path;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Policy {
-    #[serde(deserialize_with = "unique_layers")]
+    #[serde(deserialize_with = "unique_policy_map")]
     layers: BTreeMap<String, Layer>,
+    #[serde(default, deserialize_with = "unique_policy_map")]
+    extern_go: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -47,26 +50,30 @@ pub fn init(directory: &Path) -> Answer<()> {
     Ok(())
 }
 
-fn unique_layers<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeMap<String, Layer>, D::Error> {
-    struct UniqueLayers;
-    impl<'de> Visitor<'de> for UniqueLayers {
-        type Value = BTreeMap<String, Layer>;
+fn unique_policy_map<'de, D, T>(input: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct UniqueMap<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for UniqueMap<T> {
+        type Value = BTreeMap<String, T>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a map of unique layer names")
+            formatter.write_str("a map of unique policy entries")
         }
 
         fn visit_map<M: MapAccess<'de>>(self, mut input: M) -> Result<Self::Value, M::Error> {
-            let mut layers = BTreeMap::new();
-            while let Some((name, rules)) = input.next_entry::<String, Layer>()? {
-                if layers.insert(name.clone(), rules).is_some() {
-                    return Err(de::Error::custom(format!("duplicate layer {name}")));
+            let mut entries = BTreeMap::new();
+            while let Some((name, value)) = input.next_entry::<String, T>()? {
+                if entries.insert(name.clone(), value).is_some() {
+                    return Err(de::Error::custom(format!("duplicate policy entry {name}")));
                 }
             }
-            Ok(layers)
+            Ok(entries)
         }
     }
-    input.deserialize_map(UniqueLayers)
+    input.deserialize_map(UniqueMap(PhantomData))
 }
 
 pub fn verification_source(path: &Path) -> Answer<Vec<u8>> {
@@ -220,6 +227,18 @@ fn policy_header(policy: &Policy) -> Answer<String> {
             )
         })?;
         output.push_str(&format!("{name}\t{dependencies}\t{effects}\n"));
+    }
+    for (external, implementation) in &policy.extern_go {
+        let valid = |name: &str| {
+            name.split_once('.')
+                .is_some_and(|(module, function)| identifier(module) && identifier(function))
+        };
+        if !valid(external) || !valid(implementation) {
+            return Err(format!(
+                "E_POLICY: extern_go requires qualified functions, found {external} and {implementation}"
+            ));
+        }
+        output.push_str(&format!("@extern_go\t{external}\t{implementation}\n"));
     }
     Ok(output)
 }

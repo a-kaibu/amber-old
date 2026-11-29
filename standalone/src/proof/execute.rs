@@ -75,6 +75,7 @@ struct Foreign {
     output: String,
     domain: String,
     ensures: Json,
+    provider: Option<String>,
 }
 
 impl Foreign {
@@ -152,13 +153,35 @@ impl Executable {
     pub fn read(bytes: &[u8]) -> Answer<Self> {
         let module: Module = serde_json::from_slice(bytes)
             .map_err(|error| format!("invalid verified module: {error}"))?;
-        for foreign in module
-            .functions
-            .values()
-            .flatten()
-            .filter_map(|function| function.foreign.as_ref())
-        {
+        for function in module.functions.values().flatten() {
+            let Some(foreign) = &function.foreign else {
+                continue;
+            };
             foreign.portable_entry()?;
+            if let Some(name) = &foreign.provider {
+                let provider = module
+                    .functions
+                    .get(name)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| {
+                        format!("E_FOREIGN_PROVIDER: missing verified implementation {name}")
+                    })?;
+                if provider.foreign.is_some()
+                    || provider.scenario.is_some()
+                    || !provider.effects.is_empty()
+                    || provider.parameters.len() != function.parameters.len()
+                    || provider
+                        .parameters
+                        .iter()
+                        .zip(&function.parameters)
+                        .any(|(a, b)| a.layout != b.layout)
+                    || provider.layout != function.layout
+                {
+                    return Err(format!(
+                        "E_FOREIGN_PROVIDER: incompatible verified implementation {name}"
+                    ));
+                }
+            }
         }
         Ok(Self(module))
     }

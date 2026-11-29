@@ -1,0 +1,20 @@
+module arithmetic layer domain;
+
+fn double(value: Int) -> Int effects {} ensures result == value * 2; {
+    return value * 2;
+}
+
+fn equivalent(value: Int) -> Int effects {} ensures result == value * 2; {
+    return value + value;
+}
+
+fn narrower(value: Int) -> Int effects {}
+    requires value > 0;
+    ensures result == value * 2;
+{
+    return value * 2;
+}
+
+fn different(value: Int) -> Int effects {} ensures result == value + 1; {
+    return value + 1;
+}

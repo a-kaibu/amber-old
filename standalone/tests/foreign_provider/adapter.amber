@@ -1,0 +1,9 @@
+module adapter layer application;
+
+type Input = Int where self >= 0 && self <= 100;
+
+extern go checked "example.invalid/calculator" Double fn adjust(input: Input as int64) -> Int as int64
+    effects {Foreign}
+{
+    ensures result == input * 2;
+}

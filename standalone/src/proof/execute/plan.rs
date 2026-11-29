@@ -87,17 +87,29 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                 ));
             }
             None => {
-                let entry = foreign.portable_entry()?.ok_or_else(|| {
-                    format!(
-                        "E_FOREIGN_LINK: no portable implementation for {}.{}",
-                        foreign.module, foreign.symbol
-                    )
-                })?;
-                let arguments = args
-                    .into_iter()
-                    .map(Value::integer)
-                    .collect::<Answer<Vec<_>>>()?;
-                Value::Int(crate::portable_host::run(entry, arguments)?)
+                if let Some(name) = &foreign.provider {
+                    let provider = self
+                        .module
+                        .functions
+                        .get(name)
+                        .and_then(Option::as_ref)
+                        .ok_or_else(|| {
+                            format!("E_FOREIGN_PROVIDER: missing implementation {name}")
+                        })?;
+                    self.invoke(provider, args, depth + 1)?
+                } else {
+                    let entry = foreign.portable_entry()?.ok_or_else(|| {
+                        format!(
+                            "E_FOREIGN_LINK: no portable implementation for {}.{}",
+                            foreign.module, foreign.symbol
+                        )
+                    })?;
+                    let arguments = args
+                        .into_iter()
+                        .map(Value::integer)
+                        .collect::<Answer<Vec<_>>>()?;
+                    Value::Int(crate::portable_host::run(entry, arguments)?)
+                }
             }
         };
         bindings.insert("a_result".into(), value.clone());

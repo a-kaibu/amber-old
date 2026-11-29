@@ -10,6 +10,13 @@ struct LayerPolicy {
     allowed_effects: String,
 }
 
+struct PolicyLine {
+    key: String,
+    first: String,
+    second: String,
+    next: Int,
+}
+
 fn source_is_project(source: String) -> Bool effects {} {
     return text.byte(source, 0) == 30;
 }
@@ -120,17 +127,21 @@ fn layer_rule(source: String, at: Int, name: String) -> LayerPolicy effects {} {
     if at >= boundary {
         return new LayerPolicy("", "", "");
     }
+    let line = policy_line(source, at, boundary);
+    if same(line.key, name) {
+        return new LayerPolicy(line.key, line.first, line.second);
+    }
+    return layer_rule(source, line.next, name);
+}
+
+fn policy_line(source: String, at: Int, boundary: Int) -> PolicyLine effects {} {
     let first = until_byte(source, at, 9);
     let middle = until_byte(source, step(first), 9);
     let end = until_byte(source, step(middle), 10);
     if end >= boundary {
         let issue = error_at(at, "E_POLICY: malformed project policy");
     }
-    let current = text.slice(source, at, first);
-    if same(current, name) {
-        return new LayerPolicy(current, text.slice(source, step(first), middle), text.slice(source, step(middle), end));
-    }
-    return layer_rule(source, step(end), name);
+    return new PolicyLine(text.slice(source, at, first), text.slice(source, step(first), middle), text.slice(source, step(middle), end), step(end));
 }
 
 fn validate_module(source: String, current: ModuleHeader) -> String effects {} {

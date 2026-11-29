@@ -467,6 +467,40 @@ jobs:
             exit 1
           fi
           grep -q E_GO_LAYOUT build/host-wrapper-error
+      - name: Verify project providers for checked foreign bindings
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          source=standalone/tests/foreign_provider
+          PATH= "$amber" certify "$source" build/foreign-provider.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit "$source" build/foreign-provider.proof.json
+          PATH= "$amber" run "$source" adapter.adjust --args '[42]' > build/provider-live.json
+          grep -q '"result":84' build/provider-live.json
+          PATH= build/wasmtime run --dir . "$wasm" run "$source" adapter.adjust --args '[42]' --replay build/provider-live.json > build/provider-replay.json
+          cmp build/provider-live.json build/provider-replay.json
+          PATH= "$amber" build "$source" -o build/provider
+          PATH= build/wasmtime run --dir . "$wasm" build "$source" --target wasm32-wasip3 --runtime-template "$wasm" -o build/provider.wasm
+          request='{"function":"adapter.adjust","args":[42],"trace":true}'
+          printf '%s' "$request" | PATH= build/provider > build/provider-native.json
+          printf '%s' "$request" | PATH= build/wasmtime run build/provider.wasm > build/provider-wasi.json
+          cmp build/provider-live.json build/provider-native.json
+          cmp build/provider-live.json build/provider-wasi.json
+          PATH= "$amber" snapshot "$source" build/provider.approved
+          mkdir -p build/changed-provider
+          cp "$source/"*.amber build/changed-provider/
+          sed 's/arithmetic.double/arithmetic.equivalent/' "$source/policy.json" > build/changed-provider/policy.json
+          if PATH= "$amber" gate build/changed-provider build/provider.approved 2> build/provider-error; then
+            exit 1
+          fi
+          grep -q 'baseline mismatch' build/provider-error
+          for implementation in narrower different missing; do
+            sed "s/arithmetic.double/arithmetic.$implementation/" "$source/policy.json" > build/changed-provider/policy.json
+            if PATH= "$amber" check build/changed-provider 2> build/provider-error; then
+              exit 1
+            fi
+            grep -q E_FOREIGN_PROVIDER build/provider-error
+          done
       - name: Package verified applications for native execution and Preview 3
         run: |
           set -eu

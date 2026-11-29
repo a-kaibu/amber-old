@@ -1,0 +1,67 @@
+fn check_foreign_providers(ctx: Core) -> String effects {} {
+    if !source_is_project(ctx.source) { return ""; }
+    return foreign_provider_lines(ctx, 1, source_payload_start(ctx.source) - 1);
+}
+
+fn foreign_provider_lines(ctx: Core, at: Int, boundary: Int) -> String effects {} {
+    if at >= boundary { return ""; }
+    let line = policy_line(ctx.source, at, boundary);
+    if same(line.key, "@extern_go") {
+        let checked = check_foreign_provider(ctx, line.first, line.second);
+    }
+    return foreign_provider_lines(ctx, line.next, boundary);
+}
+
+fn provider_function(ctx: Core, qualified: String) -> Token effects {} {
+    let separator = until_byte(qualified, 0, 46);
+    let owner = text.slice(qualified, 0, separator);
+    let name = text.slice(qualified, step(separator), text.length(qualified));
+    let key = symbol_in(ctx.source, owner, name);
+    return declaration(ctx, ctx.declarations, "fn", key);
+}
+
+fn check_foreign_provider(ctx: Core, binding: String, implementation: String) -> String effects {} {
+    let source = ctx.source;
+    let external = provider_function(ctx, binding);
+    if external.kind == 0 { return text.fail(pair("E_FOREIGN_PROVIDER: unknown external declaration ", binding)); }
+    let declared = foreign_before(source, source_owner(source, external.start).body, external);
+    if declared.id.kind == 0 { return text.fail(pair("E_FOREIGN_PROVIDER: expected an extern go declaration ", binding)); }
+    let provider = provider_function(ctx, implementation);
+    if provider.kind == 0 { return text.fail(pair("E_FOREIGN_PROVIDER: unknown Amber implementation ", implementation)); }
+    if same(scan(source, provider.end).spelling, "<") {
+        return error_at(provider.start, "E_FOREIGN_PROVIDER: the Amber implementation must have a concrete signature");
+    }
+    let access = check_function_visibility(source, external, provider);
+    let expected = foreign_comparison_view(ctx, declared);
+    let actual = comparison_view(ctx, provider);
+    if !same(actual.capabilities, "") {
+        return error_at(provider.start, "E_FOREIGN_PROVIDER: the Amber implementation must be pure");
+    }
+    let output_sort = smt_sort(ctx, expected.result_kind);
+    if !same(actual.args.declarations, expected.args.declarations) || !same(smt_sort(ctx, actual.result_kind), output_sort) {
+        return error_at(provider.start, "E_FOREIGN_PROVIDER: mismatched argument or result type");
+    }
+    let domain = both(expected.args.domain, expected.pre);
+    let ready = both(actual.args.domain, actual.pre);
+    let rejected = both(domain, smt_unary("not", ready));
+    let checked_input = establish(ctx, provider.start, expected.args.declarations, rejected, "unsat", "E_FOREIGN_PROVIDER: the Amber implementation rejects an allowed input");
+    let result_decl = declare_value("compat_result", output_sort);
+    let output = both(domain, both(actual.post, smt_unary("not", expected.post)));
+    return establish(ctx, provider.start, pair(expected.args.declarations, result_decl), output, "unsat", "E_FOREIGN_PROVIDER: the Amber implementation does not guarantee the external contract");
+}
+
+fn foreign_provider(source: String, external: String, at: Int, boundary: Int) -> String effects {} {
+    if at >= boundary { return ""; }
+    let line = policy_line(source, at, boundary);
+    if same(line.key, "@extern_go") && same(line.first, external) { return line.second; }
+    return foreign_provider(source, external, line.next, boundary);
+}
+
+fn portable_provider(ctx: Core, id: Token) -> String effects {} {
+    let source = ctx.source;
+    if !source_is_project(source) { return ""; }
+    let binding = foreign_provider(source, public_symbol(source, id), 1, source_payload_start(source) - 1);
+    if same(binding, "") { return ""; }
+    let target = provider_function(ctx, binding);
+    return pair(",\"provider\":", text.quote(pair("a_", local_symbol(source, target))));
+}

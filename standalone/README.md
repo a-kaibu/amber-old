@@ -115,6 +115,8 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 スタンドアロン版は Amber で実装した `math/bits` の `OnesCount64`、`Len64`、`LeadingZeros64`、`TrailingZeros64` を同梱しています。これらに結び付く宣言の ABI も読み込み時に照合します。`extern go checked` のトレース再生では、記録した引数、ABI の範囲、結果の契約、トレース全体を照合します。外部シンボルのライブ実行には、対応するホスト実装が必要です。
 
+プロジェクトの `policy.json` に `"extern_go": {"adapter.adjust": "arithmetic.double"}` を追加すると、スタンドアロン実行器は `adapter.adjust` のライブ呼び出しを Amber 関数の `arithmetic.double` に結び付けます。コンパイラはレイヤーの依存関係、引数と戻り値の型、実装の純粋性を検査し、外部宣言の許容入力と事後条件を実装の契約が満たすことを証明します。承認後に結び付きが変わると `gate` が検出します。
+
 ビット演算の実装を変更したら、同梱の IR を再生成します。
 
 ```sh

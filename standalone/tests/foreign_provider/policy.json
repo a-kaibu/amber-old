@@ -1,0 +1,9 @@
+{
+  "layers": {
+    "application": {"depends_on": ["domain"], "effects": ["Foreign"]},
+    "domain": {"depends_on": [], "effects": []}
+  },
+  "extern_go": {
+    "adapter.adjust": "arithmetic.double"
+  }
+}
