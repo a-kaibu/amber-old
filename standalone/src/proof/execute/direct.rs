@@ -1,4 +1,4 @@
-use super::{Executable, Function, Json, Layout, Module};
+use super::{Constructor, Executable, Function, Json, Layout, Module};
 use crate::ir::{Answer, Program};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -115,6 +115,13 @@ impl<'a> Lower<'a> {
                     .map(|index| json!([index.to_string(), item]))
                     .collect::<Vec<_>>()
             }
+            Layout::Enum { variants } => {
+                let mut fields = vec![json!(["0", "Int"])];
+                for (index, kind) in variants.values().flat_map(|case| &case.fields).enumerate() {
+                    fields.push(json!([(index + 1).to_string(), self.kind(kind)?]));
+                }
+                fields
+            }
             _ => return Err("unsupported layout in a direct verified build".into()),
         };
         let name = format!("AotRecord{}", self.records.len());
@@ -200,11 +207,27 @@ impl<'a> Lower<'a> {
                 })
             }
             ("vector", elements) => self.vector(elements, scope, expected),
+            ("typed-vector", [layout, elements @ ..]) => {
+                let layout = annotated_layout(layout)?;
+                let (length, _) = vector_layout(&layout)?;
+                if length != elements.len() {
+                    return Err("incorrect annotated vector length".into());
+                }
+                self.vector(elements, scope, Some(&layout))
+            }
+            ("typed-variant", [layout, symbol, payload @ ..]) => {
+                self.construct(&annotated_layout(layout)?, string(symbol)?, payload, scope)
+            }
+            ("variant", [symbol, payload @ ..]) => {
+                let layout = expected.ok_or("an unannotated variant needs an expected layout")?;
+                self.construct(layout, string(symbol)?, payload, scope)
+            }
             ("at", [vector, index]) => self.at(vector, index, scope),
             ("concat", [left, right]) => self.concat(left, right, scope),
             ("match-vector", [subject, arms]) => {
                 self.match_vector(subject, array(arms)?, scope, expected)
             }
+            ("match", [subject, arms]) => self.match_enum(subject, array(arms)?, scope, expected),
             ("!" | "-", [inner]) => {
                 let layout = if operator == "!" {
                     bool_layout()
@@ -301,12 +324,63 @@ impl<'a> Lower<'a> {
             length: values.len(),
             item: Box::new(item),
         };
-        let mut record = vec![json!("new"), json!(self.kind(&layout)?)];
+        self.record(&layout, values)
+    }
+
+    fn record(&mut self, layout: &Layout, values: Vec<Json>) -> Answer<Typed> {
+        let mut record = vec![json!("new"), json!(self.kind(layout)?)];
         record.extend(values);
-        Ok(Typed {
-            layout,
-            code: Json::Array(record),
-        })
+        Ok(typed(layout, Json::Array(record)))
+    }
+
+    fn construct(
+        &mut self,
+        layout: &Layout,
+        symbol: &str,
+        payload: &[Json],
+        scope: &Scope,
+    ) -> Answer<Typed> {
+        let cases = enum_layout(layout)?;
+        let (tag, _, selected) = variant(cases, symbol)?;
+        if selected.fields.len() != payload.len() {
+            return Err("incorrect verified variant arity".into());
+        }
+        // Finish every unused arm with canonical padding so equality can
+        // compare the flattened representation for the whole record.
+        let mut values = vec![integer(tag)];
+        for (index, case) in cases.values().enumerate() {
+            if index == tag {
+                for (value, kind) in payload.iter().zip(&case.fields) {
+                    values.push(self.expression(value, scope, Some(kind))?.code);
+                }
+            } else {
+                for kind in &case.fields {
+                    values.push(self.zero(kind)?);
+                }
+            }
+        }
+        self.record(layout, values)
+    }
+
+    fn zero(&mut self, layout: &Layout) -> Answer<Json> {
+        match layout {
+            Layout::Scalar(kind) if kind == "Bool" => Ok(Json::Bool(false)),
+            Layout::Scalar(kind) if kind == "Int" => Ok(integer(0)),
+            Layout::Vector { length, item } => {
+                let fields = (0..*length)
+                    .map(|_| self.zero(item))
+                    .collect::<Answer<Vec<_>>>()?;
+                self.record(layout, fields).map(|value| value.code)
+            }
+            Layout::Enum { variants } => {
+                let mut fields = vec![integer(0)];
+                for kind in variants.values().flat_map(|case| &case.fields) {
+                    fields.push(self.zero(kind)?);
+                }
+                self.record(layout, fields).map(|value| value.code)
+            }
+            _ => Err("no padding value for a direct verified layout".into()),
+        }
     }
 
     fn at(&mut self, vector: &Json, index: &Json, scope: &Scope) -> Answer<Typed> {
@@ -380,6 +454,56 @@ impl<'a> Lower<'a> {
         Ok(with(bindings, self.expression(body, &inner, expected)?))
     }
 
+    fn match_enum(
+        &mut self,
+        subject: &Json,
+        arms: &[Json],
+        scope: &Scope,
+        expected: Option<&Layout>,
+    ) -> Answer<Typed> {
+        let subject = self.expression(subject, scope, None)?;
+        let mut bindings = Vec::new();
+        let subject = self.hold(subject, &mut bindings);
+        let cases = enum_layout(&subject.layout)?;
+        if cases.is_empty() || cases.len() != arms.len() {
+            return Err("expected an exhaustive verified match".into());
+        }
+        let mut answers = vec![None; cases.len()];
+        let mut output = expected.cloned();
+        for arm in arms {
+            let [symbol, names, body] = array(arm)? else {
+                return Err("invalid verified match arm".into());
+            };
+            let (tag, offset, case) = variant(cases, string(symbol)?)?;
+            let names = array(names)?;
+            if answers[tag].is_some() || names.len() != case.fields.len() {
+                return Err("inconsistent verified match arm".into());
+            }
+            let mut inner = scope.clone();
+            for (index, (name, kind)) in names.iter().zip(&case.fields).enumerate() {
+                inner.insert(
+                    string(name)?.into(),
+                    typed(kind, field(&subject.code, offset + index)),
+                );
+            }
+            let value = self.expression(body, &inner, output.as_ref())?;
+            output.get_or_insert(value.layout);
+            answers[tag] = Some(value.code);
+        }
+        let answers = answers
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or("missing verified match arm")?;
+        let code = select_variant(&field(&subject.code, 0), &answers, 0);
+        Ok(with(
+            bindings,
+            Typed {
+                layout: output.ok_or("missing verified match result")?,
+                code,
+            },
+        ))
+    }
+
     fn equality(
         &mut self,
         left: &Json,
@@ -419,6 +543,36 @@ fn vector_layout(layout: &Layout) -> Answer<(usize, &Layout)> {
     }
 }
 
+fn enum_layout(layout: &Layout) -> Answer<&BTreeMap<String, Constructor>> {
+    match layout {
+        Layout::Enum { variants } => Ok(variants),
+        _ => Err("expected a verified enum layout".into()),
+    }
+}
+
+fn variant<'a>(
+    cases: &'a BTreeMap<String, Constructor>,
+    symbol: &str,
+) -> Answer<(usize, usize, &'a Constructor)> {
+    let mut offset = 1; // the discriminant is field zero
+    for (tag, case) in cases.values().enumerate() {
+        if case.symbol == symbol {
+            return Ok((tag, offset, case));
+        }
+        offset += case.fields.len();
+    }
+    Err(format!("unknown verified variant {symbol}"))
+}
+
+fn annotated_layout(value: &Json) -> Answer<Layout> {
+    serde_json::from_value(value.clone())
+        .map_err(|error| format!("invalid annotated layout: {error}"))
+}
+
+fn integer(value: usize) -> Json {
+    json!(["int", value.to_string()])
+}
+
 fn field(subject: &Json, index: usize) -> Json {
     json!(["field", subject, index.to_string()])
 }
@@ -436,6 +590,21 @@ fn select(subject: &Json, index: &Json, begin: usize, end: usize) -> Json {
     ])
 }
 
+fn select_variant(tag: &Json, branches: &[Json], offset: usize) -> Json {
+    if let [one] = branches {
+        return one.clone();
+    }
+    let count = branches.len() / 2;
+    let (left, right) = branches.split_at(count);
+    let middle = offset + count;
+    json!([
+        "choose",
+        ["<", tag, integer(middle)],
+        select_variant(tag, left, offset),
+        select_variant(tag, right, middle)
+    ])
+}
+
 fn equal(layout: &Layout, left: &Json, right: &Json) -> Answer<Json> {
     match layout {
         Layout::Scalar(_) => Ok(json!(["==", left, right])),
@@ -445,7 +614,17 @@ fn equal(layout: &Layout, left: &Json, right: &Json) -> Answer<Json> {
                 .collect::<Answer<Vec<_>>>()?;
             Ok(all(&fields))
         }
-        _ => Err("unsupported equality in a direct verified build".into()),
+        Layout::Enum { variants } => {
+            let mut fields = vec![json!(["==", field(left, 0), field(right, 0)])];
+            for (index, kind) in variants.values().flat_map(|case| &case.fields).enumerate() {
+                fields.push(equal(
+                    kind,
+                    &field(left, index + 1),
+                    &field(right, index + 1),
+                )?);
+            }
+            Ok(all(&fields))
+        }
     }
 }
 

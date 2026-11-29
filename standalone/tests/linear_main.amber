@@ -1,0 +1,39 @@
+module checks layer application;
+
+enum Reply {
+    Flag(Bool, Int),
+    Count(Int),
+    Missing,
+}
+
+fn route(code: Int) -> Reply effects {} {
+    return if code < 0 { Reply.Missing }
+        else { if code == 0 { Reply.Flag(true, 7) } else { Reply.Count(code) } };
+}
+
+fn response(reply: Reply) -> Int effects {} {
+    return match reply {
+        Missing => -1,
+        Count(count) => count,
+        Flag(active, count) => if active { count } else { 0 },
+    };
+}
+
+fn local_variant() -> Bool effects {} {
+    let wrapped = Result::<Option<Int>, Int>.Ok(Option::<Int>.Some(42));
+    let empty = Vector::<Int, 0>.Items;
+    let combined = concat(empty, Vector::<Int, 1>.Items(42));
+    let observed = match wrapped {
+        Ok(value) => match value { Some(count) => count, None => 0 },
+        Err(code) => code,
+    };
+    return wrapped != Result::<Option<Int>, Int>.Ok(Option::<Int>.None)
+        && at(combined, 0) == observed;
+}
+
+fn main() -> Bool effects {} {
+    return checkout.pay(42) == 42 && checkout.cancel_payment(12) == 12
+        && response(route(-1)) == -1 && response(route(0)) == 7 && response(route(30)) == 30
+        && route(7) == Reply.Count(7) && route(7) != Reply.Flag(true, 7)
+        && local_variant();
+}

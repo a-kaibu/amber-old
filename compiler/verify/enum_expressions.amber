@@ -40,8 +40,10 @@ fn variant_argument_code(ctx: Core, value: String, tail: String) -> String effec
 
 fn construct_code(ctx: Core, kind: String, tag: String, arguments: String) -> String effects {} {
     if !ctx.portable { return enum_go_construct(kind, tag, arguments); }
-    if is_vector(kind) { return ir_node("vector", arguments); }
-    return ir_node("variant", join_comma(text.quote(enum_symbol(kind, tag)), arguments));
+    let layout = translation_layout(ctx, kind);
+    if is_vector(kind) { return ir_node("typed-vector", join_comma(layout, arguments)); }
+    let fields = join_comma(text.quote(enum_symbol(kind, tag)), arguments);
+    return ir_node("typed-variant", join_comma(layout, fields));
 }
 
 fn enum_constructor(ctx: Core, kind: String, tag: Token) -> Term effects {} {

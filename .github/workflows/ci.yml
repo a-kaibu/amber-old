@@ -388,21 +388,24 @@ jobs:
           PATH= "$amber" run examples/indexed series.final_sample | grep -q '"result":30'
           PATH= "$amber" run examples/linear checkout.pay --args '[42]' | grep -q '"result":42'
           PATH= "$amber" protocols examples/linear | grep -q '"transaction.Payment"'
-      - name: Compile the indexed example and generic vectors directly
+      - name: Compile the indexed and linear examples directly
         run: |
           set -eu
           amber=standalone/target/release/amber-standalone
           wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
-          mkdir -p build/indexed-main
-          cp examples/indexed/policy.json examples/indexed/series.amber build/indexed-main/
-          cp standalone/tests/indexed_main.amber build/indexed-main/checks.amber
-          PATH= "$amber" run build/indexed-main
-          PATH= "$amber" build --aot build/indexed-main -o build/indexed-program
-          PATH= build/indexed-program
-          PATH= "$amber" build --aot --target wasm32-wasip3 build/indexed-main -o build/indexed-native.wasm
-          PATH= build/wasmtime run --dir . "$wasm" build --aot --target wasm32-wasip3 build/indexed-main -o build/indexed-wasi.wasm
-          cmp build/indexed-native.wasm build/indexed-wasi.wasm
-          PATH= build/wasmtime run build/indexed-native.wasm
+          for sample in indexed linear; do
+            project="build/$sample-main"
+            mkdir -p "$project"
+            cp examples/"$sample"/*.amber "examples/$sample/policy.json" "$project/"
+            cp "standalone/tests/${sample}_main.amber" "$project/checks.amber"
+            PATH= "$amber" run "$project"
+            PATH= "$amber" build --aot "$project" -o "$project/program"
+            PATH= "$project/program"
+            PATH= "$amber" build --aot --target wasm32-wasip3 "$project" -o "$project/native.wasm"
+            PATH= build/wasmtime run --dir . "$wasm" build --aot --target wasm32-wasip3 "$project" -o "$project/wasi.wasm"
+            cmp "$project/native.wasm" "$project/wasi.wasm"
+            PATH= build/wasmtime run "$project/native.wasm"
+          done
       - name: Prove checked foreign contracts and replay ABI values
         run: |
           set -eu

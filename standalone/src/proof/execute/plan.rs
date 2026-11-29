@@ -203,10 +203,12 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                 bind_fields(&mut bindings, list(names)?, args)?;
                 return self.body(list(body)?, &mut bindings, next);
             }
-            ("variant", [tag, fields @ ..]) => {
+            ("variant", [tag, fields @ ..]) | ("typed-variant", [_, tag, fields @ ..]) => {
                 Value::Variant(string(tag)?.into(), self.values(fields, scope, next)?)
             }
-            ("vector", elements) => pack_vector(self.values(elements, scope, next)?),
+            ("vector", elements) | ("typed-vector", [_, elements @ ..]) => {
+                pack_vector(self.values(elements, scope, next)?)
+            }
             ("match" | "match-vector", [subject, arms]) => {
                 let subject = self.expression(subject, scope, next)?;
                 return self.match_value(subject, list(arms)?, op == "match-vector", scope, next);
