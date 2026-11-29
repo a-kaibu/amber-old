@@ -70,7 +70,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
         let executable = Executable::read(&manifest)?;
         let artifact = if template.is_none() {
             executable
-                .scalar_program()
+                .direct_program()
                 .and_then(|program| program.emit_aot(target))
         } else {
             Err("an application runtime template was requested".into())

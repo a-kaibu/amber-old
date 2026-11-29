@@ -1,0 +1,20 @@
+module checks layer domain;
+
+fn empty() -> Vector<Int, 0> effects {} {
+    return Vector::<Int, 0>.Items;
+}
+
+fn has_order(flag: Bool, left: Vector<Int, 3>, right: Vector<Int, 3>) -> Bool effects {} {
+    let selected = if flag { left } else { right };
+    let merged = concat(empty(), selected);
+    return merged == left && match merged {
+        Items(x, y, z) => x < y && y < z,
+    };
+}
+
+fn main() -> Bool effects {} {
+    let ascending = Vector::<Int, 3>.Items(20, 40, 60);
+    let descending = Vector::<Int, 3>.Items(60, 40, 20);
+    return series.sample(0) == 10 && series.sample(1) == 20 && series.final_sample() == 30
+        && has_order(true, ascending, descending) && !has_order(false, ascending, descending);
+}

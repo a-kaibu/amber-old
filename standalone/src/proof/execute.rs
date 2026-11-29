@@ -7,8 +7,8 @@ use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+mod direct;
 mod plan;
-mod scalar;
 mod simulation;
 mod tests;
 pub use simulation::{FaultPlan, Recording};
@@ -83,7 +83,7 @@ struct Parameter {
     layout: Layout,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(untagged)]
 enum Layout {
     Scalar(String),
@@ -96,7 +96,7 @@ enum Layout {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 struct Constructor {
     symbol: String,
     fields: Vec<Layout>,

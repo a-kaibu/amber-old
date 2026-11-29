@@ -548,6 +548,26 @@ impl Lowering<'_> {
                 self.emit(Op::Field(index));
                 Ok(field.kind)
             }
+            ("with", [bindings, result]) => {
+                let mut scope = Scope {
+                    names: scope.names.clone(),
+                    ..Scope::default()
+                };
+                for binding in array(bindings)? {
+                    let [name, value] = array(binding)? else {
+                        return Err("invalid scoped Amber IR binding".into());
+                    };
+                    let name = string(name)?;
+                    if !scope.declared.insert(name.to_owned()) {
+                        return Err(format!("duplicate scoped local {name}"));
+                    }
+                    let kind = self.expression(value, &scope)?;
+                    let local = self.local(kind);
+                    scope.names.insert(name.to_owned(), (local, kind));
+                    self.emit(Op::Bind(local));
+                }
+                self.expression(result, &scope)
+            }
             ("choose", [condition, yes, no]) => {
                 require(self.expression(condition, scope)?, Kind::Bool)?;
                 let branch = self.emit(Op::Branch {
