@@ -4,6 +4,8 @@ use num_integer::Integer;
 use num_traits::{One, Zero};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod reduce;
+
 const BRANCH_LIMIT: usize = 128;
 const ROW_LIMIT: usize = 256;
 
@@ -55,7 +57,7 @@ impl Row {
 type Branch = Vec<Row>;
 type Choices = Vec<Branch>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sort {
     Int,
     Bool,
@@ -125,6 +127,10 @@ pub(super) fn requested_values(request: &str) -> Answer<Vec<&str>> {
 }
 
 pub fn read(input: &[u8]) -> Answer<Query> {
+    read_linear(input).or_else(|_| read_linear(&reduce::lower(input)?))
+}
+
+fn read_linear(input: &[u8]) -> Answer<Query> {
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let tokens = Tokens { remainder: text };
     let mut variables = BTreeMap::new();
@@ -453,6 +459,8 @@ impl<'a> Iterator for Tokens<'a> {
         let first = self.remainder.as_bytes().first()?;
         let end = if matches!(first, b'(' | b')') {
             1
+        } else if *first == b'"' {
+            string_end(self.remainder).unwrap_or(self.remainder.len())
         } else {
             self.remainder
                 .find(|character: char| character.is_whitespace() || matches!(character, '(' | ')'))
@@ -462,6 +470,20 @@ impl<'a> Iterator for Tokens<'a> {
         self.remainder = &self.remainder[end..];
         Some(token)
     }
+}
+
+fn string_end(text: &str) -> Option<usize> {
+    let mut bytes = text.bytes().enumerate().skip(1).peekable();
+    while let Some((offset, byte)) = bytes.next() {
+        if byte == b'"' {
+            if bytes.peek().is_some_and(|(_, next)| *next == b'"') {
+                bytes.next();
+            } else {
+                return Some(offset + 1);
+            }
+        }
+    }
+    None
 }
 
 fn expression<'a>(tokens: &mut std::iter::Peekable<Tokens<'a>>, depth: usize) -> Answer<Expr<'a>> {

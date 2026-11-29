@@ -213,6 +213,25 @@ jobs:
             exit 1
           fi
           grep -q E_CERTIFICATE: build/proof-error
+      - name: Independently check storage and random-number proofs
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip1/release/amber-standalone.wasm
+          host="$(command -v node)"
+          source=examples/verified/storage.amber
+          PATH= "$amber" certify "$source" build/storage.proof.json --cache build/storage-cache
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" audit "$source" build/storage.proof.json
+          PATH= "$amber" run "$source" write_and_read --args '[4,42,5]' > build/storage-trace.json
+          grep -q '"result":42' build/storage-trace.json
+          sed '/requires key != other;/d' "$source" > build/alias.amber
+          if PATH= "$amber" check build/alias.amber 2>build/alias-error; then
+            exit 1
+          fi
+          grep -q 'contract or call obligation failed' build/alias-error
+          printf 'module sample layer application; fn roll() -> Int effects {Random} ensures result >= 0 && result < 100; { return sim.roll(); }\n' > build/roll.amber
+          PATH= "$amber" certify build/roll.amber build/roll.proof.json
+          PATH= "$host" standalone/run-wasi.mjs "$wasm" audit build/roll.amber build/roll.proof.json
 
   standalone-native-targets:
     needs: standalone-bootstrap
