@@ -278,6 +278,14 @@ pub fn counterexample(message: &str) -> Option<BTreeMap<&str, serde_json::Value>
                 };
                 serde_json::from_str(&number.to_string()).ok()?
             }
+            ("String", Expr::Atom(token)) => {
+                let Some(value) =
+                    query::text::decode(token).and_then(|bytes| String::from_utf8(bytes).ok())
+                else {
+                    continue;
+                };
+                serde_json::Value::String(value)
+            }
             _ => continue,
         };
         values.insert(*name, value);
@@ -318,7 +326,9 @@ pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
             let value = witness
                 .get(name)
                 .ok_or_else(|| format!("unknown requested model value {name}"))?;
-            let value = if query.variables[name] == Sort::Bool {
+            let value = if let Some(token) = query.text.value(name, value) {
+                token
+            } else if query.variables[name] == Sort::Bool {
                 (if value == "1" { "true" } else { "false" }).into()
             } else if let Some(magnitude) = value.strip_prefix('-') {
                 format!("(- {magnitude})")
@@ -336,7 +346,9 @@ pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
         if let Evidence::Sat { witness } = evidence {
             let mut model = String::from("sat\n(\n");
             for (name, value) in witness {
-                let declaration = if query.variables[&name] == Sort::Bool {
+                let declaration = if let Some(token) = query.text.value(&name, &value) {
+                    format!("  (define-fun {name} () String {token})\n")
+                } else if query.variables[&name] == Sort::Bool {
                     format!("  (define-fun {name} () Bool {})\n", value == "1")
                 } else {
                     format!("  (define-fun {name} () Int {value})\n")

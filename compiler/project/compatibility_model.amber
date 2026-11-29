@@ -142,6 +142,7 @@ fn read_model_value(ctx: Core, source: String, at: Int, kind: String) -> ModelVa
         }
         return atom;
     }
+    if same(kind, "String") { return model_text(source, start); }
     if is_enum(ctx, kind) { return model_enum(ctx, source, start, kind); }
     return read_model_integer(source, start);
 }

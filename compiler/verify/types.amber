@@ -75,6 +75,7 @@ struct Parameters {
 fn base(ctx: Core, kind: String) -> String effects {} {
     if opaque_type(kind) { return "Opaque"; }
     if same(kind, "Bool") { return "Bool"; }
+    if same(kind, "String") { return "String"; }
     if is_enum(ctx, kind) { return "Variant"; }
     return "Int";
 }
@@ -129,7 +130,7 @@ fn recognized_type(ctx: Core, token: Token) -> Parsed effects {} {
         let checked = declared_type(ctx, member, key);
         return new Parsed(key, scan(ctx.source, member.end));
     }
-    if same(token.spelling, "Int") || same(token.spelling, "Bool") {
+    if same(token.spelling, "Int") || same(token.spelling, "Bool") || same(token.spelling, "String") {
         return new Parsed(token.spelling, next);
     }
     let parameter = binding(ctx.type_bindings, token.spelling, 0, token);
@@ -173,7 +174,7 @@ fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} 
 }
 
 fn domain(ctx: Core, kind: String, value: Term) -> String effects {} {
-    if same(kind, "Int") || same(kind, "Bool") || opaque_type(kind) { return "true"; }
+    if same(kind, "Int") || same(kind, "Bool") || same(kind, "String") || opaque_type(kind) { return "true"; }
     if is_index(kind) { return index_smt_domain(kind, value.smt); }
     if is_enum(ctx, kind) { return enum_domain(ctx, kind, value.smt); }
     let id = declaration(ctx, ctx.declarations, "type", kind);
@@ -181,7 +182,7 @@ fn domain(ctx: Core, kind: String, value: Term) -> String effects {} {
 }
 
 fn go_domain(ctx: Core, kind: String, name: String) -> String effects {} {
-    if same(kind, "Bool") || opaque_type(kind) { return "true"; }
+    if same(kind, "Bool") || same(kind, "String") || opaque_type(kind) { return "true"; }
     if is_index(kind) { return index_go_domain(kind, name); }
     if is_vector(kind) { return vector_go_validator(ctx, kind, name); }
     if is_pair(kind) { return pair_go_validator(ctx, kind, name); }

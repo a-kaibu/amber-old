@@ -190,6 +190,11 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                     .parse()
                     .map_err(|_| "invalid verified integer")?,
             ),
+            ("text", [value]) => Value::Text(
+                crate::text::unquote(string(value)?.as_bytes())
+                    .ok_or("invalid verified String literal")?
+                    .into(),
+            ),
             ("var", [name]) => scope
                 .get(string(name)?)
                 .cloned()

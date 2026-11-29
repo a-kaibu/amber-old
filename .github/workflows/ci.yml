@@ -100,6 +100,44 @@ jobs:
           source=examples/verified/outcome.amber
           evaluation="$(PATH= build/wasmtime run --dir . "$wasm" eval "$source" 'credited(issue(42))')"
           test "$evaluation" = 42
+      - name: Verify and replay String contracts in native Amber and Preview 3
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          PATH= "$amber" certify standalone/tests/text.amber build/text.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit standalone/tests/text.amber build/text.proof.json
+          PATH= "$amber" run standalone/tests/text.amber wrap --args '["雪😀\u0000"]' > build/text-native.json
+          PATH= build/wasmtime run --dir . "$wasm" run standalone/tests/text.amber wrap --args '["雪😀\u0000"]' > build/text-wasi.json
+          cmp build/text-native.json build/text-wasi.json
+          grep -Fq '"values":["雪😀\u0000"]' build/text-native.json
+          PATH= build/wasmtime run --dir . "$wasm" build standalone/tests/text.amber --runtime-template "$wasm" -o build/text.wasm
+          PATH= build/wasmtime run build/text.wasm
+          cp standalone/tests/text.amber build/text.amber
+          cat > build/text_test.amber <<'EOF'
+          fuzz rejects_label(value: String) effects {} requires value == "雪😀\a\v\x00"; {
+              cases 1;
+              assert !recognized(value);
+          }
+          EOF
+          if PATH= "$amber" test build/text.amber --kind fuzz --record build/text-failure.json > build/text-test.json; then
+            exit 1
+          fi
+          if PATH= build/wasmtime run --dir . "$wasm" test build/text.amber --replay build/text-failure.json > build/text-replay.json; then
+            exit 1
+          fi
+          cmp build/text-test.json build/text-replay.json
+          grep -Fq '"arguments":["雪😀\u0007\u000b\u0000"]' build/text-test.json
+          cat > build/text-invalid.amber <<'EOF'
+          module bad layer app;
+          fn empty(value: String) -> String effects {}
+          requires value == "雪😀";
+          ensures result == value; { return ""; }
+          EOF
+          if PATH= "$amber" check build/text-invalid.amber --json > build/text-invalid.json; then
+            exit 1
+          fi
+          grep -Fq '"counterexample":{"a_value":"雪😀"}' build/text-invalid.json
       - name: Record and replay platform clock and random effects across hosts
         run: |
           set -eu

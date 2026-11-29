@@ -37,7 +37,7 @@ pub(super) fn parse<'a>(formula: &Expr<'a>) -> Answer<Option<Contract<'a>>> {
             return Err("invalid contract binder".into());
         };
         let kind = Type::parse(annotation);
-        if !matches!(kind, Type::Scalar(_) | Type::Site)
+        if !matches!(kind, Type::Scalar(_) | Type::Text)
             || argument.name()? != *label
             || *label == RESULT
             || !seen.insert(*label)
@@ -70,7 +70,7 @@ fn replace<'a>(
                 || *name == function
                 || binders
                     .iter()
-                    .any(|(label, kind)| *label == *name && *kind == Type::Site)
+                    .any(|(label, kind)| *label == *name && *kind == Type::Text)
             {
                 return Err(
                     "foreign proof site and function can occur only in the checked application"

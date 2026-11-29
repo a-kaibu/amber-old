@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 
 mod direct;
 mod plan;
@@ -18,6 +19,7 @@ pub use tests::{TestRecording, TestReport};
 enum Value {
     Int(BigInt),
     Bool(bool),
+    Text(Rc<[u8]>),
     Variant(String, Vec<Value>),
 }
 
@@ -403,6 +405,7 @@ fn decode(input: Json, layout: &Layout) -> Answer<Value> {
                 .map(Value::Int)
                 .map_err(|_| "expected an Int".into()),
             (Json::Bool(value), "Bool") => Ok(Value::Bool(value)),
+            (Json::String(value), "String") => Ok(Value::Text(value.into_bytes().into())),
             _ => Err(format!("expected {sort}")),
         },
         Layout::Enum { variants } => {
@@ -461,6 +464,11 @@ fn encode(value: Value, layout: &Layout) -> Answer<Json> {
         (Value::Bool(value), Layout::Scalar(sort)) if sort == "Bool" => Ok(Json::Bool(value)),
         (Value::Int(value), Layout::Scalar(sort)) if sort == "Int" => {
             serde_json::from_str(&value.to_string()).map_err(|error| error.to_string())
+        }
+        (Value::Text(value), Layout::Scalar(sort)) if sort == "String" => {
+            let value =
+                str::from_utf8(&value).map_err(|_| "String result is not valid UTF-8 JSON")?;
+            Ok(Json::String(value.to_owned()))
         }
         (Value::Variant(symbol, fields), Layout::Enum { variants }) => {
             let (tag, constructor) = variants
@@ -531,6 +539,7 @@ pub(super) fn ground_term(term: &Expr<'_>) -> Answer<String> {
 fn model_term(value: Value) -> String {
     match value {
         Value::Bool(value) => value.to_string(),
+        Value::Text(bytes) => crate::text::quote(&bytes, true),
         Value::Int(value) => {
             let value = value.to_string();
             value
@@ -558,6 +567,9 @@ fn evaluate(term: &Expr<'_>, bindings: &BTreeMap<String, Value>) -> Answer<Value
         return match *name {
             "true" => Ok(Value::Bool(true)),
             "false" => Ok(Value::Bool(false)),
+            token if token.starts_with("\"@") => super::query::text::decode(token)
+                .map(|bytes| Value::Text(bytes.into()))
+                .ok_or_else(|| "invalid text in verified term".into()),
             symbol if constructor(symbol) => Ok(Value::Variant(symbol.into(), Vec::new())),
             _ => name
                 .parse()

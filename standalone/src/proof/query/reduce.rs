@@ -1,4 +1,4 @@
-use super::{Expr, Sort, Tokens, expression};
+use super::{Expr, Sort, Tokens, expression, text};
 use crate::ir::Answer;
 use num_bigint::BigInt;
 use num_traits::Signed;
@@ -16,7 +16,7 @@ const MAX_SYMBOLIC_CELLS: usize = 64;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Type {
     Scalar(Sort),
-    Site,
+    Text,
     Array,
     Other,
 }
@@ -29,7 +29,7 @@ impl Type {
         match expr {
             Expr::Atom("Int") => Self::INT,
             Expr::Atom("Bool") => Self::BOOL,
-            Expr::Atom("String") => Self::Site,
+            Expr::Atom("String") => Self::Text,
             Expr::List(parts)
                 if matches!(
                     parts.as_slice(),
@@ -67,6 +67,7 @@ enum Key {
 #[derive(Clone)]
 enum Value {
     Scalar(Scalar),
+    Text(Scalar),
     Site(String),
     Array(Rc<Array>),
     Data(Rc<variant::Data>),
@@ -77,7 +78,7 @@ impl Value {
     fn kind(&self) -> Type {
         match self {
             Self::Scalar(value) => Type::Scalar(value.sort),
-            Self::Site(_) => Type::Site,
+            Self::Text(_) | Self::Site(_) => Type::Text,
             Self::Array(_) => Type::Array,
             Self::Data(_) | Self::Opaque(..) => Type::Other,
         }
@@ -86,6 +87,7 @@ impl Value {
     fn shape(&self) -> Answer<Rc<data::Shape>> {
         Ok(match self {
             Self::Scalar(value) => Rc::new(data::Shape::Scalar(value.sort)),
+            Self::Text(_) => Rc::new(data::Shape::Text),
             Self::Opaque(kind, _) => Rc::new(data::Shape::Opaque(kind.clone())),
             Self::Data(value) => Rc::clone(&value.shape),
             _ => return Err("a proof constructor field needs a supported value type".into()),
@@ -116,7 +118,7 @@ impl Value {
 
     fn key(self) -> Answer<Key> {
         match self {
-            Self::Scalar(value) => Ok(Key::Scalar(value)),
+            Self::Scalar(value) | Self::Text(value) => Ok(Key::Scalar(value)),
             Self::Site(value) => Ok(Key::Site(value)),
             _ => Err("symbolic proof arguments must be scalar".into()),
         }
@@ -153,6 +155,7 @@ struct Lowering<'a> {
     data_bindings: BTreeMap<String, Value>,
     selectors: BTreeMap<String, Vec<Projection>>,
     symbols: BTreeMap<String, Sort>,
+    text: text::Model,
     cells: BTreeMap<Group, BTreeMap<Vec<Key>, Value>>,
     remainders: BTreeMap<(String, String), Scalar>,
     assertions: Vec<Scalar>,
@@ -165,6 +168,7 @@ struct Lowering<'a> {
 pub(super) struct Lowered {
     pub(super) bytes: Vec<u8>,
     pub(super) compact: bool,
+    pub(super) text: text::Model,
 }
 
 #[derive(Clone)]
@@ -189,6 +193,7 @@ pub(super) fn lower(input: &[u8]) -> Answer<Lowered> {
         data_bindings: BTreeMap::new(),
         selectors: BTreeMap::new(),
         symbols: BTreeMap::new(),
+        text: text::Model::default(),
         cells: BTreeMap::new(),
         remainders: BTreeMap::new(),
         assertions: Vec::new(),
@@ -218,8 +223,15 @@ impl<'a> Lowering<'a> {
             ("declare-const", [name, layout]) => {
                 let name = name.name()?;
                 let kind = Type::parse(layout);
-                if let Type::Scalar(sort) = kind {
-                    self.symbols.insert(name.to_owned(), sort);
+                match kind {
+                    Type::Scalar(sort) => {
+                        self.symbols.insert(name.to_owned(), sort);
+                    }
+                    Type::Text => {
+                        self.symbols.insert(name.to_owned(), Sort::Int);
+                        self.text.declare(name);
+                    }
+                    _ => {}
                 }
                 self.declare(name, Declaration::Constant(kind, layout))
             }
@@ -302,6 +314,10 @@ impl<'a> Lowering<'a> {
                         Sort::Int,
                     )))
                 }
+                literal if literal.starts_with("\"@") => {
+                    let identity = self.text.literal(literal)?;
+                    Ok(Value::Text(Scalar::new(identity.to_string(), Sort::Int)))
+                }
                 site if site
                     .strip_prefix('"')
                     .and_then(|text| text.strip_suffix('"'))
@@ -315,6 +331,9 @@ impl<'a> Lowering<'a> {
                 name => match self.declarations.get(name) {
                     Some(Declaration::Constant(Type::Scalar(sort), _)) => {
                         Ok(Value::Scalar(Scalar::new(name, *sort)))
+                    }
+                    Some(Declaration::Constant(Type::Text, _)) => {
+                        Ok(Value::Text(Scalar::new(name, Sort::Int)))
                     }
                     Some(Declaration::Constant(Type::Array, _)) => Ok(Value::Array(Rc::new(
                         Array::Origin(name.to_owned(), Vec::new()),
@@ -464,7 +483,12 @@ impl<'a> Lowering<'a> {
                         let shape = self.data.shape(result_layout)?;
                         self.application_cell(Group::Function(name.to_owned()), keys, &shape, depth)
                     }
-                    Type::Site => Err(format!("unsupported proof result of {name}")),
+                    Type::Text => self.application_cell(
+                        Group::Function(name.to_owned()),
+                        keys,
+                        &Rc::new(data::Shape::Text),
+                        depth,
+                    ),
                 }
             }
             Declaration::Constant(..) => Err(format!("proof constant {name} is not callable")),
@@ -581,15 +605,25 @@ impl<'a> Lowering<'a> {
             let [Expr::Atom(name), type_name] = pair.as_slice() else {
                 return Err("invalid proof binder".into());
             };
-            let Type::Scalar(sort) = Type::parse(type_name) else {
-                return Err(format!("unsupported quantified sort at {name}"));
+            let kind = Type::parse(type_name);
+            let sort = match kind {
+                Type::Scalar(sort) => sort,
+                Type::Text => Sort::Int,
+                _ => return Err(format!("unsupported quantified sort at {name}")),
             };
             if !seen.insert(*name) {
                 return Err(format!("duplicate proof binder {name}"));
             }
             let (binder, value) = self.bind(sort);
             output.push(binder);
-            nested.insert(*name, value);
+            nested.insert(
+                *name,
+                if kind == Type::Text {
+                    Value::Text(value.scalar()?)
+                } else {
+                    value
+                },
+            );
         }
         self.bound_depth += 1;
         let value = self.term(body, &nested, depth);
@@ -647,6 +681,7 @@ impl<'a> Lowering<'a> {
         self.step(depth)?;
         Ok(match shape.as_ref() {
             data::Shape::Scalar(sort) => Value::Scalar(fresh(&mut self.symbols, *sort)),
+            data::Shape::Text => Value::Text(fresh(&mut self.symbols, Sort::Int)),
             data::Shape::Opaque(name) => {
                 Value::Opaque(name.clone(), fresh(&mut self.symbols, Sort::Int))
             }
@@ -914,6 +949,7 @@ impl<'a> Lowering<'a> {
         Ok(Lowered {
             bytes: text.into_bytes(),
             compact: self.compact,
+            text: self.text,
         })
     }
 }
@@ -942,6 +978,7 @@ fn equal_values(left: &Value, right: &Value) -> Answer<Scalar> {
         (Value::Scalar(left), Value::Scalar(right)) if left.sort == right.sort => {
             Ok(equality(left, right))
         }
+        (Value::Text(left), Value::Text(right)) => Ok(equality(left, right)),
         (Value::Opaque(left_kind, left), Value::Opaque(right_kind, right))
             if left_kind == right_kind =>
         {
@@ -1005,6 +1042,7 @@ fn choice(cond: Scalar, yes: Value, no: Value) -> Answer<Value> {
         (_, Value::Scalar(yes), Value::Scalar(no)) => {
             Ok(Value::Scalar(choose_scalar(&cond, &yes, &no)))
         }
+        (_, Value::Text(yes), Value::Text(no)) => Ok(Value::Text(choose_scalar(&cond, &yes, &no))),
         (_, Value::Array(yes), Value::Array(no)) => {
             Ok(Value::Array(Rc::new(Array::Choice(cond, yes, no))))
         }

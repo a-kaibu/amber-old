@@ -25,6 +25,7 @@ pub(super) struct Variant<'a> {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Shape {
     Scalar(Sort),
+    Text,
     Opaque(String),
     Data {
         family: String,
@@ -187,6 +188,7 @@ impl<'a> Schema<'a> {
             let primitive = match name {
                 "Int" => Some(Shape::Scalar(Sort::Int)),
                 "Bool" => Some(Shape::Scalar(Sort::Bool)),
+                "String" => Some(Shape::Text),
                 _ if self.opaque.contains(name) => Some(Shape::Opaque(name.into())),
                 _ => None,
             };

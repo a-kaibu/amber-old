@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod polynomial;
 mod quantifier;
 mod reduce;
+pub(super) mod text;
 
 const BRANCH_LIMIT: usize = 128;
 const ROW_LIMIT: usize = 256;
@@ -68,6 +69,7 @@ pub enum Sort {
 pub struct Query {
     pub variables: BTreeMap<String, Sort>,
     pub branches: Choices,
+    pub(super) text: text::Model,
 }
 
 #[derive(Debug)]
@@ -131,11 +133,13 @@ pub(super) fn requested_values(request: &str) -> Answer<Vec<&str>> {
 pub fn read(input: &[u8]) -> Answer<Query> {
     read_linear::<false>(input).or_else(|_| {
         let reduced = reduce::lower(input)?;
-        if reduced.compact {
+        let mut query = if reduced.compact {
             read_linear::<true>(&reduced.bytes)
         } else {
             read_linear::<false>(&reduced.bytes).or_else(|_| read_linear::<true>(&reduced.bytes))
-        }
+        }?;
+        query.text = reduced.text;
+        Ok(query)
     })
 }
 
@@ -195,6 +199,7 @@ fn read_linear<const COMPACT: bool>(input: &[u8]) -> Answer<Query> {
     Ok(Query {
         variables,
         branches,
+        text: text::Model::default(),
     })
 }
 

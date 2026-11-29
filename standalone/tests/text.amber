@@ -1,0 +1,39 @@
+module strings layer app;
+
+enum Label {
+    Text(String),
+    Missing,
+}
+
+fn identity(value: String) -> String effects {}
+ensures result == value; {
+    return value;
+}
+
+fn wrap(value: String) -> Label effects {}
+ensures result == Label.Text(value); {
+    return Label.Text(identity(value));
+}
+
+fn recognized(value: String) -> Bool effects {}
+ensures result == (value == "雪😀\a\v\x00"); {
+    return wrap(value) == Label.Text("\u96ea\U0001f600\x07\x0b\x00");
+}
+
+fn only_empty(value: String) -> String effects {}
+requires value == "";
+ensures result == ""; {
+    return value;
+}
+
+fn payload(value: Option<String>) -> String effects {} {
+    return match value { Some(content) => content, None => "none" };
+}
+
+fn main() -> Bool effects {}
+ensures result; {
+    return recognized("雪😀\a\v\x00")
+        && payload(Option::<String>.Some("雪")) == "雪"
+        && "\xff" != "\u00ff"
+        && only_empty("") == "";
+}

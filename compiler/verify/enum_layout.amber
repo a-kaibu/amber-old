@@ -19,7 +19,7 @@ struct EnumSchema {
 
 fn is_enum(ctx: Core, kind: String) -> Bool effects {} {
     if is_pair(kind) || is_option(kind) || is_result(kind) || is_vector(kind) { return true; }
-    if same(kind, "Int") || same(kind, "Bool") || same(kind, "") || is_index(kind) { return false; }
+    if same(kind, "Int") || same(kind, "Bool") || same(kind, "String") || same(kind, "") || is_index(kind) { return false; }
     return declaration(ctx, ctx.declarations, "enum", kind).kind != 0;
 }
 

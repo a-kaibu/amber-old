@@ -8,6 +8,9 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
         let json_int = integer_code(ctx, token.spelling);
         return plain_term(json_int, num.format(amber_number(token.spelling)), "Int", "true", after);
     }
+    if token.kind == 3 {
+        return plain_term(string_code(ctx, token.spelling), smt_text_literal(token.spelling), "String", "true", after);
+    }
     if same(token.spelling, "true") || same(token.spelling, "false") {
         return plain_term(token.spelling, token.spelling, "Bool", "true", after);
     }

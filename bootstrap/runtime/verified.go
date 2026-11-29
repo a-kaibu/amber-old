@@ -149,6 +149,15 @@ func ReadBool(values Arguments, index int) Bool {
 	}
 }
 
+func ReadString(values Arguments, index int) String {
+	raw := bytes.TrimSpace(values[index])
+	var value string
+	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &value) != nil {
+		Fail(fmt.Sprintf("argument %d must be String", index+1))
+	}
+	return value
+}
+
 // CheckedMain is the JSON boundary for verified functions exported by a module.
 func CheckedMain(entries map[string]CheckedEntry) {
 	runs := make(map[string]SimulationEntry, len(entries))

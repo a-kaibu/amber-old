@@ -575,6 +575,8 @@ pub(super) fn scalar_json(value: &Value) -> Answer<Json> {
             serde_json::from_str(&value.to_string()).map_err(|error| error.to_string())
         }
         Value::Bool(value) => Ok(json!(value)),
-        Value::Variant(..) => Err("trace argument requires a scalar value".into()),
+        Value::Text(..) | Value::Variant(..) => {
+            Err("trace argument requires an Int or Bool".into())
+        }
     }
 }

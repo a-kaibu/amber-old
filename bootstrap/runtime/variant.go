@@ -41,6 +41,11 @@ func VariantEqual(a, b Variant) Bool {
 			if !ok || left != right {
 				return false
 			}
+		case String:
+			right, ok := b.fields[i].(String)
+			if !ok || left != right {
+				return false
+			}
 		case Variant:
 			right, ok := b.fields[i].(Variant)
 			if !ok || !VariantEqual(left, right) {
