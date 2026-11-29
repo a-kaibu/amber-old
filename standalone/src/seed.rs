@@ -17,27 +17,14 @@ static LINKED_COMPILER: [u8; BLOCK] = initial_template();
 const fn initial_template() -> [u8; BLOCK] {
     assert!(SEED.len() <= CAPACITY);
     let mut block = [0xff; BLOCK];
-    let mut offset = 0;
-    while offset < PREFIX.len() {
-        block[offset] = PREFIX[offset];
-        offset += 1;
-    }
-    let size = (SEED.len() as u32).to_le_bytes();
-    let mut index = 0;
-    while index < size.len() {
-        block[offset + index] = size[index];
-        index += 1;
-    }
-    index = 0;
-    while index < SEED.len() {
-        block[PAYLOAD + index] = SEED[index];
-        index += 1;
-    }
-    index = 0;
-    while index < SUFFIX.len() {
-        block[PAYLOAD + CAPACITY + index] = SUFFIX[index];
-        index += 1;
-    }
+    let (prefix, rest) = block.split_at_mut(PREFIX.len());
+    let (size, rest) = rest.split_at_mut(4);
+    let (payload, suffix) = rest.split_at_mut(CAPACITY);
+    let (seed, _) = payload.split_at_mut(SEED.len());
+    prefix.copy_from_slice(PREFIX);
+    size.copy_from_slice(&(SEED.len() as u32).to_le_bytes());
+    seed.copy_from_slice(SEED);
+    suffix.copy_from_slice(SUFFIX);
     block
 }
 

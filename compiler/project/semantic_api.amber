@@ -1,0 +1,134 @@
+fn semantic_api(source: String, requested: String) -> String effects {} {
+    let start = module_start(source);
+    let ctx = verification_context(source, start);
+    let checked = verified_declarations(ctx, start);
+    let modules = semantic_modules(source, scan(source, 0));
+    let symbols = semantic_symbols(ctx, start, source_payload_start(source), requested);
+    if !same(requested, "") && same(symbols, "") {
+        return text.fail(pair("E_API_SYMBOL: unknown declaration ", requested));
+    }
+    return three("{\"schema\":\"amber-api-v1\",\"modules\":[", modules, three("],\"symbols\":[", symbols, "]}"));
+}
+
+fn semantic_modules(source: String, cursor: Token) -> String effects {} {
+    if cursor.kind == 0 { return ""; }
+    if same(cursor.spelling, "module") || module_boundary(cursor) {
+        let current = read_module_header(source, cursor);
+        let entry = semantic_module(source, current);
+        return append_json(entry, semantic_modules(source, current.body));
+    }
+    return semantic_modules(source, scan(source, cursor.end));
+}
+
+fn semantic_module(source: String, current: ModuleHeader) -> String effects {} {
+    let identity = three("{\"name\":", text.quote(current.name.spelling), pair(",\"layer\":", text.quote(current.layer_token.spelling)));
+    if !source_is_project(source) { return pair(identity, "}"); }
+    let rule = layer_rule(source, 1, current.layer_token.spelling);
+    let dependencies = three(",\"depends_on\":[", names_json(rule.dependencies), "]");
+    let capabilities = three(",\"allowed_effects\":[", names_json(rule.allowed_effects), "]}");
+    return three(identity, dependencies, capabilities);
+}
+
+fn semantic_symbols(ctx: Core, cursor: Token, base_offset: Int, requested: String) -> String effects {} {
+    if cursor.kind == 0 { return ""; }
+    let source = ctx.source;
+    if module_boundary(cursor) {
+        let owner = read_module_header(source, cursor);
+        return semantic_symbols(ctx, owner.body, cursor.end, requested);
+    }
+    let next = scan(source, cursor.end);
+    let kind = cursor.spelling;
+    if same(kind, "fn") || same(kind, "type") || same(kind, "enum") || same(kind, "protocol") {
+        let label = public_symbol(source, next);
+        let rest = semantic_symbols(ctx, scan(source, next.end), base_offset, requested);
+        if same(requested, "") || same(requested, label) {
+            return append_json(semantic_declaration(ctx, cursor, next, base_offset), rest);
+        }
+        return rest;
+    }
+    return semantic_symbols(ctx, next, base_offset, requested);
+}
+
+fn semantic_header(source: String, id: Token, base_offset: Int, kind: String) -> String effects {} {
+    let owner = source_owner(source, id.start);
+    let name = pair("{\"name\":", text.quote(public_symbol(source, id)));
+    let shape = three(",\"kind\":", text.quote(kind), pair(",\"module\":", text.quote(owner.name.spelling)));
+    let offsets = join_comma(num.format(id.start - base_offset), num.format(id.end - base_offset));
+    let location = three(",\"name_bytes\":[", offsets, "]");
+    return three(name, shape, location);
+}
+
+fn semantic_declaration(ctx: Core, keyword: Token, id: Token, base_offset: Int) -> String effects {} {
+    if same(keyword.spelling, "fn") { return semantic_function(ctx, id, base_offset); }
+    let source = ctx.source;
+    if same(keyword.spelling, "protocol") {
+        let spec = read_protocol(source, keyword);
+        let definition = semantic_definition(source, keyword.start, spec.next.start);
+        return three(semantic_header(source, id, base_offset, "protocol"), definition, "}");
+    }
+    let end = type_end(ctx, keyword.spelling, id);
+    let kind = semantic_type_kind(ctx, keyword, id);
+    let definition = semantic_definition(source, keyword.start, end.start);
+    return three(semantic_header(source, id, base_offset, kind), definition, "}");
+}
+
+fn semantic_type_kind(ctx: Core, keyword: Token, id: Token) -> String effects {} {
+    if same(keyword.spelling, "type") { return "refinement"; }
+    let owner = source_owner(ctx.source, id.start);
+    if linear_mark(ctx.source, owner.body, id) { return "linear_enum"; }
+    return "enum";
+}
+
+fn semantic_definition(source: String, start: Int, end: Int) -> String effects {} {
+    return pair(",\"definition\":", text.quote(text.slice(source, start, end)));
+}
+
+fn semantic_function(ctx: Core, id: Token, base_offset: Int) -> String effects {} {
+    let source = ctx.source;
+    let first = scan(source, id.end);
+    let formals = type_parameters(source, first);
+    let typed = abstract_context(ctx, formals, id);
+    let view = comparison_view(typed, id);
+    let external = foreign_before(source, source_owner(source, id.start).body, id);
+    let kind = semantic_callable_kind(external.id.kind != 0);
+    let header = semantic_header(source, id, base_offset, kind);
+    let visibility = pair(",\"public\":", bool_json(!private_function_at(source, ctx.declarations, id)));
+    let arguments = three(",\"parameters\":[", semantic_parameters(source, view.args.names, view.args.kinds, 0), "]");
+    let outcome = pair(",\"returns\":", text.quote(format_type_name(source, view.result_kind)));
+    let capabilities = three(",\"effects\":[", names_json(view.capabilities), "]");
+    let contracts = semantic_contract(view);
+    let metadata = semantic_external(ctx, id, external);
+    return three(three(header, visibility, arguments), three(outcome, capabilities, contracts), pair(metadata, "}"));
+}
+
+fn semantic_callable_kind(external: Bool) -> String effects {} {
+    if external { return "extern_go"; }
+    return "function";
+}
+
+fn semantic_contract(view: ContractView) -> String effects {} {
+    let domain = pair(",\"input_domain\":", text.quote(view.args.domain));
+    let assumptions = pair(",\"requires\":", text.quote(view.pre));
+    let guarantees = pair(",\"ensures\":", text.quote(view.post));
+    return three(domain, assumptions, guarantees);
+}
+
+fn semantic_parameters(source: String, names: String, kinds: String, index: Int) -> String effects {} {
+    if same(names, "") { return ""; }
+    let name = pair("{\"name\":", text.quote(first_word(names)));
+    let kind = pair(",\"type\":", text.quote(format_type_name(source, first_word(kinds))));
+    let symbol = three(",\"contract_symbol\":", text.quote(comparison_symbol(index)), "}");
+    let rest = semantic_parameters(source, other_words(names), other_words(kinds), index + 1);
+    return append_json(three(name, kind, symbol), rest);
+}
+
+fn semantic_external(ctx: Core, id: Token, decl: ForeignDecl) -> String effects {} {
+    if decl.id.kind == 0 { return ""; }
+    let package = pair(",\"go_package\":", text.quote(decl.module_path));
+    let symbol = pair(",\"go_symbol\":", text.quote(decl.symbol));
+    if !source_is_project(ctx.source) { return pair(package, symbol); }
+    let name = public_symbol(ctx.source, id);
+    let implementation = foreign_provider(ctx.source, name, 1, source_payload_start(ctx.source) - 1);
+    if same(implementation, "") { return pair(package, symbol); }
+    return three(package, symbol, pair(",\"amber_implementation\":", text.quote(implementation)));
+}

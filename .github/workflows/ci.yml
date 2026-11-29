@@ -176,6 +176,15 @@ jobs:
           grep -q '"unique_result":true' build/api-spec.json
           PATH= "$amber" package build/api-old.amber api build/api.go
           grep -q '^package api$' build/api.go
+          PATH= "$amber" api examples/indexed series.nth > build/api-indexed.json
+          grep -q '"type":"Index"' build/api-indexed.json
+          PATH= "$amber" api examples/linear transaction.Payment > build/api-protocol.json
+          grep -q '"kind":"protocol"' build/api-protocol.json
+          source=standalone/tests/foreign_provider
+          PATH= "$amber" --json api "$source" adapter.adjust > build/api-native.json
+          PATH= build/wasmtime run --dir . "$wasm" api "$source" adapter.adjust > build/api-wasi.json
+          cmp build/api-native.json build/api-wasi.json
+          grep -q '"amber_implementation":"arithmetic.double"' build/api-native.json
       - name: Generate ELF and browser Wasm directly
         run: |
           set -eu

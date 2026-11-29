@@ -138,6 +138,13 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 `compare CURRENT PREVIOUS` は公開契約とプロジェクトの互換性を JSON で報告します。互換性違反があれば終了コード 1 を返します。`spec-check PROJECT [FUNCTION]` は事後条件が戻り値を一意に定めるかを検査し、複数の値が許される場合は例を出力します。
 
+`api PROJECT [SYMBOL]` は検証済みモジュール、レイヤーの依存関係、宣言、型、契約、エフェクトを `amber-api-v1` の JSON で出力します。`name_bytes` は各モジュールの先頭から数えた宣言名の UTF-8 バイト範囲です。契約式には引数ごとの `contract_symbol` と戻り値の `compat_result` を使います。対応する Amber 実装を割り当てた外部関数は、その修飾名も含みます。
+
+```sh
+"$amber" api examples/billing checkout.attempt
+"$amber" api examples/linear transaction.Payment
+```
+
 ## Go 変換の検証
 
 `validate-go` は生成した Go コードのインポート、エントリーポイント、シグネチャを照合します。`Int` と `Bool` を受け渡す関数では、事前条件の下で結果、呼び出しの安全性、エフェクトの順番と引数を比較します。クロック、乱数、ストレージの読み書き、検査付き外部呼び出しに対応し、条件分岐と短絡評価も検査します。外部ラッパーはトークンを照合して `checked_externals` に報告し、呼び出し側は外部関数の ABI と契約を記号モデルに含めて検査します。差があればモデルを出力します。`--strict` は未検証の関数が残ると失敗します。Go コンパイラの起動は不要です。

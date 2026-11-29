@@ -23,14 +23,22 @@ pub fn compare(current: &Path, previous: &Path) -> Answer<bool> {
 }
 
 pub fn spec_check(project: &Path, function: Option<&Path>) -> Answer<()> {
-    let function = function
-        .map(|name| name.to_str().ok_or("function name is not UTF-8"))
+    inspect("a_analyze_contracts", project, function)
+}
+
+pub fn api(project: &Path, symbol: Option<&Path>) -> Answer<()> {
+    inspect("a_semantic_api", project, symbol)
+}
+
+fn inspect(entry: &str, project: &Path, symbol: Option<&Path>) -> Answer<()> {
+    let symbol = symbol
+        .map(|name| name.to_str().ok_or("declaration name is not UTF-8"))
         .transpose()?
         .unwrap_or_default();
     let project = project::verification_source(project)?;
     print(seed::compiler()?.text_entry(
-        "a_analyze_contracts",
-        &[&project, function.as_bytes()],
+        entry,
+        &[&project, symbol.as_bytes()],
         &mut solver::solve,
     )?)
 }
