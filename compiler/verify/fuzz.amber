@@ -18,7 +18,7 @@ fn verified_fuzz(ctx: Core, id: Token, selected: Bool, replay: Bool) -> Verified
     let pre = clauses(pre_ctx, effects_decl.next, "property");
     let body_at = take(source, pre.next, "{");
     let limit = fuzz_limit(source, body_at);
-    let test_ctx = new Core(source, ctx.declarations, params.bindings, 0, true, initial, ctx.schema, effects_decl.code, "", initial, "", ctx.portable, ctx.trace);
+    let test_ctx = new Core(source, ctx.declarations, params.bindings, 0, true, initial, ctx.schema, effects_decl.code, "", initial, "", ctx.portable, ctx.trace, "");
     let assertions = assertion_list(test_ctx, limit.next);
     let label = public_symbol(source, id);
     let scope = three(store_smt(storage), simulation_smt(effects_decl.code), params.smt_declarations);
@@ -64,7 +64,7 @@ fn fuzz_initial_storage(storage: Bool) -> String effects {} {
 
 fn fuzz_inputs(ctx: Core, id: Token, args: ContractInputs, allowed: String, left: Int, chosen: String) -> String effects {} {
     if left == 0 { return chosen; }
-    let query = solver_preamble(pair(ctx.schema, args.declarations), allowed);
+    let query = solver_preamble(three(ctx.schema, args.declarations, proof_theory(ctx, allowed)), allowed);
     let answer = text.solve(query);
     if solved(answer, "unsat") && !same(chosen, "") { return chosen; }
     if !solved(answer, "sat") { return error_at(id.start, pair("E_FUZZ: could not generate input for ", id.spelling)); }

@@ -4,12 +4,19 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 pub(super) const RESULT: &str = "$amber_internal_foreign_result";
+pub(super) const MEASURED: &str = "amber_measured_";
 
 #[derive(Clone)]
 pub(super) struct Contract<'a> {
     pub(super) name: &'a str,
     pub(super) binds: Vec<(&'a str, Type)>,
     pub(super) relation: Rc<Expr<'a>>,
+}
+
+impl Contract<'_> {
+    pub(super) fn measured(&self) -> bool {
+        self.name.starts_with(MEASURED)
+    }
 }
 
 pub(super) fn parse<'a>(formula: &Expr<'a>) -> Answer<Option<Contract<'a>>> {
@@ -24,7 +31,8 @@ pub(super) fn parse<'a>(formula: &Expr<'a>) -> Answer<Option<Contract<'a>>> {
         return Err("expected one proof contract pattern".into());
     };
     let (name, arguments) = pattern.prefix()?;
-    if !name.starts_with("amber_foreign_") || arguments.len() != variables.len() {
+    let measured = name.starts_with(MEASURED);
+    if !(measured || name.starts_with("amber_foreign_")) || arguments.len() != variables.len() {
         return Err("unsupported proof contract trigger".into());
     }
     let mut seen = BTreeSet::new();
@@ -47,7 +55,7 @@ pub(super) fn parse<'a>(formula: &Expr<'a>) -> Answer<Option<Contract<'a>>> {
         binds.push((*label, kind));
     }
     let mut found = false;
-    let relation = replace(relation, name, &binds, &mut found)?;
+    let relation = replace(relation, name, &binds, measured, &mut found)?;
     if !found {
         return Err("foreign contract does not constrain its return value".into());
     }
@@ -62,15 +70,17 @@ fn replace<'a>(
     expression: &Expr<'a>,
     function: &str,
     binders: &[(&str, Type)],
+    measured: bool,
     found: &mut bool,
 ) -> Answer<Expr<'a>> {
     match expression {
         Expr::Atom(name) => {
             if *name == RESULT
                 || *name == function
-                || binders
-                    .iter()
-                    .any(|(label, kind)| *label == *name && *kind == Type::Text)
+                || (!measured
+                    && binders
+                        .iter()
+                        .any(|(label, kind)| *label == *name && *kind == Type::Text))
             {
                 return Err(
                     "foreign proof site and function can occur only in the checked application"
@@ -81,8 +91,27 @@ fn replace<'a>(
         }
         Expr::List(items) => {
             if let Some(Expr::Atom(op)) = items.first() {
-                if matches!(*op, "exists" | "forall" | "let") {
-                    return Err("foreign proof contract cannot introduce local binders".into());
+                if matches!(*op, "exists" | "forall") || (!measured && *op == "let") {
+                    return Err("unsupported local binder in proof contract".into());
+                }
+                if *op == "let" {
+                    let [_, Expr::List(locals), _] = items.as_slice() else {
+                        return Err("invalid measured proof let".into());
+                    };
+                    for local in locals.iter() {
+                        let Expr::List(binding) = local else {
+                            return Err("invalid measured proof let binding".into());
+                        };
+                        let [Expr::Atom(label), _] = binding.as_slice() else {
+                            return Err("invalid measured proof let binding".into());
+                        };
+                        if *label == RESULT
+                            || *label == function
+                            || binders.iter().any(|(bound, _)| bound == label)
+                        {
+                            return Err("measured proof let shadows a contract binding".into());
+                        }
+                    }
                 }
                 if *op == function {
                     let args = &items[1..];
@@ -103,7 +132,7 @@ fn replace<'a>(
             }
             items
                 .iter()
-                .map(|item| replace(item, function, binders, found))
+                .map(|item| replace(item, function, binders, measured, found))
                 .collect::<Answer<Vec<_>>>()
                 .map(|items| Expr::List(Rc::new(items)))
         }

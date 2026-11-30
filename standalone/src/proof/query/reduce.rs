@@ -679,21 +679,7 @@ impl<'a> Lowering<'a> {
                     Type::Scalar(sort) => {
                         let cell =
                             self.cell(Group::Function(name.to_owned()), keys, sort, depth)?;
-                        if let Some(contract) = self.contracts.get(name).cloned()
-                            && self.instantiated.insert(cell.code.clone())
-                        {
-                            let mut scope = contract
-                                .binds
-                                .iter()
-                                .map(|(name, _)| *name)
-                                .zip(args)
-                                .collect::<Scope<'_>>();
-                            scope.insert(axiom::RESULT, Value::Scalar(cell.clone()));
-                            let relation = self
-                                .term(&contract.relation, &scope, depth)?
-                                .of_sort(Sort::Bool)?;
-                            self.assertions.push(relation);
-                        }
+                        self.instantiate_contract(name, args, &Value::Scalar(cell.clone()), depth)?;
                         Ok(Value::Scalar(cell))
                     }
                     Type::Array => Ok(Value::Array(Rc::new(Array::Origin(name.to_owned(), keys)))),
@@ -701,23 +687,56 @@ impl<'a> Lowering<'a> {
                         let shape = self.data.shape(result_layout)?;
                         self.application_cell(Group::Function(name.to_owned()), keys, &shape, depth)
                     }
-                    Type::Text => self.application_cell(
-                        Group::Function(name.to_owned()),
-                        keys,
-                        &Rc::new(data::Shape::Text),
-                        depth,
-                    ),
+                    Type::Text => {
+                        let cell = self.application_cell(
+                            Group::Function(name.to_owned()),
+                            keys,
+                            &Rc::new(data::Shape::Text),
+                            depth,
+                        )?;
+                        self.instantiate_contract(name, args, &cell, depth)?;
+                        Ok(cell)
+                    }
                 }
             }
             Declaration::Constant(..) => Err(format!("proof constant {name} is not callable")),
         }
     }
 
+    fn instantiate_contract(
+        &mut self,
+        name: &str,
+        args: Vec<Value>,
+        result: &Value,
+        depth: usize,
+    ) -> Answer<()> {
+        let Some(contract) = self.contracts.get(name).cloned() else {
+            return Ok(());
+        };
+        let cell = match result {
+            Value::Scalar(cell) | Value::Text(cell) => cell,
+            _ => return Err("unsupported proof contract result".into()),
+        };
+        if self.instantiated.insert(cell.code.clone()) {
+            let mut scope = contract
+                .binds
+                .iter()
+                .map(|(name, _)| *name)
+                .zip(args)
+                .collect::<Scope<'_>>();
+            scope.insert(axiom::RESULT, result.clone());
+            let relation = self
+                .term(&contract.relation, &scope, depth)?
+                .of_sort(Sort::Bool)?;
+            self.assertions.push(relation);
+        }
+        Ok(())
+    }
+
     fn register(&mut self, contract: axiom::Contract<'a>) -> Answer<()> {
-        let Some(Declaration::Function(params, Type::Scalar(result), _)) =
-            self.declarations.get(contract.name)
+        let Some(Declaration::Function(params, result, _)) = self.declarations.get(contract.name)
         else {
-            return Err("expected a declared scalar host function for the proof contract".into());
+            return Err("expected a declared function for the proof contract".into());
         };
         if params.len() != contract.binds.len()
             || params
@@ -733,6 +752,18 @@ impl<'a> Lowering<'a> {
                 "foreign proof contract does not match its unique function declaration".into(),
             );
         }
+        if contract.measured() {
+            if !matches!(result, Type::Scalar(_) | Type::Text) {
+                return Err("unsupported measured proof result sort".into());
+            }
+            // These axioms describe applications in a source-level induction
+            // proof. Each concrete relation carries its own decrease guard.
+            self.contracts.insert(contract.name, contract);
+            return Ok(());
+        }
+        let Type::Scalar(result) = result else {
+            return Err("expected a scalar host function for the proof contract".into());
+        };
         let result = *result;
         let mut scope = Scope::new();
         let mut universal = Vec::new();

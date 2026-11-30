@@ -74,7 +74,7 @@
       "patterns": [
         {
           "name": "keyword.control.amber",
-          "match": "\\b(?:module|layer|private|let|return|if|else|match|where|new|requires|ensures|effects|extern|go|checked|trusted|as|parallel|and|linear|seeds|fail_writes|faults|invariant|cases|expect|assert|states|initial|via|terminal|forbid|transition|finish)\\b"
+          "match": "\\b(?:module|layer|private|let|return|if|else|match|where|new|decreases|requires|ensures|effects|extern|go|checked|trusted|as|parallel|and|linear|seeds|fail_writes|faults|invariant|cases|expect|assert|states|initial|via|terminal|forbid|transition|finish)\\b"
         },
         {
           "name": "variable.language.amber",

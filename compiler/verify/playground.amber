@@ -14,6 +14,9 @@ fn playground_evaluate(source: String, expression_text: String) -> String effect
     if value.next.kind != 0 {
         return error_at(value.next.start - offset, "expected the end of the expression");
     }
+    if measured_reference(value.smt, 0) || measured_reference(value.safe, 0) {
+        return text.fail("E_EVAL: measured calls require a named run entry");
+    }
     let safe = establish(ctx, expression_token.start, "", smt_unary("not", value.safe), "unsat", "evaluation violates a precondition or refinement");
     let query = pair(solver_preamble(schema, "true"), three("(eval ", value.smt, ")\n"));
     let answer = text.solve(query);

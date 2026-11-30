@@ -47,7 +47,7 @@ fn verified_scenario(ctx: Core, id: Token) -> VerifiedScenario effects {} {
     let storage = has_word(decl.capabilities, "Storage");
     let uses_sim = simulation_effects(decl.capabilities);
     let initial = initial_storage(storage);
-    let scope = new Core(source, ctx.declarations, "", 0, true, initial, ctx.schema, decl.capabilities, "", initial, "", ctx.portable, ctx.trace);
+    let scope = new Core(source, ctx.declarations, "", 0, true, initial, ctx.schema, decl.capabilities, "", initial, "", ctx.portable, ctx.trace, "");
     let value = scenario_predicate(scope, decl.next);
     let display = public_symbol(source, id);
     let proof = pair(store_smt(storage), simulation_smt(decl.capabilities));
@@ -79,7 +79,7 @@ fn core_scenario_call(ctx: Core, ref: Token, actual: Token, id: Token, key: Stri
     let allowed = check_call_effects(ctx, ref, decl.capabilities);
     let storage = has_word(decl.capabilities, "Storage");
     let initial = callee_storage(storage, ctx.state);
-    let scope = new Core(source, ctx.declarations, "", step(ctx.call_depth), true, initial, ctx.schema, decl.capabilities, effect_site(ctx, ref), initial, "", ctx.portable, ctx.trace);
+    let scope = new Core(source, ctx.declarations, "", step(ctx.call_depth), true, initial, ctx.schema, decl.capabilities, effect_site(ctx, ref), initial, "", ctx.portable, ctx.trace, ctx.measure);
     let value = scenario_predicate(scope, decl.next);
     let args = callable_arguments(decl.capabilities, "");
     let state = call_state(storage, state_after(scope, value), ctx.state);

@@ -9,6 +9,20 @@ mod isolated;
 
 type Bindings = BTreeMap<String, Value>;
 
+enum Return<'a> {
+    Value(Value),
+    Call(&'a Function, Vec<Value>),
+}
+
+impl Return<'_> {
+    fn value(self) -> Answer<Value> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::Call(..) => Err("unexpected tail call outside a function return".into()),
+        }
+    }
+}
+
 pub(super) struct Interpreter<'a, 'replay> {
     module: &'a Module,
     simulation: &'a mut Simulation<'replay>,
@@ -26,34 +40,42 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
 
     pub(super) fn invoke(
         &mut self,
-        function: &Function,
-        args: Vec<Value>,
+        mut function: &'a Function,
+        mut args: Vec<Value>,
         depth: usize,
     ) -> Answer<Value> {
-        if args.len() != function.parameters.len() {
-            return Err("invalid verified call arity".into());
+        loop {
+            if args.len() != function.parameters.len() {
+                return Err("invalid verified call arity".into());
+            }
+            let mut bindings = function
+                .parameters
+                .iter()
+                .zip(&args)
+                .map(|(parameter, value)| (parameter.name.clone(), value.clone()))
+                .collect::<Bindings>();
+            if !evaluate(&parse_term(&function.domain)?, &bindings)?.boolean()?
+                || !self
+                    .expression(&function.requires, &bindings, depth)?
+                    .boolean()?
+            {
+                return Err("E_PRECONDITION: argument violates refinement or precondition".into());
+            }
+            if let Some(foreign) = &function.foreign {
+                let name = function
+                    .trace_name
+                    .as_deref()
+                    .ok_or("missing foreign trace name")?;
+                return self.foreign(name, foreign, args, &mut bindings, depth);
+            }
+            match self.body(&function.body, &mut bindings, depth, true)? {
+                Return::Value(value) => return Ok(value),
+                Return::Call(callee, arguments) => {
+                    function = callee;
+                    args = arguments;
+                }
+            }
         }
-        let mut bindings = function
-            .parameters
-            .iter()
-            .zip(&args)
-            .map(|(parameter, value)| (parameter.name.clone(), value.clone()))
-            .collect::<Bindings>();
-        if !evaluate(&parse_term(&function.domain)?, &bindings)?.boolean()?
-            || !self
-                .expression(&function.requires, &bindings, depth)?
-                .boolean()?
-        {
-            return Err("E_PRECONDITION: argument violates refinement or precondition".into());
-        }
-        if let Some(foreign) = &function.foreign {
-            let name = function
-                .trace_name
-                .as_deref()
-                .ok_or("missing foreign trace name")?;
-            return self.foreign(name, foreign, args, &mut bindings, depth);
-        }
-        self.body(&function.body, &mut bindings, depth)
     }
 
     fn foreign(
@@ -124,9 +146,10 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
         statements: &[Json],
         bindings: &mut Bindings,
         depth: usize,
-    ) -> Answer<Value> {
+        tail: bool,
+    ) -> Answer<Return<'a>> {
         for statement in statements {
-            if let Some(result) = self.statement(statement, bindings, depth)? {
+            if let Some(result) = self.step_statement(statement, bindings, depth, tail)? {
                 return Ok(result);
             }
         }
@@ -139,13 +162,25 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
         bindings: &mut Bindings,
         depth: usize,
     ) -> Answer<Option<Value>> {
+        self.step_statement(statement, bindings, depth, false)?
+            .map(Return::value)
+            .transpose()
+    }
+
+    fn step_statement(
+        &mut self,
+        statement: &Json,
+        bindings: &mut Bindings,
+        depth: usize,
+        tail: bool,
+    ) -> Answer<Option<Return<'a>>> {
         match node(statement)? {
             ("let", [name, expression]) => {
                 let value = self.expression(expression, bindings, depth)?;
                 bindings.insert(string(name)?.into(), value);
                 Ok(None)
             }
-            ("return", [expression]) => self.expression(expression, bindings, depth).map(Some),
+            ("return", [expression]) => self.eval(expression, bindings, depth, tail).map(Some),
             (op, _) => Err(format!("invalid verified statement {op}")),
         }
     }
@@ -163,6 +198,16 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
     }
 
     fn expression(&mut self, expression: &Json, scope: &Bindings, depth: usize) -> Answer<Value> {
+        self.eval(expression, scope, depth, false)?.value()
+    }
+
+    fn eval(
+        &mut self,
+        expression: &Json,
+        scope: &Bindings,
+        depth: usize,
+        tail: bool,
+    ) -> Answer<Return<'a>> {
         self.fuel = self
             .fuel
             .checked_sub(1)
@@ -171,7 +216,7 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
             return Err("E_RUN_LIMIT: expression nesting exceeds 256".into());
         }
         if let Json::Bool(value) = expression {
-            return Ok(Value::Bool(*value));
+            return Ok(Return::Value(Value::Bool(*value)));
         }
         let (op, args) = node(expression)?;
         let next = depth + 1;
@@ -213,12 +258,12 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                 } else {
                     no
                 };
-                return self.expression(branch, scope, next);
+                return self.eval(branch, scope, next, tail);
             }
             ("&&" | "||", [left, right]) => {
                 let lhs = self.expression(left, scope, next)?.boolean()?;
                 if lhs == (op == "||") {
-                    return Ok(Value::Bool(lhs));
+                    return Ok(Return::Value(Value::Bool(lhs)));
                 }
                 Value::Bool(self.expression(right, scope, next)?.boolean()?)
             }
@@ -232,13 +277,16 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                     .and_then(Option::as_ref)
                     .ok_or("unknown verified callee")?;
                 let args = self.values(args, scope, next)?;
-                return self.invoke(callee, args, next);
+                if tail {
+                    return Ok(Return::Call(callee, args));
+                }
+                return self.invoke(callee, args, next).map(Return::Value);
             }
             ("inline", [names, args, body]) => {
                 let args = self.values(list(args)?, scope, next)?;
                 let mut bindings = Bindings::new();
                 bind_fields(&mut bindings, list(names)?, args)?;
-                return self.body(list(body)?, &mut bindings, next);
+                return self.body(list(body)?, &mut bindings, next, tail);
             }
             ("variant", [tag, fields @ ..]) | ("typed-variant", [_, tag, fields @ ..]) => {
                 Value::Variant(string(tag)?.into(), self.values(fields, scope, next)?)
@@ -248,7 +296,7 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
             }
             ("match" | "match-vector", [subject, arms]) => {
                 let subject = self.expression(subject, scope, next)?;
-                return self.match_value(subject, list(arms)?, op == "match-vector", scope, next);
+                return self.match_value(subject, list(arms)?, op == "match-vector", scope, next, tail);
             }
             ("at", [subject, index]) => {
                 let fields = unpack_vector(self.expression(subject, scope, next)?)?;
@@ -265,7 +313,7 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                 pack_vector(fields)
             }
             ("parallel", [left, right]) => {
-                return self.parallel([list(left)?, list(right)?], scope, next);
+                return self.parallel([list(left)?, list(right)?], scope, next).map(Return::Value);
             }
             ("state" | "old_state", [key]) => {
                 let key = self.expression(key, scope, next)?.integer()?;
@@ -273,16 +321,16 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
             }
             ("effect", [name, args @ ..]) => {
                 let args = self.values(args, scope, next)?;
-                return self.simulation.effect(string(name)?, args);
+                return self.simulation.effect(string(name)?, args).map(Return::Value);
             }
             (op, [left, right]) => {
                 let left = self.expression(left, scope, next)?;
                 let right = self.expression(right, scope, next)?;
-                return binary(op, left, right);
+                return binary(op, left, right).map(Return::Value);
             }
             _ => return Err(format!("invalid verified expression {op}")),
         };
-        Ok(value)
+        Ok(Return::Value(value))
     }
 
     fn match_value(
@@ -292,7 +340,8 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
         vector: bool,
         scope: &Bindings,
         depth: usize,
-    ) -> Answer<Value> {
+        tail: bool,
+    ) -> Answer<Return<'a>> {
         let (tag, fields) = if vector {
             (None, unpack_vector(subject)?)
         } else {
@@ -313,7 +362,7 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
             }
             let mut bindings = scope.clone();
             bind_fields(&mut bindings, list(names)?, fields)?;
-            return self.expression(result, &bindings, depth);
+            return self.eval(result, &bindings, depth, tail);
         }
         Err("no verified match arm selected".into())
     }

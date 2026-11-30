@@ -48,7 +48,7 @@ fn lane_body(ctx: Core, at: Token, expected: String, interleaved: Bool) -> Paral
         let term = core_expression(step_scope, take(source, local.next, "="), 1);
         let resolved = state_after(step_scope, term);
         let scope = pair_name(id.spelling, term.kind, term.smt, ctx.bindings);
-        let tail_scope = new Core(source, ctx.declarations, scope, ctx.call_depth, ctx.calls, resolved, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable, ctx.trace);
+        let tail_scope = new Core(source, ctx.declarations, scope, ctx.call_depth, ctx.calls, resolved, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable, ctx.trace, ctx.measure);
         let tail = lane_body(tail_scope, take(source, term.next, ";"), expected, interleaved);
         let output = tail.output;
         let remaining = linear_binding(ctx, output.moves, id.spelling, term.kind, id);

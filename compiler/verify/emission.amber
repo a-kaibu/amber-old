@@ -48,15 +48,18 @@ fn verified_function_body(ctx: Core, id: Token, formals: TypeParameters) -> Veri
     let storage = has_word(effects_decl.code, "Storage");
     let uses_sim = simulation_effects(effects_decl.code);
     let initial_state = initial_storage(storage);
-    let body_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema, effects_decl.code, "", initial_state, ctx.type_bindings, ctx.portable, ctx.trace);
-    let pre_context = contract_context(body_context, params.bindings, initial_state);
-    let pre = clauses(pre_context, effects_decl.next, "requires");
+    let scope_context = new Core(source, ctx.declarations, params.bindings, 0, true, initial_state, ctx.schema, effects_decl.code, "", initial_state, ctx.type_bindings, ctx.portable, ctx.trace, "");
+    let pre_context = contract_context(scope_context, params.bindings, initial_state);
+    let metric = measure_clause(pre_context, effects_decl.next);
+    let measure_ok = check_measure_signature(pre_context, id, formals.names, params.bindings, output.code, effects_decl.code, metric);
+    let body_context = measure_context(scope_context, metric.smt);
+    let pre = clauses(pre_context, metric.next, "requires");
     let implementation = body_expression(body_context, take(source, pre.next, "{"), output.code);
     let value = implementation.value;
     let ownership = linear_scope(body_context, params.bindings, "", value.moves, id);
     let return_ok = coerce(ctx, value, output.code);
     let post_context = contract_context(body_context, pair_name("result", output.code, value.smt, params.bindings), implementation.final_state);
-    let post = clauses(post_context, effects_decl.next, "ensures");
+    let post = clauses(post_context, metric.next, "ensures");
     let assumptions = both(params.domain, pre.pre);
     let result_domain = domain(ctx, output.code, value);
     let violation = smt_unary("not", both(value.safe, both(result_domain, both(post.safe, post.post))));
@@ -64,9 +67,10 @@ fn verified_function_body(ctx: Core, id: Token, formals: TypeParameters) -> Veri
     let display = public_symbol(source, id);
     let pre_safety = establish_evaluation(ctx, id, scope, params.domain, pre.safe, pair("unsafe precondition for ", display));
     let possible = establish(ctx, id.start, scope, assumptions, "sat", pair("impossible precondition for ", display));
+    let progress = verify_measure(ctx, id, scope, assumptions, metric);
     let post_safety = establish_evaluation(ctx, id, scope, both(assumptions, both(value.safe, result_domain)), post.safe, pair("unsafe postcondition for ", display));
     let invalid = both(assumptions, violation);
-    let checked = establish(ctx, id.start, scope, invalid, "unsat", pair("contract or call obligation failed for ", display));
+    let checked = establish(ctx, id.start, scope, invalid, "unsat", measure_diagnostic(metric, display));
     if !same(formals.names, "") { return new VerifiedFunction("", "", "", "", pre.next, value.next); }
     let fault_safe = storage_fault_safe(ctx, effects_decl.code, params.smt_declarations, invalid);
     let go_params = parameter_prefix(uses_sim, "amber_sim *amber.Simulation", parameter_prefix(storage, "amber_storage *amber.StorageState", params.go_code));
@@ -108,7 +112,7 @@ fn storage_fault_safe(ctx: Core, names: String, parameters_smt: String, invalid:
     // On the fault boundary, either outcome is possible at every write site.
     let writes = "(declare-fun amber_write_ok (String) Bool)\n";
     let declarations_smt = three(pair(ctx.schema, initial_store_smt()), pair(writes, simulation_smt(names)), parameters_smt);
-    let query = solver_preamble(pair(declarations_smt, foreign_query(ctx, invalid)), invalid);
+    let query = solver_preamble(pair(declarations_smt, proof_theory(ctx, invalid)), invalid);
     return solved(text.solve(query), "unsat");
 }
 
@@ -212,7 +216,7 @@ fn property_counterexample(ctx: Core, id: Token, formal: Token, params: Paramete
     let scope = pure_context(ctx.source, ctx.declarations, args.bindings, true, "", ctx.schema);
     let assertion = property_predicate(scope, take(ctx.source, pre.next, "{"));
     let violation = both(args.domain, both(pre.pre, smt_unary("not", assertion.smt)));
-    let query = solver_preamble(pair(ctx.schema, args.declarations), violation);
+    let query = solver_preamble(three(ctx.schema, args.declarations, proof_theory(ctx, violation)), violation);
     let answer = text.solve(query);
     if solved(answer, "unsat") { return ""; }
     if !solved(answer, "sat") { return error_at(id.start, pair("E_PROPERTY_UNKNOWN: ", answer)); }

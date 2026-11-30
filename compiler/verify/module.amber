@@ -12,7 +12,7 @@ fn verified_marker(source: String, token: Token, checked_slices: Bool) -> Bool e
     if same(token.spelling, "extern") { return true; }
     if same(token.spelling, "linear") || same(token.spelling, "protocol") { return true; }
     if same(token.spelling, "?") { return true; }
-    if same(token.spelling, "parallel") { return true; }
+    if same(token.spelling, "parallel") || same(token.spelling, "decreases") { return true; }
     if checked_slices && same(token.spelling, "text") {
         let dot = scan(source, token.end);
         if same(dot.spelling, ".") && same(scan(source, dot.end).spelling, "slice") { return true; }

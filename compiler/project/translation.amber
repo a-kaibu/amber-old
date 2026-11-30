@@ -115,11 +115,13 @@ fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> St
     let output = recognized_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     if portable { return pair(key, portable_function(ctx, id, params, output.code, effects_decl)); }
+    if same(effects_decl.next.spelling, "decreases") { return pair(key, ":null"); }
     if !same(effects_decl.code, "") && (!trace || !translation_trace_effects(effects_decl.code)) { return pair(key, ":null"); }
     if !translation_comparable(ctx, output.code, trace) || !translation_inputs(ctx, params.bindings, 0, trace) { return pair(key, ":null"); }
     let scope = translation_scope(ctx, params.bindings, effects_decl.code, trace);
     let pre = clauses(contract_context(scope, params.bindings, scope.state), effects_decl.next, "requires");
     let body = body_expression(scope, take(source, pre.next, "{"), output.code);
+    if measured_reference(body.value.smt, 0) { return pair(key, ":null"); }
     let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, false, trace), "]");
     let condition = three(",\"assumptions\":", text.quote(both(params.domain, pre.pre)), pair(",\"sort\":", translation_sort(ctx, output.code, trace)));
     let formula = pair(",\"result\":", text.quote(body.value.smt));
@@ -169,7 +171,7 @@ fn translation_trace_external(ctx: Core, decl: ForeignDecl) -> String effects {}
 
 fn portable_scope(ctx: Core, bindings: String, capabilities: String, calls: Bool) -> Core effects {} {
     let state = initial_storage(has_word(capabilities, "Storage"));
-    return new Core(ctx.source, ctx.declarations, bindings, 0, calls, state, ctx.schema, capabilities, "", state, ctx.type_bindings, true, ctx.trace);
+    return new Core(ctx.source, ctx.declarations, bindings, 0, calls, state, ctx.schema, capabilities, "", state, ctx.type_bindings, true, ctx.trace, ctx.measure);
 }
 
 fn portable_signature(ctx: Core, id: Token, params: Parameters, kind: String, pre: Clauses) -> String effects {} {
@@ -186,9 +188,10 @@ fn portable_signature(ctx: Core, id: Token, params: Parameters, kind: String, pr
 fn portable_function(ctx: Core, id: Token, params: Parameters, kind: String, effects_decl: Parsed) -> String effects {} {
     let scope = portable_scope(ctx, params.bindings, effects_decl.code, true);
     let pure = contract_context(scope, params.bindings, scope.state);
-    let pre = clauses(pure, effects_decl.next, "requires");
-    let body = body_expression(scope, take(ctx.source, pre.next, "{"), kind);
-    let faults = translation_fault_safe(ctx, scope, params, kind, effects_decl.next, pre, body);
+    let metric = measure_clause(pure, effects_decl.next);
+    let pre = clauses(pure, metric.next, "requires");
+    let body = body_expression(measure_context(scope, metric.smt), take(ctx.source, pre.next, "{"), kind);
+    let faults = translation_fault_safe(ctx, scope, params, kind, metric.next, pre, body);
     let header_code = portable_signature(ctx, id, params, kind, pre);
     let facts = three(",\"effects\":[", names_json(effects_decl.code), "]");
     let metadata = three(",\"fault_safe\":", bool_json(faults), facts);

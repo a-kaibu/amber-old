@@ -58,7 +58,7 @@ fn verified_test(ctx: Core, id: Token, keyword: String, selected: Bool, replay: 
     let at = take(ctx.source, effects_decl.next, "{");
     let storage = has_word(effects_decl.code, "Storage");
     let state = initial_storage(storage);
-    let scope = new Core(ctx.source, ctx.declarations, "", 0, true, state, ctx.schema, effects_decl.code, "", state, "", ctx.portable, ctx.trace);
+    let scope = new Core(ctx.source, ctx.declarations, "", 0, true, state, ctx.schema, effects_decl.code, "", state, "", ctx.portable, ctx.trace, "");
     let value = assertion_list(scope, at);
     let decls = pair(store_smt(storage), simulation_smt(effects_decl.code));
     let label = public_symbol(ctx.source, id);

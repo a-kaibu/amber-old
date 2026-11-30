@@ -12,18 +12,19 @@ struct Core {
     type_bindings: String,
     portable: Bool,
     trace: Bool,
+    measure: String,
 }
 
 fn pure_context(source: String, declarations: Token, bindings: String, calls: Bool, state: String, schema: String) -> Core effects {} {
-    return new Core(source, declarations, bindings, 0, calls, state, schema, "", "", state, "", false, false);
+    return new Core(source, declarations, bindings, 0, calls, state, schema, "", "", state, "", false, false, "");
 }
 
 fn portable_context(ctx: Core, enabled: Bool) -> Core effects {} {
-    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, enabled, ctx.trace);
+    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, enabled, ctx.trace, ctx.measure);
 }
 
 fn trace_context(ctx: Core, enabled: Bool) -> Core effects {} {
-    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable, enabled);
+    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, ctx.state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable, enabled, ctx.measure);
 }
 
 struct Term {
@@ -50,7 +51,7 @@ fn state_after(ctx: Core, term: Term) -> String effects {} {
 }
 
 fn state_context(ctx: Core, state: String) -> Core effects {} {
-    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable, ctx.trace);
+    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, state, ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable, ctx.trace, ctx.measure);
 }
 
 fn emitted_term(term: Term, code: String) -> Term effects {} {

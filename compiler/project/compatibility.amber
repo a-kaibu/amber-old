@@ -65,9 +65,10 @@ fn comparison_view(ctx: Core, id: Token) -> ContractView effects {} {
     let capability = function_effects(source, output.next);
     let storage = has_word(capability.code, "Storage");
     let pre_scope = comparison_scope(ctx, args.bindings, initial_storage(storage));
-    let pre = clauses(pre_scope, capability.next, "requires");
-    let post = contract_guarantee(ctx, args, output.code, capability.next, "compat_result", comparison_final_state(storage));
-    return new ContractView(args, output.code, storage, capability.code, pre.pre, post, capability.next);
+    let start = measure_clause(pre_scope, capability.next).next;
+    let pre = clauses(pre_scope, start, "requires");
+    let post = contract_guarantee(ctx, args, output.code, start, "compat_result", comparison_final_state(storage));
+    return new ContractView(args, output.code, storage, capability.code, pre.pre, post, start);
 }
 
 fn foreign_comparison_view(ctx: Core, foreign: ForeignDecl) -> ContractView effects {} {

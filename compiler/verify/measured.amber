@@ -1,0 +1,165 @@
+struct MeasuredArguments {
+    sorts: String,
+    values: String,
+    binders: String,
+}
+
+fn measure_clause(ctx: Core, at: Token) -> Term effects {} {
+    if !same(at.spelling, "decreases") { return plain_term("", "", "Int", "true", at); }
+    let value = core_expression_as(ctx, scan(ctx.source, at.end), 1, "Int");
+    let checked = coerce(ctx, value, "Int");
+    return plain_term("", value.smt, "Int", value.safe, take(ctx.source, value.next, ";"));
+}
+
+fn measure_context(ctx: Core, metric: String) -> Core effects {} {
+    return new Core(ctx.source, ctx.declarations, ctx.bindings, ctx.call_depth, ctx.calls, ctx.state,
+        ctx.schema, ctx.capabilities, ctx.call_path, ctx.old_state, ctx.type_bindings, ctx.portable, ctx.trace, metric);
+}
+
+fn measure_nonnegative(metric: String) -> String effects {} {
+    return smt_binary("<=", "0", metric);
+}
+
+fn verify_measure(ctx: Core, id: Token, scope: String, assumptions: String, metric: Term) -> String effects {} {
+    if same(metric.smt, "") { return ""; }
+    let safety = establish(ctx, id.start, scope, both(assumptions, smt_unary("not", metric.safe)),
+        "unsat", "E_MEASURE: decreases expression can fail to evaluate");
+    return establish(ctx, id.start, scope, both(assumptions, smt_unary("not", measure_nonnegative(metric.smt))),
+        "unsat", "E_MEASURE: decreases expression can be negative");
+}
+
+fn measure_diagnostic(metric: Term, name: String) -> String effects {} {
+    if same(metric.smt, "") { return pair("contract or call obligation failed for ", name); }
+    return pair("E_MEASURE: contract, call or decrease obligation failed for ", name);
+}
+
+fn measure_type(ctx: Core, kind: String) -> Bool effects {} {
+    let name = base(ctx, kind);
+    return same(name, "Int") || same(name, "Bool") || same(name, "String");
+}
+
+fn measured_inputs(ctx: Core, bindings: String, at: Int) -> Bool effects {} {
+    if at == text.length(bindings) { return true; }
+    let name_end = until_byte(bindings, at, 9);
+    let kind_end = until_byte(bindings, step(name_end), 9);
+    let end = until_byte(bindings, step(kind_end), 10);
+    let kind = text.slice(bindings, step(name_end), kind_end);
+    return measure_type(ctx, kind) && measured_inputs(ctx, bindings, step(end));
+}
+
+fn measured_signature(ctx: Core, id: Token, names: String, bindings: String, output: String, effects_code: String) -> String effects {} {
+    if !same(names, "") || !same(effects_code, "") || !measure_type(ctx, output) || !measured_inputs(ctx, bindings, 0) {
+        return error_at(id.start, "E_MEASURE: decreases requires a pure non-generic function with scalar or String inputs and result");
+    }
+    return "";
+}
+
+fn check_measure_signature(ctx: Core, id: Token, names: String, bindings: String, output: String, effects_code: String, metric: Term) -> String effects {} {
+    if same(metric.smt, "") { return ""; }
+    return measured_signature(ctx, id, names, bindings, output, effects_code);
+}
+
+fn measured_arguments(ctx: Core, bindings: String, at: Int) -> MeasuredArguments effects {} {
+    if at == text.length(bindings) { return new MeasuredArguments("", "", ""); }
+    let name_end = until_byte(bindings, at, 9);
+    let kind_end = until_byte(bindings, step(name_end), 9);
+    let end = until_byte(bindings, step(kind_end), 10);
+    let kind = text.slice(bindings, step(name_end), kind_end);
+    let sort_name = smt_sort(ctx, kind);
+    let rest = measured_arguments(ctx, bindings, step(end));
+    let value = text.slice(bindings, step(kind_end), end);
+    let binder = three(three(" (", value, " "), sort_name, ")");
+    return new MeasuredArguments(three(" ", sort_name, rest.sorts), three(" ", value, rest.values), pair(binder, rest.binders));
+}
+
+fn measured_application(key: String, limit: String, arguments: String) -> String effects {} {
+    return three(three("(amber_measured_", key, " "), limit, pair(arguments, ")"));
+}
+
+fn measured_call(ctx: Core, pure: Core, params: Parameters, key: String, kind: String, at: Token) -> Term effects {} {
+    let metric = measure_clause(pure, at);
+    let pre = clauses(pure, metric.next, "requires");
+    let progress = both(metric.safe, measure_nonnegative(metric.smt));
+    let safe = both(params.domain, both(pre.safe, both(pre.pre, progress)));
+    let args = measured_arguments(pure, params.bindings, 0);
+    let direct = three(three("a_", key, "("), params.go_args, ")");
+    if same(ctx.measure, "") {
+        return measured_term(ctx, params, key, kind, direct, safe, "(- 1)", args.values);
+    }
+    let decrease = smt_binary("<", metric.smt, ctx.measure);
+    return measured_term(ctx, params, key, kind, direct, both(safe, decrease), ctx.measure, args.values);
+}
+
+fn measured_term(ctx: Core, params: Parameters, key: String, kind: String, legacy: String, safe: String, limit: String, args: String) -> Term effects {} {
+    let value = measured_application(key, limit, args);
+    if ctx.portable {
+        return new Term(portable_call(key, params.go_args), value, kind, safe, params.argument_next, params.state_after, params.moves);
+    }
+    return new Term(legacy, value, kind, safe, params.argument_next, params.state_after, params.moves);
+}
+
+fn measured_marker(source: String, at: Token) -> Bool effects {} {
+    if at.kind == 0 || same(at.spelling, "{") || same(at.spelling, ";") { return false; }
+    let next = scan(source, at.end);
+    if same(at.spelling, "effects") && same(next.spelling, "{") {
+        return same(after_effect_set(source, scan(source, next.end)).spelling, "decreases");
+    }
+    return measured_marker(source, next);
+}
+
+fn after_effect_set(source: String, at: Token) -> Token effects {} {
+    if at.kind == 0 || same(at.spelling, "}") { return scan(source, at.end); }
+    return after_effect_set(source, scan(source, at.end));
+}
+
+fn measured_axiom(ctx: Core, id: Token) -> String effects {} {
+    let source = ctx.source;
+    let formals = type_parameters(source, scan(source, id.end));
+    let params = parameters(ctx, take(source, formals.next, "("), id, false, 0);
+    let pure = contract_context(ctx, params.bindings, "");
+    let output = recognized_type(pure, take(source, params.next, "->"));
+    let effects_decl = function_effects(source, output.next);
+    let checked = measured_signature(pure, id, formals.names, params.bindings, output.code, effects_decl.code);
+    let metric = measure_clause(pure, effects_decl.next);
+    let pre = clauses(pure, metric.next, "requires");
+    let args = measured_arguments(pure, params.bindings, 0);
+    let key = local_symbol(source, id);
+    let limit = "$amber_induction_limit";
+    let application = measured_application(key, limit, args.values);
+    let outputs = pair_name("result", output.code, application, params.bindings);
+    let post = clauses(contract_context(ctx, outputs, ""), metric.next, "ensures");
+    let result_value = plain_term("", application, output.code, "true", id);
+    let guarantee = both(domain(pure, output.code, result_value), both(post.safe, post.post));
+    let presence = smt_binary("=", application, application);
+    let unrestricted = smt_binary("=", limit, "(- 1)");
+    let below = smt_binary("<", metric.smt, limit);
+    let progress = both(metric.safe, both(measure_nonnegative(metric.smt), smt_binary("or", unrestricted, below)));
+    let valid = both(params.domain, both(pre.safe, both(pre.pre, progress)));
+    let head = three(three("(declare-fun amber_measured_", key, " (Int"), args.sorts, three(") ", smt_sort(pure, output.code), ")\n"));
+    let binder = three("(assert (forall (($amber_induction_limit Int)", args.binders, ") (! ");
+    let axiom = guarded(valid, both(guarantee, presence));
+    return three(head, binder, three(axiom, " :pattern (", pair(application, "))))\n")));
+}
+
+fn measured_axioms(ctx: Core, at: Token) -> String effects {} {
+    let source = ctx.source;
+    if at.kind == 0 { return ""; }
+    let next = scan(source, at.end);
+    if same(at.spelling, "fn") && measured_marker(source, scan(source, next.end)) {
+        return pair(measured_axiom(ctx, next), measured_axioms(ctx, scan(source, next.end)));
+    }
+    return measured_axioms(ctx, next);
+}
+
+fn proof_theory(ctx: Core, obligation: String) -> String effects {} {
+    let foreign = foreign_query(ctx, obligation);
+    if !measured_reference(obligation, 0) { return foreign; }
+    return pair(foreign, measured_axioms(ctx, ctx.declarations));
+}
+
+fn measured_reference(formula: String, at: Int) -> Bool effects {} {
+    let end = at + 16;
+    if end > text.length(formula) { return false; }
+    if text.byte(formula, at) == 40 && same(text.slice(formula, at, end), "(amber_measured_") { return true; }
+    return measured_reference(formula, step(at));
+}

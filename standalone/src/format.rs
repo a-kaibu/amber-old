@@ -113,7 +113,7 @@ fn format_source(source: &str) -> Answer<String> {
         let keyword = body
             .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
             .next();
-        if indent == 0 && matches!(keyword, Some("effects" | "requires" | "ensures")) {
+        if indent == 0 && matches!(keyword, Some("effects" | "decreases" | "requires" | "ensures")) {
             indent = 1;
         }
         scan_line(body.as_bytes(), offset, &mut delimiters)?;
