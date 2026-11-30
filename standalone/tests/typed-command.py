@@ -1,14 +1,17 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
 
-amber, wasmtime, component = sys.argv[1:]
+amber, wasmtime, component, *node_path = sys.argv[1:]
 native = [amber]
 wasi = [wasmtime, "run", "--dir", ".", component]
+node = node_path[0] if node_path else shutil.which("node")
+assert node, "Node is required to execute the browser output"
 env = dict(os.environ, PATH="")
 
 
@@ -63,6 +66,8 @@ fn same(value: Request, other: Request) -> Request effects {}
 }
 """, encoding="utf-8")
     native_app, wasi_app, cross = work / "native", work / "preview3.wasm", work / "cross"
+    browser_app = work / "browser.wasm"
+    browser = [node, "standalone/tests/browser-command.mjs", browser_app]
 
     def build(function):
         flags = ("--aot", "--entry", function)
@@ -70,7 +75,10 @@ fn same(value: Request, other: Request) -> Request effects {}
         run(wasi, "build", source, *flags, "--target", "x86_64-linux", "-o", cross)
         assert native_app.read_bytes() == cross.read_bytes()
         run(native, "build", source, *flags, "--target", "wasm32-wasip3", "-o", wasi_app)
-        return ([native_app], [wasmtime, "run", "--dir", ".", wasi_app])
+        run(native, "build", source, *flags, "--target", "wasm32-browser", "-o", browser_app)
+        run(wasi, "build", source, *flags, "--target", "wasm32-browser", "-o", cross)
+        assert browser_app.read_bytes() == cross.read_bytes()
+        return ([native_app], [wasmtime, "run", "--dir", ".", wasi_app], browser)
 
     programs = build("main")
     seed = 31
@@ -110,4 +118,24 @@ fn same(value: Request, other: Request) -> Request effects {}
         call = json.dumps({"function": "same", "args": [request, different]}).encode()
         run(program, data=call, error="E_PRECONDITION")
 
-print("Native and WASI Preview 3 AOT matched verified text, nested JSON values, input domains and replay")
+    source.write_text("""module hello layer app;
+fn main(name: String) -> String effects {}
+    requires name != "";
+{ return "Hello, " + name; }
+""", encoding="utf-8")
+    run(native, "build", source, "--target", "wasm32-browser", "-o", browser_app)
+    assert json.loads(run(browser, data=b'{"function":"main","args":["Amber"]}')) == "Hello, Amber"
+    run(browser, data=b'{"function":"main","args":["Amber"],"network":"udp.json"}', error="E_INPUT")
+
+    billing = "examples/billing"
+    replication = "replication.replication_recovers"
+    faults = {"delay": [[1, 2]], "partition": [[1, 2, 3, 5]], "crash": [[2, 7, 9]]}
+    run(native, "build", billing, "--aot", "--entry", replication, "--target", "wasm32-browser", "-o", browser_app)
+    trace = run(native, "run", billing, replication, "--seed", seed, "--faults", json.dumps(faults))
+    assert json.loads(trace)["result"] is True
+    call = json.dumps({"function": replication, "seed": seed, "faults": faults, "trace": True}).encode()
+    assert run(browser, data=call) == trace
+    replay.write_bytes(trace)
+    assert run(browser, "--replay", replay, data=call) == trace
+
+print("Native, WASI Preview 3 and browser AOT matched typed JSON execution, input domains and replay")

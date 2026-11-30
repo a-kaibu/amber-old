@@ -20,7 +20,7 @@ WASI 版の作成には Rust 1.100 以降を使います。コンパイラは Wa
 
 各 `self-compile` は同梱のシードから三世代の IR を生成し、第2世代と第3世代が一致した場合に出力を保存します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
 
-`self-compile SOURCE OUTPUT --aot --target TARGET` は、ソースを Amber IR に変換するブートストラップコンパイラを Linux・Windows（各 x86-64・ARM64）、macOS（ARM64）、WASI Preview 3 に直接生成します。生成物は標準入力から Amber ソースを読み、標準出力へ IR を書きます。次の例では、生成物を使ってコンパイラの全ソースを再コンパイルします。
+`self-compile SOURCE OUTPUT --aot --target TARGET` は、ソースを Amber IR に変換するブートストラップコンパイラを直接生成します。Linux・Windows（各 x86-64・ARM64）、macOS（ARM64）、WASI Preview 3 の生成物は標準入出力を使います。`wasm32-browser` の生成物には、`browser.mjs` の `application` 操作でソースを渡すと IR が返ります。次の例では、生成物を使ってコンパイラの全ソースを再コンパイルします。
 
 ```sh
 "$amber" self-compile build/compiler.amber build/amber-bootstrap --aot --target x86_64-linux
@@ -30,7 +30,7 @@ wasmtime run build/amber-bootstrap.wasm < build/compiler.amber > build/compiled-
 cmp build/compiled-by-native.ir build/compiled-by-wasi.ir
 ```
 
-同じバックエンドはブートストラップ構文の `main(String) -> String` を持つプログラムにも使えます。入力と出力は標準入出力のバイト列です。レコードに入ったバイト列、結合・比較・切り出し、引用、整数のバイト列への変換に対応します。コンパイラ専用の `text.solve` は同梱の証明器を呼び出します。
+同じバックエンドはブートストラップ構文の `main(String) -> String` を持つプログラムにも使えます。標準入出力ではバイト列、ブラウザ API では UTF-8 文字列を受け渡します。レコードに入ったバイト列、結合・比較・切り出し、引用、整数のバイト列への変換に対応します。コンパイラ専用の `text.solve` は同梱の証明器を呼び出します。
 
 `emit-core PROJECT OUTPUT` は型、契約、エフェクトを含む検証済みの実行 IR を JSON で保存します。`gate PROJECT BASELINE OUTPUT` が保存する IR も同形式です。`run-ir IMAGE` は実行ファイルと同じ引数形式でこの IR を実行できます。
 
@@ -43,7 +43,7 @@ GitHub Actions の `amber-portable-<arch>-<os>` 成果物から Linux と Window
 wasmtime run --dir . "$wasm" link-compiler build/compiler.amber "$wasm" build/amber-next.wasm
 ```
 
-`link-compiler SOURCE TEMPLATE OUTPUT --aot` は、通常の CLI に Amber コンパイラの直接生成コードをリンクします。`self-compile --aot` と同じターゲットに対応します。生成した CLI は `check`、`certify`、`audit`、`build` から Amber のコンパイラコードを呼び出し、証明キャッシュと独立した証明書検査を使えます。配布された AOT 版の実行ファイル自身をテンプレートにして、次世代をリンクできます。
+`link-compiler SOURCE TEMPLATE OUTPUT --aot` は、ネイティブと WASI Preview 3 の CLI に Amber コンパイラの直接生成コードをリンクします。生成した CLI は `check`、`certify`、`audit`、`build` から Amber のコンパイラコードを呼び出し、証明キャッシュと独立した証明書検査を使えます。配布された AOT 版の実行ファイル自身をテンプレートにして、次世代をリンクできます。
 
 ```sh
 sh standalone/build-compiler-template.sh x86_64-linux build/linux-template
@@ -102,7 +102,7 @@ wasmtime run build/truth.component.wasm
 
 この経路では `Clock`、`Random`、`Storage` を使用できます。時計と乱数は既定でシードから再現できる値を返し、`--wall-clock` と `--system-random` を指定すると実行ホストから値を取得します。`--storage FILE` を指定すると通常版と共通のスナップショットを読み書きします。固定幅の実行経路では、スナップショット内のキーと値も符号付き 64 ビットに収まる必要があります。リクエストの `"faults":{"write":[2]}` を使うと、証明が許す範囲で指定した回の書き込みを失敗させられます。
 
-これらのターゲットでは `Network` と `Process` にも対応します。`--network FILE` で UDP を使うか、既定のシミュレーターで遅延・分断・ノードのクラッシュを注入できます。固定幅の実行経路では、受信値とノードローカルの値も符号付き 64 ビットの範囲で扱います。UDP の記録はソケットを開かずに再生できます。
+これらのターゲットでは `Network` と `Process` にも対応します。既定のシミュレーターで遅延・分断・ノードのクラッシュを注入できます。ネイティブと WASI Preview 3 では `--network FILE` で UDP も利用できます。固定幅の実行経路では、受信値とノードローカルの値も符号付き 64 ビットの範囲で扱います。UDP の記録はソケットを開かずに再生できます。
 
 `Schedule` を使う JSON コマンドもこれらのターゲットに直接生成できます。各レーンの処理をコンパイルし、通常版と同じスケジューラーがシードに応じて次の文を選びます。この経路はストレージのキー・値と中間の整数演算を任意精度で扱います。
 
@@ -307,6 +307,22 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 ## ブラウザ版のコンパイラ
 
 `wasm32-unknown-unknown` 向けの実行器は、ブラウザの WebAssembly API で動作します。Go のランタイムと WASI のホスト機能を必要としません。同じ Amber コンパイラを搭載し、Playground での式の評価、Go ソースの出力、コンパイラ IR の再生成に使えます。内蔵の検証器で扱えない問い合わせは、Playground が同梱する Z3 の Wasm へ引き渡します。
+
+ブラウザ向けの型付き JSON コマンドは、ホストインポートのない単一の Wasm モジュールです。
+
+```sh
+"$amber" build examples/verified/ledger.amber --aot --entry debit --target wasm32-browser -o build/ledger.wasm
+```
+
+```js
+import { createBrowserCompiler } from './standalone/browser.mjs';
+
+const bytes = await (await fetch('./build/ledger.wasm')).arrayBuffer();
+const run = await createBrowserCompiler(bytes);
+const result = await run('application', '{"function":"debit","args":[100,25]}');
+```
+
+`result` は JSON の文字列です。リクエストに `"trace":true` を指定すると再生用の記録が返ります。記録を再生する場合は、同じリクエストと記録の JSON 文字列を `run('application', request, recording)` に渡します。時計・乱数・ネットワーク・ノードはシミュレーターを使い、ストレージは呼び出しごとにメモリ上に用意します。ブラウザ用ランナーの再生成には `sh standalone/src/ir/aot/wasi_command/rebuild-browser.sh` を使います。
 
 ```sh
 rustup target add wasm32-unknown-unknown

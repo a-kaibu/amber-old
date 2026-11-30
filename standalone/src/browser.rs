@@ -1,24 +1,32 @@
-use crate::ir::{Answer, Invocation, Program};
+use crate::ir::Answer;
+#[cfg(not(feature = "command-runtime"))]
+use crate::ir::{Invocation, Program};
+#[cfg(not(feature = "command-runtime"))]
 use crate::{application, checked_source, seed, solver};
 use serde_json::{Value, json};
+#[cfg(not(feature = "command-runtime"))]
 use std::cell::RefCell;
 
 const INPUT_LIMIT: u32 = 8 * 1024 * 1024;
 
+#[cfg(not(feature = "command-runtime"))]
 thread_local! {
     static BROWSER: RefCell<Browser> = const { RefCell::new(Browser { compiler: None, pending: None }) };
 }
 
+#[cfg(not(feature = "command-runtime"))]
 struct Browser {
     compiler: Option<Program>,
     pending: Option<Pending>,
 }
 
+#[cfg(not(feature = "command-runtime"))]
 struct Pending {
     invocation: Invocation,
     query: Vec<u8>,
 }
 
+#[cfg(not(feature = "command-runtime"))]
 impl Browser {
     fn start(&mut self, mode: u32, source: &[u8], expression: &[u8]) -> Answer<Value> {
         self.pending = None;
@@ -129,15 +137,46 @@ unsafe extern "C" fn amber_browser_start(
     expression_length: u32,
 ) -> u64 {
     // The client retains both allocations until this call returns.
-    let source = unsafe { std::slice::from_raw_parts(source, source_length as usize) };
-    let expression = unsafe { std::slice::from_raw_parts(expression, expression_length as usize) };
-    response(BROWSER.with(|browser| browser.borrow_mut().start(mode, source, expression)))
+    let source = unsafe { input(source, source_length) };
+    let expression = unsafe { input(expression, expression_length) };
+    #[cfg(not(feature = "command-runtime"))]
+    let result = BROWSER.with(|browser| browser.borrow_mut().start(mode, source, expression));
+    #[cfg(feature = "command-runtime")]
+    let result = run_command(mode, source, expression);
+    response(result)
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn amber_browser_resume(answer: *const u8, length: u32) -> u64 {
-    let answer = unsafe { std::slice::from_raw_parts(answer, length as usize) };
-    response(BROWSER.with(|browser| browser.borrow_mut().resume(answer)))
+    #[cfg(feature = "command-runtime")]
+    {
+        let _ = (answer, length);
+        response(Err("no Amber solver query is pending".into()))
+    }
+    #[cfg(not(feature = "command-runtime"))]
+    {
+        let answer = unsafe { input(answer, length) };
+        response(BROWSER.with(|browser| browser.borrow_mut().resume(answer)))
+    }
+}
+
+unsafe fn input<'a>(pointer: *const u8, length: u32) -> &'a [u8] {
+    if length == 0 {
+        &[]
+    } else {
+        // The browser client owns the allocation throughout the exported call.
+        unsafe { std::slice::from_raw_parts(pointer, length as usize) }
+    }
+}
+
+#[cfg(feature = "command-runtime")]
+fn run_command(mode: u32, input: &[u8], replay: &[u8]) -> Answer<Value> {
+    if mode != 3 {
+        return Err("this Amber runtime only runs linked applications".into());
+    }
+    let bytes = crate::proof::run_browser_command(input, replay)?;
+    let output = String::from_utf8(bytes).map_err(|_| "Amber application output is not UTF-8")?;
+    Ok(json!({ "output": output }))
 }
 
 fn response(result: Answer<Value>) -> u64 {

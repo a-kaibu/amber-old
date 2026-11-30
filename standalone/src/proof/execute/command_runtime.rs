@@ -48,25 +48,72 @@ fn metadata() -> Vec<u8> {
 #[cfg(feature = "command-runtime")]
 pub(crate) fn run() -> Answer<()> {
     let bytes = metadata();
-    if let Some(bytes) = bytes.strip_prefix(BYTE_COMMAND) {
+    let output = if let Some(bytes) = bytes.strip_prefix(BYTE_COMMAND) {
         if std::env::args_os().len() != 1 {
             return Err("byte commands take input from stdin".into());
         }
         let descriptor = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-        return bytes::run(descriptor, &read_input()?);
+        bytes::run(descriptor, &read_input()?)?
+    } else {
+        let options = std::env::args_os()
+            .skip(1)
+            .map(PathBuf::from)
+            .collect::<Vec<_>>();
+        let options = Options::parse(&options)?;
+        if options.storage.is_some() && options.replay.is_some() {
+            return Err("E_STORAGE: --storage and --replay cannot be combined".into());
+        }
+        let input = read_input()?;
+        let request = request(&input)?;
+        run_json(&bytes, request, options, || {
+            options
+                .replay
+                .map(|path| Recording::parse(&crate::read(path)?))
+                .transpose()
+        })?
+    };
+    io::stdout()
+        .write_all(&output)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(all(
+    feature = "command-runtime",
+    feature = "browser",
+    target_os = "unknown"
+))]
+pub(crate) fn run_browser(input: &[u8], replay: &[u8]) -> Answer<Vec<u8>> {
+    let bytes = metadata();
+    if let Some(body) = bytes.strip_prefix(BYTE_COMMAND) {
+        if !replay.is_empty() {
+            return Err("E_REPLAY: byte commands do not use recordings".into());
+        }
+        let descriptor = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+        return bytes::run(descriptor, input);
     }
+    let request = request(input)?;
+    run_json(&bytes, request, Options::default(), || {
+        (!replay.is_empty())
+            .then(|| Recording::parse(replay))
+            .transpose()
+    })
+}
+
+#[cfg(feature = "command-runtime")]
+fn request(input: &[u8]) -> Answer<Request> {
+    serde_json::from_slice(input)
+        .map_err(|error| format!("E_INPUT: invalid application request: {error}"))
+}
+
+#[cfg(feature = "command-runtime")]
+fn run_json(
+    descriptor: &[u8],
+    request: Request,
+    options: Options<'_>,
+    load_replay: impl FnOnce() -> Answer<Option<Recording>>,
+) -> Answer<Vec<u8>> {
     let descriptor: CommandDescriptor =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let options = std::env::args_os()
-        .skip(1)
-        .map(PathBuf::from)
-        .collect::<Vec<_>>();
-    let options = Options::parse(&options)?;
-    if options.storage.is_some() && options.replay.is_some() {
-        return Err("E_STORAGE: --storage and --replay cannot be combined".into());
-    }
-    let request: Request = serde_json::from_slice(&read_input()?)
-        .map_err(|error| format!("E_INPUT: invalid application request: {error}"))?;
+        serde_json::from_slice(descriptor).map_err(|error| error.to_string())?;
     if request.function != descriptor.name {
         return Err(format!("E_INPUT: expected the command {}", descriptor.name));
     }
@@ -97,10 +144,7 @@ pub(crate) fn run() -> Answer<()> {
             })
             .collect::<Answer<Vec<_>>>()?
     };
-    let replay = options
-        .replay
-        .map(|path| Recording::parse(&crate::read(path)?))
-        .transpose()?;
+    let replay = load_replay()?;
     let seed = request
         .seed
         .or_else(|| replay.as_ref().map(|record| record.seed))
@@ -137,9 +181,7 @@ pub(crate) fn run() -> Answer<()> {
     }
     .map_err(|error| error.to_string())?;
     bytes.push(b'\n');
-    io::stdout()
-        .write_all(&bytes)
-        .map_err(|error| error.to_string())
+    Ok(bytes)
 }
 
 #[cfg(feature = "command-runtime")]

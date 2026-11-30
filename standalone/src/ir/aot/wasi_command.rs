@@ -16,6 +16,26 @@ const NETWORK_RUNNER: &[u8] = include_bytes!("wasi_command/network.wasm");
 const RUNNER: &[u8] = b"";
 #[cfg(feature = "command-runtime")]
 const NETWORK_RUNNER: &[u8] = b"";
+#[cfg(not(feature = "command-runtime"))]
+const BROWSER_RUNNER: &[u8] = include_bytes!("wasi_command/browser.wasm");
+#[cfg(feature = "command-runtime")]
+const BROWSER_RUNNER: &[u8] = b"";
+
+pub(in crate::ir) fn emit_browser(
+    module: &ssa::Module,
+    descriptor: &[u8],
+    encoder: &Encoder<'_, '_>,
+) -> Answer<Vec<u8>> {
+    let core = sections(BROWSER_RUNNER, CORE)?;
+    if imported_functions(contents(&core, 2))? != 0 {
+        return Err("the standalone browser command runner must have no imports".into());
+    }
+    let exports = exports(contents(&core, 7))?;
+    let invoke = *exports
+        .get(b"amber_invoke".as_slice())
+        .ok_or("the browser command runner has no Amber link slots")?;
+    link(&core, invoke, &exports, module, descriptor, encoder, false).map(|(bytes, _)| bytes)
+}
 
 pub(in crate::ir) fn emit(
     module: &ssa::Module,
@@ -196,6 +216,7 @@ fn link(
                 output.extend([0x7f, 1, 0x41, 0, 0x0b]); // mutable i32 context pointer
                 output
             }
+            7 if exports.contains_key(b"amber_browser_start".as_slice()) => browser_exports(bytes)?,
             10 => {
                 write_section(&mut output, 12, &data_count_section);
                 write_section(&mut output, 10, &code);
@@ -344,6 +365,9 @@ fn sized<'a>(bytes: &mut &'a [u8]) -> Answer<&'a [u8]> {
 }
 
 fn imported_functions(bytes: &[u8]) -> Answer<usize> {
+    if bytes.is_empty() {
+        return Ok(0);
+    }
     let (count, mut data) = vector(bytes)?;
     for _ in 0..count {
         sized(&mut data)?;
@@ -357,6 +381,29 @@ fn imported_functions(bytes: &[u8]) -> Answer<usize> {
         return Err("unexpected bytes after WASI runner imports".into());
     }
     Ok(count)
+}
+
+fn browser_exports(bytes: &[u8]) -> Answer<Vec<u8>> {
+    let (count, mut remaining) = vector(bytes)?;
+    let mut public = Vec::new();
+    let mut kept = 0;
+    for _ in 0..count {
+        let entry = remaining;
+        let name = sized(&mut remaining)?;
+        remaining = remaining.get(1..).ok_or("missing Wasm export kind")?;
+        unsigned(&mut remaining).ok_or("invalid Wasm export index")?;
+        if !matches!(
+            name,
+            b"amber_invoke" | b"amber_metadata" | b"amber_command_effect"
+        ) {
+            public.extend(&entry[..entry.len() - remaining.len()]);
+            kept += 1;
+        }
+    }
+    if !remaining.is_empty() {
+        return Err("unexpected bytes after Wasm runner exports".into());
+    }
+    Ok(with_count(kept, &public))
 }
 
 fn exports(bytes: &[u8]) -> Answer<BTreeMap<&[u8], usize>> {

@@ -711,6 +711,7 @@ impl Program {
             "x86_64-linux" | "aarch64-linux" | "x86_64-windows" | "aarch64-windows"
             | "aarch64-macos" => aot::native_command::emit(target, module, descriptor, encoder),
             "wasm32-wasip3" | "wasm32-wasi" => aot::wasi_command::emit(module, descriptor, encoder),
+            "wasm32-browser" => aot::wasi_command::emit_browser(module, descriptor, encoder),
             _ => Err(format!("E_AOT_ENTRY: {target} has no AOT command runtime")),
         }
     }
@@ -725,6 +726,7 @@ pub(crate) fn supports_managed_command(target: &str) -> bool {
             | "aarch64-windows"
             | "aarch64-macos"
             | "wasm32-wasip3"
+            | "wasm32-browser"
     )
 }
 

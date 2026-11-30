@@ -9,6 +9,12 @@ mod search;
 pub(crate) use execute::VerifiedCommand;
 #[cfg(feature = "command-runtime")]
 pub(crate) use execute::run_aot_command;
+#[cfg(all(
+    feature = "command-runtime",
+    feature = "browser",
+    target_os = "unknown"
+))]
+pub(crate) use execute::run_browser_command;
 pub use execute::{
     Clock, EffectSources, Executable, FaultPlan, Random, Recording, Run, Storage, TestRecording,
     TestReport,

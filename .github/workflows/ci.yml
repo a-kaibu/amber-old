@@ -939,7 +939,7 @@ jobs:
           python3 standalone/tests/wasi-command.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
-      - name: Verify typed JSON inputs, nested refinements and text in AOT commands
+      - name: Verify typed JSON inputs, nested refinements and replay on native and Wasm AOT
         run: |
           python3 standalone/tests/typed-command.py \
             standalone/target/release/amber-standalone \
@@ -1560,6 +1560,9 @@ jobs:
           PATH= "$amber" self-compile build/browser-test/compiler.amber build/browser-test/native.ir
           PATH= "$amber" link-compiler build/browser-test/compiler.amber "$browser" build/browser-test/linked.wasm
           PATH= "$host" standalone/tests/browser.mjs build/browser-test/linked.wasm build/browser-test/compiler.amber build/browser-test/native.ir
+          PATH= "$amber" self-compile build/browser-test/compiler.amber build/browser-test/compiler-aot.wasm --aot --target wasm32-browser
+          PATH= "$host" standalone/tests/browser-command.mjs build/browser-test/compiler-aot.wasm <build/browser-test/compiler.amber >build/browser-test/direct.ir
+          cmp build/browser-test/native.ir build/browser-test/direct.ir
           PATH= "$amber" build examples/bootstrap/receipt.amber --target wasm32-browser --runtime-template build/app-bundle/wasm32-browser.wasm -o build/browser-test/receipt.wasm
           PATH= "$host" --input-type=module -e '
             import {readFileSync} from "node:fs";

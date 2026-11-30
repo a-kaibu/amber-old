@@ -4,27 +4,17 @@ use crate::ir::command_text::ByteCommand;
 use crate::ir::command_text::Operation;
 use crate::value::{Kind, Solver, Value as Scalar};
 use num_bigint::BigInt;
-#[cfg(feature = "command-runtime")]
-use std::io::{self, Write};
 use std::rc::Rc;
 
 #[cfg(feature = "command-runtime")]
-pub(super) fn run(descriptor: ByteCommand, input: &[u8]) -> Answer<()> {
+pub(super) fn run(descriptor: ByteCommand, input: &[u8]) -> Answer<Vec<u8>> {
     let input = if descriptor.compiler_source {
         crate::checked_source(input)?
     } else {
         input
     };
     let constants = Constants::new(&descriptor.integers, descriptor.text)?;
-    io::stdout()
-        .write_all(&invoke(
-            &constants,
-            None,
-            &[input],
-            1,
-            &mut crate::solver::solve,
-        )?)
-        .map_err(|error| error.to_string())
+    invoke(&constants, None, &[input], 1, &mut crate::solver::solve)
 }
 
 struct Constants {

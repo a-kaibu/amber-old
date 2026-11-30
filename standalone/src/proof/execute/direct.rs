@@ -134,7 +134,8 @@ impl Executable {
             .iter()
             .map(|parameter| parameter.layout.clone())
             .collect::<Vec<_>>();
-        let mut precise = has_foreign
+        let mut precise = target == "wasm32-browser"
+            || has_foreign
             || inputs.iter().any(|layout| *layout != int_layout())
             || uses_text(&main.requires);
         let mut lowered = Lower::new(&self.0, entry, Some(target), precise).program()?;

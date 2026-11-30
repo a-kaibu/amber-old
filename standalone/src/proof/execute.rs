@@ -17,6 +17,12 @@ mod simulation;
 mod tests;
 #[cfg(feature = "command-runtime")]
 pub(crate) use command_runtime::run as run_aot_command;
+#[cfg(all(
+    feature = "command-runtime",
+    feature = "browser",
+    target_os = "unknown"
+))]
+pub(crate) use command_runtime::run_browser as run_browser_command;
 pub(crate) use direct::VerifiedCommand;
 pub use simulation::{Clock, EffectSources, FaultPlan, Random, Recording, Storage};
 pub use tests::{TestRecording, TestReport};
