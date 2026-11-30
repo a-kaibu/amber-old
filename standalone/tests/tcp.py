@@ -97,9 +97,14 @@ def some(value):
 
 
 with tempfile.TemporaryDirectory(dir="build", prefix="tcp-") as temporary:
-    work = Path(temporary)
-    project = work / "client.amber"
-    project.write_text(source, encoding="utf-8")
+    work = Path(temporary).resolve().relative_to(Path.cwd())
+    project = work / "project"
+    project.mkdir()
+    (project / "client.amber").write_text(source, encoding="utf-8")
+    policy = project / "policy.json"
+    policy.write_text('{"layers":{"app":{"depends_on":[],"effects":[]}}}', encoding="utf-8")
+    invoke([*native, "check", project], error="does not allow Tcp")
+    policy.write_text('{"layers":{"app":{"depends_on":[],"effects":["Tcp"]}}}', encoding="utf-8")
     proof = work / "proof.json"
     replay = work / "replay.json"
     manifest = work / "manifest.json"
@@ -119,7 +124,7 @@ with tempfile.TemporaryDirectory(dir="build", prefix="tcp-") as temporary:
     def cli(host):
         def call(function, endpoint, *flags, error=None):
             return invoke(
-                [*host, "run", project, function, "--args", json.dumps([endpoint, request_bytes.decode()]), *flags],
+                [*host, "run", project, f"client.{function}", "--args", json.dumps([endpoint, request_bytes.decode()]), *flags],
                 error=error,
             )
         return call
@@ -127,7 +132,7 @@ with tempfile.TemporaryDirectory(dir="build", prefix="tcp-") as temporary:
     def app(host):
         def call(function, endpoint, *flags, error=None):
             request = json.dumps({
-                "function": function, "args": [endpoint, request_bytes.decode()], "trace": True
+                "function": f"client.{function}", "args": [endpoint, request_bytes.decode()], "trace": True
             }).encode()
             return invoke([*host, *flags], request, error)
         return call
