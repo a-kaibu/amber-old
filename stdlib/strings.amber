@@ -26,13 +26,14 @@ fn parse_bool(value: String) -> Option<Bool> effects {}
         else { if value == bool_text(false) { Option::<Bool>.Some(false) } else { Option::<Bool>.None } };
 }
 
-fn first_byte(value: String) -> Option<Int> effects {}
-    ensures result == if text.length(value) == 0 { Option::<Int>.None }
-        else { Option::<Int>.Some(text.byte(value, 0)) };
-    ensures match result { Some(byte) => byte >= 0 && byte <= 255, None => true };
+fn first_byte(value: String) -> Option<Index<256>> effects {}
+    ensures match result {
+        Some(byte) => text.length(value) > 0 && byte == text.byte(value, 0),
+        None => text.length(value) == 0,
+    };
 {
     let byte = text.byte(value, 0);
-    return if byte == -1 { Option::<Int>.None } else { Option::<Int>.Some(byte) };
+    return if byte == -1 { Option::<Index<256>>.None } else { Option::<Index<256>>.Some(byte) };
 }
 
 fn split_at(value: String, cut: Int) -> Pair<String, String> effects {}

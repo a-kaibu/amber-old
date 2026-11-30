@@ -179,6 +179,8 @@ fn storage_accessor(in_body: Bool) -> String effects {} {
 
 fn join_kind(left: String, right: String) -> String effects {} {
     if same(left, right) { return left; }
+    let common = index_representation(left);
+    if same(common, index_representation(right)) { return common; }
     return "Int";
 }
 

@@ -50,14 +50,14 @@ fn pair_smt_sort(ctx: Core, kind: String) -> String effects {} {
 }
 
 fn pair_go_validator(ctx: Core, kind: String, name: String) -> String effects {} {
-    let tag = three("value.Is(", text.quote(kind), ", \"Both\") && value.Arity() == 2");
+    let tag = three("value.Is(", text.quote(index_representation(kind)), ", \"Both\") && value.Arity() == 2");
     let check = go_and(tag, enum_valid_fields(ctx, pair_fields(kind), 0));
     return three("func(value amber.Variant) bool { return ", check, three(" }(", name, ")"));
 }
 
 fn pair_go_decoder(ctx: Core, kind: String) -> String effects {} {
     let parts = three(decoder(ctx, pair_left(kind)), ", ", decoder(ctx, pair_right(kind)));
-    return three(pair("amber.PairDecoder(", text.quote(kind)), ", ", pair(parts, ")"));
+    return three(pair("amber.PairDecoder(", text.quote(index_representation(kind))), ", ", pair(parts, ")"));
 }
 
 fn builtin_enum_name(name: String) -> Bool effects {} {

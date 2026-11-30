@@ -397,6 +397,8 @@ jobs:
             cmp build/isolated-wasi-replay.json build/isolated-native.json
             grep -Fq '"result":true' build/isolated-native.json
           done
+      - name: Verify nested Index values, proofs and direct code generation
+        run: python3 standalone/tests/nested-index.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Prove Go equivalence for indexed and nested vector operations
         run: |
           set -eu

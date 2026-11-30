@@ -194,7 +194,7 @@ fn enum_valid_fields(ctx: Core, fields: String, index: Int) -> String effects {}
 }
 
 fn enum_go_construct(kind: String, tag: String, arguments: String) -> String effects {} {
-    return three("amber.NewVariant(", three(text.quote(kind), ", ", text.quote(tag)), pair(arguments, ")"));
+    return three("amber.NewVariant(", three(text.quote(index_representation(kind)), ", ", text.quote(tag)), pair(arguments, ")"));
 }
 
 fn enum_case_code(ctx: Core, kind: String, at: Token, seen: String) -> VariantList effects {} {

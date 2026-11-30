@@ -10,6 +10,9 @@ fn index_escape(value: String, offset: Int) -> String effects {} {
     if byte == 10 { return pair("~n", remaining); }
     if byte == 9 { return pair("~t", remaining); }
     if byte == 36 { return pair("~d", remaining); }
+    if byte == 44 { return pair("~c", remaining); }
+    if byte == 60 { return pair("~l", remaining); }
+    if byte == 62 { return pair("~g", remaining); }
     if byte == 126 { return pair("~~", remaining); }
     return pair(text.slice(value, offset, step(offset)), remaining);
 }
@@ -25,16 +28,16 @@ fn index_unescape(value: String, offset: Int, end: Int) -> String effects {} {
     if escaped == 110 { return pair("\n", rest); }
     if escaped == 116 { return pair("\t", rest); }
     if escaped == 100 { return pair("$", rest); }
+    if escaped == 99 { return pair(",", rest); }
+    if escaped == 108 { return pair("<", rest); }
+    if escaped == 103 { return pair(">", rest); }
     return pair("~", rest);
 }
 
-fn parameter_type(ctx: Core, token: Token) -> Parsed effects {} {
+fn index_type(ctx: Core, open: Token) -> Parsed effects {} {
     let source = ctx.source;
-    let next = scan(source, token.end);
-    if !same(token.spelling, "Index") || !same(next.spelling, "<") { return recognized_type(ctx, token); }
-    let at = scan(source, next.end);
     let scope = contract_context(ctx, ctx.bindings, "");
-    let bound = core_expression_as(scope, at, 5, "Int");
+    let bound = core_expression_as(scope, scan(source, open.end), 5, "Int");
     let checked = coerce(ctx, bound, "Int");
     let code = three("Index$", index_escape(bound.smt, 0), pair("$", index_escape(bound.go_code, 0)));
     let safe = pair("$", index_escape(bound.safe, 0));
@@ -164,12 +167,12 @@ fn vector_arguments(ctx: Core, fields: String, token: Token) -> VariantArgument 
 }
 
 fn vector_go_decoder(ctx: Core, kind: String) -> String effects {} {
-    let head = three("amber.VectorDecoder(", text.quote(kind), ", ");
+    let head = three("amber.VectorDecoder(", text.quote(index_representation(kind)), ", ");
     return three(head, num.format(vector_size(kind)), three(", ", decoder(ctx, vector_item(kind)), ")"));
 }
 
 fn vector_go_validator(ctx: Core, kind: String, name: String) -> String effects {} {
-    let tag = three("value.Is(", text.quote(kind), ", \"Items\")");
+    let tag = three("value.Is(", text.quote(index_representation(kind)), ", \"Items\")");
     let size = pair("value.Arity() == ", num.format(vector_size(kind)));
     let checks = enum_valid_fields(ctx, vector_fields(vector_item(kind), vector_size(kind)), 0);
     return three("func(value amber.Variant) bool { return ", go_and(tag, go_and(size, checks)), three(" }(", name, ")"));
@@ -234,7 +237,7 @@ fn vector_operation(ctx: Core, name: Token, at: Token) -> Term effects {} {
     }
     let length = vector_size(first.kind);
     let kind = vector_type(item, length + vector_size(second.kind), name);
-    let params = three(text.quote(kind), ", ", three(first.go_code, ", ", second.go_code));
+    let params = three(text.quote(index_representation(kind)), ", ", three(first.go_code, ", ", second.go_code));
     let code = vector_concat_code(ctx, kind, join_comma(first.go_code, second.go_code), params);
     let moves = linear_sequence(first.moves, second.moves, name, "E_LINEAR_USED");
     return new Term(code, vector_smt_concat(first.smt, second.smt, length), kind, both(first.safe, second.safe), take(ctx.source, second.next, ")"), state_after(after, second), moves);

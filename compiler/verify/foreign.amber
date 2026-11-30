@@ -139,7 +139,7 @@ fn foreign_argument(ctx: Core, abi: String, kind: String, value: Term, name: Str
 
 fn foreign_signature(ctx: Core, params: Parameters) -> ForeignSignature effects {} {
     let shape = contract_context(ctx, params.bindings, "");
-    let output = parameter_type(shape, take(ctx.source, params.next, "->"));
+    let output = recognized_type(shape, take(ctx.source, params.next, "->"));
     let abi = foreign_abi(shape, output, true);
     let capabilities = function_effects(ctx.source, abi.next);
     if !has_word(capabilities.code, "Foreign") || has_word(capabilities.code, "Storage") {

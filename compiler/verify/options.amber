@@ -21,7 +21,7 @@ fn option_fields(kind: String, tag: String) -> String effects {} {
 }
 
 fn option_go_validator(ctx: Core, kind: String, name: String) -> String effects {} {
-    let tag = pair("value.Is(", text.quote(kind));
+    let tag = pair("value.Is(", text.quote(index_representation(kind)));
     let empty = pair(tag, ", \"None\") && value.Arity() == 0");
     let some = pair(tag, ", \"Some\") && value.Arity() == 1");
     let fields = enum_valid_fields(ctx, option_fields(kind, "Some"), 0);
@@ -30,5 +30,5 @@ fn option_go_validator(ctx: Core, kind: String, name: String) -> String effects 
 }
 
 fn option_go_decoder(ctx: Core, kind: String) -> String effects {} {
-    return three(pair("amber.OptionDecoder(", text.quote(kind)), ", ", pair(decoder(ctx, option_item(kind)), ")"));
+    return three(pair("amber.OptionDecoder(", text.quote(index_representation(kind))), ", ", pair(decoder(ctx, option_item(kind)), ")"));
 }

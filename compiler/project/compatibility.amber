@@ -32,7 +32,7 @@ fn comparison_parameter_list(ctx: Core, at: Token, index: Int, foreign: Bool) ->
         return new ContractInputs("", "", "", "", "true", scan(source, at.end));
     }
     let name = check_name(source, at);
-    let label = parameter_type(ctx, take(source, name.next, ":"));
+    let label = recognized_type(ctx, take(source, name.next, ":"));
     let abi = foreign_abi(ctx, label, foreign);
     let symbol = comparison_symbol(index);
     let value = plain_term("", symbol, label.code, "true", at);
@@ -61,7 +61,7 @@ fn comparison_view(ctx: Core, id: Token) -> ContractView effects {} {
     if foreign.id.kind != 0 { return foreign_comparison_view(ctx, foreign); }
     let formals = type_parameters(source, scan(source, id.end));
     let args = comparison_parameters(ctx, take(source, formals.next, "("), 0);
-    let output = parameter_type(comparison_scope(ctx, args.bindings, ""), take(source, args.next, "->"));
+    let output = recognized_type(comparison_scope(ctx, args.bindings, ""), take(source, args.next, "->"));
     let capability = function_effects(source, output.next);
     let storage = has_word(capability.code, "Storage");
     let pre_scope = comparison_scope(ctx, args.bindings, initial_storage(storage));
@@ -75,7 +75,7 @@ fn foreign_comparison_view(ctx: Core, foreign: ForeignDecl) -> ContractView effe
     let formal = take(source, scan(source, foreign.id.end), "(");
     let args = comparison_parameter_list(ctx, formal, 0, true);
     let shape = comparison_scope(ctx, args.bindings, "");
-    let output = parameter_type(shape, take(source, args.next, "->"));
+    let output = recognized_type(shape, take(source, args.next, "->"));
     let abi = foreign_abi(shape, output, true);
     let capability = function_effects(source, abi.next);
     let clauses_at = take(source, capability.next, "{");
@@ -197,8 +197,7 @@ fn compare_function(previous: Core, current: Core, id: Token, revised: Token) ->
 }
 
 fn compatibility_type(kind: String) -> String effects {} {
-    if is_index(kind) { return "Int"; }
-    return kind;
+    return index_representation(kind);
 }
 
 fn compatibility_types(kinds: String) -> String effects {} {

@@ -61,7 +61,7 @@ fn typed_parameters(ctx: Core, shape: Core, formal: Token, actual: Token, bind_a
         return parameters_end(ctx, scan(source, formal.end), actual, bind_actual, index);
     }
     let id = check_name(source, formal);
-    let label = parameter_type(shape, take(source, id.next, ":"));
+    let label = recognized_type(shape, take(source, id.next, ":"));
     let kind = label.code;
     let abi = foreign_abi(shape, label, foreign);
     let next = after_comma(source, abi.next);
@@ -218,7 +218,7 @@ fn core_call_types(ctx: Core, token: Token, actual: Token, key: String, argument
     let substitutions = parameter_types(formals.names, arguments_types, 0, false, token);
     let typed = type_context(ctx, substitutions, ctx.schema);
     let params = typed_parameters(ctx, contract_context(typed, "", ""), take(source, formals.next, "("), actual, true, 0, false);
-    let output = parameter_type(contract_context(typed, params.bindings, ""), take(source, params.next, "->"));
+    let output = recognized_type(contract_context(typed, params.bindings, ""), take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     let allowed = check_call_effects(ctx, token, effects_decl.code);
     let storage = has_word(effects_decl.code, "Storage");

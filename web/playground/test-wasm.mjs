@@ -47,6 +47,8 @@ const textLength = await readFile(new URL('../../standalone/tests/text-length.am
 assert.equal((await execute(textLength, 'combined("雪", "😀")')).output?.trim(), '7');
 const textAccess = await readFile(new URL('../../standalone/tests/text-access.amber', import.meta.url), 'utf8');
 assert.equal((await execute(textAccess, 'text.byte(text.slice("雪😀", 0, 1), 0)')).output?.trim(), '233');
+const nestedIndex = await readFile(new URL('../../standalone/tests/nested-index.amber', import.meta.url), 'utf8');
+assert.equal((await execute(nestedIndex, 'run(4, 3)')).output?.trim(), '3');
 async function core(source) {
   const response = await execute(source, '', 'core');
   assert.equal(response.error, undefined);

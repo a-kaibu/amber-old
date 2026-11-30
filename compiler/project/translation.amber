@@ -64,13 +64,13 @@ fn translation_layout(ctx: Core, kind: String) -> String effects {} {
         let count = num.format(vector_size(kind));
         let shape = three("\"length\":", count, ",\"item\":");
         let item = translation_layout(ctx, vector_item(kind));
-        if ctx.trace { return three(three("{\"kind\":", text.quote(kind), ","), shape, pair(item, "}")); }
+        if ctx.trace { return three(three("{\"kind\":", text.quote(index_representation(kind)), ","), shape, pair(item, "}")); }
         return three(pair("{", shape), item, "}");
     }
     if is_enum(ctx, kind) {
         let variants = three("\"variants\":{", translation_layout_arms(ctx, kind, enum_tags(ctx, kind)), "}}");
         if !ctx.trace { return pair("{", variants); }
-        let header = three("{\"kind\":", text.quote(kind), pair(",\"smt\":", text.quote(smt_sort(ctx, kind))));
+        let header = three("{\"kind\":", text.quote(index_representation(kind)), pair(",\"smt\":", text.quote(smt_sort(ctx, kind))));
         return three(header, ",", variants);
     }
     return text.quote(base(ctx, kind));
@@ -112,7 +112,7 @@ fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> St
     }
     if same(first.spelling, "<") { return ""; }
     let params = parameters(ctx, take(source, first, "("), id, false, 0);
-    let output = parameter_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
+    let output = recognized_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     if portable { return pair(key, portable_function(ctx, id, params, output.code, effects_decl)); }
     if !same(effects_decl.code, "") && (!trace || !translation_trace_effects(effects_decl.code)) { return pair(key, ":null"); }

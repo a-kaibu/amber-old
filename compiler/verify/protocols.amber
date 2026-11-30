@@ -159,7 +159,7 @@ fn protocol_signature(ctx: Core, spec: Protocol, action: ProtocolAction, states:
     let at = scan(source, id.end);
     if same(at.spelling, "<") { return error_at(id.start, "E_PROTOCOL_ACTION: protocol actions cannot be generic"); }
     let params = comparison_parameters(ctx, take(source, at, "("), 0);
-    let output = parameter_type(comparison_scope(ctx, params.bindings, ""), take(source, params.next, "->"));
+    let output = recognized_type(comparison_scope(ctx, params.bindings, ""), take(source, params.next, "->"));
     let checked_inputs = protocol_action_inputs(ctx, spec, action, params.kinds, states, id);
     if !same(action.to_state, "") {
         if !same(output.code, symbol_in(source, spec.owner, action.to_state)) {

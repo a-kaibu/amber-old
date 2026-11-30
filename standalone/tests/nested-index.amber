@@ -1,0 +1,74 @@
+module nested_index layer app;
+
+enum Packet {
+    Slot(Pair<Index<2>, Vector<Index<4>, 2>>),
+    Empty,
+}
+
+fn maybe(limit: Int, value: Int) -> Option<Index<limit>> effects {}
+    ensures match result {
+        Some(index) => index == value,
+        None => value < 0 || value >= limit,
+    };
+{
+    return if value >= 0 && value < limit { Option::<Index<limit>>.Some(value) }
+        else { Option::<Index<limit>>.None };
+}
+
+fn forward(size: Int, value: Option<Index<size>>) -> Option<Index<size + 1>> effects {} {
+    return value;
+}
+
+fn unwrap(limit: Int, value: Option<Index<limit>>) -> Int effects {}
+    ensures result == -1 || (result >= 0 && result < limit);
+{
+    return match value { Some(index) => index, None => -1 };
+}
+
+fn run(size: Int, value: Int) -> Int effects {} {
+    return unwrap(size + 1, forward(size, maybe(size, value)));
+}
+
+fn pack(value: Int) -> Packet effects {}
+    requires value >= 0 && value < 2;
+{
+    return Packet.Slot(Pair::<Index<2>, Vector<Index<4>, 2>>.Both(
+        value, Vector::<Index<4>, 2>.Items(value, 3)));
+}
+
+fn lookup(packet: Packet) -> Int effects {}
+    ensures result == -1 || (result >= 0 && result < 4);
+{
+    return match packet {
+        Slot(data) => match data { Both(index, slots) => at(slots, index) },
+        Empty => -1,
+    };
+}
+
+fn take_option(value: Option<Int>) -> Option<Index<4>> effects {}
+    requires match value { Some(index) => index >= 0 && index < 4, None => true };
+{
+    return value;
+}
+
+fn mixed(flag: Bool, value: Int) -> Option<Index<4>> effects {}
+    requires value >= 0 && value < 2;
+{
+    return if flag { Option::<Index<2>>.Some(value) } else { Option::<Int>.Some(value + 2) };
+}
+
+fn bounded(limit: Int, value: Result<Index<if limit < 5 { limit + 1 } else { limit }>, Bool>) -> Int effects {} {
+    return match value { Ok(index) => index, Err(flag) => if flag { -1 } else { -2 } };
+}
+
+fn guarded_payload(divisor: Int, value: Option<Index<1 / divisor>>) -> Int effects {} {
+    return match value { Some(index) => index, None => -1 };
+}
+
+fn generic<T>(value: T) -> T effects {} { return value; }
+
+fn expose(value: Int) -> Option<Index<4>> effects {}
+    requires value >= 0 && value < 4;
+{
+    return generic::<Option<Index<4>>>(Option::<Index<4>>.Some(value));
+}

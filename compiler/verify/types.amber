@@ -122,6 +122,7 @@ fn declaration(ctx: Core, token: Token, keyword: String, name: String) -> Token 
 
 fn recognized_type(ctx: Core, token: Token) -> Parsed effects {} {
     let next = scan(ctx.source, token.end);
+    if same(token.spelling, "Index") && same(next.spelling, "<") { return index_type(ctx, next); }
     if builtin_enum_name(token.spelling) && same(next.spelling, "<") { return builtin_type_arguments(ctx, token.spelling, next); }
     if source_is_project(ctx.source) && same(next.spelling, ".") {
         let target = find_module(ctx.source, token.spelling);
@@ -159,11 +160,26 @@ fn require_kind(value: Term, expected: String) -> String effects {} {
 
 fn coerce(ctx: Core, value: Term, expected: String) -> String effects {} {
     if same(value.kind, expected) { return ""; }
-    if is_index(value.kind) && is_index(expected) { return ""; }
+    if same(index_representation(value.kind), index_representation(expected)) { return ""; }
     if same(base(ctx, value.kind), "Int") && same(base(ctx, expected), "Int") && (same(value.kind, "Int") || same(expected, "Int")) { return ""; }
     let wanted = format_type_name(ctx.source, expected);
     let actual = format_type_name(ctx.source, value.kind);
     return error_at(value.next.start, three(pair("expected ", wanted), ", got ", actual));
+}
+
+fn index_representation(kind: String) -> String effects {} {
+    if is_index(kind) { return "Int"; }
+    if is_option(kind) { return option_type(index_representation(option_item(kind))); }
+    if is_pair(kind) {
+        return pair_type(index_representation(pair_left(kind)), index_representation(pair_right(kind)));
+    }
+    if is_result(kind) {
+        return binary_type("Result", index_representation(binary_left(kind, 8)), index_representation(binary_right(kind, 8)));
+    }
+    if is_vector(kind) {
+        return binary_type("Vector", index_representation(vector_item(kind)), num.format(vector_size(kind)));
+    }
+    return kind;
 }
 
 fn refinement_predicate(ctx: Core, id: Token, value: String) -> Term effects {} {

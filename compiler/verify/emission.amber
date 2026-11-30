@@ -43,7 +43,7 @@ fn verified_function(ctx: Core, id: Token) -> VerifiedFunction effects {} {
 fn verified_function_body(ctx: Core, id: Token, formals: TypeParameters) -> VerifiedFunction effects {} {
     let source = ctx.source;
     let params = parameters(ctx, take(source, formals.next, "("), id, false, 0);
-    let output = parameter_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
+    let output = recognized_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     let storage = has_word(effects_decl.code, "Storage");
     let uses_sim = simulation_effects(effects_decl.code);
