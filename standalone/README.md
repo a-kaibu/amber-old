@@ -350,7 +350,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `checksum.crc32(value)` と `checksum.adler32(value)` は、任意のバイト列から IEEE CRC-32 と Adler-32 を計算します。`crc32_update(previous, chunk)` と `adler32_update(previous, chunk)` には前回の戻り値を渡して続きを処理できます。初回の状態はそれぞれ 0 と 1 で、空のチャンクで更新しても状態は変わりません。`AdlerState` は上下の 16 ビットがそれぞれ 65521 未満の整数です。状態の範囲、空チャンクの結果、範囲走査の停止性を検証します。
 
-`stdlib` で `zstd` を選ぶと、`zstd.compress(value)` でバイナリを含む `String` を Zstandard の単一フレームに符号化できます。最大 128 KiB のブロックごとに、生データか同一バイトの連長符号化（RLE）を選びます。生成したフレームは既存の zstd 実装で展開できます。Amber 側ではフレームとブロックのヘッダーが読めます。
+`stdlib` で `zstd` を選ぶと、`zstd.compress(value)` でバイナリを含む `String` を Zstandard の単一フレームに符号化できます。最大 128 KiB のブロックごとに、生データか同一バイトの連長符号化（RLE）を選びます。生成したフレームは既存の zstd 実装で展開できます。`zstd.decompress_basic(frame, limit)` は生データと RLE で構成された単一フレームを復号し、出力上限と宣言された内容サイズを検査します。失敗時は `Malformed`、`OutputLimit`、`Unsupported` のいずれかが返ります。圧縮ブロック、チェックサム付きのフレーム、辞書を指定するフレーム、スキップ可能フレームには `Unsupported` を返します。
 
 `zstd.frame_header(input, offset)` は通常フレームのウィンドウサイズ、内容サイズ、辞書 ID、チェックサムの有無と最初のブロック位置を読み取ります。スキップ可能フレームでは末尾の位置を返します。`zstd.block_header(input, offset)` はブロックの種別、ペイロード範囲、最終ブロックかどうかを読み取ります。これらの読み取りで、不明な形式や途切れたヘッダーは `None` になります。 [RFC 8878 §3](https://www.rfc-editor.org/rfc/rfc8878.html#section-3)
 

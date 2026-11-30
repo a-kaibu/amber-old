@@ -17,7 +17,7 @@ magic = bytes.fromhex("28b52ffd")
 
 def invoke(host, *arguments, request=None):
     command = [*host, *(arg.as_posix() if isinstance(arg, Path) else arg for arg in arguments)]
-    result = subprocess.run(command, input=request, capture_output=True, env=environment, timeout=240)
+    result = subprocess.run(command, input=request, capture_output=True, env=environment, timeout=360)
     assert result.returncode == 0, (command, result.returncode, result.stdout[:300], result.stderr[:300])
     return json.loads(result.stdout) if result.stdout else None
 
@@ -90,6 +90,10 @@ fn pack(value: String) -> String effects {}
     compressed = reference("zstdCompressSync", letters)
     rle = single(4, block(1, 4, b"\xff"))
     no_content_size = magic + b"\0\0" + block(0, 3, b"abc")
+    many_blocks = single(1, block(0, 0, last=False) * 4096 + block(1, 1, b"z"))
+    mixed_blocks = single(5, block(0, 3, b"abc", last=False) + block(1, 2, b"z"))
+    assert reference("zstdDecompressSync", many_blocks) == b"z"
+    assert reference("zstdDecompressSync", mixed_blocks) == b"abczz"
     for host in hosts:
         for data in (
             b"", b"z", b"\0\xff\x80", bytes(range(255)), bytes(range(256)),
@@ -98,7 +102,23 @@ fn pack(value: String) -> String effects {}
             wire_frame = call(host, "compress", data)
             frame = bytes.fromhex(wire_frame["bytes"])
             assert reference("zstdDecompressSync", frame) == data
+            assert call(host, "decompress_basic", frame, len(data)) == tag("Ok", wire(data))
         assert call(host, "compress", b"\xff" * 4) == wire(rle)
+        assert call(host, "decompress_basic", many_blocks, 1) == tag("Ok", "z")
+        assert call(host, "decompress_basic", mixed_blocks, 5) == tag("Ok", "abczz")
+        assert call(host, "decompress_basic", mixed_blocks, 4) == tag("Err", "OutputLimit")
+        assert call(host, "decompress_basic", no_content_size, 3) == tag("Ok", "abc")
+        assert call(host, "decompress_basic", rle, 3) == tag("Err", "OutputLimit")
+        assert call(host, "decompress_basic", compressed, len(letters)) == tag("Err", "Unsupported")
+        assert call(host, "decompress_basic", single(0, block(0, 0) + bytes(4), 4), 0) == tag("Err", "Unsupported")
+        assert call(host, "decompress_basic", magic + b"\x21\x01\x00" + block(0, 0), 0) == tag("Err", "Unsupported")
+        for malformed in (
+            b"", rle[:-1], rle + b"\0", single(5, block(1, 4, b"a")), single(3, block(1, 4, b"a")),
+            single(4, block(3, 4, b"abcd")), single(1, block(0, 1, b"a", last=False)),
+            single(0, block(0, 0), 8), single(0, block(0, 131073)), single(2, block(0, 3, b"abc")),
+            single(0, block(2, 1, b"a")),
+        ):
+            assert call(host, "decompress_basic", malformed, 1024) == tag("Err", "Malformed"), malformed.hex()
         header = call(host, "frame_header", compressed, 0)
         assert header["tag"] == "Some" and header["values"][0]["tag"] == "Standard"
         start, _, size, dictionary, _ = header["values"][0]["values"]
