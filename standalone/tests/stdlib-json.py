@@ -66,6 +66,13 @@ fn read_token(value: String, offset: Int) -> json.Quoted effects {}
 {
     return json.read_string(value, offset);
 }
+
+fn count(value: String) -> Option<Int> effects {} {
+    return match json.object_get(value, "count") {
+        Some(raw) => json.decode_integer(raw),
+        None => Option::<Int>.None,
+    };
+}
 """, encoding="utf-8")
 
     proof = work / "codec.proof"
@@ -157,6 +164,45 @@ fn read_token(value: String, offset: Int) -> json.Quoted effects {}
         for offset in (-1, 0, 1 + len(body), 2 + len(body), 2**100):
             assert call(host, "json.value_end", document, offset) == "None", offset
 
+        object_document = r' { "雪": {"nested": 3}, "\u006b": 1e4000, "nil": null, "\uD83D\uDE00": "\u0061" } '
+        for key, raw in (("雪", '{"nested": 3}'), ("k", "1e4000"), ("nil", "null"), ("😀", r'"\u0061"')):
+            assert call(host, "json.object_get", object_document, key) == some(raw)
+        assert call(host, "json.object_get", object_document, "nested") == "None"
+        assert call(host, "json.object_get", r'{"k":0,"\u006B":1}', "k") == "None"
+        assert call(host, "json.object_get", r'{"k":0,"\u006B":1,"j":2}', "j") == some("2")
+        assert call(host, "json.object_get", r'{"\u0000":true}', "\0") == some("true")
+        for invalid in ('{"k":0,}', '{"k":0,"other":}', '{"k":0} []', '[{"k":0}]', '{}', 'null',
+                        {"bytes": "7b226b223a302c2278223a22ff227d"}):
+            assert call(host, "json.object_get", invalid, "k") == "None", invalid
+
+        for index, raw in enumerate(('"雪"', '{"nested": [0, true]}', "null", "0.5E-7")):
+            assert call(host, "json.array_at", ' [ "雪", {"nested": [0, true]}, null, 0.5E-7 ] ', index) == some(raw)
+        for index in (-1, 4, 2**100):
+            assert call(host, "json.array_at", '[0,1,2,3]', index) == "None", index
+        for invalid in ("[]", "[,]", "[0,]", "[0,false true]", "[0]{}", '{"0":0}'):
+            assert call(host, "json.array_at", invalid, 0) == "None", invalid
+        wide = "[" + ",".join(map(str, range(4096))) + "]"
+        assert call(host, "json.array_at", wide, 4095) == some("4095")
+        assert call(host, "json.array_at", wide + "x", 0) == "None"
+
+        for token, boolean in (("true", True), ("false", False), ("\n false \t", False)):
+            assert call(host, "json.decode_bool", token) == some(boolean)
+        for token in ("", "True", "false0", "true false", '"true"', "1", "null", "true\u00a0"):
+            assert call(host, "json.decode_bool", token) == "None", token
+        for token in ("null", "\rnull \n"):
+            assert call(host, "json.is_null", token) is True
+        for token in (" nul", "null null", '"null"', "0", "false"):
+            assert call(host, "json.is_null", token) is False
+
+        big = 10**160 + 2**129 + 786
+        for token, integer in (("0", 0), ("-0", 0), ("\t-42 \n", -42), (str(big), big), (str(-big), -big)):
+            assert call(host, "json.decode_integer", token) == some(integer)
+        for token in ("", "-", "- 0", "+0", "01", "-01", "1.0", "1e0", "1 2", "١", '"3"', "false"):
+            assert call(host, "json.decode_integer", token) == "None", token
+        assert call(host, "codec.count", '{"count":' + str(big) + ',"verified":true}') == some(big)
+        assert call(host, "codec.count", '{"count":false}') == "None"
+        assert call(host, "codec.count", r'{"count":1,"\u0063ount":2}') == "None"
+
     mutation = work / "discarded-byte"
     mutation.mkdir()
     config["stdlib"] = ["utf8"]
@@ -168,4 +214,4 @@ fn read_token(value: String, offset: Int) -> json.Quoted effects {}
     diagnostic, = invoke(native, "check", mutation, "--json", fails=True)["diagnostics"]
     assert diagnostic["code"] == "E_MEASURE" and "json.escaped_byte" in diagnostic["message"], diagnostic
 
-print("JSON strings, numbers and nested values agree on native, Preview 3 and browser AOT")
+print("JSON codecs, validation and collection access agree on native, Preview 3 and browser AOT")

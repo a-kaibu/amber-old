@@ -340,6 +340,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `json.value_end(value, offset)` は指定位置から空白を読み飛ばし、JSON 値を一つ読み進めます。入れ子の配列・オブジェクト、文字列、数値、`true`、`false`、`null` に対応します。成功時は値の直後のバイト位置を `Some` で返します。`json.is_value(value)` は前後の JSON 空白を含む入力全体がちょうど一つの値かを確認します。オブジェクトのキーの重複は、値を利用する側で扱います。 [RFC 8259 §2–§5](https://www.rfc-editor.org/rfc/rfc8259.html#section-2)
 
+`json.object_get(value, key)` はトップレベルのオブジェクトからキーの値を、`json.array_at(value, index)` はトップレベルの配列から 0 始まりで要素を取得します。文書全体が妥当なら、選択した値の元のバイト列を `Some` で返します。`null` も `Some("null")` になります。キーはエスケープを復号して比較し、指定キーが複数回現れる場合は `None` を返します。入力が不正な場合、キーが存在しない場合、添字が範囲外の場合も `None` を返します。 [RFC 8259 §4・§8.3](https://www.rfc-editor.org/rfc/rfc8259.html#section-4)
+
+`json.decode_bool(value)` と `json.decode_integer(value)` はそれぞれ真偽値と符号付き整数を `Option<Bool>` と `Option<Int>` に復号します。整数は任意精度で扱い、小数部や指数を含む数値には `None` を返します。`json.is_null(value)` は `null` を識別します。3 関数ともトークンの前後に JSON 空白を許します。
+
 `base64.encode_block(value)` は、0〜3 バイトを標準 Base64 の1ブロックに変換します。空の入力は空の結果になり、1・2 バイトの入力には `=` が付きます。`base64.decode_block(value)` は空の入力または4文字のブロックを `Option<String>` に復号し、アルファベット外の文字、不正なパディング、非ゼロのパッドビットを `None` で拒否します。符号化結果と復号のバイト再構成を契約で検証し、0〜3 バイトすべての往復についても証明書を生成できます。`stdlib` で `base64` を選ぶと `bytes` も読み込みます。 [RFC 4648 §3.5・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-3.5)
 
 `base64.encode(value)` と `base64.decode(value)` はバイナリを含む任意長の `String` を扱います。空の入力は空の結果になり、復号時は最後のブロックに限って正規のパディングを受け付けます。復号に成功すると `Some` が返り、長さが4の倍数でない入力や、途中にパディングがある入力は `None` になります。ブロック数に対して再帰の深さは対数で増え、符号化後のバイト数と復号後のバイト数の範囲を契約で検証します。 [RFC 4648 §3・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-4)

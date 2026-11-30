@@ -218,22 +218,27 @@ private fn digit(byte: Int) -> Bool effects {} {
     return 48 <= byte && byte <= 57;
 }
 
-private fn digit_run(value: String, start: Int, count: Int) -> Int effects {}
+private fn prefix_end(value: String, start: Int, count: Int, spaces: Bool) -> Int effects {}
     decreases count;
     requires 0 <= start && 0 <= count && start + count <= text.length(value);
     ensures start <= result && result <= start + count;
 {
-    // Check the second half only when the entire first half was digits.
+    // Check the second half only when the entire first half matched.
     let first = count / 2;
     return if count == 0 { start }
-        else { if count == 1 { if digit(text.byte(value, start)) { start + 1 } else { start } }
-        else { continue_digits(value, start + first, count - first, digit_run(value, start, first)) } };
+        else { if count == 1 {
+            if prefix_byte(text.byte(value, start), spaces) { start + 1 } else { start }
+        } else { continue_prefix(value, start + first, count - first, spaces, prefix_end(value, start, first, spaces)) } };
 }
 
-private fn continue_digits(value: String, middle: Int, rest: Int, end: Int) -> Int effects {}
+private fn prefix_byte(byte: Int, spaces: Bool) -> Bool effects {} {
+    return if spaces { whitespace(byte) } else { digit(byte) };
+}
+
+private fn continue_prefix(value: String, middle: Int, rest: Int, spaces: Bool, end: Int) -> Int effects {}
     requires 0 <= end && end <= middle && rest >= 0 && middle + rest <= text.length(value);
 {
-    return if end < middle { end } else { digit_run(value, middle, rest) };
+    return if end < middle { end } else { prefix_end(value, middle, rest, spaces) };
 }
 
 private fn required_digits(value: String, start: Int) -> Int effects {}
@@ -241,7 +246,7 @@ private fn required_digits(value: String, start: Int) -> Int effects {}
     requires 0 <= start && start <= text.length(value);
     ensures result == -1 || (start < result && result <= text.length(value));
 {
-    let end = digit_run(value, start, text.length(value) - start);
+    let end = prefix_end(value, start, text.length(value) - start, false);
     return if end == start { -1 } else { end };
 }
 
@@ -440,20 +445,191 @@ fn value_end(value: String, offset: Int) -> Option<Int> effects {}
         } };
 }
 
-private fn whitespace_range(value: String, start: Int, count: Int) -> Bool effects {}
-    decreases count;
-    requires 0 <= start && count >= 0 && start + count <= text.length(value);
+private fn skip_space(value: String, start: Int) -> Int effects {}
+    decreases text.length(value) + 1;
+    requires 0 <= start && start <= text.length(value);
+    ensures start <= result && result <= text.length(value);
 {
-    let first = count / 2;
-    return if count == 0 { true }
-        else { if count == 1 { whitespace(text.byte(value, start)) }
-        else { whitespace_range(value, start, first)
-            && whitespace_range(value, start + first, count - first) } };
+    return prefix_end(value, start, text.length(value) - start, true);
 }
 
 fn is_value(value: String) -> Bool effects {} {
     return match value_end(value, 0) {
-        Some(end) => whitespace_range(value, end, text.length(value) - end),
+        Some(end) => skip_space(value, end) == text.length(value),
         None => false,
     };
+}
+
+enum Child { Value(Int, Int, Bool), Invalid }
+enum LookupCursor { Position(Bool, Bool, Int, Int, Int, Int) }
+
+private fn child_value(value: String, offset: Int, select: Bool) -> Child effects {}
+    decreases 3 * text.length(value) + 9;
+    requires 0 <= offset && offset <= text.length(value);
+    ensures match result {
+        Value(first, last, selected) => offset <= first && first < last && last <= text.length(value),
+        Invalid => true,
+    };
+{
+    let first = skip_space(value, offset);
+    return match value_end(value, first) {
+        Some(last) => Child.Value(first, last, select),
+        None => Child.Invalid,
+    };
+}
+
+private fn child_field(value: String, offset: Int, key: String) -> Child effects {}
+    decreases 3 * text.length(value) + 10;
+    requires 0 <= offset && offset <= text.length(value);
+    ensures match result {
+        Value(first, last, selected) => offset <= first && first < last && last <= text.length(value),
+        Invalid => true,
+    };
+{
+    return match read_string(value, skip_space(value, offset)) {
+        Token(name, end) => child_after_key(value, skip_space(value, end), name == key),
+        Invalid => Child.Invalid,
+    };
+}
+
+private fn child_after_key(value: String, colon: Int, select: Bool) -> Child effects {}
+    requires 0 <= colon && colon <= text.length(value);
+{
+    return if colon < text.length(value) && text.byte(value, colon) == 58 {
+        child_value(value, colon + 1, select)
+    } else { Child.Invalid };
+}
+
+private fn advance_lookup(value: String, offset: Int, object: Bool, key: String,
+    index: Int, first: Int, last: Int) -> LookupCursor effects {}
+    decreases 3 * text.length(value) + 11;
+    requires 0 <= offset && offset <= text.length(value);
+    requires 0 <= first && first <= last && last <= text.length(value);
+    ensures match result {
+        Position(ok, closed, next, remaining, start, end) => !ok || (offset < next && next <= text.length(value)
+            && 0 <= start && start <= end && end <= text.length(value)),
+    };
+{
+    let child = if object { child_field(value, offset, key) } else { child_value(value, offset, index == 0) };
+    return match child {
+        Value(start, end, select) => finish_child(value, end, object, index - 1,
+            first < last && select, if select { start } else { first }, if select { end } else { last }),
+        Invalid => LookupCursor.Position(false, false, offset, index, first, last),
+    };
+}
+
+private fn finish_child(value: String, end: Int, object: Bool, index: Int,
+    duplicate: Bool, first: Int, last: Int) -> LookupCursor effects {}
+    requires 0 <= end && end <= text.length(value);
+{
+    let next = skip_space(value, end);
+    let byte = text.byte(value, next);
+    let closed = byte == (if object { 125 } else { 93 });
+    return if !duplicate && next < text.length(value) && (closed || byte == 44) {
+        LookupCursor.Position(true, closed, next + 1, index, first, last)
+    } else { LookupCursor.Position(false, false, next, index, first, last) };
+}
+
+private fn walk_lookup(value: String, offset: Int, object: Bool, key: String,
+    index: Int, first: Int, last: Int, budget: Int) -> LookupCursor effects {}
+    decreases 3 * text.length(value) + budget + 11;
+    requires 0 <= offset && offset <= text.length(value) && budget >= 0;
+    requires 0 <= first && first <= last && last <= text.length(value);
+    ensures match result {
+        Position(ok, closed, next, remaining, start, end) => !ok || (offset <= next && next <= text.length(value)
+            && 0 <= start && start <= end && end <= text.length(value)),
+    };
+{
+    let half = budget / 2;
+    return if budget == 0 { LookupCursor.Position(true, false, offset, index, first, last) }
+        else { if budget == 1 { advance_lookup(value, offset, object, key, index, first, last) }
+        else { match walk_lookup(value, offset, object, key, index, first, last, half) {
+            Position(ok, closed, next, remaining, start, end) => if ok && !closed {
+                walk_lookup(value, next, object, key, remaining, start, end, budget - half)
+            } else { LookupCursor.Position(ok, closed, next, remaining, start, end) },
+        } } };
+}
+
+private fn lookup(value: String, object: Bool, key: String, index: Int) -> Option<String> effects {}
+    decreases 4 * text.length(value) + 12;
+{
+    let length = text.length(value);
+    let start = skip_space(value, 0);
+    let opener = if object { 123 } else { 91 };
+    return if start == length || text.byte(value, start) != opener { Option::<String>.None }
+        else { match walk_lookup(value, start + 1, object, key, index, 0, 0, length - start - 1) {
+            Position(ok, closed, next, remaining, first, last) =>
+                if ok && closed && first < last && skip_space(value, next) == length {
+                    Option::<String>.Some(text.slice(value, first, last))
+                } else { Option::<String>.None },
+        } };
+}
+
+fn object_get(value: String, key: String) -> Option<String> effects {} {
+    return lookup(value, true, key, 0);
+}
+
+fn array_at(value: String, index: Int) -> Option<String> effects {} {
+    return if index < 0 { Option::<String>.None } else { lookup(value, false, "", index) };
+}
+
+private fn trimmed_literal(value: String, token: String) -> Bool effects {}
+    decreases text.length(value) + 2;
+{
+    let start = skip_space(value, 0);
+    let end = start + text.length(token);
+    return end <= text.length(value) && skip_space(value, end) == text.length(value)
+        && text.slice(value, start, end) == token;
+}
+
+fn decode_bool(value: String) -> Option<Bool> effects {} {
+    return if trimmed_literal(value, "true") { Option::<Bool>.Some(true) }
+        else { if trimmed_literal(value, "false") { Option::<Bool>.Some(false) }
+        else { Option::<Bool>.None } };
+}
+
+fn is_null(value: String) -> Bool effects {} {
+    return trimmed_literal(value, "null");
+}
+
+private fn decimal_digits(value: String, start: Int, count: Int, accumulated: Int) -> Int effects {}
+    decreases count;
+    requires 0 <= start && 0 <= count && start + count <= text.length(value);
+    requires 0 <= accumulated;
+    ensures result == -1 || accumulated <= result;
+{
+    let half = count / 2;
+    let byte = text.byte(value, start);
+    return if count == 0 { accumulated }
+        else { if count == 1 {
+            if digit(byte) { accumulated * 10 + byte - 48 } else { -1 }
+        } else {
+            continue_decimal(value, start + half, count - half, decimal_digits(value, start, half, accumulated))
+        } };
+}
+
+private fn continue_decimal(value: String, start: Int, count: Int, accumulated: Int) -> Int effects {}
+    requires 0 <= start && 0 <= count && start + count <= text.length(value);
+{
+    return if accumulated < 0 { -1 } else { decimal_digits(value, start, count, accumulated) };
+}
+
+private fn signed_decimal(value: String, start: Int, end: Int, negative: Bool) -> Option<Int> effects {}
+    decreases text.length(value) + 2;
+    requires 0 <= start && start < end && end <= text.length(value);
+{
+    let magnitude = decimal_digits(value, start, end - start, 0);
+    return if magnitude < 0 { Option::<Int>.None }
+        else { Option::<Int>.Some(if negative { 0 - magnitude } else { magnitude }) };
+}
+
+fn decode_integer(value: String) -> Option<Int> effects {}
+    decreases text.length(value) + 3;
+{
+    let offset = skip_space(value, 0);
+    let negative = offset < text.length(value) && text.byte(value, offset) == 45;
+    let start = if negative { offset + 1 } else { offset };
+    let end = integer_end(value, start);
+    return if end < 0 || skip_space(value, end) != text.length(value) { Option::<Int>.None }
+        else { signed_decimal(value, start, end, negative) };
 }
