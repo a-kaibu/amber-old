@@ -633,3 +633,75 @@ fn decode_integer(value: String) -> Option<Int> effects {}
     return if end < 0 || skip_space(value, end) != text.length(value) { Option::<Int>.None }
         else { signed_decimal(value, start, end, negative) };
 }
+
+private fn final_digit(value: Int) -> String effects {} {
+  return bytes.from_byte(48 + value % 10);
+}
+
+private fn decimal_chunk(value: Int, digits: Int) -> String effects {}
+  decreases digits;
+  requires 0 <= value && 0 <= digits && digits <= 18;
+  ensures text.length(result) == digits;
+{
+  return if (digits == 0) { "" } else { decimal_chunk(value / 10, digits - 1) + final_digit(value) };
+}
+
+private fn short_decimal(value: Int) -> String effects {}
+  decreases value;
+  requires 0 <= value && value < 1000000000000000000;
+  ensures text.length(result) > 0;
+{
+  let digit = final_digit(value);
+  return if (value < 10) { digit } else { short_decimal(value / 10) + digit };
+}
+
+private fn unsigned_decimal(value: Int) -> String effects {}
+  decreases value + 19;
+  requires value >= 0;
+  ensures text.length(result) > 0;
+{
+  // Only the leading base-10^18 chunk omits zero padding.
+  let radix = 1000000000000000000;
+  return if (value < radix) { short_decimal(value) } else {
+    unsigned_decimal(value / radix) + decimal_chunk(value % radix, 18)
+  };
+}
+
+fn encode_integer(value: Int) -> String effects {}
+  ensures text.length(result) > 0;
+{
+  return if (value < 0) { "-" + unsigned_decimal(0 - value) } else { unsigned_decimal(value) };
+}
+
+fn encode_bool(value: Bool) -> String effects {}
+  ensures result == (if (value) { "true" } else { "false" });
+{
+  return if (value) { "true" } else { "false" };
+}
+
+fn encode_null() -> String effects {}
+  ensures result == "null";
+{
+  return "null";
+}
+
+fn encode_member(key: String, value: String) -> Option<String> effects {} {
+  return if (is_value(value)) {
+    match (encode_string(key)) {
+      Some(name) => Option::<String>.Some(name + ":" + value),
+      None => Option::<String>.None,
+    }
+  } else { Option::<String>.None };
+}
+
+private fn checked_document(value: String) -> Option<String> effects {} {
+  return if (is_value(value)) { Option::<String>.Some(value) } else { Option::<String>.None };
+}
+
+fn wrap_array(items: String) -> Option<String> effects {} {
+  return checked_document("[" + items + "]");
+}
+
+fn wrap_object(members: String) -> Option<String> effects {} {
+  return checked_document("{" + members + "}");
+}

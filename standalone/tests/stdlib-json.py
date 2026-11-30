@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-json-", dir="build") as director
         "layers": {"app": {"depends_on": ["stdlib"], "effects": []}},
     }
     policy.write_text(json.dumps(config), encoding="utf-8")
-    (project / "codec.amber").write_text("""module codec layer app;
+    (project / "codec.amber").write_text(r"""module codec layer app;
 fn read_token(value: String, offset: Int) -> json.Quoted effects {}
     ensures match result {
         Token(decoded, end) => 0 <= offset && offset + 1 < end && end <= text.length(value),
@@ -72,6 +72,12 @@ fn count(value: String) -> Option<Int> effects {} {
         Some(raw) => json.decode_integer(raw),
         None => Option::<Int>.None,
     };
+}
+
+fn make_count(value: Int, ready: Bool) -> Option<String> effects {} {
+  let encoded_count = json.encode_integer(value);
+  let encoded_ready = json.encode_bool(ready);
+  return json.wrap_object("\"count\":" + encoded_count + ",\"ready\":" + encoded_ready);
 }
 """, encoding="utf-8")
 
@@ -203,6 +209,36 @@ fn count(value: String) -> Option<Int> effects {} {
         assert call(host, "codec.count", '{"count":false}') == "None"
         assert call(host, "codec.count", r'{"count":1,"\u0063ount":2}') == "None"
 
+        radix = 10**18
+        for integer in (0, 1, -1, radix - 1, radix, -radix, radix + 1, 2**127, -(2**127), big, -big,
+                        radix**4 + radix + 1, 10**4095 + 71):
+            encoded = call(host, "json.encode_integer", integer)
+            assert encoded == str(integer)
+            assert call(host, "json.decode_integer", encoded) == some(integer)
+        assert call(host, "json.encode_bool", True) == "true"
+        assert call(host, "json.encode_bool", False) == "false"
+        assert call(host, "json.encode_null") == "null"
+        assert call(host, "codec.make_count", -big, False) == some('{"count":' + str(-big) + ',"ready":false}')
+
+        key = '雪"\\\n\x01'
+        encoded_name = json.dumps(key, ensure_ascii=False)
+        member = call(host, "json.encode_member", key, " [null, 1e4000] ")
+        assert member == some(encoded_name + ": [null, 1e4000] ")
+        document = call(host, "json.wrap_object", member["values"][0] + ',"ok":true')
+        assert document == some("{" + encoded_name + ': [null, 1e4000] ,"ok":true}')
+        assert call(host, "json.object_get", document["values"][0], key) == some("[null, 1e4000]")
+        assert call(host, "json.wrap_array", r'0, "\uD83D\uDE00", {"x":null}') == some(r'[0, "\uD83D\uDE00", {"x":null}]')
+        assert call(host, "json.wrap_array", "") == some("[]")
+        assert call(host, "json.wrap_object", " \n") == some("{ \n}")
+        assert call(host, "json.wrap_object", r'"x":0,"\u0078":1') == some(r'{"x":0,"\u0078":1}')
+        for value in ("", "true,false", 'null,"other":1', "NaN", "[] []", '{"bad":}', {"bytes": "22ff22"}):
+            assert call(host, "json.encode_member", "valid", value) == "None", value
+        assert call(host, "json.encode_member", {"bytes": "ff"}, "true") == "None"
+        for items in ("0,", ",0", "[0", '"]', "1] [2", {"bytes": "22ff22"}):
+            assert call(host, "json.wrap_array", items) == "None", items
+        for members in ('"x":', '"x":0,', 'x:0', '"x":0} {"y":1', r'"\uD800":42'):
+            assert call(host, "json.wrap_object", members) == "None", members
+
     mutation = work / "discarded-byte"
     mutation.mkdir()
     config["stdlib"] = ["utf8"]
@@ -214,4 +250,4 @@ fn count(value: String) -> Option<Int> effects {} {
     diagnostic, = invoke(native, "check", mutation, "--json", fails=True)["diagnostics"]
     assert diagnostic["code"] == "E_MEASURE" and "json.escaped_byte" in diagnostic["message"], diagnostic
 
-print("JSON codecs, validation and collection access agree on native, Preview 3 and browser AOT")
+print("JSON codecs, construction, validation and collection access agree on native, Preview 3 and browser AOT")

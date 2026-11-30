@@ -346,6 +346,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `json.decode_bool(value)` と `json.decode_integer(value)` はそれぞれ真偽値と符号付き整数を `Option<Bool>` と `Option<Int>` に復号します。整数は任意精度で扱い、小数部や指数を含む数値には `None` を返します。`json.is_null(value)` は `null` を識別します。3 関数ともトークンの前後に JSON 空白を許します。
 
+`json.encode_integer(value)` は任意精度整数を十進表記に変換し、必要な場合だけマイナス符号を付けます。`json.encode_bool(value)` と `json.encode_null()` は対応するリテラルを返します。
+
+`json.encode_member(key, value)` は文字列のキーをエスケープして、検証済みの JSON 値と組み合わせます。`json.wrap_array(items)` と `json.wrap_object(members)` はカンマ区切りの要素列とメンバー列をそれぞれ囲み、文書全体を検査してから `Some` を返します。不正な入力には `None` を返します。値の数値表記、エスケープ、空白は保持します。 [RFC 8259 §4–§7](https://www.rfc-editor.org/rfc/rfc8259.html#section-4)
+
 `base64.encode_block(value)` は、0〜3 バイトを標準 Base64 の1ブロックに変換します。空の入力は空の結果になり、1・2 バイトの入力には `=` が付きます。`base64.decode_block(value)` は空の入力または4文字のブロックを `Option<String>` に復号し、アルファベット外の文字、不正なパディング、非ゼロのパッドビットを `None` で拒否します。符号化結果と復号のバイト再構成を契約で検証し、0〜3 バイトすべての往復についても証明書を生成できます。`stdlib` で `base64` を選ぶと `bytes` も読み込みます。 [RFC 4648 §3.5・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-3.5)
 
 `base64.encode(value)` と `base64.decode(value)` はバイナリを含む任意長の `String` を扱います。空の入力は空の結果になり、復号時は最後のブロックに限って正規のパディングを受け付けます。復号に成功すると `Some` が返り、長さが4の倍数でない入力や、途中にパディングがある入力は `None` になります。ブロック数に対して再帰の深さは対数で増え、符号化後のバイト数と復号後のバイト数の範囲を契約で検証します。 [RFC 4648 §3・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-4)
