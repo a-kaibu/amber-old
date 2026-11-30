@@ -282,6 +282,20 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("sha256") {
         names.insert("word32");
     }
+    if names.contains("tls13_record") {
+        names.insert("chacha20_poly1305");
+    }
+    if names.contains("chacha20_poly1305") {
+        names.insert("chacha20");
+        names.insert("poly1305");
+    }
+    if names.contains("chacha20") || names.contains("poly1305") {
+        names.insert("byteorder");
+        names.insert("word32");
+    }
+    if names.contains("byteorder") {
+        names.insert("bytes");
+    }
     if names.contains("base64")
         || names.contains("deflate_huffman")
         || names.contains("deflate_write")
@@ -331,6 +345,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "byteorder" => Ok(include_bytes!("../../stdlib/byteorder.amber").as_slice()),
             "bytes" => Ok(include_bytes!("../../stdlib/bytes.amber").as_slice()),
             "cbor" => Ok(include_bytes!("../../stdlib/cbor.amber").as_slice()),
+            "chacha20" => Ok(include_bytes!("../../stdlib/chacha20.amber").as_slice()),
+            "chacha20_poly1305" => {
+                Ok(include_bytes!("../../stdlib/chacha20_poly1305.amber").as_slice())
+            }
             "checksum" => Ok(include_bytes!("../../stdlib/checksum.amber").as_slice()),
             "collections" => Ok(include_bytes!("../../stdlib/collections.amber").as_slice()),
             "decimal" => Ok(include_bytes!("../../stdlib/decimal.amber").as_slice()),
@@ -351,9 +369,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
+            "poly1305" => Ok(include_bytes!("../../stdlib/poly1305.amber").as_slice()),
             "sha256" => Ok(include_bytes!("../../stdlib/sha256.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
             "tls13_kdf" => Ok(include_bytes!("../../stdlib/tls13_kdf.amber").as_slice()),
+            "tls13_record" => Ok(include_bytes!("../../stdlib/tls13_record.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
             "word32" => Ok(include_bytes!("../../stdlib/word32.amber").as_slice()),

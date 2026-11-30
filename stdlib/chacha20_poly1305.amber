@@ -1,0 +1,72 @@
+module chacha20_poly1305 layer stdlib;
+
+private fn padding(size: Int) -> String effects {}
+  decreases 0;
+  ensures text.length(result) <= 15;
+{
+  let zeroes = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+  return text.slice(zeroes, 0, (16 - size % 16) % 16);
+}
+
+private fn authenticate(key: String, nonce: String, aad: String, ciphertext: String) -> String effects {}
+  decreases text.length(aad) + text.length(ciphertext) + 65;
+  requires text.length(key) == 32 && text.length(nonce) == 12;
+  requires text.length(aad) < 18446744073709551616 && text.length(ciphertext) < 18446744073709551616;
+  ensures text.length(result) == 16;
+{
+  let one_time_key = text.slice(chacha20.block(key, nonce, 0), 0, 32);
+  let a = text.length(aad);
+  let c = text.length(ciphertext);
+  let input = aad + padding(a) + ciphertext + padding(c) + byteorder.encode_u64_le(a) + byteorder.encode_u64_le(c);
+  return poly1305.tag(one_time_key, input);
+}
+
+private fn squared_difference(left: String, right: String, size: Int) -> Int effects {}
+  decreases size;
+  requires 0 <= size && size <= text.length(left) && size <= text.length(right);
+{
+  let diff = text.byte(left, size - 1) - text.byte(right, size - 1);
+  return if (size == 0) { 0 }
+  else { diff * diff + squared_difference(left, right, size - 1) };
+}
+
+// Use each 96-bit nonce only once per key. Returns ciphertext followed by its 16-byte tag.
+fn seal(key: String, nonce: String, aad: String, plaintext: String) -> Option<String> effects {}
+  decreases text.length(aad) + text.length(plaintext) + 80;
+  ensures match (result) { Some(sealed) => text.length(sealed) == text.length(plaintext) + 16, None => true, };
+{
+  let size = text.length(plaintext);
+  return if (text.length(key) != 32 || text.length(nonce) != 12
+    || text.length(aad) >= 18446744073709551616 || size > 274877906880) {
+    Option::<String>.None
+  } else { match (chacha20.xor_stream(key, nonce, 1, plaintext)) {
+      Some(ciphertext) => Option::<String>.Some(ciphertext + authenticate(key, nonce, aad, ciphertext)),
+      None => Option::<String>.None,
+  } };
+}
+
+// Authentication covers the entire tag before any plaintext is returned.
+private fn open_checked(key: String, nonce: String, aad: String, sealed: String, size: Int) -> Option<String> effects {}
+  decreases text.length(aad) + size + 79;
+  requires text.length(key) == 32 && text.length(nonce) == 12 && text.length(aad) < 18446744073709551616;
+  requires size == text.length(sealed) && 16 <= size && size <= 274877906896;
+  ensures match (result) { Some(plaintext) => text.length(plaintext) + 16 == size, None => true, };
+{
+  let ciphertext = text.slice(sealed, 0, size - 16);
+  let claimed = text.slice(sealed, size - 16, size);
+  let expected = authenticate(key, nonce, aad, ciphertext);
+  return if (squared_difference(claimed, expected, 16) == 0) {
+    chacha20.xor_stream(key, nonce, 1, ciphertext)
+  } else { Option::<String>.None };
+}
+
+fn open(key: String, nonce: String, aad: String, sealed: String) -> Option<String> effects {}
+  decreases text.length(aad) + text.length(sealed) + 80;
+  ensures match (result) { Some(plaintext) => text.length(plaintext) + 16 == text.length(sealed), None => true, };
+{
+  let size = text.length(sealed);
+  return if (text.length(key) != 32 || text.length(nonce) != 12
+    || text.length(aad) >= 18446744073709551616 || size < 16 || size > 274877906896) {
+    Option::<String>.None
+  } else { open_checked(key, nonce, aad, sealed, size) };
+}

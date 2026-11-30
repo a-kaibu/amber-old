@@ -1,0 +1,142 @@
+module tls13_record layer stdlib;
+
+enum Record { Fragment(Int, String) }
+
+// A traffic key keeps a separate, non-wrapping sequence for each direction.
+fn nonce(iv: String, sequence: Index<18446744073709551616>) -> String effects {}
+  decreases 10;
+  requires text.length(iv) == 12;
+  ensures text.length(result) == 12;
+{
+  let encoded = bytes.encode_u64_be(sequence);
+  let high = word32.bit_xor(byteorder.decode_u32_le_at(iv, 4), byteorder.decode_u32_le_at(encoded, 0));
+  let low = word32.bit_xor(byteorder.decode_u32_le_at(iv, 8), byteorder.decode_u32_le_at(encoded, 4));
+  return text.slice(iv, 0, 4) + byteorder.encode_u32_le(high) + byteorder.encode_u32_le(low);
+}
+
+private fn double_padding(half: String, odd: Index<2>) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 2 * text.length(half) + odd;
+{
+  return half + half + (if (odd == 0) { "" } else { "\x00" });
+}
+
+private fn zero_padding(size: Int) -> String effects {}
+  decreases size + 1;
+  requires size >= 0;
+  ensures text.length(result) == size;
+{
+  return if (size == 0) { "" }
+  else { double_padding(zero_padding(size / 2), size % 2) };
+}
+
+private fn permitted(kind: Int, size: Int) -> Bool effects {}
+  decreases 0;
+  ensures result == (kind == 23 || (kind == 21 && size == 2) || (kind == 22 && size > 0));
+{
+  return kind == 23 || (kind == 21 && size == 2) || (kind == 22 && size > 0);
+}
+
+private fn seal_checked(key: String, iv: String, sequence: Index<18446744073709551616>,
+  kind: Index<256>, content: String, padding: Int) -> Option<String> effects {}
+  decreases text.length(content) + padding + 100;
+  requires text.length(key) == 32 && text.length(iv) == 12;
+  requires padding >= 0 && text.length(content) + padding <= 16384;
+  ensures match (result) { Some(frame) => text.length(frame) == 22 + text.length(content) + padding, None => true, };
+{
+  let inner = content + bytes.from_byte(kind) + zero_padding(padding);
+  let header = "\x17\x03\x03" + bytes.encode_u16_be(text.length(inner) + 16);
+  return match (chacha20_poly1305.seal(key, nonce(iv, sequence), header, inner)) {
+    Some(ciphertext) => Option::<String>.Some(header + ciphertext),
+    None => Option::<String>.None,
+  };
+}
+
+// Seal one TLS_CHACHA20_POLY1305_SHA256 record with the caller's current sequence.
+fn seal(key: String, iv: String, sequence: Int, kind: Int, content: String, padding: Int) -> Option<String> effects {}
+  decreases text.length(content) + 16500;
+  ensures match (result) { Some(frame) => text.length(frame) == 22 + text.length(content) + padding, None => true, };
+{
+  return if (text.length(key) != 32 || text.length(iv) != 12 || sequence < 0
+    || sequence >= 18446744073709551616 || kind < 0 || kind >= 256
+    || !permitted(kind, text.length(content)) || padding < 0 || text.length(content) + padding > 16384) {
+    Option::<String>.None
+  } else { seal_checked(key, iv, sequence, kind, content, padding) };
+}
+
+// Validate a five-byte TLSCiphertext header before reading its body.
+fn ciphertext_size(header: String) -> Option<Int> effects {}
+  decreases 0;
+  ensures match (result) { Some(size) => 17 <= size && size <= 16401, None => true, };
+{
+  let size = text.byte(header, 3) * 256 + text.byte(header, 4);
+  return if (text.length(header) != 5 || text.byte(header, 0) != 23 || text.byte(header, 1) != 3
+    || text.byte(header, 2) != 3 || size < 17 || size > 16401) {
+    Option::<Int>.None
+  } else { Option::<Int>.Some(size) };
+}
+
+// Return the position after the final nonzero byte, relative to first, or 0.
+private fn last_nonzero(value: String, first: Int, count: Int) -> Int effects {}
+  decreases 2 * count;
+  requires 0 <= first && 0 <= count && first + count <= text.length(value);
+  ensures 0 <= result && result <= count;
+{
+  let half = count / 2;
+  return if (count == 0) { 0 }
+  else { if (count == 1) { if (text.byte(value, first) == 0) { 0 } else { 1 } }
+    else { find_left(value, first, count, last_nonzero(value, first + half, count - half)) } };
+}
+
+private fn find_left(value: String, first: Int, count: Int, right: Int) -> Int effects {}
+  decreases 2 * count - 1;
+  requires 2 <= count && 0 <= first && first + count <= text.length(value);
+  requires 0 <= right && right <= count - count / 2;
+  ensures 0 <= result && result <= count;
+{
+  return if (right == 0) { last_nonzero(value, first, count / 2) } else { count / 2 + right };
+}
+
+private fn inner_record(plain: String) -> Option<Record> effects {}
+  decreases 2 * text.length(plain) + 1;
+{
+  let split = last_nonzero(plain, 0, text.length(plain)) - 1;
+  let kind = text.byte(plain, split);
+  return if (split < 0 || !permitted(kind, split)) { Option::<Record>.None }
+  else { Option::<Record>.Some(Record.Fragment(kind, text.slice(plain, 0, split))) };
+}
+
+private fn decrypt_payload(key: String, iv: String, sequence: Index<18446744073709551616>,
+  header: String, ciphertext: String) -> Option<Record> effects {}
+  decreases 2 * text.length(ciphertext) + 86;
+  requires text.length(key) == 32 && text.length(iv) == 12 && text.length(header) == 5;
+{
+  return match (chacha20_poly1305.open(key, nonce(iv, sequence), header, ciphertext)) {
+    Some(plain) => inner_record(plain),
+    None => Option::<Record>.None,
+  };
+}
+
+private fn open_checked(key: String, iv: String, sequence: Index<18446744073709551616>, frame: String) -> Option<Record> effects {}
+  decreases 2 * text.length(frame) + 90;
+  requires text.length(key) == 32 && text.length(iv) == 12;
+  requires 5 <= text.length(frame);
+{
+  let length = text.length(frame);
+  let header = text.slice(frame, 0, 5);
+  return match (ciphertext_size(header)) {
+    Some(size) => if (length == size + 5) {
+      decrypt_payload(key, iv, sequence, header, text.slice(frame, 5, length))
+    } else { Option::<Record>.None },
+    None => Option::<Record>.None,
+  };
+}
+
+fn open(key: String, iv: String, sequence: Int, frame: String) -> Option<Record> effects {}
+  decreases 2 * text.length(frame) + 91;
+{
+  return if (text.length(key) != 32 || text.length(iv) != 12 || sequence < 0
+    || sequence >= 18446744073709551616 || text.length(frame) < 5) {
+    Option::<Record>.None
+  } else { open_checked(key, iv, sequence, frame) };
+}

@@ -370,6 +370,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `tls13_kdf.expand_label(secret, label, context, length)` は、渡したラベルに TLS 1.3 の接頭辞を付けて鍵素材を導出します。`derive_secret(secret, label, transcript_hash)` は32バイトのトランスクリプトハッシュを使って秘密値を導出し、`finished_data(secret, transcript_hash)` は Finished メッセージに入れる32バイトの値を計算します。`stdlib` で `tls13_kdf` を選ぶと、HKDF・HMAC・SHA-256 も組み込まれます。 [RFC 8446 §4.4.4](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.4) · [RFC 8446 §7.1](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.1)
 
+`chacha20_poly1305.seal(key, nonce, aad, plaintext)` は暗号文に16バイトの認証タグを付けます。`open(key, nonce, aad, sealed)` はタグの照合に成功した場合だけ平文を返します。鍵は32バイト、ノンスは12バイトです。同じ鍵でノンスを再利用しないでください。`poly1305.tag` の32バイトの鍵も一度だけ使用します。タイミング耐性は対象の実行環境で別途検証が必要です。 [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439.html)
+
+`stdlib` で `tls13_record` を選ぶと、`TLS_CHACHA20_POLY1305_SHA256` の暗号化レコードを扱えます。`seal(key, iv, sequence, kind, content, padding)` はヘッダーを含む1件を生成し、`open(key, iv, sequence, frame)` は認証済みの種別と内容を返します。種別は 21 がアラート、22 がハンドシェイク、23 がアプリケーションデータです。`ciphertext_size(header)` は5バイトのヘッダーから暗号文の長さを取得します。接続側が送受信別に鍵・IV・連番を管理し、鍵の切り替え時は連番をゼロに戻します。 [RFC 8446 §5](https://www.rfc-editor.org/rfc/rfc8446.html#section-5)
+
 `stdlib` で `http` を選ぶと、受信したバイト列から HTTP/1.1 のメッセージを1件読み取れます。`http.read_request(input, header_limit, body_limit)` はメソッド、リクエストターゲット、ヘッダー、本体、消費バイト数を返します。`http.read_response(input, request_method, eof, header_limit, body_limit)` はステータス、ヘッダー、本体、消費バイト数を返します。接続の終了で本体の終わりが決まるレスポンスでは、入力が終了した時点で `eof` を `true` にします。`http.header_at(headers, offset)` はヘッダー1行分の名前、前後の空白を除いた値、次の位置を返します。 [RFC 9112 §2–§6](https://www.rfc-editor.org/rfc/rfc9112.html#section-2)
 
 固定長と chunked の本体を読み取り、chunked の拡張とトレーラーの構文も検査します。本体の上限は復号後に適用し、ヘッダーの上限は最初のヘッダー部、各チャンクのサイズ行、トレーラー部に適用します。重複した `Content-Length`、`Content-Length` と `Transfer-Encoding` の併用、不正な改行はエラーになります。本体を持たないレスポンスはヘッダー末尾で読み取りを終えます。 [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) [RFC 9112 §6.3・§7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)

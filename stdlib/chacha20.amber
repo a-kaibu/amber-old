@@ -1,0 +1,155 @@
+module chacha20 layer stdlib;
+
+enum Quad { Words(Int, Int, Int, Int) }
+enum Matrix { Words16(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) }
+
+// RFC 8439, with 32-bit words and a 96-bit nonce.
+private fn rotate(value: Index<4294967296>, scale: Int, split: Int) -> Int effects {}
+  decreases 0;
+  requires split > 0;
+{
+  return (value * scale) % 4294967296 + value / split;
+}
+
+private fn quarter(a: Int, b: Int, c: Int, d: Int) -> Quad effects {}
+  decreases 10;
+{
+  let a1 = (a + b) % 4294967296;
+  let d1 = rotate(word32.bit_xor(d, a1), 65536, 65536);
+  let c1 = (c + d1) % 4294967296;
+  let b1 = rotate(word32.bit_xor(b, c1), 4096, 1048576);
+  let a2 = (a1 + b1) % 4294967296;
+  let d2 = rotate(word32.bit_xor(d1, a2), 256, 16777216);
+  let c2 = (c1 + d2) % 4294967296;
+  let b2 = rotate(word32.bit_xor(b1, c2), 128, 33554432);
+  return Quad.Words(a2, b2, c2, d2);
+}
+
+private fn columns(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int,
+  i: Int, j: Int, k: Int, l: Int, m: Int, n: Int, o: Int, p: Int) -> Matrix effects {}
+  decreases 11;
+{
+  return match (quarter(a, e, i, m)) {
+    Words(a1, e1, i1, m1) => match (quarter(b, f, j, n)) {
+      Words(b1, f1, j1, n1) => match (quarter(c, g, k, o)) {
+        Words(c1, g1, k1, o1) => match (quarter(d, h, l, p)) {
+          Words(d1, h1, l1, p1) => Matrix.Words16(a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, n1, o1, p1),
+        },
+      },
+    },
+  };
+}
+
+private fn mix(count: Int, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int,
+  i: Int, j: Int, k: Int, l: Int, m: Int, n: Int, o: Int, p: Int) -> Matrix effects {}
+  decreases count + 12;
+  requires count >= 0;
+{
+  return if (count == 0) { Matrix.Words16(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p) }
+  else { match (columns(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)) {
+      Words16(a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, n1, o1, p1) =>
+      // Shift the last three rows to make diagonals into columns, then undo the shifts.
+      match (columns(a1, b1, c1, d1, f1, g1, h1, e1, k1, l1, i1, j1, p1, m1, n1, o1)) {
+        Words16(a2, b2, c2, d2, f2, g2, h2, e2, k2, l2, i2, j2, p2, m2, n2, o2) =>
+        mix(count - 1, a2, b2, c2, d2, e2, f2, g2, h2, i2, j2, k2, l2, m2, n2, o2, p2),
+      },
+  } };
+}
+
+private fn sum_word(mixed: Int, original: Int) -> String effects {}
+  decreases 1;
+  ensures text.length(result) == 4;
+{
+  return byteorder.encode_u32_le((mixed + original) % 4294967296);
+}
+
+fn block(key: String, nonce: String, counter: Index<4294967296>) -> String effects {}
+  decreases 23;
+  requires text.length(key) == 32 && text.length(nonce) == 12;
+  ensures text.length(result) == 64;
+{
+  // The first four words are the little-endian encoding of "expand 32-byte k".
+  let a = 1634760805;
+  let b = 857760878;
+  let c = 2036477234;
+  let d = 1797285236;
+  let e = byteorder.decode_u32_le_at(key, 0);
+  let f = byteorder.decode_u32_le_at(key, 4);
+  let g = byteorder.decode_u32_le_at(key, 8);
+  let h = byteorder.decode_u32_le_at(key, 12);
+  let i = byteorder.decode_u32_le_at(key, 16);
+  let j = byteorder.decode_u32_le_at(key, 20);
+  let k = byteorder.decode_u32_le_at(key, 24);
+  let l = byteorder.decode_u32_le_at(key, 28);
+  let n = byteorder.decode_u32_le_at(nonce, 0);
+  let o = byteorder.decode_u32_le_at(nonce, 4);
+  let p = byteorder.decode_u32_le_at(nonce, 8);
+  return match (mix(10, a, b, c, d, e, f, g, h, i, j, k, l, counter, n, o, p)) {
+    Words16(a1, b1, c1, d1, e1, f1, g1, h1, i1, j1, k1, l1, m1, n1, o1, p1) =>
+    sum_word(a1, a) + sum_word(b1, b) + sum_word(c1, c) + sum_word(d1, d)
+    + sum_word(e1, e) + sum_word(f1, f) + sum_word(g1, g) + sum_word(h1, h)
+    + sum_word(i1, i) + sum_word(j1, j) + sum_word(k1, k) + sum_word(l1, l)
+    + sum_word(m1, counter) + sum_word(n1, n) + sum_word(o1, o) + sum_word(p1, p),
+  };
+}
+
+private fn xor_word(value: String, stream: String, source_at: Int, stream_at: Int) -> String effects {}
+  decreases 10;
+  requires 0 <= source_at && source_at + 4 <= text.length(value);
+  requires 0 <= stream_at && stream_at + 4 <= text.length(stream);
+  ensures text.length(result) == 4;
+{
+  let left = byteorder.decode_u32_le_at(value, source_at);
+  let right = byteorder.decode_u32_le_at(stream, stream_at);
+  return byteorder.encode_u32_le(word32.bit_xor(left, right));
+}
+
+private fn xor_octet(value: String, stream: String, source_at: Int, stream_at: Int) -> String effects {}
+  decreases 10;
+  ensures text.length(result) == 1;
+{
+  return bytes.from_byte(word32.bit_xor(text.byte(value, source_at), text.byte(stream, stream_at)) % 256);
+}
+
+private fn xor_slice(value: String, stream: String, first: Int, offset: Int, size: Int) -> String effects {}
+  decreases size - offset + 11;
+  requires 0 <= offset && offset <= size && size <= text.length(stream);
+  requires 0 <= first && first + size <= text.length(value);
+  ensures text.length(result) == size - offset;
+{
+  return if (offset == size) { "" }
+  else { if (offset + 4 <= size) {
+      xor_word(value, stream, first + offset, offset) + xor_slice(value, stream, first, offset + 4, size)
+    } else {
+      xor_octet(value, stream, first + offset, offset) + xor_slice(value, stream, first, offset + 1, size)
+  } };
+}
+
+private fn blocks(key: String, nonce: String, value: String, counter: Int, first: Int, count: Int) -> String effects {}
+  decreases count + 75;
+  requires text.length(key) == 32 && text.length(nonce) == 12;
+  requires 0 <= counter && 0 <= count && counter + count <= 4294967296;
+  requires 0 <= first && first + 64 * count <= text.length(value);
+  ensures text.length(result) == 64 * count;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { xor_slice(value, block(key, nonce, counter), first, 0, 64) }
+    else { blocks(key, nonce, value, counter, first, half)
+      + blocks(key, nonce, value, counter + half, first + 64 * half, count - half) } };
+}
+
+fn xor_stream(key: String, nonce: String, counter: Int, value: String) -> Option<String> effects {}
+  decreases text.length(value) + 76;
+  ensures match (result) { Some(output) => text.length(output) == text.length(value), None => true, };
+{
+  let size = text.length(value);
+  let full = size / 64;
+  let tail = size % 64;
+  let needed = full + (if (tail == 0) { 0 } else { 1 });
+  return if (text.length(key) != 32 || text.length(nonce) != 12 || counter < 0
+    || counter >= 4294967296 || counter + needed > 4294967296) {
+    Option::<String>.None
+  } else { Option::<String>.Some(blocks(key, nonce, value, counter, 0, full)
+      + (if (tail == 0) { "" } else { xor_slice(value, block(key, nonce, counter + full), 64 * full, 0, tail) })) };
+}

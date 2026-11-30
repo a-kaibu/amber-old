@@ -1,7 +1,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -40,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bytes-", dir="build") as directo
     project = work / "packet"
     project.mkdir()
     (project / "policy.json").write_text(json.dumps({
-        "stdlib": ["bytes"], "layers": {"app": {"depends_on": ["stdlib"], "effects": []}},
+        "stdlib": ["byteorder"], "layers": {"app": {"depends_on": ["stdlib"], "effects": []}},
     }), encoding="utf-8")
     (project / "packet.amber").write_text("""module packet layer app;
 fn round16(value: Index<65536>) -> Int effects {}
@@ -108,13 +107,25 @@ fn lookup(position: Int) -> Int effects {}
             if bits in (16, 64):
                 assert call(apps[0], f"packet.round{bits}", value) == value
 
+    for bits in (32, 64):
+        for value in samples[bits]:
+            expected = binary(value.to_bytes(bits // 8, "little"))
+            for app in apps:
+                assert call(app, f"byteorder.encode_u{bits}_le", value) == expected, (bits, value)
+                if bits == 32:
+                    packet = binary(b"H" + value.to_bytes(4, "little") + b"T")
+                    assert call(app, "byteorder.decode_u32_le_at", packet, 1) == value
+
     for app in apps:
         for name, value in [
             ("bytes.from_byte", -1), ("bytes.from_byte", 256), ("bytes.encode_u32_be", 2**32),
             ("bytes.encode_u64_be", 2**64), ("bytes.decode_u16_be", "雪"),
             ("bytes.decode_u32_be", {"bytes": "ff00"}), ("bytes.decode_u64_be", "1234567"),
+            ("byteorder.encode_u32_le", 2**32), ("byteorder.encode_u64_le", 2**64),
         ]:
             assert b"E_PRECONDITION" in call(app, name, value, fails=True).stderr
+        for offset in (-1, 2, 2**120):
+            assert b"E_PRECONDITION" in call(app, "byteorder.decode_u32_le_at", "hello", offset, fails=True).stderr
 
     source = Path("stdlib/bytes.amber")
     go = work / "bytes.go"
@@ -124,12 +135,11 @@ fn lookup(position: Int) -> Int effects {}
         f"a_{direction}_u{bits}_be" for bits in samples for direction in ("encode", "decode")
     }
 
-    # Check that the proof uses the byte values rather than the table's length.
+    # A different octet still has length one, so the value contract must reject it.
     altered = work / "descending.amber"
     constructor = source.read_text(encoding="utf-8").split("fn encode_u16_be", 1)[0]
-    descending = re.sub(
-        r"\\x([0-9a-f]{2})", lambda byte: f"\\x{255 - int(byte.group(1), 16):02x}", constructor,
-    )
+    descending = constructor.replace("text.octet(value)", "text.octet(255 - value)")
+    assert descending != constructor
     altered.write_text(descending, encoding="utf-8")
     wrong = invoke(native, "check", altered, "--json", fails=True)
     diagnostic, = json.loads(wrong.stdout)["diagnostics"]
