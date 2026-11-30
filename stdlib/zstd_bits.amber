@@ -1,0 +1,58 @@
+module zstd_bits layer stdlib;
+
+private fn drop_low(value: Int, count: Int) -> Int effects {}
+  decreases count;
+  requires 0 <= value && 0 <= count && count <= 7;
+  ensures result >= 0;
+{
+  return if (count == 0) { value } else { drop_low(value / 2, count - 1) };
+}
+
+private fn bit(value: String, offset: Int) -> Index<2> effects {}
+  decreases 8;
+  requires 0 <= offset && offset < text.length(value) * 8;
+{
+  return drop_low(text.byte(value, offset / 8), offset % 8) % 2;
+}
+
+private fn little_endian_bits(value: String, offset: Int, width: Int) -> Int effects {}
+  decreases width + 8;
+  requires 0 <= offset && 0 <= width && width <= 31;
+  requires offset + width <= text.length(value) * 8;
+  ensures result >= 0;
+{
+  return if (width == 0) { 0 }
+  else { bit(value, offset) + 2 * little_endian_bits(value, offset + 1, width - 1) };
+}
+
+fn forward(value: String, offset: Int, end: Int, width: Int) -> Option<Pair<Int, Int>> effects {} {
+  return if (0 <= offset && 0 <= width && width <= 31 && offset + width <= end && end <= text.length(value) * 8) {
+    Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(little_endian_bits(value, offset, width), offset + width))
+  } else { Option::<Pair<Int, Int>>.None };
+}
+
+private fn high_bit(value: Int, cap: Int) -> Int effects {}
+  decreases cap;
+  requires 1 <= value && value <= 255 && cap >= 0;
+  ensures 0 <= result && result <= cap;
+{
+  return if (value < 2 || cap == 0) { 0 } else { 1 + high_bit(value / 2, cap - 1) };
+}
+
+fn reverse_start(value: String, first: Int, end: Int) -> Option<Int> effects {} {
+  return if (0 <= first && first < end && end <= text.length(value)) {
+    reverse_at(text.byte(value, end - 1), end)
+  } else { Option::<Int>.None };
+}
+
+private fn reverse_at(last: Index<256>, end: Int) -> Option<Int> effects {} {
+  // The highest set bit is the end marker. It and the higher padding are excluded.
+  return if (last == 0) { Option::<Int>.None }
+  else { Option::<Int>.Some((end - 1) * 8 + high_bit(last, 7)) };
+}
+
+fn backward(value: String, first: Int, offset: Int, width: Int) -> Option<Pair<Int, Int>> effects {} {
+  return if (0 <= first && 0 <= width && width <= 31 && first + width <= offset && offset <= text.length(value) * 8) {
+    Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(little_endian_bits(value, offset - width, width), offset - width))
+  } else { Option::<Pair<Int, Int>>.None };
+}

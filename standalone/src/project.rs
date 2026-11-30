@@ -253,6 +253,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("zstd") {
         names.insert("xxhash");
     }
+    if names.contains("zstd_fse") {
+        names.insert("bytes");
+        names.insert("zstd_bits");
+    }
     if names.contains("winpath") {
         names.insert("path");
     }
@@ -281,6 +285,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
             "xxhash" => Ok(include_bytes!("../../stdlib/xxhash.amber").as_slice()),
             "zstd" => Ok(include_bytes!("../../stdlib/zstd.amber").as_slice()),
+            "zstd_bits" => Ok(include_bytes!("../../stdlib/zstd_bits.amber").as_slice()),
+            "zstd_fse" => Ok(include_bytes!("../../stdlib/zstd_fse.amber").as_slice()),
             _ => Err(format!("E_POLICY: unknown standard module {name}")),
         })
         .collect::<Answer<Vec<_>>>()?;

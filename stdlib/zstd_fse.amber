@@ -1,0 +1,312 @@
+module zstd_fse layer stdlib;
+
+// Each little-endian word stores probability plus one, including the special -1 value.
+enum Distribution { Counts(Int, String, Int) }
+
+private fn power_of_two(exponent: Int) -> Int effects {}
+  decreases exponent;
+  requires exponent >= 0;
+  ensures result >= 1;
+{
+  return if (exponent == 0) { 1 } else { 2 * power_of_two(exponent - 1) };
+}
+
+private fn probability_width(remaining: Int) -> Int effects {} {
+  return if (remaining >= 512) { 9 }
+  else { if (remaining >= 256) { 8 }
+    else { if (remaining >= 128) { 7 }
+      else { if (remaining >= 64) { 6 }
+        else { if (remaining >= 32) { 5 }
+          else { if (remaining >= 16) { 4 }
+            else { if (remaining >= 8) { 3 }
+              else { if (remaining >= 4) { 2 }
+                else { if (remaining >= 2) { 1 } else { 0 } } } } } } } } };
+}
+
+private fn read_high(value: String, next: Int, end: Int, low: Int, threshold: Int, cutoff: Int) -> Option<Pair<Int, Int>> effects {} {
+  return if (low < cutoff) { Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(low, next)) }
+  else { match (zstd_bits.forward(value, next, end, 1)) {
+      Some(extra) => match (extra) {
+        Both(high, finish) => Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(
+            if (high == 0) { low } else { low + threshold - cutoff }, finish)),
+      },
+      None => Option::<Pair<Int, Int>>.None,
+  } };
+}
+
+private fn read_count(value: String, cursor: Int, end: Int, left: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 40;
+  requires 1 <= left && left <= 512;
+{
+  let width = probability_width(left + 1);
+  let threshold = power_of_two(width);
+  let cutoff = 2 * threshold - left - 2;
+  return match (zstd_bits.forward(value, cursor, end, width)) {
+    Some(bits) => match (bits) {
+      Both(low, next) => read_high(value, next, end, low, threshold, cutoff),
+    },
+    None => Option::<Pair<Int, Int>>.None,
+  };
+}
+
+private fn zero_run(value: String, cursor: Int, end: Int, budget: Int, zeros: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases budget + 20;
+  requires budget >= 0;
+{
+  return match (zstd_bits.forward(value, cursor, end, 2)) {
+    Some(flag) => match (flag) {
+      Both(count, next) => if (count > budget) { Option::<Pair<Int, Int>>.None }
+      else { if (count == 3) { zero_run(value, next, end, budget - 3, zeros + 3) }
+        else { Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(zeros + count, next)) } },
+    },
+    None => Option::<Pair<Int, Int>>.None,
+  };
+}
+
+private fn zero_words(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = if (count > 1) { zero_words(count / 2) } else { "" };
+  return if (count == 0) { "" }
+  else { if (count == 1) { "\x01\x00" }
+    else { half + half + (if (count % 2 == 0) { "" } else { "\x01\x00" }) } };
+}
+
+private fn count_word(code: Int) -> String effects {} {
+  return bytes.from_byte(code % 256) + bytes.from_byte((code / 256) % 256);
+}
+
+private fn parse_counts(value: String, cursor: Int, end: Int, budget: Int, left: Int, used: Int, counts: String) -> Option<Pair<String, Int>> effects {}
+  decreases 4 * budget + 52;
+  requires budget >= 0 && 0 <= left && left <= 512;
+{
+  return if (left == 0) {
+    if (used >= 2) { Option::<Pair<String, Int>>.Some(Pair::<String, Int>.Both(counts, (cursor + 7) / 8)) }
+    else { Option::<Pair<String, Int>>.None }
+  } else { if (budget == 0) { Option::<Pair<String, Int>>.None }
+    else { match (read_count(value, cursor, end, left)) {
+        Some(parsed) => match (parsed) {
+          Both(code, next) => apply_count(value, next, end, budget, left, used, counts, code),
+        },
+        None => Option::<Pair<String, Int>>.None,
+  } } };
+}
+
+private fn apply_count(value: String, cursor: Int, end: Int, budget: Int, left: Int, used: Int, counts: String, code: Int) -> Option<Pair<String, Int>> effects {}
+  decreases 4 * budget + 51;
+  requires budget > 0 && 1 <= left && left <= 512;
+{
+  let weight = if (code == 0) { 1 } else { code - 1 };
+  return if (weight < 0 || weight > left) { Option::<Pair<String, Int>>.None }
+  else { if (code == 1) { parse_zeros(value, cursor, end, budget - 1, left, used, counts) }
+    else { parse_counts(value, cursor, end, budget - 1, left - weight, used + 1, counts + count_word(code)) } };
+}
+
+private fn parse_zeros(value: String, cursor: Int, end: Int, budget: Int, left: Int, used: Int, counts: String) -> Option<Pair<String, Int>> effects {}
+  decreases 4 * budget + 54;
+  requires budget >= 0 && 1 <= left && left <= 512;
+{
+  return match (zero_run(value, cursor, end, budget, 0)) {
+    Some(run) => match (run) {
+      Both(zeros, next) => if (zeros < 0 || zeros > budget) { Option::<Pair<String, Int>>.None }
+      else { resume_counts(value, next, end, budget, left, used, counts, zeros) },
+    },
+    None => Option::<Pair<String, Int>>.None,
+  };
+}
+
+private fn resume_counts(value: String, cursor: Int, end: Int, budget: Int, left: Int, used: Int, counts: String, zeros: Int) -> Option<Pair<String, Int>> effects {}
+  decreases 4 * budget + 53;
+  requires 0 <= zeros && zeros <= budget && 1 <= left && left <= 512;
+{
+  return parse_counts(value, cursor, end, budget - zeros, left, used, counts + zero_words(zeros + 1));
+}
+
+private fn table_size(log: Int) -> Int effects {} {
+  return if (log == 5) { 32 }
+  else { if (log == 6) { 64 }
+    else { if (log == 7) { 128 }
+      else { if (log == 8) { 256 } else { 512 } } } };
+}
+
+private fn from_log(value: String, first: Int, end: Int, capacity: Int, maximum_log: Int, log: Int) -> Option<Distribution> effects {}
+  requires capacity >= 2 && log >= 5;
+{
+  return if (log > maximum_log || log > 9) { Option::<Distribution>.None }
+  else {
+    match (parse_counts(value, 8 * first + 4, 8 * end, capacity, table_size(log), 0, "")) {
+      Some(parsed) => match (parsed) {
+        Both(counts, next) => Option::<Distribution>.Some(Distribution.Counts(log, counts, next)),
+      },
+      None => Option::<Distribution>.None,
+    }
+  };
+}
+
+fn distribution(value: String, first: Int, end: Int, capacity: Int, maximum_log: Int) -> Option<Distribution> effects {} {
+  return if (first < 0 || first >= end || end > text.length(value)
+    || capacity < 2 || capacity > 256 || maximum_log < 5) { Option::<Distribution>.None }
+  else { from_log(value, first, end, capacity, maximum_log, text.byte(value, first) % 16 + 5) };
+}
+
+
+// The decode table stores four bytes per state: symbol, bit width, and a little-endian baseline.
+enum Table { Decode(Int, String, Int) }
+
+private fn word_at(words: String, index: Int) -> Int effects {} {
+  return text.byte(words, index * 2) + 256 * text.byte(words, index * 2 + 1);
+}
+
+private fn replace(value: String, first: Int, last: Int, bytes: String) -> String effects {} {
+  return if (0 <= first && first <= last && last <= text.length(value)) {
+    text.slice(value, 0, first) + bytes + text.slice(value, last, text.length(value))
+  } else { value };
+}
+
+private fn zeros(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = if (count >= 2) { zeros(count / 2) } else { "" };
+  return if (count == 0) { "" }
+  else { half + half + (if (count % 2 != 0) { "\x00" } else { "" }) };
+}
+
+private fn place_rare(counts: String, symbol: Int, budget: Int, top: Int, slots: String) -> Pair<Int, String> effects {}
+  decreases budget;
+  requires budget >= 0;
+{
+  return if (budget == 0) { Pair::<Int, String>.Both(top, slots) }
+  else { if (word_at(counts, symbol) == 0) {
+      place_rare(counts, symbol + 1, budget - 1, top - 1,
+        replace(slots, top, top + 1, bytes.from_byte(symbol % 256)))
+    } else { place_rare(counts, symbol + 1, budget - 1, top, slots) } };
+}
+
+private fn advance_slot(position: Int, step: Int, size: Int, top: Int, budget: Int) -> Int effects {}
+  decreases budget;
+  requires budget >= 0;
+{
+  let next = if (position + step < size) { position + step } else { position + step - size };
+  return if (budget == 0) { -1 }
+  else { if (next <= top) { next }
+    else { advance_slot(next, step, size, top, budget - 1) } };
+}
+
+private fn place_symbol(position: Int, step: Int, size: Int, top: Int, budget: Int, symbol: String, slots: String) -> Pair<Int, String> effects {}
+  decreases budget + 512;
+  requires budget >= 0 && 0 <= size && size <= 512;
+{
+  return if (budget == 0 || position < 0) { Pair::<Int, String>.Both(position, slots) }
+  else { place_symbol(advance_slot(position, step, size, top, size), step, size, top, budget - 1, symbol,
+      replace(slots, position, position + 1, symbol)) };
+}
+
+private fn place_regular(counts: String, symbol: Int, budget: Int, position: Int, step: Int, size: Int, top: Int, slots: String) -> String effects {}
+  decreases budget + 1024;
+  requires budget >= 0 && 0 <= size && size <= 512;
+{
+  let count = word_at(counts, symbol) - 1;
+  return if (budget == 0 || position < 0) { slots }
+  else { if (count <= 0) {
+      place_regular(counts, symbol + 1, budget - 1, position, step, size, top, slots)
+    } else { if (count > size) { slots }
+      else { match (place_symbol(position, step, size, top, count, bytes.from_byte(symbol % 256), slots)) {
+          Both(next, updated) => place_regular(counts, symbol + 1, budget - 1, next, step, size, top, updated),
+  } } } };
+}
+
+private fn initial_counters(counts: String, symbol: Int, budget: Int) -> String effects {}
+  decreases budget;
+  requires budget >= 0;
+{
+  let code = word_at(counts, symbol);
+  return if (budget == 0) { "" }
+  else { count_word(if (code == 0) { 1 } else { code - 1 }) + initial_counters(counts, symbol + 1, budget - 1) };
+}
+
+private fn shift_left(value: Int, bits: Int) -> Int effects {}
+  decreases bits;
+  requires bits >= 0;
+{
+  return if (bits == 0) { value } else { shift_left(2 * value, bits - 1) };
+}
+
+private fn decode_entry(symbol: Int, counter: Int, log: Int, size: Int) -> String effects {} {
+  let width = log - probability_width(counter);
+  let baseline = shift_left(counter, if (width < 0) { 0 } else { width }) - size;
+  return bytes.from_byte(symbol % 256) + bytes.from_byte(width % 256) + count_word(baseline);
+}
+
+private fn compile_entries(slots: String, log: Int, size: Int, slot: Int, budget: Int, counters: String) -> String effects {}
+  decreases budget + 11;
+  requires budget >= 0 && 5 <= log && log <= 9;
+{
+  let symbol = text.byte(slots, slot);
+  let counter = word_at(counters, symbol);
+  return if (budget == 0) { "" }
+  else { decode_entry(symbol, counter, log, size) + compile_entries(slots, log, size, slot + 1, budget - 1,
+      replace(counters, 2 * symbol, 2 * symbol + 2, count_word(counter + 1))) };
+}
+
+private fn compile_counts(counts: String, log: Int, next: Int) -> Table effects {}
+  requires 5 <= log && log <= 9;
+{
+  let size = table_size(log);
+  let symbols = text.length(counts) / 2;
+  return match (place_rare(counts, 0, symbols, size - 1, zeros(size))) {
+    Both(top, reserved) => finalize_table(counts, log, next, top, reserved),
+  };
+}
+
+private fn finalize_table(counts: String, log: Int, next: Int, top: Int, reserved: String) -> Table effects {}
+  requires 5 <= log && log <= 9;
+{
+  let size = table_size(log);
+  let symbols = text.length(counts) / 2;
+  let step = size / 2 + size / 8 + 3;
+  let slots = place_regular(counts, 0, symbols, 0, step, size, top, reserved);
+  return Table.Decode(log, compile_entries(slots, log, size, 0, size, initial_counters(counts, 0, symbols)), next);
+}
+
+fn decode_table(value: String, first: Int, end: Int, capacity: Int, maximum_log: Int) -> Option<Table> effects {} {
+  return match (distribution(value, first, end, capacity, maximum_log)) {
+    Some(parsed) => match (parsed) {
+      Counts(log, counts, next) => if (5 <= log && log <= 9) { Option::<Table>.Some(compile_counts(counts, log, next)) }
+      else { Option::<Table>.None },
+    },
+    None => Option::<Table>.None,
+  };
+}
+
+
+enum Entry { Symbol(Int, Int, Int) }
+enum Step { Decoded(Int, Int, Int) }
+
+fn entry(entries: String, slot: Int) -> Option<Entry> effects {} {
+  let start = 4 * slot;
+  return if (slot < 0 || start + 4 > text.length(entries)) { Option::<Entry>.None }
+  else { Option::<Entry>.Some(Entry.Symbol(text.byte(entries, start), text.byte(entries, start + 1),
+        text.byte(entries, start + 2) + 256 * text.byte(entries, start + 3))) };
+}
+
+private fn shift_state(value: String, first: Int, cursor: Int, log: Int, symbol: Int, bits: Int, base: Int, size: Int) -> Option<Step> effects {} {
+  return if (bits > log) { Option::<Step>.None }
+  else { match (zstd_bits.backward(value, first, cursor, bits)) {
+      Some(decoded) => match (decoded) {
+        Both(extra, next) => if (base + extra < size) { Option::<Step>.Some(Step.Decoded(symbol, base + extra, next)) }
+        else { Option::<Step>.None },
+      },
+      None => Option::<Step>.None,
+  } };
+}
+
+fn step(entries: String, log: Int, slot: Int, value: String, first: Int, cursor: Int) -> Option<Step> effects {} {
+  return match (entry(entries, slot)) {
+    Some(selected) => match (selected) {
+      Symbol(symbol, bits, base) => shift_state(value, first, cursor, log, symbol, bits, base, text.length(entries) / 4),
+    },
+    None => Option::<Step>.None,
+  };
+}
