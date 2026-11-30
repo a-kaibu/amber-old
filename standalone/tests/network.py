@@ -6,7 +6,10 @@ import sys
 from pathlib import Path
 
 
-amber, wasmtime, component = sys.argv[1:]
+amber, wasmtime, component = (str(Path(path).resolve()) for path in sys.argv[1:])
+windows = sys.platform == "win32"
+native_target = "x86_64-windows" if windows else "x86_64-linux"
+native_suffix = ".exe" if windows else ".elf"
 build = Path("build")
 source = build / "udp.amber"
 source.write_text(
@@ -32,9 +35,16 @@ args = ["--args", json.dumps([value])]
 env = dict(os.environ, PATH="")
 
 
-def run(host, function, *options):
-    return subprocess.run(
-        [*host, "run", source, function, *options],
+def invoke(command, **options):
+    args = [arg.as_posix() if isinstance(arg, Path) else arg for arg in command]
+    if windows and isinstance(command[0], Path):
+        args[0] = str(command[0].resolve())
+    return subprocess.run(args, **options)
+
+
+def run(host, function, *options, file=source):
+    return invoke(
+        [*host, "run", file, function, *options],
         env=env,
         check=True,
         capture_output=True,
@@ -95,7 +105,7 @@ for live, offline in ((native, wasi), (wasi_live, native)):
     assert run(offline, "round_trip", *args, "--replay", recorded) == trace
     record["trace"][1]["arguments"] = [1]
     recorded.write_text(json.dumps(record), encoding="utf-8")
-    rejected = subprocess.run(
+    rejected = invoke(
         [*offline, "run", source, "round_trip", *args, "--replay", recorded],
         env=env,
         capture_output=True,
@@ -120,18 +130,18 @@ assert "network" not in json.loads(run(native, "round_trip", *args))
 
 applications = []
 for target, output, host, host_live in (
-    (None, build / "udp-app", [], []),
+    (None, build / f"udp-app{native_suffix}", [], []),
     ("wasm32-wasip3", build / "udp-app.wasm", [wasmtime, "run", "--dir", "."], [
         wasmtime, "run", "--dir", ".", "-S", "inherit-network=y"
     ]),
 ):
     options = ["--target", target, "--runtime-template", component] if target else []
-    subprocess.run([amber, "build", source, "-o", output, *options], env=env, check=True, timeout=30)
+    invoke([amber, "build", source, "-o", output, *options], env=env, check=True, timeout=30)
     with socket.socket(type=socket.SOCK_DGRAM) as first, socket.socket(type=socket.SOCK_DGRAM) as second:
         write_config(config, reserve(first), reserve(second), True)
     request = {"function": "round_trip", "args": [value], "seed": 23, "trace": True}
     application_trace = round_trip(
-        lambda: subprocess.run(
+        lambda: invoke(
             [*host_live, output, "--network", config],
             input=json.dumps(request).encode(),
             env=env,
@@ -148,7 +158,7 @@ for (command, _), (_, other_trace) in zip(applications, reversed(applications)):
     request = {"function": "round_trip", "args": [value], "trace": True}
     recorded.write_bytes(other_trace)
     replay_app = [*command, "--replay", recorded]
-    replayed = subprocess.run(
+    replayed = invoke(
         replay_app,
         input=json.dumps(request).encode(),
         env=env,
@@ -158,7 +168,7 @@ for (command, _), (_, other_trace) in zip(applications, reversed(applications)):
     )
     assert replayed.stdout == other_trace
     request["args"] = [value + 1]
-    rejected = subprocess.run(
+    rejected = invoke(
         replay_app,
         input=json.dumps(request).encode(),
         env=env,
@@ -168,10 +178,10 @@ for (command, _), (_, other_trace) in zip(applications, reversed(applications)):
     assert rejected.returncode != 0 and b"E_REPLAY_NETWORK" in rejected.stderr
 
 plan = build / "udp.ir"
-subprocess.run(
+invoke(
     [amber, "emit-core", source, plan], env=env, check=True, capture_output=True, timeout=30
 )
-replayed_plan = subprocess.run(
+replayed_plan = invoke(
     [*wasi, "run-ir", plan, "--replay", recorded],
     input=json.dumps({"function": "round_trip", "args": [value], "trace": True}).encode(),
     env=env,
@@ -182,7 +192,7 @@ replayed_plan = subprocess.run(
 assert replayed_plan.stdout == recorded.read_bytes()
 
 def run_command(command, request, *options, error=None):
-    completed = subprocess.run(
+    completed = invoke(
         [*command, *options], input=json.dumps(request).encode(), env=env,
         capture_output=True, timeout=40,
     )
@@ -212,19 +222,21 @@ aot = build / "udp-aot.wasm"
 alternate = build / "udp-aot-wasi.wasm"
 flags = ["build", aot_source, "--aot", "--entry", "round_trip", "--target", "wasm32-wasip3"]
 for host, product in ((native, aot), (wasi, alternate)):
-    subprocess.run([*host, *flags, "-o", product], env=env, check=True, timeout=40)
+    invoke([*host, *flags, "-o", product], env=env, check=True, timeout=40)
 assert aot.read_bytes() == alternate.read_bytes()
 assert b"wasi:sockets" in aot.read_bytes() and b"amber-ir-v1" not in aot.read_bytes()
 live = [wasmtime, "run", "--dir", ".", "-S", "inherit-network=y", aot]
 offline = [wasmtime, "run", "--dir", ".", aot]
-native_aot = build / "udp-aot-elf"
-native_alternate = build / "udp-aot-elf-from-wasi"
-flags = ["build", aot_source, "--aot", "--entry", "round_trip", "--target", "x86_64-linux"]
+native_aot = build / f"udp-aot{native_suffix}"
+native_alternate = build / f"udp-aot-from-wasi{native_suffix}"
+flags = ["build", aot_source, "--aot", "--entry", "round_trip", "--target", native_target]
 for host, product in ((native, native_aot), (wasi, native_alternate)):
-    subprocess.run([*host, *flags, "-o", product], env=env, check=True, timeout=40)
+    invoke([*host, *flags, "-o", product], env=env, check=True, timeout=40)
 assert native_aot.read_bytes() == native_alternate.read_bytes()
-assert native_aot.read_bytes().startswith(b"\x7fELF") and b"amber-ir-v1" not in native_aot.read_bytes()
-native_alternate.chmod(0o755)
+assert native_aot.read_bytes().startswith(b"MZ" if windows else b"\x7fELF")
+assert b"amber-ir-v1" not in native_aot.read_bytes()
+if not windows:
+    native_alternate.chmod(0o755)
 payload = -(1 << 63)
 request = {"function": "round_trip", "args": [payload], "seed": 23, "trace": True}
 aot_config = build / "udp-aot.json"
@@ -258,42 +270,58 @@ run_command(offline, request, "--replay", aot_recording, error="E_EFFECT_RANGE")
 run_command([native_aot], request, "--replay", aot_recording, error="E_EFFECT_RANGE")
 
 local = build / "process-aot.wasm"
-subprocess.run(
-    [amber, "build", aot_source, "--aot", "--entry", "local_round_trip",
-     "--target", "wasm32-wasip3", "-o", local],
-    env=env, check=True, timeout=40,
-)
+alternate = build / "process-aot-from-wasi.wasm"
+flags = ["build", aot_source, "--aot", "--entry", "local_round_trip", "--target", "wasm32-wasip3"]
+for host, product in ((native, local), (wasi, alternate)):
+    invoke([*host, *flags, "-o", product], env=env, check=True, timeout=40)
+assert local.read_bytes() == alternate.read_bytes()
 assert b"wasi:sockets" not in local.read_bytes()
 local_command = [wasmtime, "run", "--dir", ".", local]
 request = {"function": "local_round_trip", "args": [payload], "trace": True}
 assert json.loads(run_command(local_command, request))["result"] == {
     "tag": "Some", "values": [payload],
 }
+
+# The recorded network mode carries through even when no socket operation ran.
+with socket.socket(type=socket.SOCK_DGRAM) as first, socket.socket(type=socket.SOCK_DGRAM) as second:
+    write_config(aot_config, reserve(first), reserve(second), True)
+local_trace = run(native, "local_round_trip", "--args", json.dumps([payload]),
+                  "--network", aot_config, file=aot_source)
+assert json.loads(local_trace)["network"] == "udp"
+run_command(local_command, request, "--network", aot_config, error="E_NETWORK")
+aot_config.unlink()
+aot_recording.write_bytes(local_trace)
+assert run_command(local_command, request, "--replay", aot_recording) == local_trace
+altered = json.loads(local_trace)
+altered["trace"].pop()
+aot_recording.write_text(json.dumps(altered), encoding="utf-8")
+run_command(local_command, request, "--replay", aot_recording, error="E_REPLAY_MISMATCH")
+
 request["faults"] = {"crash": [[2, 2, 3]]}
 assert json.loads(run_command(local_command, request))["result"] == "None"
 
 replication = build / "replication-aot.wasm"
-replication_elf = build / "replication-aot-elf"
+replication_native = build / f"replication-aot{native_suffix}"
 example = Path("examples/billing")
 entry = "replication.replication_recovers"
-for target, product in (("wasm32-wasip3", replication), ("x86_64-linux", replication_elf)):
-    subprocess.run(
+for target, product in (("wasm32-wasip3", replication), (native_target, replication_native)):
+    invoke(
         [amber, "build", example, "--aot", "--entry", entry, "--target", target, "-o", product],
         env=env, check=True, timeout=40,
     )
-oracle = build / "replication-oracle"
-subprocess.run([amber, "build", example, "--target", "x86_64-linux", "-o", oracle],
+oracle = build / f"replication-oracle{native_suffix}"
+invoke([amber, "build", example, "--target", native_target, "-o", oracle],
                env=env, check=True, timeout=40)
 process = [wasmtime, "run", "--dir", ".", replication]
 faults = {"delay": [[1, 2]], "partition": [[2, 1, 3, 5]], "crash": [[2, 7, 9]]}
 for seed in range(32):
     request = {"function": entry, "args": [], "seed": seed, "trace": True, "faults": faults}
     output = run_command(process, request)
-    assert output == run_command([oracle], request) == run_command([replication_elf], request)
+    assert output == run_command([oracle], request) == run_command([replication_native], request)
     assert json.loads(output)["result"] is True
     aot_recording.write_bytes(output)
     del request["faults"]
     assert run_command(process, request, "--replay", aot_recording) == output
-    assert run_command([replication_elf], request, "--replay", aot_recording) == output
+    assert run_command([replication_native], request, "--replay", aot_recording) == output
 
-print("Linux and WASI Preview 3 AOT matched live UDP, offline replay and simulated replica failures")
+print(f"{native_target} and Preview 3 AOT matched live UDP, offline replay and simulated replica failures")

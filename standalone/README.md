@@ -142,6 +142,8 @@ printf '%s\n' '{"function":"main","args":[100,25]}' | wasmtime run build/command
 
 x86-64 Linux の小型ランナーは `sh standalone/src/ir/aot/verified_command/rebuild.sh` で更新します。ネットワークとノードを扱う Linux と macOS のランナーは `sh standalone/src/ir/aot/native_command/rebuild.sh <x86_64-linux|aarch64-linux|aarch64-macos>`、WASI Preview 3 のランナーは `sh standalone/src/ir/aot/wasi_command/rebuild.sh` で更新します。Windows のランナーは `./standalone/build-windows-template.ps1 x86_64-windows standalone/src/ir/aot/native_command/runner-x86_64.exe -CommandRuntime` を使います。ARM64 の場合はターゲットを `aarch64-windows`、出力ファイル名を `runner-aarch64.exe` にします。ランナーの再生成には各ターゲットの開発用ツールチェーンを使います。
 
+Windows の PowerShell から Preview 3 のランナーを更新するには `./standalone/build-wasm-template.ps1 wasm32-wasip3 standalone/src/ir/aot/wasi_command/runner.wasm -CommandRuntime` を実行します。UDP 対応版は出力先を `standalone/src/ir/aot/wasi_command/network.wasm` にして `-Network` を追加します。ブラウザー版は `wasm32-browser` と `-CommandRuntime` を指定し、`standalone/src/ir/aot/wasi_command/browser.wasm` に出力します。
+
 `init [DIRECTORY]` は最小の `policy.json` と `main.amber` を作成します。`run PROJECT` は成果物を作らずに、`build PROJECT` で生成する実行ファイルと同じ入口を実行します。`run PROJECT FUNCTION` で関数名、引数、シードを指定できます。
 
 Wasm の任意精度演算を変更したら、同梱するバイトコードも更新します。

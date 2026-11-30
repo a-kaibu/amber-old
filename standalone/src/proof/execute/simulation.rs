@@ -247,14 +247,6 @@ impl<'a> Simulation<'a> {
             },
             |recording| recording.network,
         );
-        if cfg!(all(
-            feature = "wasi-command-runtime",
-            not(feature = "wasi-command-network"),
-            target_os = "wasi"
-        )) && network == Network::Udp
-        {
-            return Err("E_NETWORK: the AOT command does not support UDP".into());
-        }
         if network == Network::Udp
             && !(faults.delay.is_empty() && faults.partition.is_empty() && faults.crash.is_empty())
         {
@@ -268,6 +260,7 @@ impl<'a> Simulation<'a> {
             clock: expected.map_or(sources.clock, |recording| recording.clock),
             random_source: expected.map_or(sources.random, |recording| recording.random),
             network,
+            // Replay uses the recorded mode and events without opening sockets.
             udp: sources.udp.map(Udp::open).transpose()?,
             time: CLOCK_EPOCH.into(),
             random: seed,
