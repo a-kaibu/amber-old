@@ -453,6 +453,9 @@ fn digest(bytes: &[u8]) -> String {
 
 fn check(query: &Query, evidence: &Evidence) -> Answer<Vec<u8>> {
     match evidence {
+        Evidence::Sat { .. } if query.independent_measured_results => {
+            Err("independent measured results cannot establish a concrete model".into())
+        }
         Evidence::Sat { witness } if check_witness(query, witness) => {
             query.text.resolve(witness)?;
             Ok(b"sat\n".to_vec())

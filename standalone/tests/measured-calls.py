@@ -71,6 +71,15 @@ fn twice(n: Int) -> Int effects {}
 {
     return count(n, n);
 }
+
+fn optional(n: Int, present: Bool) -> Option<String> effects {}
+    decreases n;
+    requires n >= 0;
+    ensures result == (if present { Option::<String>.Some("ok") } else { Option::<String>.None });
+{
+    return if n > 0 { optional(n - 1, present) }
+        else { if present { Option::<String>.Some("ok") } else { Option::<String>.None } };
+}
 """
 
 with tempfile.TemporaryDirectory(prefix="measured-", dir="build") as directory:
@@ -92,7 +101,9 @@ with tempfile.TemporaryDirectory(prefix="measured-", dir="build") as directory:
     invoke(wasi, "build", source, "--aot", "--target", "wasm32-wasip3", "-o", wasm)
 
     calls = (("count", [160, 21], 181), ("even", [67], False), ("odd", [67], True),
-             ("twice", [180], 360), ("fill", ["x", 159], "x" * 159))
+             ("twice", [180], 360), ("fill", ["x", 159], "x" * 159),
+             ("optional", [160, True], {"tag": "Some", "values": ["ok"]}),
+             ("optional", [160, False], "None"))
     for name, args, answer in calls:
         for compiler in (native, wasi):
             output = invoke(compiler, "run", source, name, "--args", json.dumps(args)).stdout

@@ -2,7 +2,7 @@ use super::{Expr, Sort, Tokens, division, parse_expression, parse_term, shared, 
 use crate::ir::Answer;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -174,7 +174,6 @@ impl<'a> SharedValues<'a> {
 struct Lowering<'a> {
     declarations: BTreeMap<&'a str, Declaration<'a>>,
     contracts: BTreeMap<&'a str, axiom::Contract<'a>>,
-    instantiated: BTreeSet<String>,
     data: data::Schema<'a>,
     data_bindings: BTreeMap<String, Value>,
     selectors: BTreeMap<String, Vec<Projection>>,
@@ -221,11 +220,15 @@ pub(super) enum Mode {
     BoundedText,
     SharedTerms,
     FusedTables,
+    MeasuredRelations,
 }
 
 impl Mode {
     fn bounded_text(&self) -> bool {
-        matches!(self, Self::BoundedText | Self::SharedTerms | Self::FusedTables)
+        matches!(
+            self,
+            Self::BoundedText | Self::SharedTerms | Self::FusedTables | Self::MeasuredRelations
+        )
     }
 
     fn piecewise_tables(&self) -> bool {
@@ -237,7 +240,10 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let mut parser = Tokens { remainder: text }.peekable();
     let mut forms = Vec::new();
-    let use_sharing = matches!(mode, Mode::SharedTerms | Mode::FusedTables);
+    let use_sharing = matches!(
+        mode,
+        Mode::SharedTerms | Mode::FusedTables | Mode::MeasuredRelations
+    );
     let mut lists = use_sharing.then(shared::Lists::default);
     while parser.peek().is_some() {
         forms.push(parse_expression(&mut parser, 0, &mut lists)?);
@@ -245,7 +251,6 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
     let mut lowering = Lowering {
         declarations: BTreeMap::new(),
         contracts: BTreeMap::new(),
-        instantiated: BTreeSet::new(),
         data: data::Schema::default(),
         data_bindings: BTreeMap::new(),
         selectors: BTreeMap::new(),
@@ -474,7 +479,7 @@ impl<'a> Lowering<'a> {
             let Value::Text(subject) = self.term(subject, scope, depth)? else {
                 return Err("expected a String operand for byte extraction".into());
             };
-            if self.mode == Mode::FusedTables
+            if matches!(self.mode, Mode::FusedTables | Mode::MeasuredRelations)
                 && let Some((inner, position)) = text::byte_arguments(index)
                 && let Some(table) = self.text.literal_bytes(&subject.code)
             {
@@ -675,29 +680,27 @@ impl<'a> Lowering<'a> {
                     .cloned()
                     .map(Value::key)
                     .collect::<Answer<_>>()?;
-                match *result {
-                    Type::Scalar(sort) => {
-                        let cell =
-                            self.cell(Group::Function(name.to_owned()), keys, sort, depth)?;
-                        self.instantiate_contract(name, args, &Value::Scalar(cell.clone()), depth)?;
-                        Ok(Value::Scalar(cell))
+                let shape = match *result {
+                    Type::Scalar(sort) => Rc::new(data::Shape::Scalar(sort)),
+                    Type::Text => Rc::new(data::Shape::Text),
+                    Type::Other => self.data.shape(result_layout)?,
+                    Type::Array => {
+                        return Ok(Value::Array(Rc::new(Array::Origin(name.to_owned(), keys))));
                     }
-                    Type::Array => Ok(Value::Array(Rc::new(Array::Origin(name.to_owned(), keys)))),
-                    Type::Other => {
-                        let shape = self.data.shape(result_layout)?;
-                        self.application_cell(Group::Function(name.to_owned()), keys, &shape, depth)
-                    }
-                    Type::Text => {
-                        let cell = self.application_cell(
-                            Group::Function(name.to_owned()),
-                            keys,
-                            &Rc::new(data::Shape::Text),
-                            depth,
-                        )?;
-                        self.instantiate_contract(name, args, &cell, depth)?;
-                        Ok(cell)
-                    }
+                };
+                let group = Group::Function(name.to_owned());
+                let contract = self
+                    .contracts
+                    .get(name)
+                    .filter(|_| {
+                        self.cells.get(&group).is_none_or(|cells| !cells.contains_key(&keys))
+                    })
+                    .cloned();
+                let cell = self.application_cell(group, keys, &shape, depth)?;
+                if let Some(contract) = contract {
+                    self.instantiate_contract(contract, args, &cell, depth)?;
                 }
+                Ok(cell)
             }
             Declaration::Constant(..) => Err(format!("proof constant {name} is not callable")),
         }
@@ -705,36 +708,28 @@ impl<'a> Lowering<'a> {
 
     fn instantiate_contract(
         &mut self,
-        name: &str,
+        contract: axiom::Contract<'a>,
         args: Vec<Value>,
         result: &Value,
         depth: usize,
     ) -> Answer<()> {
-        let Some(contract) = self.contracts.get(name).cloned() else {
-            return Ok(());
-        };
-        let cell = match result {
-            Value::Scalar(cell) | Value::Text(cell) => cell,
-            _ => return Err("unsupported proof contract result".into()),
-        };
-        if self.instantiated.insert(cell.code.clone()) {
-            let mut scope = contract
-                .binds
-                .iter()
-                .map(|(name, _)| *name)
-                .zip(args)
-                .collect::<Scope<'_>>();
-            scope.insert(axiom::RESULT, result.clone());
-            let relation = self
-                .term(&contract.relation, &scope, depth)?
-                .of_sort(Sort::Bool)?;
-            self.assertions.push(relation);
-        }
+        let mut scope = contract
+            .binds
+            .iter()
+            .map(|(name, _)| *name)
+            .zip(args)
+            .collect::<Scope<'_>>();
+        scope.insert(axiom::RESULT, result.clone());
+        let relation = self
+            .term(&contract.relation, &scope, depth)?
+            .of_sort(Sort::Bool)?;
+        self.assertions.push(relation);
         Ok(())
     }
 
     fn register(&mut self, contract: axiom::Contract<'a>) -> Answer<()> {
-        let Some(Declaration::Function(params, result, _)) = self.declarations.get(contract.name)
+        let Some(Declaration::Function(params, result, layout)) =
+            self.declarations.get(contract.name)
         else {
             return Err("expected a declared function for the proof contract".into());
         };
@@ -753,7 +748,10 @@ impl<'a> Lowering<'a> {
             );
         }
         if contract.measured() {
-            if !matches!(result, Type::Scalar(_) | Type::Text) {
+            if *result == Type::Array
+                || (*result == Type::Other
+                    && !matches!(self.data.shape(layout)?.as_ref(), data::Shape::Data { .. }))
+            {
                 return Err("unsupported measured proof result sort".into());
             }
             // These axioms describe applications in a source-level induction
@@ -1128,6 +1126,18 @@ impl<'a> Lowering<'a> {
             }
         }
         let cell = self.extend_shape(shape, depth + 1)?;
+        if self.mode == Mode::MeasuredRelations
+            && matches!(&group, Group::Function(name) if name.starts_with(axiom::MEASURED))
+        {
+            // Induction proves a result relation for each call. Separate
+            // witnesses for distinct terms overapproximate those results.
+            // Exact repetitions still reuse the same cell above.
+            self.cells
+                .entry(group)
+                .or_default()
+                .insert(arguments, cell.clone());
+            return Ok(cell);
+        }
         let cells = self.cells.entry(group).or_default();
         // A finite map extends to a total array or function precisely when
         // applications with equal arguments also have equal results.

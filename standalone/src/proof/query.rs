@@ -83,6 +83,7 @@ pub enum Sort {
 pub struct Query {
     pub variables: BTreeMap<String, Sort>,
     pub branches: Choices,
+    pub(super) independent_measured_results: bool,
     pub(super) text: text::Model,
     structured: reduce::Model,
     fixed_divisions: Vec<division::FixedCell>,
@@ -303,6 +304,18 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 })
                 .or(Err(original))
         })
+        .or_else(|original| {
+            if !input.windows(16).any(|word| word == b"(amber_measured_") {
+                return Err(original);
+            }
+            reduce::lower(input, names, reduce::Mode::MeasuredRelations)
+                .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                .map(|mut query| {
+                    query.independent_measured_results = true;
+                    query
+                })
+                .or(Err(original))
+        })
 }
 
 fn normalization_limit(error: &str) -> bool {
@@ -428,6 +441,7 @@ fn linear_query(variables: BTreeMap<String, Sort>, branches: Choices) -> Query {
     Query {
         variables,
         branches,
+        independent_measured_results: false,
         text: text::Model::default(),
         structured: reduce::Model::default(),
         fixed_divisions: Vec::new(),

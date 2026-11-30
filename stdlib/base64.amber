@@ -52,30 +52,148 @@ private fn is_digit(value: Int) -> Bool effects {} {
     return value >= 0 && value < 64;
 }
 
+private fn first_byte(a: Int, b: Int) -> String effects {} {
+    return bytes.from_byte((a * 4 + b / 16) % 256);
+}
+
+private fn second_byte(b: Int, c: Int) -> String effects {} {
+    return bytes.from_byte((b % 16 * 16 + c / 4) % 256);
+}
+
 private fn unpack(a: Int, b: Int, c: Int, d: Int) -> String effects {}
     ensures text.length(result) == 3;
     ensures text.byte(result, 0) == (a * 4 + b / 16) % 256;
     ensures text.byte(result, 1) == (b % 16 * 16 + c / 4) % 256;
     ensures text.byte(result, 2) == (c % 4 * 64 + d) % 256;
 {
-    return bytes.from_byte((a * 4 + b / 16) % 256)
-        + bytes.from_byte((b % 16 * 16 + c / 4) % 256)
-        + bytes.from_byte((c % 4 * 64 + d) % 256);
+    return first_byte(a, b) + second_byte(b, c) + bytes.from_byte((c % 4 * 64 + d) % 256);
+}
+
+private fn payload_size(a: Int, b: Int, c: Int, d: Int, final_group: Bool) -> Int effects {} {
+    let one_byte = final_group && c == 64 && d == 64 && b % 16 == 0;
+    let two_bytes = final_group && d == 64 && c % 4 == 0;
+    let valid = is_digit(a) && is_digit(b)
+        && (one_byte || (is_digit(c) && (two_bytes || is_digit(d))));
+    return if !valid { 0 } else { if one_byte { 1 } else { if two_bytes { 2 } else { 3 } } };
+}
+
+private fn payload_bytes(width: Int, a: Int, b: Int, c: Int, d: Int) -> String effects {} {
+    return if width == 0 { "" }
+        else { if width == 1 { first_byte(a, b) }
+        else { if width == 2 { first_byte(a, b) + second_byte(b, c) }
+        else { unpack(a, b, c, d) } } };
+}
+
+private fn decode_payload(a: Int, b: Int, c: Int, d: Int, final_group: Bool) -> Option<String> effects {} {
+    let width = payload_size(a, b, c, d, final_group);
+    return if width == 0 { Option::<String>.None }
+        else { Option::<String>.Some(payload_bytes(width, a, b, c, d)) };
 }
 
 fn decode_block(value: String) -> Option<String> effects {} {
     let width = text.length(value);
-    let a = digit(text.byte(value, 0));
-    let b = digit(text.byte(value, 1));
-    let c = digit(text.byte(value, 2));
-    let d = digit(text.byte(value, 3));
-    let payload = unpack(a, b, c, d);
     return if width == 0 { Option::<String>.Some("") }
-        else { if width != 4 || !is_digit(a) || !is_digit(b) { Option::<String>.None }
-        else { if c == 64 && d == 64 && b % 16 == 0 {
-            Option::<String>.Some(text.slice(payload, 0, 1))
-        } else { if !is_digit(c) { Option::<String>.None }
-        else { if d == 64 && c % 4 == 0 { Option::<String>.Some(text.slice(payload, 0, 2)) }
-        else { if !is_digit(d) { Option::<String>.None }
-        else { Option::<String>.Some(payload) } } } } } };
+        else { if width != 4 { Option::<String>.None }
+        else { decode_payload(digit(text.byte(value, 0)), digit(text.byte(value, 1)),
+            digit(text.byte(value, 2)), digit(text.byte(value, 3)), true) } };
+}
+
+private fn encode_at(value: String, offset: Int, size: Int) -> String effects {}
+    decreases 0;
+    requires 0 <= size && size <= 3;
+    requires 0 <= offset && offset + size <= text.length(value);
+    ensures text.length(result) == (if size == 0 { 0 } else { 4 });
+{
+    return encode_block(text.slice(value, offset, offset + size));
+}
+
+private fn encode_groups(value: String, offset: Int, groups: Int) -> String effects {}
+    decreases groups;
+    requires groups >= 0;
+    requires 0 <= offset && offset + 3 * groups <= text.length(value);
+    ensures text.length(result) == 4 * groups;
+{
+    // Splitting at group boundaries keeps padding in the final suffix.
+    let first = groups / 2;
+    return if groups == 0 { "" }
+        else { if groups == 1 { encode_at(value, offset, 3) }
+        else { encode_groups(value, offset, first)
+            + encode_groups(value, offset + 3 * first, groups - first) } };
+}
+
+fn encode(value: String) -> String effects {}
+    ensures text.length(result) == 4 * ((text.length(value) + 2) / 3);
+{
+    let size = text.length(value);
+    let groups = size / 3;
+    return encode_groups(value, 0, groups) + encode_at(value, 3 * groups, size % 3);
+}
+
+// The size proof is independent of the bytes produced by unpacking.
+private fn decoded_size(a: Int, b: Int, c: Int, d: Int, final_group: Bool) -> Int effects {}
+    decreases 0;
+    ensures 0 <= result && result <= 3;
+    ensures final_group || result == 0 || result == 3;
+{
+    return payload_size(a, b, c, d, final_group);
+}
+
+private fn pack_group(width: Int, a: Int, b: Int, c: Int, d: Int) -> String effects {}
+    decreases 0;
+    requires 0 <= width && width <= 3;
+    ensures text.length(result) == width;
+{
+    return payload_bytes(width, a, b, c, d);
+}
+
+private fn decode_at(value: String, offset: Int) -> Pair<Bool, String> effects {}
+    decreases 1;
+    requires 0 <= offset && offset + 4 <= text.length(value);
+    ensures match result {
+        Both(ok, payload) => !ok || (text.length(payload) >= 1 && text.length(payload) <= 3
+            && (offset + 4 == text.length(value) || text.length(payload) == 3)),
+    };
+{
+    let a = digit(text.byte(value, offset));
+    let b = digit(text.byte(value, offset + 1));
+    let c = digit(text.byte(value, offset + 2));
+    let d = digit(text.byte(value, offset + 3));
+    let width = decoded_size(a, b, c, d, offset + 4 == text.length(value));
+    return Pair::<Bool, String>.Both(width > 0, pack_group(width, a, b, c, d));
+}
+
+private fn decode_groups(value: String, offset: Int, groups: Int) -> Pair<Bool, String> effects {}
+    decreases 2 * groups;
+    requires groups >= 0;
+    requires 0 <= offset && offset + 4 * groups <= text.length(value);
+    ensures match result {
+        Both(ok, payload) => !ok || (text.length(payload) <= 3 * groups && text.length(payload) >= 3 * groups - 2
+            && (offset + 4 * groups == text.length(value) || text.length(payload) == 3 * groups)),
+    };
+{
+    let first = groups / 2;
+    return if groups == 0 { Pair::<Bool, String>.Both(true, "") }
+        else { if groups == 1 { decode_at(value, offset) }
+        else { match decode_groups(value, offset, first) {
+            Both(left_ok, left) => if !left_ok { Pair::<Bool, String>.Both(false, "") }
+                else { match decode_groups(value, offset + 4 * first, groups - first) {
+                    Both(right_ok, right) => if right_ok { Pair::<Bool, String>.Both(true, left + right) }
+                        else { Pair::<Bool, String>.Both(false, "") },
+                } },
+        } } };
+}
+
+fn decode(value: String) -> Option<String> effects {}
+    ensures match result {
+        Some(payload) => text.length(value) % 4 == 0
+            && text.length(payload) <= (text.length(value) / 4) * 3
+            && text.length(payload) >= (text.length(value) / 4) * 3 - 2,
+        None => true,
+    };
+{
+    let size = text.length(value);
+    return if size % 4 != 0 { Option::<String>.None }
+        else { match decode_groups(value, 0, size / 4) {
+            Both(ok, payload) => if ok { Option::<String>.Some(payload) } else { Option::<String>.None },
+        } };
 }

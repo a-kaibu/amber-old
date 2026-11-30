@@ -334,6 +334,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `base64.encode_block(value)` は、0〜3 バイトを標準 Base64 の1ブロックに変換します。空の入力は空の結果になり、1・2 バイトの入力には `=` が付きます。`base64.decode_block(value)` は空の入力または4文字のブロックを `Option<String>` に復号し、アルファベット外の文字、不正なパディング、非ゼロのパッドビットを `None` で拒否します。符号化結果と復号のバイト再構成を契約で検証し、0〜3 バイトすべての往復についても証明書を生成できます。`stdlib` で `base64` を選ぶと `bytes` も読み込みます。 [RFC 4648 §3.5・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-3.5)
 
+`base64.encode(value)` と `base64.decode(value)` はバイナリを含む任意長の `String` を扱います。空の入力は空の結果になり、復号時は最後のブロックに限って正規のパディングを受け付けます。復号に成功すると `Some` が返り、長さが4の倍数でない入力や、途中にパディングがある入力は `None` になります。ブロック数に対して再帰の深さは対数で増え、符号化後のバイト数と復号後のバイト数の範囲を契約で検証します。 [RFC 4648 §3・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-4)
+
 `cbor` は CBOR の整数とバイト文字列を最短形式で符号化します。`encode_int` と `decode_int` は `-2^64` から `2^64 - 1` までの整数を扱い、`encode_bytes` と `decode_bytes` はバイナリを含む `String` を扱います。復号関数は非最短形式、途切れた入力、後続バイトのある入力を `None` で拒否します。 [RFC 8949 §3・§4.1](https://www.rfc-editor.org/rfc/rfc8949.html#section-3)
 
 `cbor.encode_head` と `cbor.decode_head` は、主型 0〜6 の確定長ヘッダーを扱います。読み取った `Head.Argument` には主型、符号なし引数、ヘッダーのバイト数が入ります。契約は成功時の読み取り範囲、形式の最短性、元のバイトから復元した引数を検証します。ヘッダーに続くバイトは呼び出し元が処理します。`stdlib` で `cbor` を選ぶと `bytes` も読み込みます。 [RFC 8949 §3.1](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.1)

@@ -122,6 +122,29 @@ fn roundtrip(value: String) -> Option<String> effects {}
         run = invoke(compiler, "run", project, "codec.decode", "--args", '["AP8="]')
         assert json.loads(run.stdout)["result"] == decoded(b"AP8=")
 
+    octets = bytes(range(256))
+    for raw in (b"", b"foob", b"fooba", b"foobar",
+                *(octets[:size] for size in range(4, 15)),
+                octets * 4 + b"\0\xff", octets * 128):
+        group = base64.b64encode(raw)
+        for app in apps:
+            assert call(app, "base64.encode", wire(raw)) == group.decode("ascii"), (len(raw), app)
+            assert call(app, "base64.decode", group.decode("ascii")) == decoded(group), (len(raw), app)
+
+    for group in (b"Zg==QUJD", b"Zm8=QUJD", b"QUJDZg==QUJD", b"QUJDAA=A",
+                  b"QUJDZh==", b"QUJDZm9=", b"QUJDAAA", b"QUJDAAAA=",
+                  b"QUJDAA_A", b"QUJDAAA\n", b"QUJDA\xffAA"):
+        for app in apps:
+            assert call(app, "base64.decode", wire(group)) == "None", (group, app)
+
+    group = base64.b64encode(octets * 4).decode("ascii")
+    for compiler in (native, wasi):
+        encoded = invoke(compiler, "run", project, "base64.encode",
+                         "--args", json.dumps([wire(octets * 4)]))
+        assert json.loads(encoded.stdout)["result"] == group
+        restored = invoke(compiler, "run", project, "base64.decode", "--args", json.dumps([group]))
+        assert json.loads(restored.stdout)["result"] == decoded(group.encode("ascii"))
+
     altered = work / "altered"
     altered.mkdir()
     (altered / "policy.json").write_text(json.dumps({
@@ -175,4 +198,4 @@ fn roundtrip(value: String) -> Option<String> effects {}
         assert "obligation failed for codec.roundtrip" in diagnostic["message"], diagnostic
         assert "a_value" in diagnostic["counterexample"], diagnostic
 
-print("Base64 blocks match the canonical encoding on native, Preview 3 and browser AOT")
+print("Base64 blocks and multi-block inputs match the canonical encoding on native, Preview 3 and browser AOT")

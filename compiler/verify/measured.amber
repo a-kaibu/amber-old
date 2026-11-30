@@ -48,8 +48,9 @@ fn measured_inputs(ctx: Core, bindings: String, at: Int) -> Bool effects {} {
 }
 
 fn measured_signature(ctx: Core, id: Token, names: String, bindings: String, output: String, effects_code: String) -> String effects {} {
-    if !same(names, "") || !same(effects_code, "") || !measure_type(ctx, output) || !measured_inputs(ctx, bindings, 0) {
-        return error_at(id.start, "E_MEASURE: decreases requires a pure non-generic function with scalar or String inputs and result");
+    let value_result = measure_type(ctx, output) || (is_enum(ctx, output) && !linear_type(ctx, output));
+    if !same(names, "") || !same(effects_code, "") || !value_result || !measured_inputs(ctx, bindings, 0) {
+        return error_at(id.start, "E_MEASURE: decreases requires a pure non-generic function with scalar or String inputs and a non-linear result");
     }
     return "";
 }
