@@ -9,8 +9,6 @@ use std::sync::Arc;
 
 mod direct;
 mod plan;
-#[cfg(not(target_family = "wasm"))]
-mod project_build;
 mod simulation;
 mod tests;
 pub use simulation::{Clock, EffectSources, FaultPlan, Random, Recording, Storage};
@@ -236,7 +234,7 @@ impl Executable {
 
     pub fn emit_project(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer<Vec<u8>> {
         #[cfg(not(target_family = "wasm"))]
-        if let Some(modules) = project_build::emit(program, source, cache)? {
+        if let Some(modules) = super::project_build::emit(program, source, cache)? {
             return Ok(modules);
         }
         Self::emit(program, source, cache)

@@ -81,6 +81,12 @@ send("textDocument/documentSymbol", {"textDocument": {"uri": math_uri}}, 8)
 change(math_uri, 7, source.replace("ensures result", "requires x >= 0; ensures result"))
 change(math_uri, 8, source)
 at(2, call_at, "textDocument/definition", 10)
+same_length = source.replace("return x + x", "return x - x")
+assert len(same_length.encode()) == len(source.encode())
+change(math_uri, 9, same_length)
+at(2, call_at, "textDocument/hover", 11)
+change(math_uri, 10, source)
+at(2, call_at, "textDocument/definition", 12)
 send("textDocument/didClose", {"textDocument": {"uri": math_uri}})
 single_uri = (root / "build" / "solo.amber").as_uri()
 opened(single_uri, "module solo layer app;\r\nfn answer() -> Int effects {} ensures result == 42; { return 42; }\r\n")
@@ -126,6 +132,8 @@ assert responses[9] == [{
     "location": {"uri": single_uri, "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 9}}},
 }], frames
 assert responses[10] == responses[3], frames
+assert responses[11] is None, frames
+assert responses[12] == responses[3], frames
 diagnostics = [frame["params"] for frame in frames if frame.get("method") == "textDocument/publishDiagnostics"]
 math_reports = [report for report in diagnostics if report["uri"] == math_uri]
 failed, = [report for report in math_reports if report.get("version") == 2]

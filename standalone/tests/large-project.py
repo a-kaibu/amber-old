@@ -75,11 +75,23 @@ with tempfile.TemporaryDirectory(prefix="large-project-", dir="build") as tempor
 
     last = project / "domain-23.amber"
     previous = last.read_text(encoding="utf-8")
-    last.write_text(previous + "\nfn bad() -> Int effects {} ensures result == 1; { return 0; }\n", encoding="utf-8")
-    diagnostic = invoke(native, "check", project, "--json", success=False)
-    [failure] = json.loads(diagnostic.stdout)["diagnostics"]
+    invalid = "\nfn bad() -> Int effects {} ensures result == 1; { return 0; }\n"
+    last.write_text(previous + invalid, encoding="utf-8")
+    native_error = invoke(native, "check", project, "--json", success=False).stdout
+    wasi_error = invoke(wasi, "check", project, "--json", success=False).stdout
+    assert native_error == wasi_error, (native_error, wasi_error)
+    [failure] = json.loads(native_error)["diagnostics"]
     assert failure["byte"] > 65536, failure
     assert "domain_23.bad" in failure["message"], failure
+
+    early = project / "domain-03.amber"
+    initial = early.read_text(encoding="utf-8")
+    early.write_text(initial + invalid, encoding="utf-8")
+    native_error = invoke(native, "check", project, "--json", success=False).stdout
+    wasi_error = invoke(wasi, "check", project, "--json", success=False).stdout
+    assert native_error == wasi_error, (native_error, wasi_error)
+    assert "domain_03.bad" in native_error, native_error
+    early.write_text(initial, encoding="utf-8")
 
     last.write_text(previous + "\n//" + "x" * (1024 * 1024), encoding="utf-8")
     oversized = invoke(native, "check", project, "--json", success=False)

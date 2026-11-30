@@ -261,12 +261,28 @@ fn verified_project_schema(source: String) -> String effects {} {
     return context.schema;
 }
 
-fn verified_module_plan(source: String, schema: String, start: String, stop: String) -> String effects {} {
+struct CheckedModuleRange {
+    context: Core,
+    body: Token,
+    limit: Int,
+}
+
+fn checked_module_range(source: String, schema: String, start: String, stop: String) -> CheckedModuleRange effects {} {
     let context = pure_context(source, module_start(source), "", false, "", schema);
     let header = read_module_header(source, scan(source, amber_number(start)));
     let limit = amber_number(stop);
     let checked = declarations_until(context, header.body, "", limit);
-    return translation_functions_until(context, header.body, true, false, limit);
+    return new CheckedModuleRange(context, header.body, limit);
+}
+
+fn verified_module_plan(source: String, schema: String, start: String, stop: String) -> String effects {} {
+    let checked = checked_module_range(source, schema, start, stop);
+    return translation_functions_until(checked.context, checked.body, true, false, checked.limit);
+}
+
+fn verified_module_check(source: String, schema: String, start: String, stop: String) -> String effects {} {
+    let checked = checked_module_range(source, schema, start, stop);
+    return "";
 }
 
 fn verified_test_module(source: String, selection: String) -> String effects {} {

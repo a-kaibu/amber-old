@@ -1,5 +1,6 @@
 use crate::value::{Builtin, Kind, Solver, Value};
 use serde_json::Value as Json;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 mod aot;
@@ -43,6 +44,7 @@ pub struct Program {
     symbols: Symbols,
     functions: Vec<Function>,
     indexed_sources: Vec<usize>,
+    frontend: RefCell<frontend_cache::Cache>,
 }
 
 struct Function {
@@ -159,6 +161,7 @@ impl Program {
             symbols,
             functions,
             indexed_sources,
+            frontend: RefCell::default(),
         })
     }
 
@@ -169,7 +172,21 @@ impl Program {
         solve: &mut Solver<'_>,
     ) -> Answer<Vec<u8>> {
         let mut invocation = self.start_text(name, arguments)?;
-        self.resume_text(&mut invocation, solve)
+        if self.indexed_sources.is_empty()
+            || !arguments
+                .first()
+                .is_some_and(|arg| arg.first() == Some(&30))
+        {
+            return self.resume_text(&mut invocation, solve);
+        }
+        let Value::Text(source) = &mut invocation.frames[0].locals[0] else {
+            unreachable!("checked compiler source argument");
+        };
+        invocation.frontend = self.frontend.take();
+        invocation.frontend.bind_source(source);
+        let result = self.resume_text(&mut invocation, solve);
+        self.frontend.replace(invocation.frontend);
+        result
     }
 
     pub fn start_text(&self, name: &str, arguments: &[&[u8]]) -> Answer<Invocation> {

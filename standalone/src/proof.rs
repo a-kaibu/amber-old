@@ -1,4 +1,6 @@
 mod execute;
+#[cfg(not(target_family = "wasm"))]
+mod project_build;
 mod query;
 mod search;
 
@@ -257,6 +259,10 @@ pub(crate) fn verify_source(
 }
 
 pub fn verify(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer<()> {
+    #[cfg(not(target_family = "wasm"))]
+    if project_build::check(program, source, cache)? {
+        return Ok(());
+    }
     with_cache(cache, |solver| verify_source(program, source, solver))
 }
 

@@ -61,12 +61,24 @@ enum Argument {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    primary: Option<Rc<[u8]>>,
     sources: Vec<Rc<[u8]>>,
     values: HashMap<Key, Value>,
     capacity: usize,
 }
 
 impl Cache {
+    pub(super) fn bind_source(&mut self, source: &mut Rc<[u8]>) {
+        if let Some(primary) = &self.primary {
+            if primary.as_ref() == source.as_ref() {
+                *source = Rc::clone(primary);
+                return;
+            }
+            *self = Self::default();
+        }
+        self.primary = Some(Rc::clone(source));
+    }
+
     pub(super) fn key(&mut self, function: usize, args: &[Value]) -> Option<Key> {
         let [Value::Text(source), argument] = args else {
             return None;
