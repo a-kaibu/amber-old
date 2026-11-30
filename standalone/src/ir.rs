@@ -801,23 +801,6 @@ impl Program {
         target: &str,
         encoder: &aot::Encoder<'_, '_>,
     ) -> Answer<Vec<u8>> {
-        if target == "aarch64-macos"
-            && module.imports.values().any(|import| {
-                matches!(
-                    import,
-                    CommandImport::FileRead
-                        | CommandImport::FileWrite
-                        | CommandImport::FileReadAt
-                        | CommandImport::FileStage
-                        | CommandImport::FileCommit
-                        | CommandImport::FileDiscard
-                )
-            })
-        {
-            return Err(format!(
-                "E_AOT_ENTRY: {target} has no AOT file effect runtime"
-            ));
-        }
         match target {
             "x86_64-linux" | "aarch64-linux" | "x86_64-windows" | "aarch64-windows"
             | "aarch64-macos" => aot::native_command::emit(target, module, descriptor, encoder),

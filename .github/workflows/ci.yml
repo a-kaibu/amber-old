@@ -1678,6 +1678,8 @@ jobs:
           test "$(printf 'balance=' | PATH= build/receipt)" = balance=75
           cp build/amber-next build/amber-standalone
           tar -czf build/amber-standalone-aarch64-macos.tar.gz -C build amber-standalone
+      - name: Verify file effects with signed macOS AOT code
+        run: python3 standalone/tests/file-effects.py standalone/target/release/amber-standalone --native-only aarch64-macos
       - name: Exercise signed AOT self-hosting, proof checking and replay
         run: |
           set -eu
