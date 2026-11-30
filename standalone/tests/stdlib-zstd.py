@@ -68,6 +68,19 @@ def skippable(code, payload):
     return bytes((code, 0x2A, 0x4D, 0x18)) + len(payload).to_bytes(4, "little") + payload
 
 
+def block_kinds(frame):
+    flags = frame[4]
+    content_width = (1 if flags & 32 else 0, 2, 4, 8)[flags >> 6]
+    cursor = 5 + int(not flags & 32) + (0, 1, 2, 4)[flags & 3] + content_width
+    while cursor < len(frame):
+        word = int.from_bytes(frame[cursor:cursor + 3], "little")
+        kind = (word >> 1) & 3
+        yield kind
+        cursor += 3 + (1 if kind == 1 else word >> 3)
+        if word & 1:
+            return
+
+
 def compressed_frames():
     rng = random.Random(25878)
     tokens = [rng.randbytes(rng.randrange(4, 27)) for _ in range(37)]
@@ -180,15 +193,16 @@ fn pack(value: String) -> String effects {}
 }
 """, encoding="utf-8")
     certificate = work / "zstd.proof"
-    obligations = invoke(native, "certify", project, certificate)["proved"]
+    cache = work / "proof-cache"
+    obligations = invoke(native, "certify", project, certificate, "--cache", cache)["proved"]
     assert obligations > 0 and invoke(wasi, "audit", project, certificate)["certified"] == obligations
 
     exe = work / ("codec.exe" if windows else "codec")
     p3 = work / "codec.component.wasm"
     browser = work / "codec.wasm"
-    invoke(native, "build", project, "--aot", "--target", target, "-o", exe)
-    invoke(wasi, "build", project, "--aot", "--target", "wasm32-wasip3", "-o", p3)
-    invoke(native, "build", project, "--aot", "--target", "wasm32-browser", "-o", browser)
+    invoke(native, "build", project, "--cache", cache, "--aot", "--target", target, "-o", exe)
+    invoke(wasi, "build", project, "--cache", cache, "--aot", "--target", "wasm32-wasip3", "-o", p3)
+    invoke(native, "build", project, "--cache", cache, "--aot", "--target", "wasm32-browser", "-o", browser)
     hosts = (
         [str(exe.resolve())],
         [wasmtime, "run", str(p3.resolve())],
@@ -209,6 +223,22 @@ fn pack(value: String) -> String effects {}
     advanced_frames = compressed_frames()
     dict_frames, expired_dictionary_frame, small_dictionary = dictionary_frames()
     trained_frame, trained_dictionary, trained_data = dict_frames[1]
+    default_offsets = bytes.fromhex("010000000400000008000000")
+    updated_offsets = bytes.fromhex("03000000070000000d000000")
+    assert trained_dictionary.count(default_offsets) == 1
+    custom_dictionary = trained_dictionary.replace(default_offsets, updated_offsets)
+    custom_offsets_frame = bytes.fromhex("28b52ffd0300fe8bd25e4500000858015401000101")
+    assert reference("zstdDecompressSync", custom_offsets_frame, dictionary=custom_dictionary) == b"XgiXg"
+    rng = random.Random(20261205)
+    far_prefix = rng.randbytes(65530)
+    writer_cases = (
+        (b"abcdefg" * 4096 + b"...suffix", [2]),
+        (rng.randbytes(1536) + (b"needle-amber-compile..." * 90)[:1536], [2]),
+        (far_prefix + far_prefix + b"suffix", [2]),
+        (b"amber-zstd" * 28000, [2, 2, 2]),
+        (rng.randbytes(131072), [0]),
+        (b"\xff" * 131072, [1]),
+    )
     first_frame, first_data = advanced_frames[1]
     second_frame, second_data = advanced_frames[2]
     first_skip = skippable(0x50, b"before")
@@ -237,9 +267,9 @@ fn pack(value: String) -> String effects {}
             frame = bytes.fromhex(call(host, "compress_checksummed", data)["bytes"])
             assert frame[4] & 4 and frame[-4:] == reference("zstdCompressSync", data, checksum=True)[-4:]
             assert reference("zstdDecompressSync", frame) == data
-            assert call(host, "decompress_basic", frame, len(data)) == tag("Ok", wire(data))
+            assert call(host, "decompress", frame, len(data)) == tag("Ok", wire(data))
             tampered = frame[:-1] + bytes([frame[-1] ^ 1])
-            assert call(host, "decompress_basic", tampered, len(data)) == tag("Err", "ChecksumMismatch")
+            assert call(host, "decompress", tampered, len(data)) == tag("Err", "ChecksumMismatch")
         for frame, value in advanced_frames:
             assert call(host, "decompress", frame, len(value)) == tag("Ok", wire(value))
             assert call(host, "decompress", frame, len(value) - 1) == tag("Err", "OutputLimit")
@@ -261,8 +291,16 @@ fn pack(value: String) -> String effects {}
         for frame, dictionary, value in dict_frames:
             assert call(host, "decompress_with_dictionary", frame, dictionary, len(value)) == tag("Ok", wire(value))
             assert call(host, "decompress_with_dictionary", frame, dictionary, len(value) - 1) == tag("Err", "OutputLimit")
+        for value, expected_kinds in writer_cases:
+            frame = bytes.fromhex(call(host, "compress_checksummed", value)["bytes"])
+            assert list(block_kinds(frame)) == expected_kinds
+            if expected_kinds != [0]:
+                assert len(frame) < len(value)
+            assert reference("zstdDecompressSync", frame) == value
+            assert call(host, "decompress", frame, len(value)) == tag("Ok", wire(value))
         assert call(host, "decompress_with_dictionary", expired_dictionary_frame, small_dictionary, 4096) == tag("Err", "Malformed")
         assert call(host, "decompress", trained_frame, len(trained_data)) == tag("Err", "Unsupported")
+        assert call(host, "decompress_with_dictionary", custom_offsets_frame, custom_dictionary, 5) == tag("Ok", "XgiXg")
         wrong_id = trained_dictionary[:4] + bytes([trained_dictionary[4] ^ 1]) + trained_dictionary[5:]
         for wrong in (wrong_id, small_dictionary):
             assert call(host, "decompress_with_dictionary", trained_frame, wrong, len(trained_data)) == tag("Err", "DictionaryMismatch")
@@ -270,6 +308,10 @@ fn pack(value: String) -> String effects {}
             assert call(host, "decompress_with_dictionary", trained_frame, invalid, len(trained_data)) == tag("Err", "InvalidDictionary")
         without_id = trained_frame[:4] + bytes([trained_frame[4] & 252]) + trained_frame[9:]
         assert call(host, "decompress_with_dictionary", without_id, trained_dictionary, len(trained_data)) == tag("Ok", wire(trained_data))
+        raw_frame, raw_dictionary, raw_data = dict_frames[0]
+        colliding_prefix = bytes.fromhex("37a430ec") + raw_dictionary[4:]
+        assert call(host, "decompress_with_raw_dictionary", raw_frame, colliding_prefix, len(raw_data)) == tag("Ok", wire(raw_data))
+        assert call(host, "decompress_with_raw_dictionary", raw_frame, b"1234567", len(raw_data)) == tag("Err", "InvalidDictionary")
         assert call(host, "decompress_with_dictionary", trained_frame + empty_skip + trained_frame, trained_dictionary,
                     2 * len(trained_data)) == tag("Ok", wire(trained_data * 2))
         assert call(host, "decompress_basic", checked_binary, 3) == tag("Ok", wire(binary))
@@ -283,7 +325,7 @@ fn pack(value: String) -> String effects {}
             wire_frame = call(host, "compress", data)
             frame = bytes.fromhex(wire_frame["bytes"])
             assert reference("zstdDecompressSync", frame) == data
-            assert call(host, "decompress_basic", frame, len(data)) == tag("Ok", wire(data))
+            assert call(host, "decompress", frame, len(data)) == tag("Ok", wire(data))
         assert call(host, "compress", b"\xff" * 4) == wire(rle)
         assert call(host, "decompress_basic", many_blocks, 1) == tag("Ok", "z")
         assert call(host, "decompress_basic", mixed_blocks, 5) == tag("Ok", "abczz")

@@ -242,3 +242,105 @@ private fn read_sequence(value: String, first: Int, cursor: Int, literal: Int, m
       None => Option::<Lengths>.None,
   } };
 }
+
+enum Encoding { Code(Int, Int, Int) }
+
+private fn find_code(codes: String, symbol: Int, value: Int) -> Option<Encoding> effects {}
+  decreases 2 * symbol + 2;
+  requires symbol >= -1;
+{
+  let first = 4 * symbol;
+  return if (symbol < 0 || first + 4 > text.length(codes)) { Option::<Encoding>.None }
+  else { choose_code(codes, symbol, value, first) };
+}
+
+private fn choose_code(codes: String, symbol: Int, value: Int, first: Int) -> Option<Encoding> effects {}
+  decreases 2 * symbol + 1;
+  requires symbol >= 0 && 0 <= first && first + 4 <= text.length(codes);
+{
+  let base = text.byte(codes, first + 1) + 256 * text.byte(codes, first + 2) + 65536 * text.byte(codes, first + 3);
+  return if (value < base) { find_code(codes, symbol - 1, value) }
+  else { Option::<Encoding>.Some(Encoding.Code(symbol, value - base, text.byte(codes, first))) };
+}
+
+private fn shift(value: Int, width: Int) -> Int effects {}
+  decreases width;
+  requires 0 <= width && width <= 49;
+{
+  return if (width == 0) { value } else { shift(2 * value, width - 1) };
+}
+
+private fn offset_width(value: Int, count: Int) -> Int effects {}
+  decreases value;
+  requires value >= 1;
+{
+  return if (value == 1) { count } else { offset_width(value / 2, count + 1) };
+}
+
+private fn pack_bits(value: Int, count: Int) -> String effects {}
+  decreases count;
+  requires 0 <= count && count <= 7;
+{
+  return if (count == 0) { "" }
+  else { bytes.from_byte(value % 256) + pack_bits(value / 256, count - 1) };
+}
+
+private fn bit_fields(literal: Int, literal_extra: Int, literal_bits: Int, offset: Int, offset_extra: Int, offset_bits: Int,
+  matched: Int, match_extra: Int, match_bits: Int) -> Option<String> effects {}
+  decreases 51;
+{
+  let width = literal_bits + offset_bits + match_bits;
+  return if (literal_bits < 0 || offset_bits < 0 || match_bits < 0 || width > 49) { Option::<String>.None }
+  else { Option::<String>.Some(pack_fields(literal, literal_extra, literal_bits, offset, offset_extra, offset_bits,
+        matched, match_extra, match_bits)) };
+}
+
+private fn pack_fields(literal: Int, literal_extra: Int, literal_bits: Int, offset: Int, offset_extra: Int, offset_bits: Int,
+  matched: Int, match_extra: Int, match_bits: Int) -> String effects {}
+  decreases 50;
+  requires literal_bits >= 0 && offset_bits >= 0 && match_bits >= 0 && literal_bits + offset_bits + match_bits <= 49;
+{
+  let width = literal_bits + offset_bits + match_bits;
+  let body = literal_extra + shift(match_extra, literal_bits) + shift(offset_extra, literal_bits + match_bits);
+  return "\x01\x54" + bytes.from_byte(literal % 256) + bytes.from_byte(offset % 256)
+  + bytes.from_byte(matched % 256) + pack_bits(body + shift(1, width), (width + 8) / 8);
+}
+
+private fn matching_code(literal: Int, literal_extra: Int, literal_bits: Int, offset: Int, offset_extra: Int, matched: Int) -> Option<String> effects {}
+  decreases 110;
+{
+  return match (find_code(match_codes(), 52, matched)) {
+    Some(parsed) => match (parsed) {
+      Code(symbol, extra, width) => bit_fields(literal, literal_extra, literal_bits, offset, offset_extra, offset, symbol, extra, width),
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn literal_code(literal: Int, offset: Int, offset_extra: Int, matched: Int) -> Option<String> effects {}
+  decreases 111;
+{
+  return match (find_code(literal_codes(), 35, literal)) {
+    Some(parsed) => match (parsed) {
+      Code(symbol, extra, width) => matching_code(symbol, extra, width, offset, offset_extra, matched),
+    },
+    None => Option::<String>.None,
+  };
+}
+
+fn single_sequence(literal: Int, distance: Int, matched: Int) -> Option<String> effects {}
+  decreases 131080;
+{
+  return if (literal < 0 || literal >= 131072 || distance < 1 || distance > 131072 || matched < 3 || matched > 131072) {
+    Option::<String>.None
+  } else { explicit_offset(literal, distance + 3, matched) };
+}
+
+private fn explicit_offset(literal: Int, offset: Int, matched: Int) -> Option<String> effects {}
+  decreases 131077;
+  requires 4 <= offset && offset <= 131075;
+{
+  let width = offset_width(offset, 0);
+  return if (width < 0 || width > 17) { Option::<String>.None }
+  else { literal_code(literal, width, offset - shift(1, width), matched) };
+}

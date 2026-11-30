@@ -352,13 +352,15 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `xxhash.xxh64(value)` と `xxhash.xxh64_seed(value, seed)` はバイト列の XXH64 を返します。seed を省略する場合は 0 です。`Word` は 0 以上 2⁶⁴ 未満の整数です。 [xxHash の XXH64 仕様](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md#xxh64-algorithm-description)
 
-`stdlib` で `zstd` を選ぶと、`zstd.compress(value)` でバイナリを含む `String` を Zstandard の単一フレームに符号化できます。最大 128 KiB のブロックごとに、生データか同一バイトの連長符号化（RLE）を選びます。`zstd.compress_checksummed(value)` は XXH64 の下位 32 ビットをフレーム末尾に付けます。`zstd.decompress_basic(frame, limit)` は生データと RLE で構成された単一フレームを復号し、出力上限、宣言された内容サイズ、チェックサムを検査します。チェックサムが一致しなければ `ChecksumMismatch` が返ります。圧縮ブロック、辞書を指定するフレーム、スキップ可能フレームには `Unsupported` を返します。 [RFC 8878 §3.1.1](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1)
+`stdlib` で `zstd` を選ぶと、`zstd.compress(value)` でバイナリを含む `String` を Zstandard の単一フレームに符号化できます。最大128 KiB のブロックごとに、生データ、同一バイトの連長符号化（RLE）、または LZ77 の一致をひとつ含む圧縮ブロックを選びます。`zstd.compress_checksummed(value)` は XXH64 の下位 32 ビットをフレーム末尾に付けます。`zstd.decompress_basic(frame, limit)` は生データと RLE で構成された単一フレームを復号し、出力上限、宣言された内容サイズ、チェックサムを検査します。チェックサムが一致しなければ `ChecksumMismatch` が返ります。圧縮ブロック、辞書を指定するフレーム、スキップ可能フレームには `Unsupported` を返します。 [RFC 8878 §3.1.1](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1)
 
 `zstd.frame_header(input, offset)` は通常フレームのウィンドウサイズ、内容サイズ、辞書 ID、チェックサムの有無と最初のブロック位置を読み取ります。スキップ可能フレームでは末尾の位置を返します。`zstd.block_header(input, offset)` はブロックの種別、ペイロード範囲、最終ブロックかどうかを読み取ります。これらの読み取りで、不明な形式や途切れたヘッダーは `None` になります。 [RFC 8878 §3](https://www.rfc-editor.org/rfc/rfc8878.html#section-3)
 
 `zstd.decompress(input, limit)` は、単一または連結されたフレームを入力順に展開し、スキップ可能フレームを読み飛ばします。チェックサムをフレームごとに検査し、連結後の出力全体に上限を適用します。圧縮ブロックは生データ、RLE、Huffman のリテラルに対応しています。Huffman の重みは直接表現と FSE 符号化に対応し、1本または4本のビット列を読みます。同じフレーム内で過去のブロックのデータ、復号表、繰り返しオフセットを参照できます。辞書を指定するフレームには `Unsupported` を返します。 [RFC 8878 §3.1](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1)
 
 `zstd.decompress_with_dictionary(input, dictionary, limit)` は、生データの辞書と学習済み辞書を使って展開します。学習済み辞書から Huffman・FSE 表と繰り返しオフセットを読み込み、フレームに辞書 ID があれば一致を検査します。形式が壊れた辞書や8バイト未満の辞書は `InvalidDictionary`、ID が違う場合は `DictionaryMismatch` を返します。 [RFC 8878 §5](https://www.rfc-editor.org/rfc/rfc8878.html#section-5)
+
+`zstd.decompress_with_raw_dictionary(input, dictionary, limit)` は、辞書を生データとして指定する API です。先頭4バイトが学習済み辞書の識別値と一致する生データも扱えます。
 
 `zstd_fse` は確率分布ヘッダーを読み、状態ごとのシンボル、消費ビット数、次の状態の基準値を持つ FSE 復号表を生成します。`step` は表と後方ビット列からシンボル、次の状態、次のビット位置を返します。入力の欠落やシンボル数・精度の上限超過は `None` です。 [RFC 8878 §4.1](https://www.rfc-editor.org/rfc/rfc8878.html#section-4.1)
 
