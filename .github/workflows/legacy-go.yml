@@ -1,0 +1,40 @@
+name: Amber Legacy Go
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/legacy-go.yml
+      - bootstrap/**
+      - compiler/**
+      - examples/**
+      - go.mod
+      - go.sum
+  pull_request:
+    paths:
+      - .github/workflows/legacy-go.yml
+      - bootstrap/**
+      - compiler/**
+      - examples/**
+      - go.mod
+      - go.sum
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap-and-verify:
+    runs-on: ubuntu-latest
+    env:
+      AMBER_REQUIRE_Z3: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - run: go vet ./...
+      - run: go test -count=1 ./...
