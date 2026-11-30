@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 pub(in crate::ir) mod aarch64;
 pub(super) mod bounds;
+pub(super) mod integer_command;
 pub(in crate::ir) mod macho;
 mod operations;
 pub(in crate::ir) mod pe;
@@ -75,34 +76,6 @@ fn link_elf(compiler: &Program, code: &[u8], architecture: &[u8]) -> Answer<Vec<
         &[code, architecture],
         &mut crate::no_solver,
     )
-}
-
-pub(super) fn integer_command(
-    module: &ssa::Module,
-    name: &str,
-    (minimum, maximum): (i64, i64),
-    encoder: &Encoder<'_, '_>,
-) -> Answer<Vec<u8>> {
-    let mut prefix = Vec::new();
-    prefix.extend([0x48, 0x8d, 0x3d, 0, 0, 0, 0]); // lea rdi, [rip + compute]
-    prefix.extend([0x48, 0x8d, 0x35, 0, 0, 0, 0]); // lea rsi, [rip + name]
-    prefix.extend([0x48, 0xba]); // movabs rdx, minimum
-    prefix.extend(minimum.to_le_bytes());
-    prefix.extend([0x48, 0xb9]); // movabs rcx, maximum
-    prefix.extend(maximum.to_le_bytes());
-    prefix.extend([0x4c, 0x8b, 0x04, 0x24]); // mov r8, [rsp] (argc)
-    prefix.extend([0xe8, 2, 0, 0, 0, 0x0f, 0x0b]); // call runner; ud2
-    prefix.extend(include_bytes!("aot/integer_command/entry.bin"));
-    let label = prefix.len();
-    prefix.extend(name.as_bytes());
-    prefix.push(0);
-    let thunk = prefix.len();
-    prefix.push(0x57); // push rdi for the Amber ABI
-    prefix[3..7].copy_from_slice(&((thunk - 7) as i32).to_le_bytes());
-    prefix[10..14].copy_from_slice(&((label - 14) as i32).to_le_bytes());
-    let result = [0x48, 0x83, 0xc4, 0x08, 0xc3]; // add rsp, 8; ret
-    let code = x86_code::emit_entry(module, prefix, &result, Width::Word, encoder)?;
-    link_elf(encoder.compiler, &code, b"x86_64")
 }
 
 fn numeric_tag(builtin: Builtin) -> u8 {

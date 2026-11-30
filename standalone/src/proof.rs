@@ -12,7 +12,6 @@ pub(crate) use query::text::encode as text_literal;
 
 use crate::ir::{Answer, Program};
 use num_bigint::BigInt;
-use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
 use query::{Query, Row, Sort};
 use serde::{Deserialize, Serialize};
@@ -24,64 +23,8 @@ use std::path::Path;
 const FORMAT: &str = "amber-proof-ir-v1";
 const CACHE_FORMAT: &str = "amber-proof-normalized-v1";
 
-pub(crate) fn single_integer_interval(name: &str, predicate: &str) -> Answer<(i64, i64)> {
-    let query = query::read(
-        format!("(declare-const {name} Int)\n(assert {predicate})\n(check-sat)\n").as_bytes(),
-    )?;
-    if query.variables.len() != 1 || query.variables.get(name) != Some(&Sort::Int) {
-        return Err("E_AOT_ENTRY: expected a linear integer input predicate".into());
-    }
-    let mut intervals = Vec::new();
-    for branch in query.branches {
-        let mut lower = None::<BigInt>;
-        let mut upper = None::<BigInt>;
-        let mut impossible = false;
-        for row in branch {
-            if let Some(coefficient) = row.coefficients.get(name) {
-                if coefficient.is_negative() {
-                    lower = Some(lower.map_or_else(
-                        || row.bound.div_ceil(coefficient),
-                        |old| old.max(row.bound.div_ceil(coefficient)),
-                    ));
-                } else {
-                    upper = Some(upper.map_or_else(
-                        || row.bound.div_floor(coefficient),
-                        |old| old.min(row.bound.div_floor(coefficient)),
-                    ));
-                }
-            } else if row.bound.is_negative() {
-                impossible = true;
-                break;
-            }
-        }
-        if impossible {
-            continue;
-        }
-        let (Some(lower), Some(upper)) = (lower, upper) else {
-            return Err("E_AOT_ENTRY: integer command inputs must have finite bounds".into());
-        };
-        if lower <= upper {
-            let to_i64 = |value: BigInt| {
-                i64::try_from(value).map_err(
-                    |_| "E_AOT_ENTRY: integer command inputs must fit signed 64-bit integers",
-                )
-            };
-            intervals.push((to_i64(lower)?, to_i64(upper)?));
-        }
-    }
-    intervals.sort_unstable();
-    let mut intervals = intervals.into_iter();
-    let (minimum, mut maximum) = intervals
-        .next()
-        .ok_or("E_AOT_ENTRY: empty integer input domain")?;
-    for (low, high) in intervals {
-        if low > maximum.saturating_add(1) {
-            return Err("E_AOT_ENTRY: integer command input bounds must form one interval".into());
-        }
-        maximum = maximum.max(high);
-    }
-    Ok((minimum, maximum))
-}
+mod integer_guard;
+pub(crate) use integer_guard::IntegerGuard;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

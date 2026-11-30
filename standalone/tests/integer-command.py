@@ -24,6 +24,8 @@ def invoke(host, *arguments, request=None, success=True):
 def input_for(number, function="main", **extra):
     return json.dumps(dict(function=function, args=[number], **extra)).encode()
 
+def for_arguments(*arguments):
+    return json.dumps(dict(function="main", args=arguments)).encode()
 
 with tempfile.TemporaryDirectory(prefix="integer-command-", dir="build") as directory:
     work = pathlib.Path(directory)
@@ -98,10 +100,81 @@ fn main(input: Int) -> Int effects {}
     for incompatible in [
         definition.replace("return input;", "return input + 1;"),
         definition.replace("input >= -9223372036854775808 && input <= 9223372036854775807", "true"),
-        definition.replace("input >= -9223372036854775808 && input <= 9223372036854775807", "input == 1 || input == 3"),
     ]:
         full.write_text(incompatible)
         result = invoke(native, "build", project, "--aot", "-o", work / "invalid", success=False)
         assert b"E_AOT_" in result.stderr and not (work / "invalid").exists(), result
+    full.write_text(definition.replace(
+        "input >= -9223372036854775808 && input <= 9223372036854775807",
+        "input == 1 || input == 3",
+    ))
+    invoke(native, "build", project, "--aot", "-o", machine)
+    for number in [1, 3]:
+        assert invoke([machine], request=input_for(number, "wide.main")).stdout == f"{number}\n".encode()
+    denied = invoke([machine], request=input_for(2, "wide.main"), success=False)
+    assert b"E_PRECONDITION" in denied.stderr
+
+    source.write_text("""module withdrawal layer app;
+type Balance = Int where self >= 0 && self <= 1000;
+fn main(balance: Balance, amount: Int, fee: Int) -> Int effects {}
+    requires amount >= 0 && fee >= 0;
+    requires amount + fee <= balance;
+    requires fee != 1 || amount != 0;
+{ return balance - amount - fee; }
+""")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    invoke(wasi, "build", source, "--aot", "--target", "x86_64-linux", "-o", cross)
+    assert machine.read_bytes() == cross.read_bytes()
+    invoke(native, "build", source, *options, "-o", fallback)
+    for arguments in [(100, 25, 1), (1000, 1000, 0), (1000, 0, 1000), (0, 0, 0), (1, 1, 0)]:
+        request = for_arguments(*arguments)
+        assert invoke([machine], request=request).stdout == invoke([fallback], request=request).stdout
+    for arguments in [(100, 100, 1), (1001, 0, 0), (10, -1, 1), (10, 0, 1), (1, 0, -1)]:
+        request = for_arguments(*arguments)
+        assert b"E_PRECONDITION" in invoke([machine], request=request, success=False).stderr
+        invoke([fallback], request=request, success=False)
+    for arguments in [(9, 1), (9, 1, 2, 3)]:
+        assert b"E_INPUT" in invoke([machine], request=for_arguments(*arguments), success=False).stderr
+
+    source.write_text("""module wide layer app;
+type Signed = Int where self >= -9223372036854775808 && self <= 9223372036854775807;
+fn main(left: Signed, right: Signed) -> Int effects {}
+    requires left - right <= 9223372036854775807;
+{ return left; }
+""")
+    invoke(native, "build", source, "--aot", "-o", machine)
+    low, high = -(1 << 63), (1 << 63) - 1
+    for left, right in [(low, high), (high, 0), (low, low), (high, -1), (high, low)]:
+        admissible = left - right <= high
+        result = invoke([machine], request=for_arguments(left, right), success=admissible)
+        if admissible:
+            assert result.stdout == f"{left}\n".encode()
+        else:
+            assert b"E_PRECONDITION" in result.stderr
+
+    source.write_text("""module quotient layer app;
+type Signed = Int where self >= -9223372036854775808 && self <= 9223372036854775807;
+fn main(value: Signed, divisor: Int) -> Int effects {}
+    requires divisor == -3 || divisor == 3;
+{ return value / divisor; }
+""")
+    invoke(native, "build", source, "--aot", "-o", machine)
+    for value in [low, -10, 0, 10, high]:
+        for divisor in [-3, 3]:
+            expected = (value // 3) * (1 if divisor > 0 else -1)
+            assert invoke([machine], request=for_arguments(value, divisor)).stdout == f"{expected}\n".encode()
+    assert b"E_PRECONDITION" in invoke([machine], request=for_arguments(1, 0), success=False).stderr
+
+    names = [f"value{index}" for index in range(17)]
+    parameters = ", ".join(f"{name}: Bit" for name in names)
+    values = " + ".join(f"{name} * {index + 1}" for index, name in enumerate(names))
+    source.write_text(f"""module wideargs layer app;
+type Bit = Int where self >= 0 && self <= 1;
+fn main({parameters}) -> Int effects {{}} {{ return {values}; }}
+""")
+    invoke(native, "build", source, "--aot", "-o", machine)
+    bits = [int(index % 3 == 1) for index in range(len(names))]
+    expected = sum(index * bit for index, bit in enumerate(bits, 1))
+    assert invoke([machine], request=for_arguments(*bits)).stdout == f"{expected}\n".encode()
 
 print("Amber linked and executed verified integer commands without embedded IR")

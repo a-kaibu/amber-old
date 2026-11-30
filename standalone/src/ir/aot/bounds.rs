@@ -73,32 +73,31 @@ pub(in crate::ir) fn check(program: &Program, module: &ssa::Module, width: Width
 }
 
 pub(in crate::ir) fn measure(program: &Program, module: &ssa::Module, width: u64) -> Answer<u64> {
-    measure_entry(program, module, width, Vec::new())
+    measure_entries(program, module, width, [Vec::new()])
 }
 
-pub(in crate::ir) fn check_input(
+pub(in crate::ir) fn check_inputs<'a>(
     program: &Program,
     module: &ssa::Module,
-    min: i64,
-    max: i64,
+    alternatives: impl IntoIterator<Item = &'a [(i64, i64)]>,
 ) -> Answer<()> {
-    measure_entry(
-        program,
-        module,
-        64,
-        vec![Range {
-            low: min.into(),
-            high: max.into(),
-        }],
-    )
-    .map(|_| ())
+    let inputs = alternatives.into_iter().map(|ranges| {
+        ranges
+            .iter()
+            .map(|&(min, max)| Range {
+                low: min.into(),
+                high: max.into(),
+            })
+            .collect()
+    });
+    measure_entries(program, module, 64, inputs).map(|_| ())
 }
 
-fn measure_entry(
+fn measure_entries(
     program: &Program,
     module: &ssa::Module,
     width: u64,
-    inputs: Vec<Range>,
+    inputs: impl IntoIterator<Item = Vec<Range>>,
 ) -> Answer<u64> {
     let mut required = 2;
     for (&index, function) in &module.functions {
@@ -118,7 +117,9 @@ fn measure_entry(
         computed: BTreeMap::new(),
         fuel: 1_000_000,
     };
-    bounds.call(module.entry, inputs, 0)?;
+    for arguments in inputs {
+        bounds.call(module.entry, arguments, 0)?;
+    }
     Ok(bounds.required)
 }
 

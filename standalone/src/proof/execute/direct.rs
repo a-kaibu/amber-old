@@ -24,10 +24,13 @@ impl Executable {
         let Some((entry, main)) = self.main_function()? else {
             return Ok(None);
         };
-        let [parameter] = main.parameters.as_slice() else {
-            return Ok(None);
-        };
-        if parameter.layout != int_layout() || main.layout != int_layout() {
+        if main.parameters.is_empty()
+            || main.layout != int_layout()
+            || main
+                .parameters
+                .iter()
+                .any(|parameter| parameter.layout != int_layout())
+        {
             return Ok(None);
         }
         let name = main
@@ -43,12 +46,17 @@ impl Executable {
         {
             return Err("E_AOT_ENTRY: an integer command needs a single public entry point".into());
         }
-        let requirement = integer_condition(&main.requires, &parameter.name)?;
+        let names = main
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .collect::<Vec<_>>();
+        let requirement = integer_condition(&main.requires, &names)?;
         let predicate = format!("(and {} {requirement})", main.domain);
-        let range = super::super::single_integer_interval(&parameter.name, &predicate)?;
+        let guard = super::super::IntegerGuard::compile(&names, &predicate)?;
         Lower::new(&self.0, entry)
             .program()?
-            .emit_integer_command(target, name, range, compiler, cache)
+            .emit_integer_command(target, name, &guard, compiler, cache)
             .map(Some)
     }
 
@@ -63,12 +71,14 @@ impl Executable {
     }
 }
 
-fn integer_condition(value: &Json, name: &str) -> Answer<String> {
+fn integer_condition(value: &Json, names: &[&str]) -> Answer<String> {
     if let Some(value) = value.as_bool() {
         return Ok(value.to_string());
     }
     match array(value)? {
-        [tag, operand] if tag == "var" && string(operand)? == name => Ok(name.to_owned()),
+        [tag, operand] if tag == "var" && names.contains(&string(operand)?) => {
+            Ok(string(operand)?.to_owned())
+        }
         [tag, operand] if tag == "int" => {
             let number: BigInt = string(operand)?
                 .parse()
@@ -77,7 +87,7 @@ fn integer_condition(value: &Json, name: &str) -> Answer<String> {
         }
         [tag, operand] if tag == "!" || tag == "-" => {
             let op = if tag == "!" { "not" } else { "-" };
-            Ok(format!("({op} {})", integer_condition(operand, name)?))
+            Ok(format!("({op} {})", integer_condition(operand, names)?))
         }
         [tag, left, right] => {
             let op = match string(tag)? {
@@ -90,8 +100,8 @@ fn integer_condition(value: &Json, name: &str) -> Answer<String> {
             };
             Ok(format!(
                 "({op} {} {})",
-                integer_condition(left, name)?,
-                integer_condition(right, name)?
+                integer_condition(left, names)?,
+                integer_condition(right, names)?
             ))
         }
         _ => Err("E_AOT_ENTRY: unsupported integer command precondition".into()),

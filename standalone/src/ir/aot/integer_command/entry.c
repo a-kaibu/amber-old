@@ -1,7 +1,7 @@
 /* Freestanding x86-64 Linux startup code. The compiler links the Amber body. */
 typedef unsigned long u64;
 typedef long i64;
-typedef i64 (*compute_fn)(i64);
+typedef int (*checked_fn)(const i64 *, i64 *);
 
 static inline i64 io(i64 service, i64 fd, const char *bytes, u64 length) {
     i64 result;
@@ -28,7 +28,7 @@ static int output(i64 fd, const char *bytes, u64 left) {
 }
 
 __attribute__((noreturn)) static void input_error(void) {
-    static const char message[] = "amber: E_INPUT: expected a function name and one JSON integer\n";
+    static const char message[] = "amber: E_INPUT: expected the function name and its JSON integer arguments\n";
     output(2, message, sizeof(message) - 1);
     finish(1);
 }
@@ -151,14 +151,14 @@ static void word(struct stream *stream, const char *expected) {
 }
 
 struct request {
-    i64 input;
     u64 seed;
     int trace;
 };
 
-static struct request request(struct stream *stream, const char *name) {
+static void request(struct stream *stream, const char *name, i64 *inputs, u64 arity, struct request *call) {
     int seen = 0;
-    struct request call = {0, 1, 0};
+    call->seed = 1;
+    call->trace = 0;
     expect(stream, '{');
     do {
         int field = key(stream);
@@ -169,7 +169,10 @@ static struct request request(struct stream *stream, const char *name) {
             expect_name(stream, name);
         } else if (field == 2) {
             expect(stream, '[');
-            call.input = integer(stream);
+            for (u64 index = 0; index < arity; index++) {
+                if (index) expect(stream, ',');
+                inputs[index] = integer(stream);
+            }
             expect(stream, ']');
         } else if (field == 4) {
             if (space(stream) == 'n') {
@@ -178,18 +181,17 @@ static struct request request(struct stream *stream, const char *name) {
                 if (peek(stream) == '-') input_error();
                 i64 seed = integer(stream);
                 if (seed > 0xffffffffL) input_error();
-                call.seed = (u64)seed;
+                call->seed = (u64)seed;
             }
         } else {
-            call.trace = space(stream) == 't';
-            word(stream, call.trace ? "true" : "false");
+            call->trace = space(stream) == 't';
+            word(stream, call->trace ? "true" : "false");
         }
         if (space(stream) == '}') break;
         expect(stream, ',');
     } while (1);
     expect(stream, '}');
     if ((seen & 3) != 3 || space(stream) != -1) input_error();
-    return call;
 }
 
 static char *decimal(char *end, i64 number) {
@@ -203,17 +205,19 @@ static char *decimal(char *end, i64 number) {
 }
 
 __attribute__((noreturn, section(".text.amber_entry")))
-void amber_entry(compute_fn compute, const char *name, i64 min, i64 max, u64 argc) {
-    if (argc != 1) input_error();
+void amber_entry(checked_fn checked, const char *name, u64 arity, u64 argc) {
+    if (argc != 1 || arity == 0) input_error();
     struct stream stream;
     stream.position = stream.length = 0;
-    struct request call = request(&stream, name);
-    if (call.input < min || call.input > max) {
-        static const char message[] = "amber: E_PRECONDITION: input outside the verified interval\n";
+    i64 inputs[arity];
+    struct request call;
+    request(&stream, name, inputs, arity, &call);
+    i64 result;
+    if (!checked(inputs, &result)) {
+        static const char message[] = "amber: E_PRECONDITION: arguments violate the verified input contract\n";
         output(2, message, sizeof(message) - 1);
         finish(1);
     }
-    i64 result = compute(call.input);
     char bytes[21];
     char *end = bytes + sizeof(bytes);
     char *start = decimal(end, result);

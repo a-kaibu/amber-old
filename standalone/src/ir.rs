@@ -396,7 +396,7 @@ impl Program {
         &self,
         target: &str,
         name: &str,
-        range: (i64, i64),
+        guard: &crate::proof::IntegerGuard,
         compiler: &Program,
         cache: Option<&crate::artifact_cache::Cache<'_>>,
     ) -> Answer<Vec<u8>> {
@@ -404,12 +404,16 @@ impl Program {
             return Err("E_AOT_ENTRY: integer commands currently require x86_64-linux".into());
         }
         let entry = self.symbols.lookup_function("a_main")?;
-        if !self.symbols.signatures[entry].accepts(1, Kind::Int) {
-            return Err("E_AOT_ENTRY: expected main(Int) -> Int".into());
+        if !self.symbols.signatures[entry].accepts(guard.arity, Kind::Int) {
+            return Err("E_AOT_ENTRY: expected an integer command entry".into());
         }
         let module = ssa::Module::lower(self, entry)?;
-        aot::bounds::check_input(self, &module, range.0, range.1)?;
-        aot::integer_command(&module, name, range, &aot::Encoder { compiler, cache })
+        aot::bounds::check_inputs(
+            self,
+            &module,
+            guard.branches.iter().map(|branch| branch.ranges.as_slice()),
+        )?;
+        aot::integer_command::emit(&module, name, guard, &aot::Encoder { compiler, cache })
     }
 }
 

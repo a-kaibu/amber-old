@@ -69,18 +69,19 @@ wasmtime run build/truth.component.wasm
 
 `build PROJECT` は実行中のプラットフォーム向けにビルドします。`wasm32-wasip3` は `wasm32-wasi` と同じ出力を生成します。直接コード生成の対象外では、検証済みの実行計画とスタンドアロン実行器を成果物に組み込みます。`--aot` を指定すると直接コード生成が可能な場合だけビルドします。
 
-x86-64 Linux の `--aot` は、唯一の公開入口が純粋な `main(Int) -> Int` のコマンドにも対応します。引数の篩型と事前条件が符号付き 64 ビット内の一つの連続区間を表し、計算が同じ幅で安全に収まることを検査します。生成物は標準入力で `function` と整数1個の `args` を受け付け、任意の `seed` と `trace` も使えます。ディレクトリのプロジェクトでは `function` にモジュール修飾名を指定します。
+x86-64 Linux の `--aot` は、唯一の公開入口が整数の引数と戻り値を持つ純粋な `main` のコマンドにも対応します。引数の篩型と線形の事前条件を組み合わせ、許容される引数と本体の計算が符号付き 64 ビットに収まることを検査します。引数同士を比較する条件や論理和も入口の機械語に組み込みます。生成物は標準入力で `function` と整数の配列 `args` を受け付けます。`seed` と `trace` は省略できます。ディレクトリのプロジェクトでは `function` にモジュール修飾名を指定します。
 
 ```amber
 module command layer app;
-fn main(input: Int) -> Int effects {}
-    requires input >= -1000 && input <= 1000;
-{ return input * 2; }
+type Balance = Int where self >= 0 && self <= 1000000;
+fn main(balance: Balance, amount: Int) -> Int effects {}
+    requires amount >= 0 && amount <= balance;
+{ return balance - amount; }
 ```
 
 ```sh
 "$amber" build command.amber --aot --target x86_64-linux -o build/command
-printf '%s\n' '{"function":"main","args":[21]}' | build/command
+printf '%s\n' '{"function":"main","args":[100,25]}' | build/command
 ```
 
 この入口の入出力コードを変更した場合は、Linux 上で `sh standalone/src/ir/aot/integer_command/rebuild.sh` を実行して同梱の機械語を更新します。
