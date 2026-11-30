@@ -253,6 +253,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("deflate_write");
         names.insert("strings");
     }
+    if names.contains("http") {
+        names.insert("http_chunked");
+        names.insert("http_head");
+    }
+    if names.contains("http_chunked") || names.contains("http_head") {
+        names.insert("http_syntax");
+    }
     if names.contains("deflate") {
         names.insert("deflate_dynamic");
         names.insert("deflate_symbol");
@@ -317,6 +324,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "deflate_symbol" => Ok(include_bytes!("../../stdlib/deflate_symbol.amber").as_slice()),
             "deflate_write" => Ok(include_bytes!("../../stdlib/deflate_write.amber").as_slice()),
             "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
+            "http" => Ok(include_bytes!("../../stdlib/http.amber").as_slice()),
+            "http_chunked" => Ok(include_bytes!("../../stdlib/http_chunked.amber").as_slice()),
+            "http_head" => Ok(include_bytes!("../../stdlib/http_head.amber").as_slice()),
+            "http_syntax" => Ok(include_bytes!("../../stdlib/http_syntax.amber").as_slice()),
             "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
             "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),

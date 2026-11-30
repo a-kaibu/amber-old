@@ -1,0 +1,108 @@
+module http_head layer stdlib;
+
+enum RequestLine { Target(String, String) }
+enum Headers { Frame(Int, Int, Bool), Pending, Broken, Unsupported }
+
+fn request_line(value: String, last: Int) -> Option<RequestLine> effects {}
+  decreases 2 * text.length(value) + 10;
+{
+  let space = if (0 <= last && last <= text.length(value)) { http_syntax.find(value, 0, last, 32) } else { -1 };
+  return if (space <= 0 || space + 1 >= last || last > text.length(value)) { Option::<RequestLine>.None }
+  else { request_target(value, last, space, http_syntax.find(value, space + 1, last - space - 1, 32)) };
+}
+
+private fn request_target(value: String, last: Int, method_end: Int, target_end: Int) -> Option<RequestLine> effects {}
+  decreases text.length(value) + 5;
+  requires 0 < method_end && method_end < last && last <= text.length(value);
+{
+  return if (target_end <= method_end + 1 || target_end + 9 != last) { Option::<RequestLine>.None }
+  else { if (text.slice(value, target_end + 1, last) == "HTTP/1.1"
+      && http_syntax.token(value, 0, method_end)
+      && http_syntax.target_bytes(value, method_end + 1, target_end - method_end - 1)) {
+      Option::<RequestLine>.Some(RequestLine.Target(text.slice(value, 0, method_end), text.slice(value, method_end + 1, target_end)))
+    } else { Option::<RequestLine>.None } };
+}
+
+fn response_status(value: String, last: Int) -> Option<Int> effects {}
+  decreases 2 * text.length(value) + 10;
+{
+  return if (last < 13 || last > text.length(value)) { Option::<Int>.None }
+  else { if (text.slice(value, 0, 9) != "HTTP/1.1 " || text.byte(value, 12) != 32
+      || !http_syntax.field_bytes(value, 13, last - 13)) {
+      Option::<Int>.None
+    } else { valid_status(http_syntax.unsigned(value, 9, 12, 10, 599)) } };
+}
+
+private fn valid_status(code: Option<Int>) -> Option<Int> effects {} {
+  return match (code) {
+    Some(status) => if (100 <= status && status <= 599) { code } else { Option::<Int>.None },
+    None => Option::<Int>.None,
+  };
+}
+
+private fn walk(value: String, first: Int, stop: Int, cap: Int, needs_host: Bool, has_host: Bool, size: Int,
+  chunked: Bool, budget: Int) -> Headers effects {}
+  decreases 4 * budget + 4 * text.length(value) + 128;
+  requires budget >= 0 && cap >= 0;
+{
+  return if (budget == 0) { Headers.Broken }
+  else { match (http_syntax.line(value, first, stop)) {
+      Pending => Headers.Pending,
+      Broken => Headers.Broken,
+      End(last) => if (first == last) {
+        if (needs_host && !has_host) { Headers.Broken } else { Headers.Frame(last + 2, size, chunked) }
+      } else { read_field(value, first, last, stop, cap, needs_host, has_host, size, chunked, budget) },
+  } };
+}
+
+private fn read_field(value: String, first: Int, last: Int, stop: Int, cap: Int, needs_host: Bool, has_host: Bool,
+  size: Int, chunked: Bool, budget: Int) -> Headers effects {}
+  decreases 4 * budget + 4 * text.length(value) + 127;
+  requires budget > 0 && cap >= 0;
+{
+  return match (http_syntax.field(value, first, last)) {
+    Some(field) => match (field) {
+      At(name_end, begin, end) => classify(value, first, name_end, begin, end, last + 2, stop, cap, needs_host, has_host,
+        size, chunked, budget),
+    },
+    None => Headers.Broken,
+  };
+}
+
+private fn checked_length(value: String, next: Int, stop: Int, cap: Int, needs_host: Bool, has_host: Bool,
+  budget: Int, parsed: Option<Int>) -> Headers effects {}
+  requires budget > 0 && cap >= 0;
+{
+  return match (parsed) {
+    None => Headers.Broken,
+    Some(count) => walk(value, next, stop, cap, needs_host, has_host, count, false, budget - 1),
+  };
+}
+
+private fn classify(value: String, first: Int, name_end: Int, begin: Int, end: Int, next: Int, stop: Int, cap: Int,
+  needs_host: Bool, has_host: Bool, size: Int, chunked: Bool, budget: Int) -> Headers effects {}
+  decreases 4 * budget + 4 * text.length(value) + 126;
+  requires budget > 0 && cap >= 0;
+{
+  return if (http_syntax.equal_name(value, first, name_end, "content-length")) {
+    if (size >= 0 || chunked) { Headers.Broken }
+    else { checked_length(value, next, stop, cap, needs_host, has_host, budget, http_syntax.unsigned(value, begin, end, 10, cap)) }
+  } else { if (http_syntax.equal_name(value, first, name_end, "transfer-encoding")) {
+      if (chunked || size >= 0 || begin == end) { Headers.Broken }
+      else { if (http_syntax.equal_name(value, begin, end, "chunked")) {
+          walk(value, next, stop, cap, needs_host, has_host, size, true, budget - 1)
+        } else { Headers.Unsupported } }
+    } else { if (needs_host && http_syntax.equal_name(value, first, name_end, "host")) {
+        if (has_host || begin < 0 || begin >= end || end > text.length(value)
+          || !http_syntax.target_bytes(value, begin, end - begin)
+          || http_syntax.find(value, begin, end - begin, 44) >= 0) { Headers.Broken }
+        else { walk(value, next, stop, cap, needs_host, true, size, chunked, budget - 1) }
+      } else { walk(value, next, stop, cap, needs_host, has_host, size, chunked, budget - 1) } } };
+}
+
+fn headers(value: String, first: Int, stop: Int, cap: Int, needs_host: Bool) -> Headers effects {}
+  decreases 8 * text.length(value) + 133;
+{
+  return if (first < 0 || first > stop || stop > text.length(value) || cap < 0) { Headers.Broken }
+  else { walk(value, first, stop, cap, needs_host, false, -1, false, stop - first + 1) };
+}

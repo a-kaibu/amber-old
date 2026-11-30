@@ -352,6 +352,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` で `sha256` を選ぶと、`sha256.digest(value)` で32バイトの SHA-256 ダイジェストを計算できます。分割入力は `sha256.init()` から始め、`sha256.update(context, chunk)` の戻り値を次の呼び出しに渡し、最後に `sha256.finish(context)` を呼び出します。コンテキストはハッシュの中間状態と最大63バイトの未処理データを保持します。 [NIST FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final)
 
+`stdlib` で `http` を選ぶと、受信したバイト列から HTTP/1.1 のメッセージを1件読み取れます。`http.read_request(input, header_limit, body_limit)` はメソッド、リクエストターゲット、ヘッダー、本体、消費バイト数を返します。`http.read_response(input, request_method, eof, header_limit, body_limit)` はステータス、ヘッダー、本体、消費バイト数を返します。接続の終了で本体の終わりが決まるレスポンスでは、入力が終了した時点で `eof` を `true` にします。`http.header_at(headers, offset)` はヘッダー1行分の名前、前後の空白を除いた値、次の位置を返します。 [RFC 9112 §2–§6](https://www.rfc-editor.org/rfc/rfc9112.html#section-2)
+
+固定長と chunked の本体を読み取り、chunked の拡張とトレーラーの構文も検査します。本体の上限は復号後に適用し、ヘッダーの上限は最初のヘッダー部、各チャンクのサイズ行、トレーラー部に適用します。重複した `Content-Length`、`Content-Length` と `Transfer-Encoding` の併用、不正な改行はエラーになります。本体を持たないレスポンスはヘッダー末尾で読み取りを終えます。 [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) [RFC 9112 §6.3・§7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
+
 `xxhash.xxh64(value)` と `xxhash.xxh64_seed(value, seed)` はバイト列の XXH64 を返します。seed を省略する場合は 0 です。`Word` は 0 以上 2⁶⁴ 未満の整数です。 [xxHash の XXH64 仕様](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md#xxh64-algorithm-description)
 
 `stdlib` で `gzip` を選ぶと、`gzip.compress(value)` でバイナリを含む `String` を単一の gzip メンバーに符号化できます。LZ77 の一致を固定 Huffman ブロックとして符号化し、出力が小さくなる場合に採用します。ほかの入力には非圧縮 DEFLATE ブロックを使います。`gzip.decompress(input, limit)` は非圧縮ブロック、固定および動的 Huffman ブロックを展開し、同じメンバー内ではブロックをまたぐ最大32 KiB の履歴参照を処理します。連結メンバーは順に展開し、出力全体に上限を適用します。gzip ヘッダーの補助フィールドとヘッダー CRC、各メンバーの CRC-32 と ISIZE も検査します。 [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html) [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952.html)

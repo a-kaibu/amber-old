@@ -1,0 +1,170 @@
+module http layer stdlib;
+
+enum Error { Incomplete, Malformed, HeaderLimit, BodyLimit, UnsupportedCoding }
+enum Request { Message(String, String, String, String, Int) }
+enum Response { Message(Int, String, String, Int) }
+enum Field { Header(String, String, Int) }
+enum Payload { Complete(String, Int), Failed(Error) }
+
+private fn bounded_stop(value: String, max_header: Int) -> Int effects {} {
+  let size = text.length(value);
+  return if (max_header < size) { max_header } else { size };
+}
+
+private fn incomplete(value: String, max_header: Int, eof: Bool) -> Error effects {} {
+  return if (text.length(value) >= max_header) { Error.HeaderLimit }
+  else { if (eof) { Error.Malformed } else { Error.Incomplete } };
+}
+
+private fn from_chunked(value: String, first: Int, max_header: Int, limit: Int, eof: Bool) -> Payload effects {}
+  decreases 7 * text.length(value) + 87;
+{
+  return match (http_chunked.read(value, first, max_header, limit)) {
+    Data(done, next, body) => if (!done || next < first || next > text.length(value)) { Payload.Failed(Error.Malformed) }
+    else { if (text.length(body) > limit) { Payload.Failed(Error.BodyLimit) }
+      else { Payload.Complete(body, next) } },
+    Pending => Payload.Failed(if (eof) { Error.Malformed } else { Error.Incomplete }),
+    Broken => Payload.Failed(Error.Malformed),
+    MetadataLimit => Payload.Failed(Error.HeaderLimit),
+    BodyLimit => Payload.Failed(Error.BodyLimit),
+  };
+}
+
+private fn fixed_body(value: String, first: Int, size: Int, limit: Int, eof: Bool, close_delimited: Bool) -> Payload effects {}
+  decreases 0;
+  requires 0 <= first && first <= text.length(value) && limit >= 0;
+{
+  let available = text.length(value) - first;
+  let count = if (size >= 0) { size } else { if (close_delimited) { available } else { 0 } };
+  return if (count > limit) { Payload.Failed(Error.BodyLimit) }
+  else { if (count > available || (size < 0 && close_delimited && !eof)) {
+      Payload.Failed(if (eof) { Error.Malformed } else { Error.Incomplete })
+    } else { Payload.Complete(text.slice(value, first, first + count), first + count) } };
+}
+
+private fn payload(value: String, first: Int, size: Int, chunked: Bool, max_header: Int, limit: Int,
+  eof: Bool, close_delimited: Bool, no_body: Bool) -> Payload effects {}
+  decreases 7 * text.length(value) + 88;
+{
+  return if (first < 0 || first > text.length(value) || limit < 0) { Payload.Failed(Error.Malformed) }
+  else { if (no_body) { Payload.Complete("", first) }
+    else { if (chunked) { from_chunked(value, first, max_header, limit, eof) }
+      else { fixed_body(value, first, size, limit, eof, close_delimited) } } };
+}
+
+private fn request_message(value: String, method: String, target: String, first: Int, end: Int, size: Int, chunked: Bool,
+  max_header: Int, limit: Int) -> Result<Request, Error> effects {}
+  decreases 7 * text.length(value) + 89;
+{
+  return if (first < 0 || end < first + 2 || end > text.length(value)) { Result::<Request, Error>.Err(Error.Malformed) }
+  else { match (payload(value, end, size, chunked, max_header, limit, false, false, false)) {
+      Failed(reason) => Result::<Request, Error>.Err(reason),
+      Complete(body, next) => if (next < end || next > text.length(value) || text.length(body) > limit) {
+        Result::<Request, Error>.Err(Error.Malformed)
+      } else { Result::<Request, Error>.Ok(Request.Message(method, target, text.slice(value, first, end - 2), body, next)) },
+  } };
+}
+
+private fn request_fields(value: String, method: String, target: String, first: Int, stop: Int,
+  max_header: Int, limit: Int) -> Result<Request, Error> effects {}
+  decreases 8 * text.length(value) + 134;
+{
+  return match (http_head.headers(value, first, stop, limit, true)) {
+    Frame(end, size, chunked) => request_message(value, method, target, first, end, size, chunked, max_header, limit),
+    Pending => Result::<Request, Error>.Err(incomplete(value, max_header, false)),
+    Broken => Result::<Request, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Request, Error>.Err(Error.UnsupportedCoding),
+  };
+}
+
+private fn request_head(value: String, last: Int, stop: Int, max_header: Int, limit: Int) -> Result<Request, Error> effects {}
+  decreases 8 * text.length(value) + 135;
+{
+  return match (http_head.request_line(value, last)) {
+    Some(parsed) => match (parsed) {
+      Target(method, target) => request_fields(value, method, target, last + 2, stop, max_header, limit),
+    },
+    None => Result::<Request, Error>.Err(Error.Malformed),
+  };
+}
+
+fn read_request(value: String, max_header: Int, limit: Int) -> Result<Request, Error> effects {}
+  decreases 8 * text.length(value) + 136;
+{
+  let stop = bounded_stop(value, max_header);
+  return if (max_header < 0 || limit < 0) { Result::<Request, Error>.Err(Error.Malformed) }
+  else { match (http_syntax.line(value, 0, stop)) {
+      End(last) => request_head(value, last, stop, max_header, limit),
+      Pending => Result::<Request, Error>.Err(incomplete(value, max_header, false)),
+      Broken => Result::<Request, Error>.Err(Error.Malformed),
+  } };
+}
+
+private fn response_message(value: String, method: String, status: Int, first: Int, end: Int, size: Int, chunked: Bool,
+  max_header: Int, limit: Int, eof: Bool) -> Result<Response, Error> effects {}
+  decreases 7 * text.length(value) + 89;
+{
+  let no_body = method == "HEAD" || status < 200 || status == 204 || status == 304
+  || (method == "CONNECT" && status < 300);
+  return if (first < 0 || end < first + 2 || end > text.length(value)) { Result::<Response, Error>.Err(Error.Malformed) }
+  else { match (payload(value, end, size, chunked, max_header, limit, eof, true, no_body)) {
+      Failed(reason) => Result::<Response, Error>.Err(reason),
+      Complete(body, next) => if (next < end || next > text.length(value) || text.length(body) > limit) {
+        Result::<Response, Error>.Err(Error.Malformed)
+      } else { Result::<Response, Error>.Ok(Response.Message(status, text.slice(value, first, end - 2), body, next)) },
+  } };
+}
+
+private fn response_fields(value: String, method: String, status: Int, first: Int, stop: Int,
+  max_header: Int, limit: Int, eof: Bool) -> Result<Response, Error> effects {}
+  decreases 8 * text.length(value) + 134;
+{
+  return match (http_head.headers(value, first, stop, limit, false)) {
+    Frame(end, size, chunked) => response_message(value, method, status, first, end, size, chunked, max_header, limit, eof),
+    Pending => Result::<Response, Error>.Err(incomplete(value, max_header, eof)),
+    Broken => Result::<Response, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Response, Error>.Err(Error.UnsupportedCoding),
+  };
+}
+
+private fn response_head(value: String, method: String, last: Int, stop: Int, max_header: Int, limit: Int, eof: Bool) -> Result<Response, Error> effects {}
+  decreases 8 * text.length(value) + 135;
+{
+  return match (http_head.response_status(value, last)) {
+    Some(status) => response_fields(value, method, status, last + 2, stop, max_header, limit, eof),
+    None => Result::<Response, Error>.Err(Error.Malformed),
+  };
+}
+
+fn read_response(value: String, request_method: String, eof: Bool, max_header: Int, limit: Int) -> Result<Response, Error> effects {}
+  decreases 8 * text.length(value) + 136;
+{
+  let stop = bounded_stop(value, max_header);
+  return if (max_header < 0 || limit < 0) { Result::<Response, Error>.Err(Error.Malformed) }
+  else { match (http_syntax.line(value, 0, stop)) {
+      End(last) => response_head(value, request_method, last, stop, max_header, limit, eof),
+      Pending => Result::<Response, Error>.Err(incomplete(value, max_header, eof)),
+      Broken => Result::<Response, Error>.Err(Error.Malformed),
+  } };
+}
+
+private fn field_content(value: String, first: Int, last: Int) -> Option<Field> effects {}
+  decreases 2 * text.length(value) + 3;
+{
+  return match (http_syntax.field(value, first, last)) {
+    None => Option::<Field>.None,
+    Some(field) => match (field) {
+      At(name_end, begin, end) => Option::<Field>.Some(Field.Header(text.slice(value, first, name_end), text.slice(value, begin, end), last + 2)),
+    },
+  };
+}
+
+fn header_at(value: String, first: Int) -> Option<Field> effects {}
+  decreases 2 * text.length(value) + 4;
+{
+  return match (http_syntax.line(value, first, text.length(value))) {
+    End(last) => field_content(value, first, last),
+    Pending => Option::<Field>.None,
+    Broken => Option::<Field>.None,
+  };
+}

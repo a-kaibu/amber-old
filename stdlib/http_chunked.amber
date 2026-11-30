@@ -1,0 +1,122 @@
+module http_chunked layer stdlib;
+
+enum Progress { Data(Bool, Int, String), Pending, Broken, MetadataLimit, BodyLimit }
+
+private fn cutoff(first: Int, max_header: Int, available: Int) -> Int effects {} {
+  return if (first + max_header < available) { first + max_header } else { available };
+}
+
+private fn trailers(value: String, first: Int, stop: Int, limited: Bool) -> Progress effects {}
+  decreases stop - first + 4 * text.length(value) + 64;
+  requires 0 <= first && first <= stop && stop <= text.length(value);
+{
+  return match (http_syntax.line(value, first, stop)) {
+    Pending => if (limited) { Progress.MetadataLimit } else { Progress.Pending },
+    Broken => Progress.Broken,
+    End(last) => if (first == last) { Progress.Data(true, last + 2, "") }
+    else { trailer_field(value, first, last, stop, limited) },
+  };
+}
+
+private fn trailer_field(value: String, first: Int, last: Int, stop: Int, limited: Bool) -> Progress effects {}
+  decreases stop - first + 4 * text.length(value) + 63;
+  requires 0 <= first && first < last && last + 2 <= stop && stop <= text.length(value);
+{
+  return match (http_syntax.field(value, first, last)) {
+    None => Progress.Broken,
+    Some(field) => match (field) {
+      At(name_end, begin, end) => if (
+        http_syntax.equal_name(value, first, name_end, "content-length")
+        || http_syntax.equal_name(value, first, name_end, "transfer-encoding")
+        || http_syntax.equal_name(value, first, name_end, "host")
+        || http_syntax.equal_name(value, first, name_end, "connection")
+        || http_syntax.equal_name(value, first, name_end, "trailer")
+        || http_syntax.equal_name(value, first, name_end, "upgrade")) {
+        Progress.Broken
+      } else { trailers(value, last + 2, stop, limited) },
+    },
+  };
+}
+
+private fn read_data(value: String, first: Int, count: Int) -> Progress effects {}
+  decreases 0;
+  requires 0 <= first && count > 0;
+{
+  let end = first + count;
+  return if (end + 2 > text.length(value)) { Progress.Pending }
+  else { if (text.byte(value, end) == 13 && text.byte(value, end + 1) == 10) {
+      Progress.Data(false, end + 2, text.slice(value, first, end))
+    } else { Progress.Broken } };
+}
+
+private fn read_unit(value: String, first: Int, max_header: Int, max_body: Int, count: Int) -> Progress effects {}
+  decreases 5 * text.length(value) + 80;
+  requires 0 <= first && first <= text.length(value) && max_header >= 0 && max_body >= 0;
+{
+  let stop = cutoff(first, max_header, text.length(value));
+  return if (count < 0) { Progress.Broken }
+  else { if (count == 0) { trailers(value, first, stop, stop == first + max_header) }
+    else { if (count > max_body) { Progress.BodyLimit }
+      else { read_data(value, first, count) } } };
+}
+
+private fn at_size(value: String, first: Int, last: Int, max_header: Int, body_limit: Int) -> Progress effects {}
+  decreases 5 * text.length(value) + 81;
+  requires 0 <= first && first <= last && last + 2 <= text.length(value) && max_header >= 0 && body_limit >= 0;
+{
+  return match (http_syntax.chunk_number(value, first, last, body_limit)) {
+    Some(count) => read_unit(value, last + 2, max_header, body_limit, count),
+    None => Progress.Broken,
+  };
+}
+
+private fn next_chunk(value: String, first: Int, max_header: Int, body_limit: Int) -> Progress effects {}
+  decreases 5 * text.length(value) + 82;
+  requires max_header >= 0 && body_limit >= 0;
+{
+  let stop = cutoff(first, max_header, text.length(value));
+  return match (http_syntax.line(value, first, stop)) {
+    Pending => if (stop == first + max_header) { Progress.MetadataLimit } else { Progress.Pending },
+    Broken => Progress.Broken,
+    End(last) => at_size(value, first, last, max_header, body_limit),
+  };
+}
+
+private fn chunks(value: String, first: Int, max_header: Int, limit: Int, budget: Int) -> Progress effects {}
+  decreases 2 * budget + 5 * text.length(value) + 83;
+  requires budget >= 0 && max_header >= 0 && limit >= 0;
+{
+  let half = budget / 2;
+  return if (budget == 0) { Progress.Data(false, first, "") }
+  else { if (budget == 1) { next_chunk(value, first, max_header, limit) }
+    else { match (chunks(value, first, max_header, limit, half)) {
+        Pending => Progress.Pending,
+        Broken => Progress.Broken,
+        MetadataLimit => Progress.MetadataLimit,
+        BodyLimit => Progress.BodyLimit,
+        Data(done, next, prefix) => if (text.length(prefix) > limit) { Progress.BodyLimit }
+        else { if (done) { Progress.Data(true, next, prefix) }
+          else { if (next <= first || next > text.length(value)) { Progress.Broken }
+            else { rest(value, next, max_header, limit - text.length(prefix), budget - half, prefix) } } },
+  } } };
+}
+
+private fn rest(value: String, first: Int, max_header: Int, limit: Int, budget: Int, prefix: String) -> Progress effects {}
+  decreases 2 * budget + 5 * text.length(value) + 84;
+  requires budget >= 0 && max_header >= 0 && limit >= 0;
+{
+  return match (chunks(value, first, max_header, limit, budget)) {
+    Pending => Progress.Pending,
+    Broken => Progress.Broken,
+    MetadataLimit => Progress.MetadataLimit,
+    BodyLimit => Progress.BodyLimit,
+    Data(done, next, suffix) => Progress.Data(done, next, prefix + suffix),
+  };
+}
+
+fn read(value: String, first: Int, max_header: Int, body_limit: Int) -> Progress effects {}
+  decreases 7 * text.length(value) + 86;
+{
+  return if (first < 0 || first > text.length(value) || max_header < 0 || body_limit < 0) { Progress.Broken }
+  else { chunks(value, first, max_header, body_limit, text.length(value) - first + 1) };
+}
