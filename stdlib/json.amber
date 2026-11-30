@@ -1,0 +1,290 @@
+module json layer stdlib;
+
+enum Escape { Scalar(utf8.CodePoint, Int), Invalid }
+enum Quoted { Token(String, Int), Invalid }
+enum StringScan { Position(Bool, Bool, String, Int) }
+
+private fn hex_digit(byte: Int) -> Int effects {}
+    ensures result == -1 || (0 <= result && result < 16);
+{
+    return if 48 <= byte && byte <= 57 { byte - 48 }
+        else { if 65 <= byte && byte <= 70 { byte - 55 }
+        else { if 97 <= byte && byte <= 102 { byte - 87 }
+        else { -1 } } };
+}
+
+private fn hex_quad(value: String, offset: Int) -> Int effects {}
+    decreases 0;
+    ensures result == -1 || (0 <= result && result < 65536
+        && 0 <= offset && offset + 4 <= text.length(value));
+{
+    let a = hex_digit(text.byte(value, offset));
+    let b = hex_digit(text.byte(value, offset + 1));
+    let c = hex_digit(text.byte(value, offset + 2));
+    let d = hex_digit(text.byte(value, offset + 3));
+    return if offset < 0 || offset + 4 > text.length(value)
+        || a < 0 || b < 0 || c < 0 || d < 0 { -1 }
+        else { 4096 * a + 256 * b + 16 * c + d };
+}
+
+private fn read_unicode_escape(value: String, offset: Int) -> Escape effects {}
+    decreases 1;
+    requires 0 <= offset;
+    ensures match result {
+        Scalar(point, end) => (end == offset + 6 || end == offset + 12)
+            && end <= text.length(value),
+        Invalid => true,
+    };
+{
+    let high = hex_quad(value, offset + 2);
+    let low = hex_quad(value, offset + 8);
+    return if high < 0 { Escape.Invalid }
+        else { if high < 55296 || high >= 57344 { Escape.Scalar(high, offset + 6) }
+        else { if high >= 56320 || text.byte(value, offset + 6) != 92
+            || text.byte(value, offset + 7) != 117 || low < 56320 || low >= 57344 { Escape.Invalid }
+        else { Escape.Scalar(65536 + (high - 55296) * 1024 + low - 56320, offset + 12) } } };
+}
+
+private fn short_escape(byte: Int) -> Int effects {}
+    ensures result == -1 || (0 <= result && result < 128);
+{
+    return if byte == 34 || byte == 47 || byte == 92 { byte }
+        else { if byte == 98 { 8 } else { if byte == 102 { 12 }
+        else { if byte == 110 { 10 } else { if byte == 114 { 13 }
+        else { if byte == 116 { 9 } else { -1 } } } } } };
+}
+
+private fn read_escape(value: String, offset: Int) -> Escape effects {}
+    decreases 2;
+    ensures match result {
+        Scalar(point, end) => 0 <= offset && offset < end && end <= text.length(value),
+        Invalid => true,
+    };
+{
+    let byte = text.byte(value, offset + 1);
+    let point = short_escape(byte);
+    return if offset < 0 || offset + 2 > text.length(value) || text.byte(value, offset) != 92 {
+        Escape.Invalid
+    } else { if byte == 117 { read_unicode_escape(value, offset) }
+        else { if point < 0 { Escape.Invalid } else { Escape.Scalar(point, offset + 2) } } };
+}
+
+private fn encode_scalar(point: utf8.CodePoint) -> String effects {}
+    decreases 0;
+{
+    return utf8.encode(point);
+}
+
+private fn scan_piece(value: String, offset: Int) -> StringScan effects {}
+    decreases 3;
+    requires 0 <= offset && offset <= text.length(value);
+    ensures match result {
+        Position(ok, closed, part, end) => !ok || (offset < end && end <= text.length(value)),
+    };
+{
+    let byte = text.byte(value, offset);
+    return if offset == text.length(value) || byte < 32 { StringScan.Position(false, false, "", offset) }
+        else { if byte == 34 { StringScan.Position(true, true, "", offset + 1) }
+        else { if byte == 92 { match read_escape(value, offset) {
+            Scalar(point, end) => StringScan.Position(true, false, encode_scalar(point), end),
+            Invalid => StringScan.Position(false, false, "", offset),
+        } } else { StringScan.Position(true, false, text.slice(value, offset, offset + 1), offset + 1) } } };
+}
+
+private fn scan_string(value: String, offset: Int, budget: Int) -> StringScan effects {}
+    decreases 2 * budget + 3;
+    requires 0 <= offset && offset <= text.length(value) && budget >= 0;
+    ensures match result {
+        Position(ok, closed, part, end) => !ok || (offset <= end && end <= text.length(value)
+            && (!closed || offset < end) && (closed || offset + budget <= end)),
+    };
+{
+    // Each half consumes a bounded number of pieces without using a linear stack.
+    let first = budget / 2;
+    return if budget == 0 { StringScan.Position(true, false, "", offset) }
+        else { if budget == 1 { scan_piece(value, offset) }
+        else { match scan_string(value, offset, first) {
+            Position(ok, closed, part, end) => if ok && !closed { append_string(value, part, end, budget - first) }
+                else { StringScan.Position(ok, closed, part, end) },
+        } } };
+}
+
+private fn append_string(value: String, prefix: String, offset: Int, budget: Int) -> StringScan effects {}
+    decreases 2 * budget + 4;
+    requires 0 <= offset && offset <= text.length(value) && budget >= 0;
+    ensures match result {
+        Position(ok, closed, part, end) => !ok || (offset <= end && end <= text.length(value)
+            && (!closed || offset < end) && (closed || offset + budget <= end)),
+    };
+{
+    return match scan_string(value, offset, budget) {
+        Position(ok, closed, part, end) => StringScan.Position(ok, closed, prefix + part, end),
+    };
+}
+
+fn read_string(value: String, offset: Int) -> Quoted effects {}
+    decreases 2 * text.length(value) + 4;
+    ensures match result {
+        Token(decoded, end) => 0 <= offset && offset + 1 < end && end <= text.length(value),
+        Invalid => true,
+    };
+{
+    let length = text.length(value);
+    return if offset < 0 || offset >= length || text.byte(value, offset) != 34 { Quoted.Invalid }
+        else { match scan_string(value, offset + 1, length - offset - 1) {
+            // The bytes after the closing quote belong to the next token.
+            Position(ok, closed, part, end) => if ok && closed && utf8.is_valid_range(value, offset, end) {
+                Quoted.Token(part, end)
+            } else { Quoted.Invalid },
+        } };
+}
+
+fn decode_string(value: String) -> Option<String> effects {} {
+    return match read_string(value, 0) {
+        Token(decoded, end) => if end == text.length(value) { Option::<String>.Some(decoded) }
+            else { Option::<String>.None },
+        Invalid => Option::<String>.None,
+    };
+}
+
+private fn hex_character(nibble: Index<16>) -> String effects {} {
+    return bytes.from_byte(if nibble < 10 { 48 + nibble } else { 87 + nibble });
+}
+
+private fn escaped_byte(value: String, offset: Int) -> String effects {}
+    decreases 0;
+    requires 0 <= offset && offset < text.length(value);
+    ensures 1 <= text.length(result) && text.length(result) <= 6;
+{
+    let byte = text.byte(value, offset);
+    return if byte == 34 { "\\\"" }
+        else { if byte == 92 { "\\\\" }
+        else { if byte == 8 { "\\b" }
+        else { if byte == 9 { "\\t" }
+        else { if byte == 10 { "\\n" }
+        else { if byte == 12 { "\\f" }
+        else { if byte == 13 { "\\r" }
+        else { if byte < 32 { "\\u00" + hex_character(byte / 16) + hex_character(byte % 16) }
+        else { text.slice(value, offset, offset + 1) } } } } } } } };
+}
+
+private fn escape_range(value: String, start: Int, end: Int) -> String effects {}
+    decreases end - start;
+    requires 0 <= start && start <= end && end <= text.length(value);
+    ensures end - start <= text.length(result) && text.length(result) <= 6 * (end - start);
+{
+    let size = end - start;
+    let middle = start + size / 2;
+    return if size == 0 { "" }
+        else { if size == 1 { escaped_byte(value, start) }
+        else { escape_range(value, start, middle) + escape_range(value, middle, end) } };
+}
+
+private fn quoted_bytes(value: String) -> String effects {}
+    decreases text.length(value) + 1;
+    ensures text.length(value) + 2 <= text.length(result)
+        && text.length(result) <= 6 * text.length(value) + 2;
+{
+    return "\"" + escape_range(value, 0, text.length(value)) + "\"";
+}
+
+fn encode_string(value: String) -> Option<String> effects {}
+    ensures match result {
+        Some(token) => text.length(value) + 2 <= text.length(token)
+            && text.length(token) <= 6 * text.length(value) + 2,
+        None => true,
+    };
+{
+    return if utf8.is_valid(value) {
+        Option::<String>.Some(quoted_bytes(value))
+    } else { Option::<String>.None };
+}
+
+private fn digit(byte: Int) -> Bool effects {} {
+    return 48 <= byte && byte <= 57;
+}
+
+private fn digit_run(value: String, start: Int, count: Int) -> Int effects {}
+    decreases count;
+    requires 0 <= start && 0 <= count && start + count <= text.length(value);
+    ensures start <= result && result <= start + count;
+{
+    // Check the second half only when the entire first half was digits.
+    let first = count / 2;
+    return if count == 0 { start }
+        else { if count == 1 { if digit(text.byte(value, start)) { start + 1 } else { start } }
+        else { continue_digits(value, start + first, count - first, digit_run(value, start, first)) } };
+}
+
+private fn continue_digits(value: String, middle: Int, rest: Int, end: Int) -> Int effects {}
+    requires 0 <= end && end <= middle && rest >= 0 && middle + rest <= text.length(value);
+{
+    return if end < middle { end } else { digit_run(value, middle, rest) };
+}
+
+private fn required_digits(value: String, start: Int) -> Int effects {}
+    decreases text.length(value) + 1;
+    requires 0 <= start && start <= text.length(value);
+    ensures result == -1 || (start < result && result <= text.length(value));
+{
+    let end = digit_run(value, start, text.length(value) - start);
+    return if end == start { -1 } else { end };
+}
+
+private fn integer_end(value: String, start: Int) -> Int effects {}
+    decreases text.length(value) + 2;
+    requires 0 <= start && start <= text.length(value);
+    ensures result == -1 || (start < result && result <= text.length(value));
+{
+    return if start == text.length(value) { -1 }
+        else { if text.byte(value, start) == 48 {
+            if digit(text.byte(value, start + 1)) { -1 } else { start + 1 }
+        } else { required_digits(value, start) } };
+}
+
+private fn exponent_end(value: String, offset: Int) -> Int effects {}
+    decreases text.length(value) + 2;
+    requires 0 <= offset && offset <= text.length(value);
+    ensures result == -1 || (offset <= result && result <= text.length(value));
+{
+    let mark = text.byte(value, offset);
+    let sign = text.byte(value, offset + 1);
+    let start = if offset + 1 < text.length(value) && (sign == 43 || sign == 45) {
+        offset + 2
+    } else { offset + 1 };
+    return if offset == text.length(value) || (mark != 69 && mark != 101) { offset }
+        else { required_digits(value, start) };
+}
+
+private fn fraction_end(value: String, offset: Int) -> Int effects {}
+    decreases text.length(value) + 3;
+    requires 0 <= offset && offset <= text.length(value);
+    ensures result == -1 || (offset <= result && result <= text.length(value));
+{
+    let fraction = if offset < text.length(value) && text.byte(value, offset) == 46 {
+        required_digits(value, offset + 1)
+    } else { offset };
+    return if fraction < 0 { -1 } else { exponent_end(value, fraction) };
+}
+
+fn number_end(value: String, offset: Int) -> Option<Int> effects {}
+    decreases text.length(value) + 4;
+    ensures match result {
+        Some(end) => 0 <= offset && offset < end && end <= text.length(value),
+        None => true,
+    };
+{
+    let start = if text.byte(value, offset) == 45 { offset + 1 } else { offset };
+    let integer = if 0 <= offset && offset < text.length(value) {
+        integer_end(value, start)
+    } else { -1 };
+    let end = if integer < 0 { -1 } else { fraction_end(value, integer) };
+    return if end < 0 { Option::<Int>.None } else { Option::<Int>.Some(end) };
+}
+
+fn is_number(value: String) -> Bool effects {} {
+    return match number_end(value, 0) {
+        Some(end) => end == text.length(value),
+        None => false,
+    };
+}

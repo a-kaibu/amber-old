@@ -244,7 +244,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             return Err(format!("E_POLICY: repeated standard module {name}"));
         }
     }
-    if names.contains("cbor") {
+    if names.contains("cbor") || names.contains("json") {
         names.insert("utf8");
     }
     if names.contains("base64") || names.contains("utf8") {
@@ -259,6 +259,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "cbor" => Ok(include_bytes!("../../stdlib/cbor.amber").as_slice()),
             "collections" => Ok(include_bytes!("../../stdlib/collections.amber").as_slice()),
             "decimal" => Ok(include_bytes!("../../stdlib/decimal.amber").as_slice()),
+            "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),

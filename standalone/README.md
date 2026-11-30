@@ -334,6 +334,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `utf8.is_valid(value)` はバイト列全体を検査し、`utf8.is_valid_range(value, start, end)` は `start` から `end` の直前までを検査します。範囲外の指定、途中で切れた文字、継続バイトから始まる列には `false` を返します。各ステップが読み取り位置を進め、指定した終端を越えないことを契約で検証します。 [RFC 3629 §4](https://www.rfc-editor.org/rfc/rfc3629.html#section-4)
 
+`json.encode_string(value)` と `json.decode_string(value)` は UTF-8 と引用符付きの JSON 文字列トークンを相互変換し、成功時は `Some` を返します。引用符、バックスラッシュ、制御文字をエスケープし、復号では短いエスケープと `\uXXXX` のサロゲートペアを扱います。孤立したサロゲート、無効な UTF-8、閉じていない引用符を拒否します。`json.read_string(value, offset)` は指定したバイト位置から一つのトークンを読み、復号した値と閉じ引用符の直後の位置を `Quoted.Token` で返します。`decode_string` はトークンの前後に空白などの追加バイトがある場合も拒否します。`stdlib` で `json` を選ぶと `utf8` と `bytes` も読み込みます。 [RFC 8259 §7・§8](https://www.rfc-editor.org/rfc/rfc8259.html#section-7)
+
+`json.number_end(value, offset)` は指定したバイト位置から JSON 数値を走査し、成功時は直後の位置を `Some` で返します。先頭のマイナス、小数部、符号付き指数を扱い、先頭ゼロや数字が欠けた小数部・指数は拒否します。`json.is_number(value)` は入力全体が一つの数値トークンかを確認します。数値の精度は元のバイト列のまま保たれます。 [RFC 8259 §6](https://www.rfc-editor.org/rfc/rfc8259.html#section-6)
+
 `base64.encode_block(value)` は、0〜3 バイトを標準 Base64 の1ブロックに変換します。空の入力は空の結果になり、1・2 バイトの入力には `=` が付きます。`base64.decode_block(value)` は空の入力または4文字のブロックを `Option<String>` に復号し、アルファベット外の文字、不正なパディング、非ゼロのパッドビットを `None` で拒否します。符号化結果と復号のバイト再構成を契約で検証し、0〜3 バイトすべての往復についても証明書を生成できます。`stdlib` で `base64` を選ぶと `bytes` も読み込みます。 [RFC 4648 §3.5・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-3.5)
 
 `base64.encode(value)` と `base64.decode(value)` はバイナリを含む任意長の `String` を扱います。空の入力は空の結果になり、復号時は最後のブロックに限って正規のパディングを受け付けます。復号に成功すると `Some` が返り、長さが4の倍数でない入力や、途中にパディングがある入力は `None` になります。ブロック数に対して再帰の深さは対数で増え、符号化後のバイト数と復号後のバイト数の範囲を契約で検証します。 [RFC 4648 §3・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-4)
