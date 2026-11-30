@@ -1745,6 +1745,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --target ${{ matrix.target }}
       - run: cargo build --manifest-path standalone/Cargo.toml --release --locked --features application-runtime --target-dir build/app-runtime --target ${{ matrix.target }}
@@ -1764,6 +1767,12 @@ jobs:
           & ./build/amber-standalone.exe build examples/certified --runtime-template $runtime -o build/ledger.exe
           $result = '{"function":"ledger.debit","args":[100,25]}' | & ./build/ledger.exe
           if (($result | ConvertFrom-Json) -ne 75) { exit 1 }
+      - name: Invalidate cached Windows tests after an embedded runtime change
+        shell: pwsh
+        run: |
+          python standalone/tests/runtime-cache-assets.py `
+            'standalone/target/${{ matrix.target }}/release/amber-standalone.exe' `
+            --target '${{ matrix.target }}'
       - uses: actions/upload-artifact@v4
         with:
           name: amber-application-runtime-${{ matrix.runtime }}

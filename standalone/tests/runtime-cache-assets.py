@@ -1,11 +1,16 @@
+import argparse
 import json
 import os
 import pathlib
 import shutil
 import subprocess
-import sys
 import tempfile
 
+
+parser = argparse.ArgumentParser()
+parser.add_argument("executable", type=pathlib.Path)
+parser.add_argument("--target")
+arguments = parser.parse_args()
 
 with tempfile.TemporaryDirectory(prefix="runtime-cache-", dir="build") as directory:
     work = pathlib.Path(directory).resolve()
@@ -31,7 +36,7 @@ extern go checked "math/bits" OnesCount64 fn bits(value: Mask as uint64) -> Coun
         assert (result.returncode == 0) == passes, (result.stdout, result.stderr)
         return json.loads(result.stdout)
 
-    check(sys.argv[1], cached=True, passes=True)
+    check(arguments.executable.resolve(), cached=True, passes=True)
     assert len(list(cache.glob("*.test"))) == 1
 
     compiler = work / "standalone"
@@ -47,12 +52,17 @@ extern go checked "math/bits" OnesCount64 fn bits(value: Mask as uint64) -> Coun
     count[4] = [["return", ["int", "1"]]]
     bits.write_text(json.dumps(blob, separators=(",", ":")) + "\n")
     target = work / "target"
+    command = ["cargo", "build", "--manifest-path", compiler / "Cargo.toml",
+               "--release", "--locked", "--offline"]
+    if arguments.target:
+        command.extend(["--target", arguments.target])
     subprocess.run(
-        ["cargo", "build", "--manifest-path", compiler / "Cargo.toml",
-         "--release", "--locked", "--offline"],
+        command,
         env={**os.environ, "CARGO_TARGET_DIR": str(target)}, check=True, timeout=240,
     )
-    executable = target / "release" / "amber-standalone"
+    output = target / arguments.target if arguments.target else target
+    name = "amber-standalone.exe" if os.name == "nt" else "amber-standalone"
+    executable = output / "release" / name
     failed = check(executable, cached=False, passes=False)
     assert check(executable, cached=True, passes=False) == failed
     assert len(list(cache.glob("*.test"))) == 2
