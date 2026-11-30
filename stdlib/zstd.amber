@@ -266,7 +266,7 @@ private fn advance_raw(value: String, offset: Int, header: Int, window: Int, lim
 }
 
 // Decoded block output and the entropy tables and repeat offsets for following blocks.
-enum FrameProgress { BlockRead(Bool, Int, String, String, String, String, Int, Int, Int) }
+enum FrameProgress { BlockRead(Bool, Int, String, String, String, String, String, Int, Int, Int) }
 
 private fn keep_history(history: String, payload: String, window: Int) -> String effects {}
   decreases 0;
@@ -280,62 +280,63 @@ private fn keep_history(history: String, payload: String, window: Int) -> String
 }
 
 private fn compressed_block(value: String, last: Bool, first: Int, next: Int, history: String, window: Int, limit: Int,
-  ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
-  decreases 221001;
+  huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
+  decreases 263001;
 {
-  return match (zstd_blocks.decode(value, first, next, history, window, limit, ll, of, ml, a, b, c)) {
+  return match (zstd_blocks.decode(value, first, next, history, window, limit, huf, ll, of, ml, a, b, c)) {
     Ok(decoded) => match (decoded) {
-      Expanded(payload, next_ll, next_of, next_ml, recent, second, third) =>
-      FrameProgress.BlockRead(last, next, payload, next_ll, next_of, next_ml, recent, second, third),
+      Restored(content, next_huf) => match (content) {
+        Expanded(payload, next_ll, next_of, next_ml, recent, second, third) =>
+        FrameProgress.BlockRead(last, next, payload, next_huf, next_ll, next_of, next_ml, recent, second, third),
+      },
     },
     Err(reason) => match (reason) {
-      Malformed => FrameProgress.BlockRead(false, -1, "", ll, of, ml, a, b, c),
-      OutputLimit => FrameProgress.BlockRead(false, -2, "", ll, of, ml, a, b, c),
-      Unsupported => FrameProgress.BlockRead(false, -3, "", ll, of, ml, a, b, c),
+      Malformed => FrameProgress.BlockRead(false, -1, "", huf, ll, of, ml, a, b, c),
+      OutputLimit => FrameProgress.BlockRead(false, -2, "", huf, ll, of, ml, a, b, c),
     },
   };
 }
 
 private fn advance_frame(value: String, offset: Int, window: Int, limit: Int, advanced: Bool, history: String,
-  ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
-  decreases 221002;
+  huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
+  decreases 263002;
 {
   let header = block_word(value, offset);
   let kind = (header / 2) % 4;
   let size = header / 8;
   let first = offset + 3;
   return if (advanced && header >= 0 && kind == 2 && size <= 131072 && size <= window && first + size <= text.length(value)) {
-    compressed_block(value, header % 2 == 1, first, first + size, history, window, limit, ll, of, ml, a, b, c)
+    compressed_block(value, header % 2 == 1, first, first + size, history, window, limit, huf, ll, of, ml, a, b, c)
   } else { match (advance_raw(value, offset, header, window, limit)) {
-      Chunk(last, next, payload) => FrameProgress.BlockRead(last, next, payload, ll, of, ml, a, b, c),
+      Chunk(last, next, payload) => FrameProgress.BlockRead(last, next, payload, huf, ll, of, ml, a, b, c),
   } };
 }
 
 private fn walk(value: String, offset: Int, window: Int, limit: Int, budget: Int, advanced: Bool, history: String,
-  ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
-  decreases 2 * budget + 221002;
+  huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
+  decreases 2 * budget + 263002;
   requires budget >= 0;
 {
   let half = budget / 2;
-  return if (budget == 0) { FrameProgress.BlockRead(false, offset, "", ll, of, ml, a, b, c) }
-  else { if (budget == 1) { advance_frame(value, offset, window, limit, advanced, history, ll, of, ml, a, b, c) }
-    else { match (walk(value, offset, window, limit, half, advanced, history, ll, of, ml, a, b, c)) {
-        BlockRead(last, next, payload, next_ll, next_of, next_ml, recent, second, third) => if (last || next < 0) {
-          FrameProgress.BlockRead(last, next, payload, next_ll, next_of, next_ml, recent, second, third)
+  return if (budget == 0) { FrameProgress.BlockRead(false, offset, "", huf, ll, of, ml, a, b, c) }
+  else { if (budget == 1) { advance_frame(value, offset, window, limit, advanced, history, huf, ll, of, ml, a, b, c) }
+    else { match (walk(value, offset, window, limit, half, advanced, history, huf, ll, of, ml, a, b, c)) {
+        BlockRead(last, next, payload, next_huf, next_ll, next_of, next_ml, recent, second, third) => if (last || next < 0) {
+          FrameProgress.BlockRead(last, next, payload, next_huf, next_ll, next_of, next_ml, recent, second, third)
         } else { walk_next(value, next, window, limit - text.length(payload), budget - half, advanced, history, payload,
-            next_ll, next_of, next_ml, recent, second, third) },
+            next_huf, next_ll, next_of, next_ml, recent, second, third) },
   } } };
 }
 
 private fn walk_next(value: String, offset: Int, window: Int, limit: Int, budget: Int, advanced: Bool, history: String, prefix: String,
-  ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
-  decreases 2 * budget + 221003;
+  huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
+  decreases 2 * budget + 263003;
   requires budget >= 0;
 {
   let prior = if (advanced) { keep_history(history, prefix, window) } else { "" };
-  return match (walk(value, offset, window, limit, budget, advanced, prior, ll, of, ml, a, b, c)) {
-    BlockRead(last, next, suffix, next_ll, next_of, next_ml, recent, second, third) =>
-    FrameProgress.BlockRead(last, next, prefix + suffix, next_ll, next_of, next_ml, recent, second, third),
+  return match (walk(value, offset, window, limit, budget, advanced, prior, huf, ll, of, ml, a, b, c)) {
+    BlockRead(last, next, suffix, next_huf, next_ll, next_of, next_ml, recent, second, third) =>
+    FrameProgress.BlockRead(last, next, prefix + suffix, next_huf, next_ll, next_of, next_ml, recent, second, third),
   };
 }
 
@@ -347,14 +348,14 @@ private fn expected_length(size: Option<Int>) -> Int effects {} {
 }
 
 private fn decompress_frame(value: String, first: Int, window: Int, size: Int, limit: Int, advanced: Bool) -> Result<String, DecodeError> effects {}
-  decreases 2 * (text.length(value) / 3) + 221004;
+  decreases 2 * (text.length(value) / 3) + 263004;
   ensures match (result) {
   Ok(payload) => text.length(payload) <= limit,
   Err(error) => true,
 };
 {
-  return match (walk(value, first, window, limit, text.length(value) / 3, advanced, "", "", "", "", 1, 4, 8)) {
-    BlockRead(last, next, payload, ll, of, ml, a, b, c) => if (next == -2 || text.length(payload) > limit) {
+  return match (walk(value, first, window, limit, text.length(value) / 3, advanced, "", "", "", "", "", 1, 4, 8)) {
+    BlockRead(last, next, payload, huf, ll, of, ml, a, b, c) => if (next == -2 || text.length(payload) > limit) {
       Result::<String, DecodeError>.Err(DecodeError.OutputLimit)
     } else { if (next == -3) { Result::<String, DecodeError>.Err(DecodeError.Unsupported) }
       else { if (last && next == text.length(value) && (size == -1 || size == text.length(payload))) {

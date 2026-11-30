@@ -1,0 +1,344 @@
+module zstd_huffman layer stdlib;
+
+// Each lookup entry stores a symbol and its bit width. The cursor follows the tree header.
+enum Tree { Compiled(String, Int) }
+enum Read { Symbols(Int, String) }
+enum Statistics { Counts(Int, Int) }
+
+private fn power(exponent: Int) -> Int effects {}
+  decreases 0;
+{
+  let powers = "\x01\x00\x02\x00\x04\x00\x08\x00\x10\x00\x20\x00\x40\x00\x80\x00\x00\x01\x00\x02\x00\x04\x00\x08";
+  return if (0 <= exponent && exponent <= 11) {
+    text.byte(powers, 2 * exponent) + 256 * text.byte(powers, 2 * exponent + 1)
+  } else { 0 };
+}
+
+private fn depth(total: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (total < 2) { 1 }
+  else { if (total < 4) { 2 }
+    else { if (total < 8) { 3 }
+      else { if (total < 16) { 4 }
+        else { if (total < 32) { 5 }
+          else { if (total < 64) { 6 }
+            else { if (total < 128) { 7 }
+              else { if (total < 256) { 8 }
+                else { if (total < 512) { 9 }
+                  else { if (total < 1024) { 10 } else { 11 } } } } } } } } } };
+}
+
+private fn statistics(weights: String, symbol: Int, count: Int, total: Int, ones: Int) -> Statistics effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  let weight = text.byte(weights, symbol);
+  return if (count == 0) { Statistics.Counts(total, ones) }
+  else { if (weight < 0 || weight > 11) { Statistics.Counts(-1, 0) }
+    else { statistics(weights, symbol + 1, count - 1, total + power(weight - 1), ones + (if (weight == 1) { 1 } else { 0 })) } };
+}
+
+private fn repeat_entry(entry: String, count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = if (count > 1) { repeat_entry(entry, count / 2) } else { "" };
+  return if (count == 0) { "" }
+  else { if (count == 1) { entry } else { half + half + (if (count % 2 == 0) { "" } else { entry }) } };
+}
+
+private fn rank_entries(weights: String, symbol: Int, count: Int, weight: Int, bits: Int, copies: Int) -> String effects {}
+  decreases count + 1024;
+  requires count >= 0 && 0 <= copies && copies <= 1024;
+{
+  return if (count == 0) { "" }
+  else {
+    (if (text.byte(weights, symbol) == weight) {
+        repeat_entry(bytes.from_byte(symbol % 256) + bytes.from_byte(bits % 256), copies)
+      } else { "" }) + rank_entries(weights, symbol + 1, count - 1, weight, bits, copies)
+  };
+}
+
+private fn ranks(weights: String, weight: Int, table_log: Int, count: Int) -> String effects {}
+  decreases count + 1281;
+  requires count >= 0 && text.length(weights) <= 256;
+{
+  let copies = power(weight - 1);
+  return if (count == 0 || copies < 1 || copies > 1024) { "" }
+  else {
+    rank_entries(weights, 0, text.length(weights), weight, table_log + 1 - weight, copies)
+    + ranks(weights, weight + 1, table_log, count - 1)
+  };
+}
+
+private fn complete(weights: String, total: Int, ones: Int, after: Int) -> Option<Tree> effects {}
+  decreases 1400;
+  requires text.length(weights) <= 255;
+{
+  let table_log = depth(total);
+  let size = power(table_log);
+  let rest = size - total;
+  let last = depth(rest);
+  let count = ones + (if (last == 1) { 1 } else { 0 });
+  return if (total < 1 || total >= 2048 || rest <= 0 || rest != power(last - 1) || count < 2 || count % 2 != 0) {
+    Option::<Tree>.None
+  } else { if (table_log < 1 || table_log > 11) { Option::<Tree>.None }
+    else { Option::<Tree>.Some(Tree.Compiled(ranks(weights + bytes.from_byte(last % 256), 1, table_log, table_log), after)) } };
+}
+
+private fn table_from_weights(weights: String, after: Int) -> Option<Tree> effects {}
+  decreases 1401;
+{
+  return if (text.length(weights) == 0 || text.length(weights) > 255) { Option::<Tree>.None }
+  else { match (statistics(weights, 0, text.length(weights), 0, 0)) {
+      Counts(total, ones) => complete(weights, total, ones, after),
+  } };
+}
+
+private fn nibble_weights(value: String, first: Int, symbol: Int, count: Int) -> String effects {}
+  decreases count;
+  requires 0 <= first && 0 <= symbol && 0 <= count;
+  requires first + (symbol + count + 1) / 2 <= text.length(value);
+{
+  return if (count == 0) { "" }
+  else { bytes.from_byte((if (symbol % 2 == 0) { text.byte(value, first + symbol / 2) / 16 }
+        else { text.byte(value, first + symbol / 2) % 16 }) % 256) + nibble_weights(value, first, symbol + 1, count - 1) };
+}
+
+private fn read_direct(value: String, first: Int, end: Int, count: Int) -> Option<Tree> effects {}
+  decreases 1402;
+  requires first >= 0 && end <= text.length(value) && 1 <= count && count <= 128;
+{
+  let next = first + (count + 1) / 2;
+  return if (next > end) { Option::<Tree>.None }
+  else { table_from_weights(nibble_weights(value, first, 0, count), next) };
+}
+
+private fn direct_header(value: String, first: Int, end: Int) -> Option<Tree> effects {}
+  decreases 1403;
+{
+  return if (first < 0 || first >= end || end > text.length(value)) { Option::<Tree>.None }
+  else {
+    (if (text.byte(value, first) < 128) { Option::<Tree>.None }
+      else { read_direct(value, first + 1, end, text.byte(value, first) - 127) })
+  };
+}
+
+private fn table_log(entries: String) -> Int effects {}
+  decreases 1;
+{
+  let size = text.length(entries) / 2;
+  let bits = depth(size - 1);
+  return if (text.length(entries) == 2 * power(bits)) { bits } else { -1 };
+}
+
+private fn lookup(entries: String, index: Int, floor: Int, cursor: Int) -> Read effects {}
+  decreases 0;
+{
+  let entry = index * 2;
+  let bits = text.byte(entries, entry + 1);
+  return if (index < 0 || entry + 2 > text.length(entries) || bits < 1 || cursor - bits < floor) { Read.Symbols(-1, "") }
+  else { Read.Symbols(cursor - bits, text.slice(entries, entry, entry + 1)) };
+}
+
+private fn pad_prefix(prefix: Int, bits: Int) -> Int effects {}
+  decreases bits;
+  requires bits >= 0;
+{
+  return if (bits == 0) { prefix } else { pad_prefix(2 * prefix, bits - 1) };
+}
+
+private fn padded_lookup(entries: String, word: Int, padding: Int, floor: Int, cursor: Int) -> Read effects {}
+  decreases 12;
+{
+  return if (padding < 0 || padding > 11) { Read.Symbols(-1, "") }
+  else { lookup(entries, pad_prefix(word, padding), floor, cursor) };
+}
+
+private fn one(value: String, floor: Int, cursor: Int, entries: String, bits: Int) -> Read effects {}
+  decreases 40;
+{
+  let remain = cursor - floor;
+  let width = if (remain < bits) { remain } else { bits };
+  return match (zstd_bits.backward(value, floor, cursor, width)) {
+    Some(peek) => match (peek) {
+      Both(word, unused) => padded_lookup(entries, word, bits - width, floor, cursor),
+    },
+    None => Read.Symbols(-1, ""),
+  };
+}
+
+private fn group(value: String, floor: Int, cursor: Int, entries: String, bits: Int, count: Int) -> Read effects {}
+  decreases 2 * count + 40;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0 || cursor < floor) { Read.Symbols(cursor, "") }
+  else { if (count == 1) { one(value, floor, cursor, entries, bits) }
+    else { match (group(value, floor, cursor, entries, bits, half)) {
+        Symbols(next, prefix) => suffix(value, floor, next, entries, bits, count - half, prefix),
+  } } };
+}
+
+private fn suffix(value: String, floor: Int, cursor: Int, entries: String, bits: Int, count: Int, prefix: String) -> Read effects {}
+  decreases 2 * count + 41;
+  requires count >= 0;
+{
+  return match (group(value, floor, cursor, entries, bits, count)) {
+    Symbols(next, tail) => Read.Symbols(next, prefix + tail),
+  };
+}
+
+private fn stream(value: String, first: Int, end: Int, entries: String, count: Int) -> Option<String> effects {}
+  decreases 262190;
+{
+  let bits = table_log(entries);
+  return if (count < 0 || count > 131072 || bits < 1) { Option::<String>.None }
+  else { match (zstd_bits.reverse_start(value, first, end)) {
+      Some(cursor) => match (group(value, 8 * first, cursor, entries, bits, count)) {
+        Symbols(next, data) => if (next == 8 * first && text.length(data) == count) { Option::<String>.Some(data) } else { Option::<String>.None },
+      },
+      None => Option::<String>.None,
+  } };
+}
+
+
+private fn weight_byte(symbol: Int) -> String effects {} {
+  return bytes.from_byte(symbol % 256);
+}
+
+private fn final_weight(entries: String, other: Int, prefix: String) -> Option<String> effects {}
+  decreases 1;
+{
+  return match (zstd_fse.entry(entries, other)) {
+    Some(entry) => match (entry) {
+      Symbol(symbol, bits, base) => if (symbol > 11) { Option::<String>.None }
+      else { Option::<String>.Some(prefix + weight_byte(symbol)) },
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn weight_stream(value: String, floor: Int, cursor: Int, entries: String, log: Int, current: Int, other: Int,
+  capacity: Int, prefix: String) -> Option<String> effects {}
+  decreases 2 * capacity + 43;
+  requires capacity >= 0;
+{
+  return if (capacity < 2 || cursor < floor) { Option::<String>.None }
+  else { match (zstd_fse.entry(entries, current)) {
+      Some(entry) => match (entry) {
+        Symbol(symbol, bits, base) => if (symbol > 11) { Option::<String>.None }
+        // An overflowing FSE transition terminates the two interleaved weight streams.
+        else { if (bits > cursor - floor) { final_weight(entries, other, prefix + weight_byte(symbol)) }
+          else { step_weight(value, floor, cursor, entries, log, current, other, capacity, prefix + weight_byte(symbol)) } },
+      },
+      None => Option::<String>.None,
+  } };
+}
+
+private fn step_weight(value: String, floor: Int, cursor: Int, entries: String, log: Int, current: Int, other: Int,
+  capacity: Int, prefix: String) -> Option<String> effects {}
+  decreases 2 * capacity + 42;
+  requires capacity >= 2;
+{
+  return match (zstd_fse.step(entries, log, current, value, floor, cursor)) {
+    Some(decoded) => match (decoded) {
+      Decoded(symbol, next, position) => weight_stream(value, floor, position, entries, log, other, next, capacity - 1, prefix),
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn weight_start(value: String, floor: Int, cursor: Int, entries: String, log: Int) -> Option<String> effects {}
+  decreases 556;
+{
+  return match (zstd_bits.backward(value, floor, cursor, log)) {
+    Some(left) => match (left) {
+      Both(even, next) => match (zstd_bits.backward(value, floor, next, log)) {
+        Some(right) => match (right) {
+          Both(odd, stop) => weight_stream(value, floor, stop, entries, log, even, odd, 255, ""),
+        },
+        None => Option::<String>.None,
+      },
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn unpack_weights(value: String, first: Int, end: Int, entries: String, log: Int) -> Option<Tree> effects {}
+  decreases 1402;
+{
+  return match (zstd_bits.reverse_start(value, first, end)) {
+    Some(cursor) => match (weight_start(value, 8 * first, cursor, entries, log)) {
+      Some(weights) => table_from_weights(weights, end),
+      None => Option::<Tree>.None,
+    },
+    None => Option::<Tree>.None,
+  };
+}
+
+private fn fse_tree(value: String, first: Int, end: Int) -> Option<Tree> effects {}
+  decreases 4001;
+{
+  return match (zstd_fse.decode_table(value, first, end, 12, 6)) {
+    Some(parsed) => match (parsed) {
+      Decode(log, entries, next) => unpack_weights(value, next, end, entries, log),
+    },
+    None => Option::<Tree>.None,
+  };
+}
+
+fn tree(value: String, first: Int, end: Int) -> Option<Tree> effects {}
+  decreases 4002;
+{
+  return if (first < 0 || first >= end || end > text.length(value)) { Option::<Tree>.None }
+  else {
+    if (text.byte(value, first) >= 128) { direct_header(value, first, end) }
+    else {
+      if (first + 1 + text.byte(value, first) > end) { Option::<Tree>.None }
+      else { fse_tree(value, first + 1, first + 1 + text.byte(value, first)) }
+    }
+  };
+}
+
+private fn jump(value: String, first: Int) -> Int effects {}
+  requires 0 <= first && first + 2 <= text.length(value);
+{
+  return text.byte(value, first) + 256 * text.byte(value, first + 1);
+}
+
+private fn append_stream(left: Option<String>, right: Option<String>) -> Option<String> effects {} {
+  return match (left) {
+    Some(prefix) => match (right) {
+      Some(suffix) => Option::<String>.Some(prefix + suffix),
+      None => Option::<String>.None,
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn read_streams(value: String, first: Int, end: Int, entries: String, size: Int, a: Int, b: Int, c: Int) -> Option<String> effects {}
+  decreases 262191;
+{
+  let count = (size + 3) / 4;
+  let last = size - 3 * count;
+  let after_first = first + a;
+  let after_second = after_first + b;
+  let after_third = after_second + c;
+  return if (last < 0 || a < 1 || b < 1 || c < 1 || after_third >= end) { Option::<String>.None }
+  else { append_stream(
+      append_stream(stream(value, first, after_first, entries, count), stream(value, after_first, after_second, entries, count)),
+      append_stream(stream(value, after_second, after_third, entries, count), stream(value, after_third, end, entries, last))
+  ) };
+}
+
+fn literals(value: String, first: Int, end: Int, entries: String, size: Int, streams: Int) -> Option<String> effects {}
+  decreases 262192;
+{
+  return if (first < 0 || first >= end || end > text.length(value)) { Option::<String>.None }
+  else { if (streams == 1) { stream(value, first, end, entries, size) }
+    else { if (streams == 4 && first + 10 <= end) {
+        read_streams(value, first + 6, end, entries, size, jump(value, first), jump(value, first + 2), jump(value, first + 4))
+      } else { Option::<String>.None } } };
+}

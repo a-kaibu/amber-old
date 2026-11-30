@@ -113,7 +113,7 @@ private fn run_commands(value: String, floor: Int, cursor: Int, literals: String
   requires count >= 0;
 {
   return match (read_group(value, floor, cursor, literals, ll_log, ll, offsets, of_log, of, matches, ml_log, ml, count, false)) {
-    Read(next, next_ll, next_of, next_ml, commands) => if (next == floor) { Option::<String>.Some(commands) }
+    Read(next, next_ll, next_of, next_ml, commands) => if (next == floor && text.length(commands) == 12 * count) { Option::<String>.Some(commands) }
     else { Option::<String>.None },
   };
 }

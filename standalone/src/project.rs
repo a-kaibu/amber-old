@@ -256,9 +256,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("zstd_blocks") {
         names.insert("zstd_exec");
+        names.insert("zstd_huffman");
         names.insert("zstd_sequences");
     }
-    if names.contains("zstd_sequences") {
+    if names.contains("zstd_huffman") || names.contains("zstd_sequences") {
         names.insert("zstd_fse");
     }
     if names.contains("zstd_fse") {
@@ -297,6 +298,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "zstd_blocks" => Ok(include_bytes!("../../stdlib/zstd_blocks.amber").as_slice()),
             "zstd_exec" => Ok(include_bytes!("../../stdlib/zstd_exec.amber").as_slice()),
             "zstd_fse" => Ok(include_bytes!("../../stdlib/zstd_fse.amber").as_slice()),
+            "zstd_huffman" => Ok(include_bytes!("../../stdlib/zstd_huffman.amber").as_slice()),
             "zstd_sequences" => Ok(include_bytes!("../../stdlib/zstd_sequences.amber").as_slice()),
             _ => Err(format!("E_POLICY: unknown standard module {name}")),
         })

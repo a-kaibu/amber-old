@@ -118,7 +118,7 @@ private fn checked_literal_data(value: String, repeat: Bool, first: Int, next: I
         else { text.slice(value, first, next) }) } };
 }
 
-enum BlockError { Malformed, OutputLimit, Unsupported }
+enum BlockError { Malformed, OutputLimit }
 enum DecodedBlock { Expanded(String, String, String, String, Int, Int, Int) }
 
 private fn payload_only(data: String, cursor: Int, end: Int, previous_ll: String, previous_of: String, previous_ml: String,
@@ -194,16 +194,59 @@ private fn plain_block(value: String, repeat: Bool, first: Int, next: Int, size:
   } };
 }
 
-fn decode(value: String, first: Int, end: Int, history: String, window: Int, limit: Int,
-  previous_ll: String, previous_of: String, previous_ml: String, a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
-  decreases 221000;
+enum CompressedBlock { Restored(DecodedBlock, String) }
+
+private fn carry_tree(decoded: Result<DecodedBlock, BlockError>, table: String) -> Result<CompressedBlock, BlockError> effects {} {
+  return match (decoded) {
+    Ok(payload) => Result::<CompressedBlock, BlockError>.Ok(CompressedBlock.Restored(payload, table)),
+    Err(error) => Result::<CompressedBlock, BlockError>.Err(error),
+  };
+}
+
+private fn huffman_data(value: String, first: Int, next: Int, size: Int, streams: Int, table: String, end: Int,
+  history: String, window: Int, limit: Int, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<CompressedBlock, BlockError> effects {}
+  decreases 262193;
+{
+  return match (zstd_huffman.literals(value, first, next, table, size, streams)) {
+    Some(literals) => carry_tree(materialized(value, literals, next, end, history, window, limit, ll, of, ml, a, b, c), table),
+    None => Result::<CompressedBlock, BlockError>.Err(BlockError.Malformed),
+  };
+}
+
+private fn huffman_tree(value: String, first: Int, next: Int, size: Int, streams: Int, end: Int, history: String,
+  window: Int, limit: Int, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<CompressedBlock, BlockError> effects {}
+  decreases 262194;
+{
+  return match (zstd_huffman.tree(value, first, next)) {
+    Some(tree) => match (tree) {
+      Compiled(entries, stream) => huffman_data(value, stream, next, size, streams, entries, end, history, window, limit, ll, of, ml, a, b, c),
+    },
+    None => Result::<CompressedBlock, BlockError>.Err(BlockError.Malformed),
+  };
+}
+
+private fn huffman_block(value: String, regenerate: Bool, first: Int, next: Int, size: Int, streams: Int, end: Int,
+  history: String, window: Int, limit: Int, table: String, ll: String, of: String, ml: String,
+  a: Int, b: Int, c: Int) -> Result<CompressedBlock, BlockError> effects {}
+  decreases 262195;
+{
+  return if (size > window) { Result::<CompressedBlock, BlockError>.Err(BlockError.Malformed) }
+  else { if (size > limit) { Result::<CompressedBlock, BlockError>.Err(BlockError.OutputLimit) }
+    else { if (regenerate) { huffman_tree(value, first, next, size, streams, end, history, window, limit, ll, of, ml, a, b, c) }
+      else { huffman_data(value, first, next, size, streams, table, end, history, window, limit, ll, of, ml, a, b, c) } } };
+}
+
+fn decode(value: String, first: Int, end: Int, history: String, window: Int, limit: Int, table: String,
+  ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<CompressedBlock, BlockError> effects {}
+  decreases 263000;
 {
   return match (literals_header(value, first, end)) {
     Some(parsed) => match (parsed) {
-      Plain(repeat, start, next, size) => plain_block(value, repeat, start, next, size, end, history, window, limit,
-        previous_ll, previous_of, previous_ml, a, b, c),
-      Huffman(tree, start, next, size, streams) => Result::<DecodedBlock, BlockError>.Err(BlockError.Unsupported),
+      Plain(repeat, start, next, size) => carry_tree(plain_block(value, repeat, start, next, size, end, history, window, limit,
+          ll, of, ml, a, b, c), table),
+      Huffman(regenerate, start, next, size, streams) => huffman_block(value, regenerate, start, next, size, streams,
+        end, history, window, limit, table, ll, of, ml, a, b, c),
     },
-    None => Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed),
+    None => Result::<CompressedBlock, BlockError>.Err(BlockError.Malformed),
   };
 }

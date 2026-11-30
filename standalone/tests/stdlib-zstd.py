@@ -40,15 +40,16 @@ def call(host, function, data, *numbers):
     return invoke(host, request=request)
 
 
-def reference(operation, data, checksum=False):
+def reference(operation, data, checksum=False, level=3):
     code = (
         'const zlib = require("node:zlib"); '
         'const data = require("node:fs").readFileSync(0); '
         'const options = process.argv[2] === "checked" '
-        '  ? {params: {[zlib.constants.ZSTD_c_checksumFlag]: 1}} : undefined; '
+        '  ? {params: {[zlib.constants.ZSTD_c_checksumFlag]: 1, '
+        '              [zlib.constants.ZSTD_c_compressionLevel]: Number(process.argv[3])}} : undefined; '
         'process.stdout.write(zlib[process.argv[1]](data, options));'
     )
-    return subprocess.run([node, "-e", code, operation, "checked" if checksum else "plain"],
+    return subprocess.run([node, "-e", code, operation, "checked" if checksum else "plain", str(level)],
                           input=data, capture_output=True,
                           env=environment, check=True, timeout=30).stdout
 
@@ -86,6 +87,15 @@ def compressed_frames():
         2, len(rle_commands), rle_commands, last=False
     ) + block(2, len(repeat_commands), repeat_commands)
     frames.append((repeated, b"abc" * 5))
+    # Direct Huffman weights with one stream, a reused tree, and four streams.
+    frames.extend((
+        (bytes.fromhex("28b52ffd000055000042800184432010010d00"), bytes.fromhex("00010405")),
+        (bytes.fromhex("28b52ffd000054000042800184432010010d00350000438000010d00"), bytes.fromhex("0001040500010405")),
+        (bytes.fromhex("28b52ffd0000950000868003844320100100010001000715212300"), bytes.fromhex("0000010104000500")),
+    ))
+    # The reference encoder uses FSE-compressed weights and reuses the Huffman tree.
+    varied = b"".join(b"x" * (17 + i % 53) + b"v" * (7 + i % 199) + bytes([i % 251]) for i in range(1000))
+    frames.append((reference("zstdCompressSync", varied, checksum=True, level=1), varied))
     for frame, value in frames:
         assert reference("zstdDecompressSync", frame) == value
     return frames
@@ -138,6 +148,10 @@ fn pack(value: String) -> String effects {}
         b"\x18abc\0\0",  # Zero sequences with trailing data.
         b"\0\x01\x54\0\x02\0\0",  # Missing end marker in the backward bitstream.
     )]
+    invalid_compressed.append(bytes.fromhex("28b52ffd0000350000438000010d00"))  # A missing previous Huffman tree.
+    bad_jump = bytearray.fromhex("28b52ffd0000950000868003844320100100010001000715212300")
+    bad_jump[16] = 255
+    invalid_compressed.append(bytes(bad_jump))
     assert reference("zstdDecompressSync", many_blocks) == b"z"
     assert reference("zstdDecompressSync", mixed_blocks) == b"abczz"
     for host in hosts:
@@ -216,4 +230,4 @@ fn pack(value: String) -> String effects {}
             assert call(host, "frame_header", header[:-1], 0) == "None"
             assert call(host, "frame_header", header, 0) == tag("Some", tag("Standard", 5 + width, size, tag("Some", size), 0, False))
 
-print(f"Zstandard raw, RLE and FSE sequence frames agree with libzstd on native, Preview 3 and browser AOT ({obligations} audited obligations)")
+print(f"Zstandard frames agree with libzstd on native, Preview 3 and browser AOT ({obligations} audited obligations)")
