@@ -350,6 +350,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `checksum.crc32(value)` と `checksum.adler32(value)` は、任意のバイト列から IEEE CRC-32 と Adler-32 を計算します。`crc32_update(previous, chunk)` と `adler32_update(previous, chunk)` には前回の戻り値を渡して続きを処理できます。初回の状態はそれぞれ 0 と 1 で、空のチャンクで更新しても状態は変わりません。`AdlerState` は上下の 16 ビットがそれぞれ 65521 未満の整数です。状態の範囲、空チャンクの結果、範囲走査の停止性を検証します。
 
+`stdlib` で `sha256` を選ぶと、`sha256.digest(value)` で32バイトの SHA-256 ダイジェストを計算できます。分割入力は `sha256.init()` から始め、`sha256.update(context, chunk)` の戻り値を次の呼び出しに渡し、最後に `sha256.finish(context)` を呼び出します。コンテキストはハッシュの中間状態と最大63バイトの未処理データを保持します。 [NIST FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final)
+
 `xxhash.xxh64(value)` と `xxhash.xxh64_seed(value, seed)` はバイト列の XXH64 を返します。seed を省略する場合は 0 です。`Word` は 0 以上 2⁶⁴ 未満の整数です。 [xxHash の XXH64 仕様](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md#xxh64-algorithm-description)
 
 `stdlib` で `gzip` を選ぶと、`gzip.compress(value)` でバイナリを含む `String` を単一の gzip メンバーに符号化できます。LZ77 の一致を固定 Huffman ブロックとして符号化し、出力が小さくなる場合に採用します。ほかの入力には非圧縮 DEFLATE ブロックを使います。`gzip.decompress(input, limit)` は非圧縮ブロック、固定および動的 Huffman ブロックを展開し、同じメンバー内ではブロックをまたぐ最大32 KiB の履歴参照を処理します。連結メンバーは順に展開し、出力全体に上限を適用します。gzip ヘッダーの補助フィールドとヘッダー CRC、各メンバーの CRC-32 と ISIZE も検査します。 [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html) [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952.html)

@@ -1,0 +1,289 @@
+module sha256 layer stdlib;
+
+enum Working { Words(Int, Int, Int, Int, Int, Int, Int, Int) }
+
+private fn combine(left: Int, right: Int, table: String, count: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0 && text.length(table) == 256;
+{
+  let index = 16 * (left % 16) + right % 16;
+  return if (count == 0) { 0 }
+  else { text.byte(table, index) + 16 * combine(left / 16, right / 16, table, count - 1) };
+}
+
+private fn xor(left: Int, right: Int) -> Int effects {}
+  decreases 9;
+{
+  let table = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f"
+  + "\x01\x00\x03\x02\x05\x04\x07\x06\x09\x08\x0b\x0a\x0d\x0c\x0f\x0e"
+  + "\x02\x03\x00\x01\x06\x07\x04\x05\x0a\x0b\x08\x09\x0e\x0f\x0c\x0d"
+  + "\x03\x02\x01\x00\x07\x06\x05\x04\x0b\x0a\x09\x08\x0f\x0e\x0d\x0c"
+  + "\x04\x05\x06\x07\x00\x01\x02\x03\x0c\x0d\x0e\x0f\x08\x09\x0a\x0b"
+  + "\x05\x04\x07\x06\x01\x00\x03\x02\x0d\x0c\x0f\x0e\x09\x08\x0b\x0a"
+  + "\x06\x07\x04\x05\x02\x03\x00\x01\x0e\x0f\x0c\x0d\x0a\x0b\x08\x09"
+  + "\x07\x06\x05\x04\x03\x02\x01\x00\x0f\x0e\x0d\x0c\x0b\x0a\x09\x08"
+  + "\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x00\x01\x02\x03\x04\x05\x06\x07"
+  + "\x09\x08\x0b\x0a\x0d\x0c\x0f\x0e\x01\x00\x03\x02\x05\x04\x07\x06"
+  + "\x0a\x0b\x08\x09\x0e\x0f\x0c\x0d\x02\x03\x00\x01\x06\x07\x04\x05"
+  + "\x0b\x0a\x09\x08\x0f\x0e\x0d\x0c\x03\x02\x01\x00\x07\x06\x05\x04"
+  + "\x0c\x0d\x0e\x0f\x08\x09\x0a\x0b\x04\x05\x06\x07\x00\x01\x02\x03"
+  + "\x0d\x0c\x0f\x0e\x09\x08\x0b\x0a\x05\x04\x07\x06\x01\x00\x03\x02"
+  + "\x0e\x0f\x0c\x0d\x0a\x0b\x08\x09\x06\x07\x04\x05\x02\x03\x00\x01"
+  + "\x0f\x0e\x0d\x0c\x0b\x0a\x09\x08\x07\x06\x05\x04\x03\x02\x01\x00";
+  return combine(left, right, table, 8);
+}
+
+private fn both(left: Int, right: Int) -> Int effects {}
+  decreases 9;
+{
+  let table = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  + "\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01"
+  + "\x00\x00\x02\x02\x00\x00\x02\x02\x00\x00\x02\x02\x00\x00\x02\x02"
+  + "\x00\x01\x02\x03\x00\x01\x02\x03\x00\x01\x02\x03\x00\x01\x02\x03"
+  + "\x00\x00\x00\x00\x04\x04\x04\x04\x00\x00\x00\x00\x04\x04\x04\x04"
+  + "\x00\x01\x00\x01\x04\x05\x04\x05\x00\x01\x00\x01\x04\x05\x04\x05"
+  + "\x00\x00\x02\x02\x04\x04\x06\x06\x00\x00\x02\x02\x04\x04\x06\x06"
+  + "\x00\x01\x02\x03\x04\x05\x06\x07\x00\x01\x02\x03\x04\x05\x06\x07"
+  + "\x00\x00\x00\x00\x00\x00\x00\x00\x08\x08\x08\x08\x08\x08\x08\x08"
+  + "\x00\x01\x00\x01\x00\x01\x00\x01\x08\x09\x08\x09\x08\x09\x08\x09"
+  + "\x00\x00\x02\x02\x00\x00\x02\x02\x08\x08\x0a\x0a\x08\x08\x0a\x0a"
+  + "\x00\x01\x02\x03\x00\x01\x02\x03\x08\x09\x0a\x0b\x08\x09\x0a\x0b"
+  + "\x00\x00\x00\x00\x04\x04\x04\x04\x08\x08\x08\x08\x0c\x0c\x0c\x0c"
+  + "\x00\x01\x00\x01\x04\x05\x04\x05\x08\x09\x08\x09\x0c\x0d\x0c\x0d"
+  + "\x00\x00\x02\x02\x04\x04\x06\x06\x08\x08\x0a\x0a\x0c\x0c\x0e\x0e"
+  + "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f";
+  return combine(left, right, table, 8);
+}
+
+private fn xor3(a: Int, b: Int, c: Int) -> Int effects {}
+  decreases 10;
+{
+  return xor(xor(a, b), c);
+}
+
+private fn rotate(value: Int, scale: Int, restore: Int) -> Int effects {}
+  decreases 0;
+  requires scale > 0;
+{
+  return value / scale + (value % scale) * restore;
+}
+
+private fn small0(value: Int) -> Int effects {}
+  decreases 11;
+{
+  return xor3(rotate(value, 128, 33554432), rotate(value, 262144, 16384), value / 8);
+}
+
+private fn small1(value: Int) -> Int effects {}
+  decreases 11;
+{
+  return xor3(rotate(value, 131072, 32768), rotate(value, 524288, 8192), value / 1024);
+}
+
+private fn large0(value: Int) -> Int effects {}
+  decreases 11;
+{
+  return xor3(rotate(value, 4, 1073741824), rotate(value, 8192, 524288), rotate(value, 4194304, 1024));
+}
+
+private fn large1(value: Int) -> Int effects {}
+  decreases 11;
+{
+  return xor3(rotate(value, 64, 67108864), rotate(value, 2048, 2097152), rotate(value, 33554432, 128));
+}
+
+private fn choose(x: Int, y: Int, z: Int) -> Int effects {}
+  decreases 10;
+{
+  return xor(z, both(x, xor(y, z)));
+}
+
+private fn majority(x: Int, y: Int, z: Int) -> Int effects {}
+  decreases 10;
+{
+  return xor(both(x, y), both(z, xor(x, y)));
+}
+
+private fn read_word(value: String, first: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= first && first + 4 <= text.length(value);
+  ensures result >= 0;
+{
+  return text.byte(value, first) * 16777216 + text.byte(value, first + 1) * 65536
+  + text.byte(value, first + 2) * 256 + text.byte(value, first + 3);
+}
+
+private fn write_word(value: Int) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 4;
+{
+  return bytes.from_byte((value / 16777216) % 256) + bytes.from_byte((value / 65536) % 256)
+  + bytes.from_byte((value / 256) % 256) + bytes.from_byte(value % 256);
+}
+
+private fn schedule(words: String, ready: Int) -> String effects {}
+  decreases 64 - ready + 12;
+  requires 16 <= ready && ready <= 64 && text.length(words) == 4 * ready;
+  ensures text.length(result) == 256;
+{
+  return if (ready == 64) { words }
+  else { schedule(words + write_word(
+        small1(read_word(words, 4 * (ready - 2))) + read_word(words, 4 * (ready - 7))
+        + small0(read_word(words, 4 * (ready - 15))) + read_word(words, 4 * (ready - 16))), ready + 1) };
+}
+
+private fn constants() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 256;
+{
+  return "\x42\x8a\x2f\x98\x71\x37\x44\x91\xb5\xc0\xfb\xcf\xe9\xb5\xdb\xa5"
+  + "\x39\x56\xc2\x5b\x59\xf1\x11\xf1\x92\x3f\x82\xa4\xab\x1c\x5e\xd5"
+  + "\xd8\x07\xaa\x98\x12\x83\x5b\x01\x24\x31\x85\xbe\x55\x0c\x7d\xc3"
+  + "\x72\xbe\x5d\x74\x80\xde\xb1\xfe\x9b\xdc\x06\xa7\xc1\x9b\xf1\x74"
+  + "\xe4\x9b\x69\xc1\xef\xbe\x47\x86\x0f\xc1\x9d\xc6\x24\x0c\xa1\xcc"
+  + "\x2d\xe9\x2c\x6f\x4a\x74\x84\xaa\x5c\xb0\xa9\xdc\x76\xf9\x88\xda"
+  + "\x98\x3e\x51\x52\xa8\x31\xc6\x6d\xb0\x03\x27\xc8\xbf\x59\x7f\xc7"
+  + "\xc6\xe0\x0b\xf3\xd5\xa7\x91\x47\x06\xca\x63\x51\x14\x29\x29\x67"
+  + "\x27\xb7\x0a\x85\x2e\x1b\x21\x38\x4d\x2c\x6d\xfc\x53\x38\x0d\x13"
+  + "\x65\x0a\x73\x54\x76\x6a\x0a\xbb\x81\xc2\xc9\x2e\x92\x72\x2c\x85"
+  + "\xa2\xbf\xe8\xa1\xa8\x1a\x66\x4b\xc2\x4b\x8b\x70\xc7\x6c\x51\xa3"
+  + "\xd1\x92\xe8\x19\xd6\x99\x06\x24\xf4\x0e\x35\x85\x10\x6a\xa0\x70"
+  + "\x19\xa4\xc1\x16\x1e\x37\x6c\x08\x27\x48\x77\x4c\x34\xb0\xbc\xb5"
+  + "\x39\x1c\x0c\xb3\x4e\xd8\xaa\x4a\x5b\x9c\xca\x4f\x68\x2e\x6f\xf3"
+  + "\x74\x8f\x82\xee\x78\xa5\x63\x6f\x84\xc8\x78\x14\x8c\xc7\x02\x08"
+  + "\x90\xbe\xff\xfa\xa4\x50\x6c\xeb\xbe\xf9\xa3\xf7\xc6\x71\x78\xf2";
+}
+
+private fn rounds(words: String, constants: String, index: Int, left: Int,
+  a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Working effects {}
+  decreases 2 * left + 12;
+  requires 0 <= index && left >= 0 && index + left <= 64;
+  requires text.length(words) == 256 && text.length(constants) == 256;
+{
+  return if (left == 0) { Working.Words(a, b, c, d, e, f, g, h) }
+  else { round_step(words, constants, index, left, a, b, c, d, e, f, g, h) };
+}
+
+private fn round_step(words: String, constants: String, index: Int, left: Int,
+  a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Working effects {}
+  decreases 2 * left + 11;
+  requires 0 <= index && left > 0 && index + left <= 64;
+  requires text.length(words) == 256 && text.length(constants) == 256;
+{
+  let t1 = h + large1(e) + choose(e, f, g) + read_word(constants, 4 * index) + read_word(words, 4 * index);
+  let t2 = large0(a) + majority(a, b, c);
+  return rounds(words, constants, index + 1, left - 1, (t1 + t2) % 4294967296, a, b, c, (d + t1) % 4294967296, e, f, g);
+}
+
+private fn transform(message: String, chain: String) -> String effects {}
+  decreases 160;
+  requires text.length(message) == 64 && text.length(chain) == 32;
+  ensures text.length(result) == 32;
+{
+  let a = read_word(chain, 0);
+  let b = read_word(chain, 4);
+  let c = read_word(chain, 8);
+  let d = read_word(chain, 12);
+  let e = read_word(chain, 16);
+  let f = read_word(chain, 20);
+  let g = read_word(chain, 24);
+  let h = read_word(chain, 28);
+  return match (rounds(schedule(message, 16), constants(), 0, 64, a, b, c, d, e, f, g, h)) {
+    Words(aa, bb, cc, dd, ee, ff, gg, hh) => write_word(a + aa) + write_word(b + bb) + write_word(c + cc) + write_word(d + dd)
+    + write_word(e + ee) + write_word(f + ff) + write_word(g + gg) + write_word(h + hh),
+  };
+}
+
+private fn blocks(value: String, first: Int, count: Int, chain: String) -> String effects {}
+  decreases 2 * count + 160;
+  requires count >= 0 && 0 <= first && first + 64 * count <= text.length(value);
+  requires text.length(chain) == 32;
+  ensures text.length(result) == 32;
+{
+  let half = count / 2;
+  return if (count == 0) { chain }
+  else { if (count == 1) { transform(text.slice(value, first, first + 64), chain) }
+    else { blocks(value, first + 64 * half, count - half, blocks(value, first, half, chain)) } };
+}
+
+private fn padded_tail(value: String, first: Int, total: Int) -> String effects {}
+  decreases 1;
+  requires 0 <= first && first <= text.length(value) && text.length(value) - first < 64;
+  requires total >= 0;
+  ensures text.length(result) == 64 || text.length(result) == 128;
+{
+  let tail = text.length(value) - first;
+  let zeroes = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  + "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  + "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  + "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+  let count = if (tail <= 55) { 55 - tail } else { 119 - tail };
+  let bits = 8 * total;
+  return text.slice(value, first, text.length(value)) + "\x80" + text.slice(zeroes, 0, count)
+  + write_length(bits);
+}
+
+private fn write_length(bits: Int) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 8;
+{
+  return bytes.encode_u64_be(bits % 18446744073709551616);
+}
+
+// A context contains the eight chaining words, a count of completed blocks, and up to 63 buffered bytes.
+fn init() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 40;
+{
+  return "\x6a\x09\xe6\x67\xbb\x67\xae\x85\x3c\x6e\xf3\x72\xa5\x4f\xf5\x3a"
+  + "\x51\x0e\x52\x7f\x9b\x05\x68\x8c\x1f\x83\xd9\xab\x5b\xe0\xcd\x19"
+  + "\x00\x00\x00\x00\x00\x00\x00\x00";
+}
+
+private fn read_count(ctx: String) -> Int effects {}
+  decreases 1;
+  requires text.length(ctx) >= 40;
+  ensures result >= 0;
+{
+  return read_word(ctx, 32) * 4294967296 + read_word(ctx, 36);
+}
+
+private fn with_blocks(ctx: String, value: String, first: Int) -> String effects {}
+  decreases 2 * text.length(value) + 162;
+  requires 40 <= text.length(ctx) && text.length(ctx) < 104;
+  requires first == 104 - text.length(ctx) && first <= text.length(value);
+  ensures 40 <= text.length(result) && text.length(result) < 104;
+{
+  let lead = text.slice(ctx, 40, text.length(ctx)) + text.slice(value, 0, first);
+  let next = transform(lead, text.slice(ctx, 0, 32));
+  let count = (text.length(value) - first) / 64;
+  let end = first + 64 * count;
+  return blocks(value, first, count, next) + write_length(read_count(ctx) + count + 1)
+  + text.slice(value, end, text.length(value));
+}
+
+fn update(ctx: String, value: String) -> String effects {}
+  decreases 2 * text.length(value) + 163;
+  requires 40 <= text.length(ctx) && text.length(ctx) < 104;
+  ensures 40 <= text.length(result) && text.length(result) < 104;
+{
+  let first = 104 - text.length(ctx);
+  return if (text.length(value) < first) { ctx + value }
+  else { with_blocks(ctx, value, first) };
+}
+
+fn finish(ctx: String) -> String effects {}
+  decreases 165;
+  requires 40 <= text.length(ctx) && text.length(ctx) < 104;
+  ensures text.length(result) == 32;
+{
+  let last = padded_tail(ctx, 40, 64 * read_count(ctx) + text.length(ctx) - 40);
+  return blocks(last, 0, text.length(last) / 64, text.slice(ctx, 0, 32));
+}
+
+fn digest(value: String) -> String effects {}
+  decreases 2 * text.length(value) + 166;
+  ensures text.length(result) == 32;
+{
+  return finish(update(init(), value));
+}
