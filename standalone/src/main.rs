@@ -8,6 +8,7 @@ mod filesystem;
 mod format;
 mod gate;
 mod ir;
+mod lint;
 mod lsp;
 mod package;
 mod patch;
@@ -68,12 +69,19 @@ fn command(args: &[PathBuf]) -> Answer<bool> {
         return lsp::run();
     }
     match args {
+        [mode] if mode == Path::new("fmt") => return format::run(Path::new("."), false),
+        [mode, flag] if mode == Path::new("fmt") && flag == Path::new("--check") => {
+            return format::run(Path::new("."), true);
+        }
         [mode, path] if mode == Path::new("fmt") => return format::run(path, false),
+        [mode, flag, path] if mode == Path::new("fmt") && flag == Path::new("--check") => {
+            return format::run(path, true);
+        }
         [mode, path, option] if mode == Path::new("fmt") && option == Path::new("--check") => {
             return format::run(path, true);
         }
         [mode, ..] if mode == Path::new("fmt") => {
-            return Err("usage: amber-standalone fmt PATH [--check]".into());
+            return Err("usage: amber-standalone fmt [PATH] [--check]".into());
         }
         _ => {}
     }
@@ -96,8 +104,17 @@ fn command(args: &[PathBuf]) -> Answer<bool> {
         _ => (args, false),
     };
     match report {
-        [mode, source, options @ ..] if mode == Path::new("check") || mode == Path::new("lint") => {
-            analysis::check(source, options, json_output)
+        [mode, source, options @ ..] if mode == Path::new("check") => {
+            analysis::check(source, options, json_output, false)
+        }
+        [mode, options @ ..] if mode == Path::new("lint") => {
+            let (source, options) = match options {
+                [source, rest @ ..] if !source.as_os_str().to_string_lossy().starts_with("--") => {
+                    (source.as_path(), rest)
+                }
+                _ => (Path::new("."), options),
+            };
+            analysis::check(source, options, json_output, true)
         }
         [mode, current, previous] if mode == Path::new("compare") => {
             analysis::compare(current, previous)
@@ -237,7 +254,7 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt PATH [--check] | build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE | --replay FILE] [--network FILE] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--network FILE] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--cache DIR] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | emit-core PROJECT OUTPUT [--cache DIR] | run-ir IMAGE [OPTIONS] | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT [--aot --target TARGET] | link-compiler SOURCE TEMPLATE OUTPUT [--aot] | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt [PATH] [--check] | build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint [PROJECT] [--cache DIRECTORY] [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE | --replay FILE] [--network FILE] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--network FILE] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--cache DIR] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | emit-core PROJECT OUTPUT [--cache DIR] | run-ir IMAGE [OPTIONS] | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT [--aot --target TARGET] | link-compiler SOURCE TEMPLATE OUTPUT [--aot] | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 

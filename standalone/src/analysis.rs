@@ -1,5 +1,5 @@
 use crate::ir::{Answer, Program};
-use crate::{compile, project, proof, seed, solver};
+use crate::{compile, lint, project, proof, read, seed, solver};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -31,7 +31,13 @@ struct Hole<'a> {
     allowed_effects: Vec<&'a str>,
 }
 
-pub fn check(source: &Path, options: &[PathBuf], mut json_output: bool) -> Answer<bool> {
+pub fn check(
+    source: &Path,
+    options: &[PathBuf],
+    mut json_output: bool,
+    lint_mode: bool,
+) -> Answer<bool> {
+    let command = if lint_mode { "lint" } else { "check" };
     let mut cache = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
@@ -45,24 +51,62 @@ pub fn check(source: &Path, options: &[PathBuf], mut json_output: bool) -> Answe
                     .as_path(),
             );
         } else {
-            return Err(
-                "usage: amber-standalone check PROJECT [--cache DIRECTORY] [--json]".into(),
-            );
+            return Err(format!(
+                "usage: amber-standalone {command} PROJECT [--cache DIRECTORY] [--json]"
+            ));
         }
     }
-    let result = verify(source, cache);
+    let result = if lint_mode {
+        lint_project(source, cache)
+    } else {
+        verify(source, cache).map(|()| Vec::new())
+    };
     if json_output {
-        let diagnostics = match &result {
-            Ok(()) => Vec::new(),
-            Err(message) => vec![diagnostic(message)],
+        let (success, diagnostics) = match result {
+            Ok(findings) => (findings.is_empty(), json!(findings)),
+            Err(message) => (false, json!([diagnostic(&message)])),
         };
-        let success = result.is_ok();
         println!("{}", json!({"ok": success, "diagnostics": diagnostics}));
         return Ok(success);
     }
-    result?;
-    println!("Amber source checked");
-    Ok(true)
+    let findings = result?;
+    for finding in &findings {
+        println!(
+            "{}:{}:{}: {}: {}",
+            finding.path.display(),
+            finding.line,
+            finding.column,
+            finding.code,
+            finding.message
+        );
+    }
+    if findings.is_empty() {
+        println!(
+            "{}",
+            if lint_mode {
+                "Amber source linted"
+            } else {
+                "Amber source checked"
+            }
+        );
+    }
+    Ok(findings.is_empty())
+}
+
+fn lint_project(source: &Path, cache: Option<&Path>) -> Answer<Vec<lint::Finding>> {
+    let (input, files) = project::pack_mapped(source, true, &[], &read)?;
+    let compiler = seed::compiler()?;
+    verify_source(&compiler, &input, || {
+        proof::verify(&compiler, &input, cache)
+    })?;
+    let mut findings = Vec::new();
+    for file in files {
+        let source =
+            std::str::from_utf8(&input[file.range]).map_err(|_| "Amber source is not UTF-8")?;
+        lint::inspect(&file.path, source, file.bom_bytes, &mut findings)?;
+    }
+    findings.sort_by(|a, b| (&a.path, a.byte, a.code).cmp(&(&b.path, b.byte, b.code)));
+    Ok(findings)
 }
 
 fn verify(source: &Path, cache: Option<&Path>) -> Answer<()> {

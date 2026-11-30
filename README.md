@@ -98,6 +98,14 @@ printf '%s' '{"function":"debit","args":[100,25]}' | build/debit
 
 ## 変更を検査する
 
+標準のフォーマッターとリンターも同じ実行ファイルに含まれます。
+
+```sh
+"$amber" fmt .
+"$amber" fmt . --check
+"$amber" lint examples/billing --json
+```
+
 実装の隣に `*_test.amber` または `*_sim_test.amber` を置くと、所有する実装モジュールのテストとして読み込まれます。テストファイルにはモジュールヘッダーを書かず、`test`、`property`、`fuzz`、`simulation`、`benchmark` の中で `assert` を使います。名前に特別な接頭辞は不要です。 [在庫テストの例](examples/verified/inventory/inventory_test.amber)
 
 ```sh

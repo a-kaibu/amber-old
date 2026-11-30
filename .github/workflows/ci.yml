@@ -493,7 +493,7 @@ jobs:
           grep -q '"code":"E_HOLE"' build/hole-native.json
           grep -q '"hole":{"allowed_effects":\["Clock"\],"expected_type":"Int","name":"finish","scope":{"flag":"Bool","values":"Vector<Int, 2>"}}' build/hole-native.json
           printf 'module sample layer app;\r\nfn main() -> String effects {} {\r\n\treturn "{ // }";  // )\t\r\n }\r\n' > build/fmt.amber
-          printf 'module sample layer app;\r\nfn main() -> String effects {} {\r\n    return "{ // }";  // )\r\n}\r\n' > build/fmt-expected.amber
+          printf 'module sample layer app;\r\nfn main() -> String effects {} {\r\n  return "{ // }";  // )\r\n}\r\n' > build/fmt-expected.amber
           PATH= "$amber" emit-ir build/fmt.amber build/fmt-before.ir
           status=0
           PATH= "$amber" fmt build/fmt.amber --check || status=$?
@@ -508,6 +508,11 @@ jobs:
           set -eu
           python3 standalone/tests/lsp.py standalone/target/release/amber-standalone
           python3 standalone/tests/lsp.py build/wasmtime run --dir "$PWD" standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Format and lint Amber programs on native and Preview 3
+        run: |
+          set -eu
+          python3 standalone/tests/fmt-lint.py standalone/target/release/amber-standalone
+          python3 standalone/tests/fmt-lint.py build/wasmtime run --dir . standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Verify and compile bundled Amber math, collection and string modules
         run: |
           set -eu
@@ -2022,3 +2027,12 @@ jobs:
             build/distribution/windows/amber-standalone.exe `
             "build/$release/wasmtime.exe" `
             build/distribution/preview3/amber-standalone.wasm
+      - name: Check the Windows formatter and Preview 3 editor integration
+        shell: pwsh
+        run: |
+          $release = 'wasmtime-v51.0.0-${{ matrix.arch }}-windows'
+          python standalone/tests/fmt-lint.py build/distribution/windows/amber-standalone.exe
+          python standalone/tests/fmt-lint.py "build/$release/wasmtime.exe" run --dir . build/distribution/preview3/amber-standalone.wasm
+          $hostPath = $PWD.Path
+          $guestPath = '/' + $hostPath.Replace('\', '/')
+          python standalone/tests/lsp.py "build/$release/wasmtime.exe" run --dir "$hostPath::$guestPath" build/distribution/preview3/amber-standalone.wasm

@@ -118,7 +118,7 @@ assert responses[4] is None
 assert responses[5] is None
 assert responses[6] == [{
     "range": {"start": {"line": 0, "character": 0}, "end": {"line": 4, "character": 0}},
-    "newText": scratch_text.replace("\treturn ?later;  ", "    return ?later;").replace(" }", "}"),
+    "newText": scratch_text.replace("\treturn ?later;  ", "  return ?later;").replace(" }", "}"),
 }]
 assert responses[7] == [{"name": "twice", "kind": 12, "location": responses[3]}], frames
 assert responses[8] == responses[7] + [{
