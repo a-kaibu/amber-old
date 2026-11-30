@@ -1,0 +1,28 @@
+module word32 layer stdlib;
+
+private fn xor_nibbles(left: Int, right: Int, count: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let low = (left + right) % 2
+  + 2 * ((left / 2 + right / 2) % 2)
+  + 4 * ((left / 4 + right / 4) % 2)
+  + 8 * ((left / 8 + right / 8) % 2);
+  return if (count == 0) { 0 }
+  else { low + 16 * xor_nibbles(left / 16, right / 16, count - 1) };
+}
+
+fn bit_xor(left: Int, right: Int) -> Index<4294967296> effects {}
+  decreases 9;
+{
+  return xor_nibbles(left % 4294967296, right % 4294967296, 8) % 4294967296;
+}
+
+fn bit_and(left: Int, right: Int) -> Index<4294967296> effects {}
+  decreases 9;
+{
+  let a = left % 4294967296;
+  let b = right % 4294967296;
+  // The sum is the XOR plus twice the shared bits.
+  return ((a + b - xor_nibbles(a, b, 8)) / 2) % 4294967296;
+}

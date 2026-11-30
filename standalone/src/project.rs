@@ -279,6 +279,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("hmac_sha256") {
         names.insert("sha256");
     }
+    if names.contains("sha256") {
+        names.insert("word32");
+    }
     if names.contains("base64")
         || names.contains("deflate_huffman")
         || names.contains("deflate_write")
@@ -353,6 +356,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "tls13_kdf" => Ok(include_bytes!("../../stdlib/tls13_kdf.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
+            "word32" => Ok(include_bytes!("../../stdlib/word32.amber").as_slice()),
             "x509" => Ok(include_bytes!("../../stdlib/x509.amber").as_slice()),
             "xxhash" => Ok(include_bytes!("../../stdlib/xxhash.amber").as_slice()),
             "zstd" => Ok(include_bytes!("../../stdlib/zstd.amber").as_slice()),

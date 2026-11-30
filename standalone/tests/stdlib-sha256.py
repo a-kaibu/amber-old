@@ -24,6 +24,15 @@ def digest(host, name, *pieces):
 
 
 def check(host):
+    rng = random.Random(32)
+    cases = [(0, 0), (-1, 0), (-1, -1), (1 << 31, 1 << 31), (2**120 + 1, -2**65 + 3)]
+    cases += [(rng.randrange(-(1 << 65), 1 << 65), rng.randrange(-(1 << 65), 1 << 65)) for _ in range(12)]
+    mask = 2**32 - 1
+    for left, right in cases:
+        for name, expected in (("bit_xor", (left ^ right) & mask), ("bit_and", (left & right) & mask)):
+            request = json.dumps({"function": f"probe.{name}", "args": [left, right]}).encode()
+            assert invoke(host, request=request) == expected, (name, left, right)
+
     vectors = {
         b"": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         b"abc": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
@@ -51,6 +60,14 @@ def check(host):
 
 
 source = """module probe layer app;
+
+fn bit_xor(left: Int, right: Int) -> Index<4294967296> effects {} {
+  return word32.bit_xor(left, right);
+}
+
+fn bit_and(left: Int, right: Int) -> Index<4294967296> effects {} {
+  return word32.bit_and(left, right);
+}
 
 fn digest(value: String) -> String effects {}
   ensures text.length(result) == 32;
