@@ -1,0 +1,60 @@
+module big layer stdlib;
+
+private fn gcd_step(left: Int, right: Int) -> Int effects {}
+  decreases right;
+  requires left >= 0 && right >= 0;
+  ensures result >= 0;
+  ensures (result == 0) == (left == 0 && right == 0);
+  ensures right != 0 || result == left;
+  ensures left != 0 || result == right;
+  ensures right == 0 || result <= right;
+{
+  return if (right == 0) { left } else { gcd_step(right, left % right) };
+}
+
+fn gcd(left: Int, right: Int) -> Int effects {}
+  ensures result >= 0;
+  ensures (result == 0) == (left == 0 && right == 0);
+  ensures right != 0 || result == (if (left >= 0) { left } else { -left });
+  ensures left != 0 || result == (if (right >= 0) { right } else { -right });
+{
+  return gcd_step(math.abs(left), math.abs(right));
+}
+
+private fn squared_step(base: Int, half: Int, exponent: Int) -> Int effects {} {
+  let square = half * half;
+  return if (exponent % 2 == 0) { square } else { square * base };
+}
+
+private fn power_step(base: Int, exponent: Int) -> Int effects {}
+  decreases exponent;
+  requires exponent >= 0;
+{
+  return if (exponent == 0) { 1 } else { squared_step(base, power_step(base, exponent / 2), exponent) };
+}
+
+fn pow(base: Int, exponent: Int) -> Int effects {}
+  requires exponent >= 0;
+  ensures exponent != 0 || result == 1;
+  ensures exponent != 1 || result == base;
+{
+  return if (exponent == 0) { 1 }
+  else { if (exponent == 1) { base } else { power_step(base, exponent) } };
+}
+
+private fn mod_power_step(base: Int, exponent: Int, modulus: Int) -> Int effects {}
+  decreases exponent;
+  requires exponent >= 0 && modulus > 0;
+{
+  return if (exponent == 0) { 1 % modulus }
+  else { squared_step(base, mod_power_step(base, exponent / 2, modulus), exponent) % modulus };
+}
+
+fn mod_pow(base: Int, exponent: Int, modulus: Int) -> Int effects {}
+  requires exponent >= 0 && modulus > 0;
+  ensures 0 <= result && result < modulus;
+  ensures exponent != 0 || result == 1 % modulus;
+{
+  return if (exponent == 0) { 1 % modulus }
+  else { mod_power_step(base % modulus, exponent, modulus) % modulus };
+}

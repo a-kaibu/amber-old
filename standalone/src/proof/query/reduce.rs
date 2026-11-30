@@ -1315,13 +1315,13 @@ impl<'a> Lowering<'a> {
             let q = fresh(&mut self.symbols, Sort::Int).code;
             let r = fresh(&mut self.symbols, Sort::Int).code;
             let p = fresh(&mut self.symbols, Sort::Int).code;
-            // The exact product is represented by p. The branch facts bound
-            // the quotient and remainder for either sign of the divisor.
+            // For a nonnegative dividend, the Euclidean quotient and divisor
+            // have the same sign (or the quotient is zero), so their product is nonnegative.
             let facts = format!(
                 "(ite (= {d} 0) (= {p} 0) (and (= {a} (+ {p} {r})) (<= 0 {r}) \
                    (ite (< 0 {d}) \
-                     (and (< {r} {d}) (ite (<= 0 {a}) (and (<= 0 {q}) (<= {q} {a})) (and (<= {a} {q}) (< {q} 0)))) \
-                     (and (< {r} (- {d})) (ite (<= 0 {a}) (and (<= {q} 0) (<= (- {a}) {q})) (and (< 0 {q}) (<= {q} (- {a}))))))))"
+                     (and (< {r} {d}) (ite (<= 0 {a}) (and (<= 0 {p}) (<= 0 {q}) (<= {q} {a})) (and (<= {a} {q}) (< {q} 0)))) \
+                     (and (< {r} (- {d})) (ite (<= 0 {a}) (and (<= 0 {p}) (<= {q} 0) (<= (- {a}) {q})) (and (< 0 {q}) (<= {q} (- {a}))))))))"
             );
             self.assertions.push(Scalar::new(facts, Sort::Bool));
             self.dynamic_divisions.push(division::Cell {

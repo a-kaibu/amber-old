@@ -256,10 +256,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("path") {
         names.insert("strings");
     }
+    if names.contains("big") {
+        names.insert("math");
+    }
     let modules = names
         .into_iter()
         .map(|name| match name {
             "base64" => Ok(include_bytes!("../../stdlib/base64.amber").as_slice()),
+            "big" => Ok(include_bytes!("../../stdlib/big.amber").as_slice()),
             "byteorder" => Ok(include_bytes!("../../stdlib/byteorder.amber").as_slice()),
             "bytes" => Ok(include_bytes!("../../stdlib/bytes.amber").as_slice()),
             "cbor" => Ok(include_bytes!("../../stdlib/cbor.amber").as_slice()),
