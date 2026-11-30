@@ -15,6 +15,14 @@ case "$1" in
         gcc -m64 -c "$directory/src/ir/aot/native_command/stub.S" -o "$temporary/stub.o"
         set -- "$2" amber-standalone -C link-arg=-Wl,--undefined=amber_dispatch -C link-arg=-Wl,--build-id
         ;;
+    aarch64-linux)
+        target=aarch64-unknown-linux-musl
+        native="$directory/src/ir/aot/native_command"
+        . "$native/arm64-toolchain.sh"
+        arm64_stub "$native" "$temporary/stub.o"
+        set -- "$2" amber-standalone -C "linker=$(arm64_linker)" -C linker-flavor=ld.lld \
+            -C link-self-contained=yes -C link-arg=--undefined=amber_dispatch -C link-arg=--build-id
+        ;;
     wasm32-wasip3)
         target=wasm32-wasip3
         rustc --target "$target" --edition 2024 --crate-type lib --emit=obj -O \

@@ -1,8 +1,8 @@
-use super::{Answer, Encoder, Value, Width, operations::Operations, relocations, ssa};
+use super::{
+    Answer, Encoder, FAILURE_IMPORT, Value, Width, operations::Operations, relocations, ssa,
+};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
-
-pub(super) const FAILURE_IMPORT: usize = usize::MAX;
 
 pub(super) fn emit(
     module: &ssa::Module,

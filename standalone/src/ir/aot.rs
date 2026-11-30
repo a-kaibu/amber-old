@@ -18,6 +18,8 @@ mod x86_code;
 
 use x86_code::emit as x86_64;
 
+const FAILURE_IMPORT: usize = usize::MAX;
+
 pub(super) struct Encoder<'a, 'cache> {
     pub compiler: &'a Program,
     pub cache: Option<&'a Cache<'cache>>,

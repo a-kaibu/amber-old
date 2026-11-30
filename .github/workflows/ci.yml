@@ -1634,6 +1634,12 @@ jobs:
           PATH= build/amber-standalone build examples/bootstrap/receipt.amber --runtime-template build/app-bundle/aarch64-linux -o build/receipt
           test "$(printf 'balance=' | PATH= build/receipt)" = balance=75
           tar -czf build/amber-standalone-aarch64-linux.tar.gz -C build amber-standalone
+      - name: Verify direct ARM64 compiler self-linking and effects
+        run: |
+          set -eu
+          CARGO_TARGET_DIR=build/arm-template sh standalone/build-compiler-template.sh aarch64-linux build/compiler-template
+          python3 standalone/tests/compiler-arm64.py \
+            standalone/target/aarch64-unknown-linux-musl/release/amber-standalone build/compiler-template
       - uses: actions/upload-artifact@v4
         with:
           name: amber-application-runtime-linux-arm
@@ -1732,6 +1738,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             platform: aarch64-linux
+            aot_target: aarch64-linux
             application: aarch64-linux
           - runner: macos-15
             target: aarch64-apple-darwin

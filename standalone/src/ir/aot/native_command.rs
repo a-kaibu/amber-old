@@ -1,20 +1,32 @@
-use super::{Answer, Encoder, Width, ssa, verified_command::entry_abi, x86_code};
+use super::{Answer, Encoder, FAILURE_IMPORT, Width, ssa, verified_command::entry_abi, x86_code};
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use std::collections::BTreeMap;
+
+mod arm64;
 
 #[cfg(not(feature = "command-runtime"))]
 const RUNNER: &[u8] = include_bytes!("native_command/runner.elf");
 #[cfg(feature = "command-runtime")]
 const RUNNER: &[u8] = b"";
+#[cfg(not(feature = "command-runtime"))]
+const ARM_RUNNER: &[u8] = include_bytes!("native_command/runner-aarch64.elf");
+#[cfg(feature = "command-runtime")]
+const ARM_RUNNER: &[u8] = b"";
 const PAGE: usize = 4096;
 const TEMPLATE_TRAILER: &[u8] = b"\0amber-elf-template-v1\n";
 
 pub(in crate::ir) fn emit(
+    target: &str,
     module: &ssa::Module,
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    link_template(RUNNER, module, descriptor, encoder, false)
+    let runner = if target == "aarch64-linux" {
+        ARM_RUNNER
+    } else {
+        RUNNER
+    };
+    link_template(runner, module, descriptor, encoder, false)
 }
 
 pub(in crate::ir) fn link_template(
@@ -24,7 +36,10 @@ pub(in crate::ir) fn link_template(
     encoder: &Encoder<'_, '_>,
     preserve_template: bool,
 ) -> Answer<Vec<u8>> {
-    let mut runner = Elf::read(template)?;
+    let runner = Elf::read(template)?;
+    if runner.arm64 {
+        return arm64::link(runner, module, descriptor, encoder, preserve_template);
+    }
     let invoke = runner.slot(b"amber-command-invoke-v1", 1, 5)?;
     let metadata = runner.slot(b"amber-command-metadata-v1", 3, 32)?;
     let dispatch = runner.slot(b"amber-command-dispatch-v1", 2, 0)?;
@@ -42,7 +57,7 @@ pub(in crate::ir) fn link_template(
             optional,
         )?;
     }
-    imports.insert(x86_code::FAILURE_IMPORT, code.len());
+    imports.insert(FAILURE_IMPORT, code.len());
     trampoline(
         &mut code,
         address,
@@ -71,21 +86,12 @@ pub(in crate::ir) fn link_template(
     let next = copy.len();
     relative(&mut copy, next - 4, metadata.address + next, data)?;
     copy.extend([0x89, 0xc1, 0xf3, 0xa4, 0xc3]); // mov ecx,eax; rep movsb; ret
-    let undo = preserve_template
-        .then(|| runner.undo(invoke.offset, jump.len(), metadata.offset, copy.len()))
-        .transpose()?;
-    runner.patch(invoke.offset, &jump)?;
-    runner.patch(metadata.offset, &copy)?;
-    let mut image = runner.append(&code)?;
-    if let Some(undo) = undo {
-        let start = image.len();
-        serde_json::to_writer(&mut image, &undo).map_err(|error| error.to_string())?;
-        let length =
-            u32::try_from(image.len() - start).map_err(|_| "native template journal too large")?;
-        image.extend(length.to_le_bytes());
-        image.extend(TEMPLATE_TRAILER);
-    }
-    Ok(image)
+    runner.finish(
+        &code,
+        (invoke.offset, &jump),
+        (metadata.offset, &copy),
+        preserve_template,
+    )
 }
 
 fn trampoline(
@@ -197,6 +203,8 @@ struct Elf {
     executable: Segment,
     note: usize,
     address: usize,
+    page: usize,
+    arm64: bool,
 }
 
 impl Elf {
@@ -212,9 +220,17 @@ impl Elf {
             usize::try_from(u64::from_le_bytes(read(bytes, offset)?))
                 .map_err(|_| "native runtime offset is too large".to_owned())
         };
-        if !bytes.starts_with(b"\x7fELF\x02\x01") || word(18)? != 62 || word(54)? != 56 {
+        if !bytes.starts_with(b"\x7fELF\x02\x01") || word(54)? != 56 {
             return Err("invalid native command runtime ELF".into());
         }
+        let arm64 = match word(18)? {
+            62 => false,
+            183 => true,
+            _ => return Err("unsupported Linux command runtime architecture".into()),
+        };
+        // AArch64 kernels may use native pages up to 64 KiB. Both offsets
+        // of the appended PT_LOAD must remain congruent at that alignment.
+        let mut page = if arm64 { 65536 } else { PAGE };
         let headers = quad(32)?;
         let mut last = 0usize;
         let mut executable = None;
@@ -225,6 +241,11 @@ impl Elf {
                 .ok_or("invalid native ELF header offset")?;
             match u32::from_le_bytes(read(bytes, at)?) {
                 1 => {
+                    let alignment = quad(at + 48)?;
+                    if alignment != 0 && !alignment.is_power_of_two() {
+                        return Err("invalid native ELF alignment".into());
+                    }
+                    page = page.max(alignment);
                     let address = quad(at + 16)?;
                     let offset = quad(at + 8)?;
                     let size = quad(at + 32)?;
@@ -246,12 +267,14 @@ impl Elf {
                 _ => {}
             }
         }
-        let address = align(last)?;
+        let address = align(last, page)?;
         Ok(Self {
             bytes: bytes.to_vec(),
             executable: executable.ok_or("native runtime has no executable segment")?,
             note: note.ok_or("native runtime has no spare note header")?,
             address,
+            page,
+            arm64,
         })
     }
 
@@ -322,8 +345,32 @@ impl Elf {
         Ok(())
     }
 
+    fn finish(
+        mut self,
+        code: &[u8],
+        (invoke_offset, jump): (usize, &[u8]),
+        (metadata_offset, copy): (usize, &[u8]),
+        preserve_template: bool,
+    ) -> Answer<Vec<u8>> {
+        let undo = preserve_template
+            .then(|| self.undo(invoke_offset, jump.len(), metadata_offset, copy.len()))
+            .transpose()?;
+        self.patch(invoke_offset, jump)?;
+        self.patch(metadata_offset, copy)?;
+        let mut image = self.append(code)?;
+        if let Some(undo) = undo {
+            let start = image.len();
+            serde_json::to_writer(&mut image, &undo).map_err(|error| error.to_string())?;
+            let length = u32::try_from(image.len() - start)
+                .map_err(|_| "native template journal too large")?;
+            image.extend(length.to_le_bytes());
+            image.extend(TEMPLATE_TRAILER);
+        }
+        Ok(image)
+    }
+
     fn append(mut self, code: &[u8]) -> Answer<Vec<u8>> {
-        let offset = align(self.bytes.len())?;
+        let offset = align(self.bytes.len(), self.page)?;
         self.bytes.resize(offset, 0);
         self.bytes.extend(code);
         let mut header = Vec::with_capacity(56);
@@ -334,7 +381,7 @@ impl Elf {
             self.address,
             code.len(),
             code.len(),
-            PAGE,
+            self.page,
         ] {
             header.extend((field as u64).to_le_bytes());
         }
@@ -346,9 +393,9 @@ impl Elf {
     }
 }
 
-fn align(value: usize) -> Answer<usize> {
+fn align(value: usize, page: usize) -> Answer<usize> {
     value
-        .checked_add(PAGE - 1)
-        .map(|value| value & !(PAGE - 1))
+        .checked_add(page - 1)
+        .map(|value| value & !(page - 1))
         .ok_or("native command exceeds ELF address space".into())
 }

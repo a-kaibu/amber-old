@@ -1,4 +1,7 @@
-use super::{Answer, Encoder, Value, Width, link_elf, operations::Operations, relocations, ssa};
+use super::{
+    Answer, Encoder, FAILURE_IMPORT, Value, Width, link_elf, operations::Operations, relocations,
+    ssa,
+};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -28,6 +31,17 @@ pub(super) fn machine_code(
     width: Width,
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
+    emit_entry(module, prologue, startup, &BTreeMap::new(), width, encoder)
+}
+
+pub(super) fn emit_entry(
+    module: &ssa::Module,
+    prologue: &[u32],
+    startup: &[u32],
+    imports: &BTreeMap<usize, usize>,
+    width: Width,
+    encoder: &Encoder<'_, '_>,
+) -> Answer<Vec<u8>> {
     let mut code = Encoding::default();
     let mut calls = vec![(code.push(Operation::Call), module.entry)];
     let mut jumps = Vec::new();
@@ -49,13 +63,16 @@ pub(super) fn machine_code(
             load_pair(&mut code, 0, width);
             store(&mut code, slots.get(local), width);
         }
+        let restart = code.index();
         let mut lowering = Lowering {
             code: &mut code,
+            restart,
             calls: &mut calls,
             jumps: &mut jumps,
             function,
             slots,
             width,
+            check_failure: imports.contains_key(&FAILURE_IMPORT),
         };
         lowering.block(&function.body, None)?;
     }
@@ -72,18 +89,30 @@ pub(super) fn machine_code(
         &startup,
         labels.values().copied(),
     )?;
-    let sites = calls
+    let mut sites = calls
         .into_iter()
-        .map(|(site, target)| (site, labels[&target], false))
-        .chain(jumps)
-        .map(|(site, target, conditional)| relocations::Relocation {
+        .map(|(site, callee)| {
+            let target = if let Some(label) = labels.get(&callee) {
+                regions[*label].start
+            } else {
+                *imports.get(&callee).ok_or("missing ARM64 runtime import")?
+            };
+            Ok(relocations::Relocation {
+                offset: regions[site].start,
+                target,
+                conditional: false,
+            })
+        })
+        .collect::<Answer<Vec<_>>>()?;
+    sites.extend(jumps.into_iter().map(|(site, target, conditional)| {
+        relocations::Relocation {
             offset: regions[site].start,
             target: regions
                 .get(target)
                 .map_or(bytes.len(), |region| region.start),
             conditional,
-        })
-        .collect();
+        }
+    }));
     relocations::apply(&mut bytes, sites, relocate)?;
     Ok(bytes)
 }
@@ -126,6 +155,8 @@ struct Lowering<'a> {
     function: &'a Function,
     slots: Slots,
     width: Width,
+    restart: usize,
+    check_failure: bool,
 }
 
 impl Lowering<'_> {
@@ -162,6 +193,9 @@ impl Lowering<'_> {
                         .push((self.code.push(Operation::Call), *function));
                     adjust(self.code, STACK, STACK, arguments.len() as i32 * 16);
                     self.receive(results);
+                    if self.check_failure {
+                        self.check_call_failure();
+                    }
                 }
                 Instruction::If {
                     condition,
@@ -206,12 +240,48 @@ impl Lowering<'_> {
                 }
                 self.code.push(Operation::Leave);
             }
-            Exit::Restart(..) => return Err("unexpected managed restart".into()),
+            Exit::Restart(_, arguments) => {
+                // Preserve the values first when parameter and source slots overlap.
+                for &argument in arguments {
+                    self.value(argument, 0)?;
+                    self.code.operand(Operation::PushArg, 0, 0, 0);
+                }
+                for index in 0..arguments.len() {
+                    adjust(
+                        self.code,
+                        SCRATCH,
+                        STACK,
+                        ((arguments.len() - 1 - index) * 16) as i32,
+                    );
+                    load_pair(self.code, 0, Width::Word);
+                    store(self.code, self.slots.get(index), Width::Word);
+                }
+                adjust(self.code, STACK, STACK, (arguments.len() * 16) as i32);
+                self.jumps
+                    .push((self.code.push(Operation::Jump), self.restart, false));
+            }
             Exit::Unreachable => {
                 self.code.push(Operation::Trap);
             }
         }
         Ok(())
+    }
+
+    fn check_call_failure(&mut self) {
+        self.calls
+            .push((self.code.push(Operation::Call), FAILURE_IMPORT));
+        let success = self.code.push(Operation::IfFalse);
+        self.code.operand(Operation::Immediate, 0, 0, 0);
+        let words = self.function.returns.len();
+        if words > 1 {
+            for index in 0..words {
+                let offset = (16 + (self.function.parameters + index) * 16) as i32;
+                adjust(self.code, SCRATCH, FRAME, offset);
+                store_pair(self.code, Width::Word);
+            }
+        }
+        self.code.push(Operation::Leave);
+        self.jumps.push((success, self.code.index(), true));
     }
 
     fn receive(&mut self, results: &[Id]) {
@@ -314,7 +384,11 @@ fn relocate(field: &mut [u8], site: relocations::Relocation) -> Answer<()> {
         conditional,
     } = site;
     let width = if conditional { 19 } else { 26 };
-    let distance = (target as i64 - offset as i64) / 4;
+    let displacement = target as i64 - offset as i64;
+    if displacement % 4 != 0 {
+        return Err("unaligned AArch64 branch target".into());
+    }
+    let distance = displacement / 4;
     let limit = 1i64 << (width - 1);
     if !(-limit..limit).contains(&distance) {
         return Err("AArch64 branch is out of range".into());

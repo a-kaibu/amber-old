@@ -616,8 +616,11 @@ impl Program {
         compiler: &Program,
         cache: Option<&crate::artifact_cache::Cache<'_>>,
     ) -> Answer<Vec<u8>> {
-        if !matches!(target, "x86_64-linux" | "wasm32-wasip3") {
-            return Err("E_AOT_ENTRY: JSON commands require x86_64-linux or wasm32-wasip3".into());
+        if !matches!(target, "x86_64-linux" | "aarch64-linux" | "wasm32-wasip3") {
+            return Err(
+                "E_AOT_ENTRY: JSON commands require x86_64-linux, aarch64-linux or wasm32-wasip3"
+                    .into(),
+            );
         }
         let entry = self.symbols.lookup_function("a_main")?;
         let signature = &self.symbols.signatures[entry];
@@ -703,9 +706,14 @@ impl Program {
         encoder: &aot::Encoder<'_, '_>,
     ) -> Answer<Vec<u8>> {
         match target {
-            "x86_64-linux" => aot::native_command::emit(module, descriptor, encoder),
+            "x86_64-linux" | "aarch64-linux" => {
+                aot::native_command::emit(target, module, descriptor, encoder)
+            }
             "wasm32-wasip3" | "wasm32-wasi" => aot::wasi_command::emit(module, descriptor, encoder),
-            _ => Err("E_AOT_ENTRY: this command requires x86_64-linux or wasm32-wasip3".into()),
+            _ => Err(
+                "E_AOT_ENTRY: this command requires x86_64-linux, aarch64-linux or wasm32-wasip3"
+                    .into(),
+            ),
         }
     }
 }

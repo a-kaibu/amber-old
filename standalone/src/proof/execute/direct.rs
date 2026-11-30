@@ -333,7 +333,7 @@ impl<'a> Lower<'a> {
                     (self.target, effect.as_str()),
                     (Some(_), "Clock" | "Random" | "Storage")
                         | (
-                            Some("wasm32-wasip3" | "x86_64-linux"),
+                            Some("wasm32-wasip3" | "x86_64-linux" | "aarch64-linux"),
                             "Network" | "Process" | "Schedule" | "Foreign"
                         )
                 )
