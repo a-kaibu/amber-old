@@ -34,6 +34,15 @@ with tempfile.TemporaryDirectory(prefix="compiler-native-", dir="build") as dire
         pe = int.from_bytes(binary[0x3c:0x40], "little")
         machine = {"x86_64-windows": b"\x64\x86", "aarch64-windows": b"\x64\xaa"}[target]
         assert binary[:2] == b"MZ" and binary[pe:pe+6] == b"PE\0\0" + machine
+    elif target == "aarch64-macos":
+        assert binary[:8] == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"
+        run(["/usr/bin/codesign"], "--verify", "--strict", compiler)
+        bootstrap = work / "bootstrap"
+        run([amber], "self-compile", source, bootstrap, "--aot", "--target", target)
+        run(["/usr/bin/codesign"], "--verify", "--strict", bootstrap)
+        assert run([bootstrap], data=source.read_bytes()).rstrip(b"\r\n") == Path(
+            "standalone/seed/compiler.ir"
+        ).read_bytes().rstrip(b"\r\n")
     else:
         assert binary[:4] == b"\x7fELF" and binary[18:20] == b"\xb7\0"
     assert Path("standalone/seed/compiler.ir").read_bytes() not in binary
@@ -59,6 +68,8 @@ with tempfile.TemporaryDirectory(prefix="compiler-native-", dir="build") as dire
         cross = work / f"cross{suffix}"
         run([amber], "build", source, *flags, "-o", cross)
         assert application.read_bytes() == cross.read_bytes()
+        if target == "aarch64-macos":
+            run(["/usr/bin/codesign"], "--verify", "--strict", application)
         return [*emulator, application]
 
     byte_command = build("examples/bootstrap/receipt.amber")

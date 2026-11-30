@@ -3,6 +3,7 @@ use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use std::collections::BTreeMap;
 
 mod arm64;
+mod macos;
 mod pe;
 
 #[cfg(not(feature = "command-runtime"))]
@@ -21,6 +22,10 @@ const WINDOWS_RUNNER: &[u8] = b"";
 const ARM_WINDOWS_RUNNER: &[u8] = include_bytes!("native_command/runner-aarch64.exe");
 #[cfg(feature = "command-runtime")]
 const ARM_WINDOWS_RUNNER: &[u8] = b"";
+#[cfg(not(feature = "command-runtime"))]
+const MACOS_RUNNER: &[u8] = include_bytes!("native_command/runner-aarch64.macho");
+#[cfg(feature = "command-runtime")]
+const MACOS_RUNNER: &[u8] = b"";
 const PAGE: usize = 4096;
 const TEMPLATE_TRAILER: &[u8] = b"\0amber-elf-template-v1\n";
 
@@ -28,6 +33,7 @@ const PE_TRAILER: &[u8] = b"\0amber-pe-template-v1\n";
 
 enum Image {
     Elf(Elf),
+    Mach(macos::Mach),
     Pe(pe::Pe),
 }
 
@@ -35,6 +41,8 @@ impl Image {
     fn read(template: &[u8]) -> Answer<Self> {
         if template.starts_with(b"MZ") {
             pe::Pe::read(template).map(Self::Pe)
+        } else if is_macho(template) {
+            macos::Mach::read(template).map(Self::Mach)
         } else {
             Elf::read(template).map(Self::Elf)
         }
@@ -47,6 +55,7 @@ impl Image {
     fn arm64(&self) -> bool {
         match self {
             Self::Elf(file) => file.arm64,
+            Self::Mach(_) => true,
             Self::Pe(file) => file.arm64,
         }
     }
@@ -54,6 +63,7 @@ impl Image {
     fn address(&self) -> usize {
         match self {
             Self::Elf(file) => file.address,
+            Self::Mach(file) => file.address,
             Self::Pe(file) => file.address,
         }
     }
@@ -61,6 +71,7 @@ impl Image {
     fn slot(&self, marker: &[u8], before: usize, size: usize) -> Answer<Slot> {
         match self {
             Self::Elf(file) => file.slot(marker, before, size),
+            Self::Mach(file) => file.slot(marker, before, size),
             Self::Pe(file) => file.slot(marker, before, size),
         }
     }
@@ -74,9 +85,18 @@ impl Image {
     ) -> Answer<Vec<u8>> {
         match self {
             Self::Elf(file) => file.finish(code, invoke, metadata, preserve),
+            Self::Mach(file) => file.finish(code, invoke, metadata, preserve),
             Self::Pe(file) => file.finish(code, invoke, metadata, preserve),
         }
     }
+}
+
+fn is_macho(image: &[u8]) -> bool {
+    image.starts_with(b"\xcf\xfa\xed\xfe")
+}
+
+pub(in crate::ir) fn identifies(image: &[u8]) -> bool {
+    image.starts_with(b"\x7fELF") || image.starts_with(b"MZ") || is_macho(image)
 }
 
 pub(in crate::ir) fn emit(
@@ -90,6 +110,7 @@ pub(in crate::ir) fn emit(
         "aarch64-linux" => ARM_RUNNER,
         "x86_64-windows" => WINDOWS_RUNNER,
         "aarch64-windows" => ARM_WINDOWS_RUNNER,
+        "aarch64-macos" => MACOS_RUNNER,
         _ => return Err(format!("unsupported native command target {target}")),
     };
     link_template(runner, module, descriptor, encoder, false)
@@ -285,6 +306,9 @@ struct Undo {
 }
 
 pub(in crate::ir) fn recover_template(mut image: Vec<u8>) -> Answer<Vec<u8>> {
+    if is_macho(&image) {
+        return macos::recover(image);
+    }
     let trailer = if image.starts_with(b"MZ") {
         PE_TRAILER
     } else {
@@ -475,7 +499,7 @@ fn align(value: usize, page: usize) -> Answer<usize> {
     value
         .checked_add(page - 1)
         .map(|value| value & !(page - 1))
-        .ok_or("native command exceeds ELF address space".into())
+        .ok_or("native command exceeds its address space".into())
 }
 
 fn finish_image(mut image: Vec<u8>, undo: Option<Undo>, trailer: &[u8]) -> Answer<Vec<u8>> {

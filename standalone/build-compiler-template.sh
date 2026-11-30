@@ -23,6 +23,12 @@ case "$1" in
         set -- "$2" amber-standalone -C "linker=$(arm64_linker)" -C linker-flavor=ld.lld \
             -C link-self-contained=yes -C link-arg=--undefined=amber_dispatch -C link-arg=--build-id
         ;;
+    aarch64-macos)
+        target=aarch64-apple-darwin
+        cc -arch arm64 -c "$directory/src/ir/aot/native_command/stub-macos.S" -o "$temporary/stub.o"
+        set -- "$2" amber-standalone -C link-arg=-Wl,-u,_amber_dispatch,-u,_amber_code_space \
+            -C link-arg=-Wl,-segprot,__AMBER,rx,rx -C link-arg=-Wl,-adhoc_codesign
+        ;;
     wasm32-wasip3)
         target=wasm32-wasip3
         rustc --target "$target" --edition 2024 --crate-type lib --emit=obj -O \

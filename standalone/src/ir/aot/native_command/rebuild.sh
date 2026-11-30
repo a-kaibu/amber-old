@@ -20,6 +20,13 @@ case "${1:-x86_64-linux}" in
         set -- -C "linker=$(arm64_linker)" -C linker-flavor=ld.lld \
             -C link-self-contained=yes -C link-arg=--undefined=amber_dispatch -C link-arg=--build-id
         ;;
+    aarch64-macos)
+        target=aarch64-apple-darwin
+        artifact=runner-aarch64.macho
+        cc -arch arm64 -c "$directory/stub-macos.S" -o "$temporary/stub.o"
+        set -- -C link-arg=-Wl,-u,_amber_dispatch,-u,_amber_code_space \
+            -C link-arg=-Wl,-segprot,__AMBER,rx,rx -C link-arg=-Wl,-adhoc_codesign
+        ;;
     *)
         echo "unsupported native command target $1" >&2
         exit 1

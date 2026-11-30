@@ -1597,6 +1597,14 @@ jobs:
           test "$(printf 'balance=' | PATH= build/receipt)" = balance=75
           cp build/amber-next build/amber-standalone
           tar -czf build/amber-standalone-aarch64-macos.tar.gz -C build amber-standalone
+      - name: Exercise signed AOT self-hosting, proof checking and replay
+        run: |
+          set -eu
+          rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-darwin
+          RUSTUP_TOOLCHAIN=1.100.0 CARGO_TARGET_DIR=build/darwin-template \
+            sh standalone/build-compiler-template.sh aarch64-macos build/compiler-template
+          python3 standalone/tests/compiler-native.py \
+            standalone/target/release/amber-standalone build/compiler-template aarch64-macos
       - uses: actions/upload-artifact@v4
         with:
           name: amber-application-runtime-macos
@@ -1743,6 +1751,7 @@ jobs:
           - runner: macos-15
             target: aarch64-apple-darwin
             platform: aarch64-macos
+            aot_target: aarch64-macos
             application: aarch64-macos
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
@@ -1773,12 +1782,8 @@ jobs:
           merge-multiple: true
           path: runtime-inputs
       - run: rustup toolchain install 1.100.0 --profile minimal --target ${{ matrix.target }}
-      - run: cargo +1.100.0 build --manifest-path standalone/Cargo.toml --release --locked --target ${{ matrix.target }}
-        if: ${{ !matrix.aot_target }}
-        env:
-          AMBER_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/runtime-inputs
       - name: Build the bundled AOT compiler template
-        if: ${{ matrix.aot_target && runner.os != 'Windows' }}
+        if: runner.os != 'Windows'
         shell: bash
         env:
           RUSTUP_TOOLCHAIN: '1.100.0'
@@ -1788,7 +1793,7 @@ jobs:
           mkdir -p build
           sh standalone/build-compiler-template.sh '${{ matrix.aot_target }}' 'build/compiler-template${{ matrix.suffix }}'
       - name: Build the bundled PE compiler template
-        if: ${{ matrix.aot_target && runner.os == 'Windows' }}
+        if: runner.os == 'Windows'
         shell: pwsh
         env:
           RUSTUP_TOOLCHAIN: '1.100.0'
@@ -1797,7 +1802,7 @@ jobs:
           New-Item -ItemType Directory -Force build | Out-Null
           ./standalone/build-windows-template.ps1 '${{ matrix.aot_target }}' build/compiler-template.exe
       - name: Exercise AOT proof checking, commands and replay on Windows
-        if: ${{ matrix.aot_target && runner.os == 'Windows' }}
+        if: runner.os == 'Windows'
         shell: pwsh
         run: python standalone/tests/compiler-native.py build/compiler-template.exe build/compiler-template.exe '${{ matrix.aot_target }}'
       - name: Self-compile with bundled runtimes and build all seven targets
@@ -1806,13 +1811,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Force build/portable | Out-Null
-          $seed = 'standalone/target/${{ matrix.target }}/release/amber-standalone${{ matrix.suffix }}'
-          $aot = [bool]'${{ matrix.aot_target }}'
-          $linkFlags = @()
-          if ($aot) {
-            $seed = 'build/compiler-template${{ matrix.suffix }}'
-            $linkFlags = @('--aot')
-          }
+          $seed = 'build/compiler-template${{ matrix.suffix }}'
           $next = 'build/portable/amber-standalone${{ matrix.suffix }}'
           $tool = "./$seed"
           $start = @()
@@ -1824,18 +1823,16 @@ jobs:
           }
           $env:Path = ''
           & $tool @start assemble compiler build/compiler.amber
-          & $tool @start link-compiler build/compiler.amber $seed $next @linkFlags
+          & $tool @start link-compiler build/compiler.amber $seed $next --aot
           if ($start.Count -eq 0) {
             $tool = "./$next"
           } else {
             $start[-1] = $next
           }
-          if ($aot) {
-            $again = 'build/again${{ matrix.suffix }}'
-            & $tool @start link-compiler build/compiler.amber $next $again --aot
-            if ((Get-FileHash $next).Hash -ne (Get-FileHash $again).Hash) { exit 1 }
-            & $tool @start check examples/billing
-          }
+          $again = 'build/again${{ matrix.suffix }}'
+          & $tool @start link-compiler build/compiler.amber $next $again --aot
+          if ((Get-FileHash $next).Hash -ne (Get-FileHash $again).Hash) { exit 1 }
+          & $tool @start check examples/billing
           & $tool @start build examples/certified --target x86_64-linux --target aarch64-linux --target aarch64-macos --target x86_64-windows --target aarch64-windows --target wasm32-wasip3 --target wasm32-browser --out-dir build/portable-apps
           if (@(Get-ChildItem build/portable-apps -File).Count -ne 7) { exit 1 }
           $application = './build/portable-apps/${{ matrix.application }}'

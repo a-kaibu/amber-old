@@ -2,12 +2,49 @@ use crate::ir::Answer;
 use sha2::{Digest, Sha256, Sha384};
 
 const INVALID: &str = "invalid Mach-O code signature in Amber runtime template";
+const CONTAINER: u32 = 0xfade_0cc0;
+const DIRECTORY: u32 = 0xfade_0c02;
+
+pub(crate) fn adhoc(code_size: usize, text_size: usize) -> Answer<Vec<u8>> {
+    const HEADER: usize = 88; // CodeDirectory version 0x20400 through execSegFlags
+    const INDEX: usize = 20; // one CodeDirectory slot in the SuperBlob
+    const NAME: &[u8] = b"amber.native\0";
+    let hash_offset = HEADER + NAME.len();
+    let pages = code_size.div_ceil(4096);
+    let directory_size = hash_offset + pages * 32;
+    let size = INDEX + directory_size;
+    let file_size = u32::try_from(code_size).map_err(|_| INVALID)?;
+    let mut signature = Vec::new();
+    for field in [CONTAINER, size as u32, 1, 0, INDEX as u32] {
+        signature.extend(field.to_be_bytes());
+    }
+    for field in [
+        DIRECTORY,
+        directory_size as u32,
+        0x20400,
+        2, // CS_ADHOC
+        hash_offset as u32,
+        HEADER as u32,
+        0,
+        pages as u32,
+        file_size,
+    ] {
+        signature.extend(field.to_be_bytes());
+    }
+    signature.extend([32, 2, 0, 12]); // SHA-256, 4 KiB hashing pages
+    signature.extend([0; 32]); // reserved fields, scatter/team offsets, execSegBase
+    signature.extend((text_size as u64).to_be_bytes());
+    signature.extend(1u64.to_be_bytes()); // CS_EXECSEG_MAIN_BINARY
+    signature.extend(NAME);
+    signature.resize(size.next_multiple_of(16), 0);
+    Ok(signature)
+}
 
 pub(crate) fn refresh(file: &mut [u8]) -> Answer<()> {
     let (offset, length) = signature_command(file)?;
     let (code, signatures) = file.split_at_mut_checked(offset).ok_or(INVALID)?;
     let container = signatures.get_mut(..length).ok_or(INVALID)?;
-    if big(container, 0)? != 0xfade_0cc0 {
+    if big(container, 0)? != CONTAINER {
         return Err(INVALID.into());
     }
     let limit = big(container, 4)? as usize;
@@ -30,7 +67,7 @@ pub(crate) fn refresh(file: &mut [u8]) -> Answer<()> {
         if slot == 0x10000 && big(container, position + 4)? > 8 {
             return Err("Amber requires an ad-hoc signed Mach-O template".into());
         }
-        if big(container, position)? == 0xfade_0c02 {
+        if big(container, position)? == DIRECTORY {
             directories.push(position);
         }
     }

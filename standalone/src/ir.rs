@@ -705,9 +705,8 @@ impl Program {
         encoder: &aot::Encoder<'_, '_>,
     ) -> Answer<Vec<u8>> {
         match target {
-            "x86_64-linux" | "aarch64-linux" | "x86_64-windows" | "aarch64-windows" => {
-                aot::native_command::emit(target, module, descriptor, encoder)
-            }
+            "x86_64-linux" | "aarch64-linux" | "x86_64-windows" | "aarch64-windows"
+            | "aarch64-macos" => aot::native_command::emit(target, module, descriptor, encoder),
             "wasm32-wasip3" | "wasm32-wasi" => aot::wasi_command::emit(module, descriptor, encoder),
             _ => Err(format!("E_AOT_ENTRY: {target} has no AOT command runtime")),
         }
@@ -717,7 +716,12 @@ impl Program {
 pub(crate) fn supports_managed_command(target: &str) -> bool {
     matches!(
         target,
-        "x86_64-linux" | "aarch64-linux" | "x86_64-windows" | "aarch64-windows" | "wasm32-wasip3"
+        "x86_64-linux"
+            | "aarch64-linux"
+            | "x86_64-windows"
+            | "aarch64-windows"
+            | "aarch64-macos"
+            | "wasm32-wasip3"
     )
 }
 

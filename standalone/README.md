@@ -20,7 +20,7 @@ WASI 版の作成には Rust 1.100 以降を使います。コンパイラは Wa
 
 各 `self-compile` は同梱のシードから三世代の IR を生成し、第2世代と第3世代が一致した場合に出力を保存します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
 
-`self-compile SOURCE OUTPUT --aot --target TARGET` は、ソースを Amber IR に変換するブートストラップコンパイラを Linux・Windows（各 x86-64・ARM64）または WASI Preview 3 に直接生成します。生成物は標準入力から Amber ソースを読み、標準出力へ IR を書きます。次の例では、生成物を使ってコンパイラの全ソースを再コンパイルします。
+`self-compile SOURCE OUTPUT --aot --target TARGET` は、ソースを Amber IR に変換するブートストラップコンパイラを Linux・Windows（各 x86-64・ARM64）、macOS（ARM64）、WASI Preview 3 に直接生成します。生成物は標準入力から Amber ソースを読み、標準出力へ IR を書きます。次の例では、生成物を使ってコンパイラの全ソースを再コンパイルします。
 
 ```sh
 "$amber" self-compile build/compiler.amber build/amber-bootstrap --aot --target x86_64-linux
@@ -43,7 +43,7 @@ GitHub Actions の `amber-portable-<arch>-<os>` 成果物から Linux と Window
 wasmtime run --dir . "$wasm" link-compiler build/compiler.amber "$wasm" build/amber-next.wasm
 ```
 
-`link-compiler SOURCE TEMPLATE OUTPUT --aot` は、通常の CLI に Amber コンパイラの直接生成コードをリンクします。Linux・Windows（各 x86-64・ARM64）と WASI Preview 3 に対応します。生成した CLI は `check`、`certify`、`audit`、`build` から Amber のコンパイラコードを呼び出し、証明キャッシュと独立した証明書検査を使えます。配布された AOT 版の実行ファイル自身をテンプレートにして、次世代をリンクできます。
+`link-compiler SOURCE TEMPLATE OUTPUT --aot` は、通常の CLI に Amber コンパイラの直接生成コードをリンクします。`self-compile --aot` と同じターゲットに対応します。生成した CLI は `check`、`certify`、`audit`、`build` から Amber のコンパイラコードを呼び出し、証明キャッシュと独立した証明書検査を使えます。配布された AOT 版の実行ファイル自身をテンプレートにして、次世代をリンクできます。
 
 ```sh
 sh standalone/build-compiler-template.sh x86_64-linux build/linux-template
@@ -56,9 +56,9 @@ build/amber-aot link-compiler build/compiler.amber build/amber-aot build/amber-n
 cmp build/amber-aot build/amber-next-aot
 ```
 
-Windows では PowerShell で `./standalone/build-windows-template.ps1 x86_64-windows build/compiler-template.exe` を実行してテンプレートを作り、`link-compiler` に渡します。ARM64 の場合はターゲットを `aarch64-windows` にします。
+Windows では PowerShell で `./standalone/build-windows-template.ps1 x86_64-windows build/compiler-template.exe` を実行してテンプレートを作り、`link-compiler` に渡します。ARM64 の場合はターゲットを `aarch64-windows` にします。macOS ではシェルスクリプトに `aarch64-macos` を渡します。Amber はリンク時に Mach-O のアドホック署名を生成します。
 
-テンプレートをソースから用意する工程では Rust とターゲットのリンカーを使います。GitHub Actions の Linux・Windows・WASI Preview 3 向け `amber-portable-*` には、アプリ用の実行器を同梱した AOT 版が入ります。各実行ファイルから同じターゲットの次世代を生成できます。
+テンプレートをソースから用意する工程では Rust とターゲットのリンカーを使います。GitHub Actions の `amber-portable-*` には、アプリ用の実行器を同梱した AOT 版が入ります。各実行ファイルから同じターゲットの次世代を生成できます。
 
 実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な関数の `Bool`、`Int`、それらを含む入れ子の構造体を扱います。構造体はフィールドに展開して関数の引数と戻り値に使います。WASI Preview 3 とブラウザ用 Wasm は任意精度の加減乗算と比較に対応します。Linux ELF、Windows PE、macOS Mach-O では中間値の範囲を検査し、符号付き 64 ビット、128 ビット、または 30 ビット単位に分けた固定幅の整数を使います。直接コード生成の範囲や命令数を超える場合も、通常のビルドは任意精度で動く実行器を組み込みます。ネイティブプログラムは `true` で終了コード 0 を返します。WASI Component は `wasi:cli/run@0.3.0` を公開し、ブラウザ用 Wasm は `main()` から `true` を `1` として返します。
 
@@ -98,7 +98,7 @@ wasmtime run build/truth.component.wasm
 
 `build PROJECT` は実行中のプラットフォーム向けにビルドします。`wasm32-wasip3` は `wasm32-wasi` と同じ出力を生成します。直接コード生成の対象外では、検証済みの実行計画とスタンドアロン実行器を成果物に組み込みます。`--aot` を指定すると直接コード生成が可能な場合だけビルドします。
 
-Linux・Windows（各 x86-64・ARM64）と WASI Preview 3 の `--aot` は、整数を引数に取り、整数・真偽値・列挙型・ベクターを JSON で返すコマンドにも対応します。公開入口を一つ持つプログラムでは `main` を使い、複数の公開関数を持つプロジェクトでは `--entry <公開関数名>` で対象を選びます。固定幅の実行経路では、許容される入力と中間値が符号付き 64 ビットに収まることをビルド時に確認します。実行時は関数本体の前に引数の篩型と事前条件を検査します。生成物は標準入力で `function` と引数の配列 `args` を受け付けます。`seed` と `trace` は省略できます。ディレクトリのプロジェクトでは `function` にモジュール修飾名を指定します。
+`self-compile --aot` と同じターゲットでは、整数を引数に取り、整数・真偽値・列挙型・ベクターを JSON で返すコマンドも直接生成できます。公開入口を一つ持つプログラムでは `main` を使い、複数の公開関数を持つプロジェクトでは `--entry <公開関数名>` で対象を選びます。固定幅の実行経路では、許容される入力と中間値が符号付き 64 ビットに収まることをビルド時に確認します。実行時は関数本体の前に引数の篩型と事前条件を検査します。生成物は標準入力で `function` と引数の配列 `args` を受け付けます。`seed` と `trace` は省略できます。ディレクトリのプロジェクトでは `function` にモジュール修飾名を指定します。
 
 この経路では `Clock`、`Random`、`Storage` を使用できます。時計と乱数は既定でシードから再現できる値を返し、`--wall-clock` と `--system-random` を指定すると実行ホストから値を取得します。`--storage FILE` を指定すると通常版と共通のスナップショットを読み書きします。固定幅の実行経路では、スナップショット内のキーと値も符号付き 64 ビットに収まる必要があります。リクエストの `"faults":{"write":[2]}` を使うと、証明が許す範囲で指定した回の書き込みを失敗させられます。
 
@@ -128,7 +128,7 @@ printf '%s\n' '{"function":"main","args":[100,25]}' | build/command
 printf '%s\n' '{"function":"main","args":[100,25]}' | wasmtime run build/command.wasm
 ```
 
-x86-64 Linux の小型ランナーは `sh standalone/src/ir/aot/verified_command/rebuild.sh` で更新します。ネットワークとノードを扱う Linux ランナーは `sh standalone/src/ir/aot/native_command/rebuild.sh <x86_64-linux|aarch64-linux>`、WASI Preview 3 のランナーは `sh standalone/src/ir/aot/wasi_command/rebuild.sh` で更新します。Windows のランナーは `./standalone/build-windows-template.ps1 x86_64-windows standalone/src/ir/aot/native_command/runner-x86_64.exe -CommandRuntime` を使います。ARM64 の場合はターゲットを `aarch64-windows`、出力ファイル名を `runner-aarch64.exe` にします。ランナーの再生成には各ターゲットの開発用ツールチェーンを使います。
+x86-64 Linux の小型ランナーは `sh standalone/src/ir/aot/verified_command/rebuild.sh` で更新します。ネットワークとノードを扱う Linux と macOS のランナーは `sh standalone/src/ir/aot/native_command/rebuild.sh <x86_64-linux|aarch64-linux|aarch64-macos>`、WASI Preview 3 のランナーは `sh standalone/src/ir/aot/wasi_command/rebuild.sh` で更新します。Windows のランナーは `./standalone/build-windows-template.ps1 x86_64-windows standalone/src/ir/aot/native_command/runner-x86_64.exe -CommandRuntime` を使います。ARM64 の場合はターゲットを `aarch64-windows`、出力ファイル名を `runner-aarch64.exe` にします。ランナーの再生成には各ターゲットの開発用ツールチェーンを使います。
 
 `init [DIRECTORY]` は最小の `policy.json` と `main.amber` を作成します。`run PROJECT` は成果物を作らずに、`build PROJECT` で生成する実行ファイルと同じ入口を実行します。`run PROJECT FUNCTION` で関数名、引数、シードを指定できます。
 
@@ -230,7 +230,7 @@ AMBER_Z3_STATIC_DIR=/absolute/path/containing/libz3.a \
 
 プロジェクトの `policy.json` に `"extern_go": {"adapter.adjust": "arithmetic.double"}` を追加すると、スタンドアロン実行器は `adapter.adjust` のライブ呼び出しを Amber 関数の `arithmetic.double` に結び付けます。コンパイラはレイヤーの依存関係、引数と戻り値の型、実装の純粋性を検査し、外部宣言の許容入力と事後条件を実装の契約が満たすことを証明します。承認後に結び付きが変わると `gate` が検出します。
 
-Linux・Windows（各 x86-64・ARM64）と WASI Preview 3 の `--aot` は、検査付き外部関数が使う Amber の実装と契約を直接生成します。検査付き外部関数を使う入口では、JSON の整数を任意精度で読み、真偽値も受け付けます。たとえば `adapter.count_flags` には `18446744073709551615` を渡せます。実装が割り当てられていない外部関数は、ABI と契約を満たす記録を使って再生できます。
+JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の実装と契約を直接生成します。検査付き外部関数を使う入口では、JSON の整数を任意精度で読み、真偽値も受け付けます。たとえば `adapter.count_flags` には `18446744073709551615` を渡せます。実装が割り当てられていない外部関数は、ABI と契約を満たす記録を使って再生できます。
 
 ビット演算の実装を変更したら、同梱の IR を再生成します。
 
