@@ -75,6 +75,47 @@ assert failure.read_bytes() == first
 replayed = json.loads(test(wasi, "--replay", failure, passes=False))
 assert replayed["results"][0]["arguments"] == ["123"]
 
+original_tests = tests.read_text(encoding="utf-8")
+tests.write_text(
+    original_tests.replace('assert value != "123";', 'assert value == "123";'),
+    encoding="utf-8",
+)
+fixed = test(native, "--replay", failure)
+assert test(wasi, "--replay", failure) == fixed
+assert json.loads(fixed) == {
+    "ok": True,
+    "results": [{
+        "name": "numeric_text", "kind": "fuzz", "ok": True, "tested": 1,
+        "arguments": ["123"], "seed": json.loads(first)["seed"],
+    }],
+}
+assert failure.read_bytes() == first
+
+simulation = """
+simulation replay_write effects {Storage} {
+    seeds 2;
+    faults { write(1); }
+    assert sim.save(7, 9);
+}
+"""
+selected = tests.read_text(encoding="utf-8")
+tests.write_text(selected + simulation, encoding="utf-8")
+case = work / "simulation.json"
+test(native, "--kind", "simulation", "--record", case, passes=False)
+saved = json.loads(case.read_bytes())
+assert saved["arguments"] == [] and saved["faults"] == {"write": [1]}
+updated = simulation.replace("    faults { write(1); }\n", "").replace("assert sim.save", "assert !sim.save")
+tests.write_text(selected + updated, encoding="utf-8")
+fixed = test(wasi, "--replay", case)
+assert test(native, "--replay", case) == fixed
+assert json.loads(fixed) == {
+    "ok": True,
+    "results": [{
+        "name": "replay_write", "kind": "simulation", "ok": True, "tested": 1,
+        "seed": saved["seed"], "faults": saved["faults"],
+    }],
+}
+
 with tests.open("a", encoding="utf-8") as stream:
     stream.write(
         "test ordering_z effects {} { assert false; }\n"

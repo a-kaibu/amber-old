@@ -64,6 +64,10 @@ struct Outcome {
     duration_ns: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     arguments: Vec<Json>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed: Option<u32>,
+    #[serde(default, skip_serializing_if = "FaultPlan::is_empty")]
+    faults: FaultPlan,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_failure: Option<Recording>,
 }
@@ -146,7 +150,12 @@ impl Executable {
             super::Storage::default(),
         )?;
         let mut outcome = Outcome::new(target);
-        outcome.checked(args, result);
+        outcome.checked(result);
+        outcome.arguments = args;
+        if outcome.ok {
+            outcome.seed = Some(record.seed);
+            outcome.faults.clone_from(&record.faults);
+        }
         Ok(outcome)
     }
 
@@ -206,8 +215,9 @@ impl Executable {
                         .into(),
                 );
             }
-            outcome.checked(args, result);
+            outcome.checked(result);
             if !outcome.ok {
+                outcome.arguments = args;
                 break;
             }
         }
@@ -264,15 +274,16 @@ impl Outcome {
             tested: 0,
             duration_ns: None,
             arguments: Vec::new(),
+            seed: None,
+            faults: FaultPlan::default(),
             first_failure: None,
         }
     }
 
-    fn checked(&mut self, args: Vec<Json>, result: Recording) {
+    fn checked(&mut self, result: Recording) {
         self.tested += 1;
         self.ok = result.passed();
         if !self.ok {
-            self.arguments = args;
             self.first_failure = Some(result);
         }
     }

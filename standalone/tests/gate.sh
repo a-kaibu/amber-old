@@ -64,4 +64,10 @@ for kind in fuzz property; do
     PATH= "$amber" test "$source" --replay "$work/$kind.json" > "$work/$kind-fixed.json"
     grep -q '"ok":true' "$work/$kind-fixed.json"
     grep -q '"tested":1' "$work/$kind-fixed.json"
+    arguments=$(sed -n 's/.*"arguments":\(\[[^]]*\]\).*/\1/p' "$work/$kind.json")
+    test -n "$arguments"
+    grep -Fq '"arguments":'"$arguments" "$work/$kind-fixed.json"
+    seed=$(sed -n 's/.*"seed":\([0-9][0-9]*\).*/\1/p' "$work/$kind.json")
+    test -n "$seed"
+    grep -Eq '"seed":'"$seed"'[,}]' "$work/$kind-fixed.json"
 done

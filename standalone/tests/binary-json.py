@@ -107,7 +107,8 @@ fn invalid(value: String) -> Bool effects {}
 
     fuzz = work / "binary.amber"
     fuzz.write_bytes(source.read_bytes())
-    (work / "binary_test.amber").write_text(r"""
+    tests = work / "binary_test.amber"
+    tests.write_text(r"""
 fuzz bytewise_replay(value: String) effects {}
     requires value == "\x80\xff\x00";
 {
@@ -120,5 +121,14 @@ fuzz bytewise_replay(value: String) effects {}
     assert json.loads(failure.read_bytes())["arguments"] == [bytes_object]
     repeated = invoke(wasi, "test", fuzz, "--replay", failure, fails=True)
     assert json.loads(recorded.stdout) == json.loads(repeated.stdout)
+
+    old_record = failure.read_bytes()
+    fixed_test = tests.read_text(encoding="utf-8").replace("text.length(value) == 4", "text.length(value) == 3")
+    tests.write_text(fixed_test, encoding="utf-8")
+    for host in (native, wasi):
+        replay = invoke(host, "test", fuzz, "--replay", failure)
+        report = json.loads(replay.stdout)
+        assert report["ok"] and report["results"][0]["arguments"] == [bytes_object], report
+    assert failure.read_bytes() == old_record
 
 print("Binary Strings round-trip through proofs, diagnostics, tests and native / Preview 3 AOT")

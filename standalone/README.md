@@ -248,6 +248,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `test` は単体テスト、property、fuzz、シミュレーションを実行します。`--record FILE` で最初の失敗を保存し、`--replay FILE` で同じ引数、シード、障害計画、外部関数の戻り値を使います。`bench` はベンチマークを実行します。
 
+修正によって `--replay` が成功した場合も、結果に再生した `seed` が入ります。引数や障害計画を使った場合は `arguments` や `faults` も返します。
+
 `snapshot PROJECT` はプロジェクトの `amber.approved` を作成します。単一ファイルでは `SOURCE.amber.approved` です。`gate PROJECT` と `patch PROJECT CANDIDATE` は同じ承認ファイルを読み込みます。承認ファイルの保存先や読み込み先は、引数で個別に指定できます。
 
 ```sh
