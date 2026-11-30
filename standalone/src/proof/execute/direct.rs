@@ -199,9 +199,9 @@ impl<'a> Lower<'a> {
                 .cloned()
                 .ok_or_else(|| "unknown verified variable".into()),
             ("int", [_]) => Ok(typed(&int_layout(), value.clone())),
-            ("text", [spelling]) => {
-                let bytes = crate::text::unquote(string(spelling)?.as_bytes())
-                    .ok_or("invalid verified String literal")?;
+            ("text" | "text-concat", _) => {
+                let mut bytes = Vec::new();
+                append_literal_text(value, &mut bytes, 0)?;
                 // Pure code reached from main() -> Bool can only obtain text
                 // from literals. Preserve byte equality with an identity per
                 // distinct byte sequence. Zero remains reserved for padding.
@@ -589,6 +589,25 @@ fn variant<'a>(
 fn annotated_layout(value: &Json) -> Answer<Layout> {
     serde_json::from_value(value.clone())
         .map_err(|error| format!("invalid annotated layout: {error}"))
+}
+
+fn append_literal_text(value: &Json, bytes: &mut Vec<u8>, depth: usize) -> Answer<()> {
+    if depth > 192 {
+        return Err("direct String expression exceeds the nesting limit".into());
+    }
+    match array(value)? {
+        [tag, spelling] if tag == "text" => {
+            let literal = crate::text::unquote(string(spelling)?.as_bytes())
+                .ok_or("invalid verified String literal")?;
+            bytes.extend(literal);
+            Ok(())
+        }
+        [tag, left, right] if tag == "text-concat" => {
+            append_literal_text(left, bytes, depth + 1)?;
+            append_literal_text(right, bytes, depth + 1)
+        }
+        _ => Err("direct String concatenation requires literal operands".into()),
+    }
 }
 
 fn integer(value: usize) -> Json {

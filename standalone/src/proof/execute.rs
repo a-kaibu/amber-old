@@ -38,6 +38,16 @@ impl Value {
             _ => Err("expected an Int expression".into()),
         }
     }
+
+    fn concatenate(self, right: Self) -> Answer<Self> {
+        let (Self::Text(left), Self::Text(right)) = (self, right) else {
+            return Err("String concatenation requires two String values".into());
+        };
+        let mut bytes = Vec::with_capacity(left.len() + right.len());
+        bytes.extend_from_slice(&left);
+        bytes.extend_from_slice(&right);
+        Ok(Self::Text(bytes.into()))
+    }
 }
 
 #[derive(Deserialize)]
@@ -583,7 +593,7 @@ fn evaluate(term: &Expr<'_>, bindings: &BTreeMap<String, Value>) -> Answer<Value
         return match *name {
             "true" => Ok(Value::Bool(true)),
             "false" => Ok(Value::Bool(false)),
-            token if token.starts_with("\"@") => super::query::text::decode(token)
+            token if super::query::text::is_literal(token) => super::query::text::decode(token)
                 .map(|bytes| Value::Text(bytes.into()))
                 .ok_or_else(|| "invalid text in verified term".into()),
             symbol if constructor(symbol) => Ok(Value::Variant(symbol.into(), Vec::new())),
@@ -640,6 +650,9 @@ fn evaluate(term: &Expr<'_>, bindings: &BTreeMap<String, Value>) -> Answer<Value
                 left == evaluate(right, bindings)?
             };
             Value::Bool(equal == (operator == "="))
+        }
+        ("str.++", [left, right]) => {
+            return evaluate(left, bindings)?.concatenate(evaluate(right, bindings)?);
         }
         (selector, [subject]) => return field(selector, evaluate(subject, bindings)?),
         (_, [left, right]) => {

@@ -130,6 +130,30 @@ pub(super) fn requested_values(request: &str) -> Answer<Vec<&str>> {
     symbols.iter().map(Expr::name).collect()
 }
 
+pub(super) fn previous_text_encoding(input: &[u8]) -> Option<Vec<u8>> {
+    let source = std::str::from_utf8(input).ok()?;
+    let mut tokens = Tokens { remainder: source };
+    let mut encoded = Vec::new();
+    let mut previous_end = 0;
+    while let Some(token) = tokens.next() {
+        if token == "str.++" {
+            // The earlier spelling did not preserve concatenation.
+            return None;
+        }
+        if text::is_literal(token) && !token.starts_with("\"@") {
+            let end = source.len() - tokens.remainder.len();
+            encoded.extend_from_slice(&input[previous_end..end - token.len()]);
+            encoded.extend_from_slice(text::encode_legacy(&text::decode(token)?).as_bytes());
+            previous_end = end;
+        }
+    }
+    if previous_end == 0 {
+        return None;
+    }
+    encoded.extend_from_slice(&input[previous_end..]);
+    Some(encoded)
+}
+
 pub fn read(input: &[u8]) -> Answer<Query> {
     read_linear::<false>(input).or_else(|_| {
         let reduced = reduce::lower(input)?;

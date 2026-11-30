@@ -233,7 +233,10 @@ pub fn audit(program: &Program, source: &[u8], bytes: &[u8]) -> Answer<usize> {
         let item = remaining
             .next()
             .ok_or("E_CERTIFICATE_BINDING: missing proof obligation")?;
-        if item.query_hash != digest(input) {
+        if item.query_hash != digest(input)
+            && !query::previous_text_encoding(input)
+                .is_some_and(|previous| item.query_hash == digest(&previous))
+        {
             return Err("E_CERTIFICATE_BINDING: proof obligation has changed".into());
         }
         check(&query::read(input)?, &item.evidence)

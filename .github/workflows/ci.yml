@@ -111,6 +111,10 @@ jobs:
           PATH= build/wasmtime run --dir . "$wasm" run standalone/tests/text.amber wrap --args '["雪😀\u0000"]' > build/text-wasi.json
           cmp build/text-native.json build/text-wasi.json
           grep -Fq '"values":["雪😀\u0000"]' build/text-native.json
+          PATH= "$amber" run standalone/tests/text.amber decorate --args '["雪😀","\u0000"]' > build/concat-native.json
+          PATH= build/wasmtime run --dir . "$wasm" run standalone/tests/text.amber decorate --args '["雪😀","\u0000"]' > build/concat-wasi.json
+          cmp build/concat-native.json build/concat-wasi.json
+          grep -Fq '"result":"雪😀:\u0000"' build/concat-native.json
           PATH= build/wasmtime run --dir . "$wasm" build standalone/tests/text.amber --runtime-template "$wasm" -o build/text.wasm
           PATH= build/wasmtime run build/text.wasm
           PATH= "$amber" build --aot standalone/tests/text.amber -o build/text-native
@@ -252,6 +256,10 @@ jobs:
               let instant = sim.now();
               return if instant == 1700000000 { "first" } else { "later" };
           }
+          fn join(left: String, right: String) -> String effects {}
+          ensures result == left + ("雪" + right); {
+              return left + "雪" + right;
+          }
           EOF
           PATH= "$amber" emit-go build/go-strings.amber build/go-strings.go
           python3 - <<'PY'
@@ -260,17 +268,25 @@ jobs:
           before = r'return amber.Equal(a_value, "\u96ea")'
           equivalent = "return a_value == " + chr(96) + "雪\r" + chr(96)
           assert baseline.count(before) == 1
-          Path("build/go-strings-equivalent.go").write_text(baseline.replace(before, equivalent))
+          left_grouped = r'return amber.Concat(amber.Concat(a_left, "\u96ea"), a_right)'
+          right_grouped = r'return amber.Concat(a_left, amber.Concat("\u96ea", a_right))'
+          assert baseline.count(left_grouped) == 1
+          Path("build/go-strings-equivalent.go").write_text(baseline.replace(before, equivalent).replace(left_grouped, right_grouped))
           Path("build/go-strings-different.go").write_text(baseline.replace(before, equivalent.replace("雪", "雨")))
+          Path("build/go-strings-different-join.go").write_text(baseline.replace(left_grouped, right_grouped.replace(r"\u96ea", r"\u96e8")))
           PY
           PATH= "$amber" validate-go build/go-strings.amber build/go-strings.go --strict > build/go-strings-native.json
           PATH= build/wasmtime run --dir . "$wasm" validate-go build/go-strings.amber build/go-strings-equivalent.go --strict > build/go-strings-wasi.json
           cmp build/go-strings-native.json build/go-strings-wasi.json
-          grep -Fq '"verified":["a_choose","a_describe","a_is_snow"]' build/go-strings-native.json
+          grep -Fq '"verified":["a_choose","a_describe","a_is_snow","a_join"]' build/go-strings-native.json
           if PATH= "$amber" validate-go build/go-strings.amber build/go-strings-different.go --strict 2>build/go-strings-error; then
             exit 1
           fi
           grep -q E_GO_EQUIVALENCE build/go-strings-error
+          if PATH= "$amber" validate-go build/go-strings.amber build/go-strings-different-join.go --strict 2>build/go-strings-join-error; then
+            exit 1
+          fi
+          grep -q E_GO_EQUIVALENCE build/go-strings-join-error
       - name: Verify Go translation results and ordered effects
         run: |
           set -eu

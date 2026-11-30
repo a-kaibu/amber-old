@@ -135,7 +135,16 @@ fn smt_op(op: String) -> String effects {} {
     return op;
 }
 
+fn typed_smt_op(op: String, kind: String) -> String effects {} {
+    if same(kind, "String") { return "str.++"; }
+    return smt_op(op);
+}
+
 fn operand_kind(ctx: Core, op: String, left: Term, right: Term) -> String effects {} {
+    if same(op, "+") && same(left.kind, "String") {
+        let checked = require_kind(right, "String");
+        return "String";
+    }
     if same(op, "==") || same(op, "!=") {
         let check = coerce(ctx, left, right.kind);
         return "Bool";
@@ -170,7 +179,8 @@ fn core_infix(ctx: Core, left: Term, minimum: Int) -> Term effects {} {
     let kind = operand_kind(ctx, op, left, right);
     let merged = binary_state(op, left.smt, left_state.state, state_after(left_state, right));
     let moves = binary_moves(ctx, op, left, right);
-    let term = new Term(core_binary(ctx, op, left, right), smt_binary(smt_op(op), left.smt, right.smt), kind, binary_safety(op, left, right), right.next, merged, moves);
+    let smt_operator = typed_smt_op(op, kind);
+    let term = new Term(core_binary(ctx, op, left, right), smt_binary(smt_operator, left.smt, right.smt), kind, binary_safety(op, left, right), right.next, merged, moves);
     return core_infix(ctx, term, minimum);
 }
 
@@ -191,6 +201,10 @@ fn binary_state(op: String, left: String, before: String, after: String) -> Stri
 }
 
 fn core_binary(ctx: Core, op: String, left: Term, right: Term) -> String effects {} {
+    if same(op, "+") && same(left.kind, "String") {
+        if ctx.portable { return ir_node("text-concat", join_comma(left.go_code, right.go_code)); }
+        return three("amber.Concat(", three(left.go_code, ", ", right.go_code), ")");
+    }
     if ctx.portable { return ir_node(op, join_comma(left.go_code, right.go_code)); }
     if is_enum(ctx, left.kind) {
         let eq = three("amber.VariantEqual(", three(left.go_code, ", ", right.go_code), ")");

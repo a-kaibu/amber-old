@@ -141,6 +141,7 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
         ))),
         (operator, arguments) => {
             let intrinsic = match (operator, arguments.len()) {
+                ("text-concat", 2) => "Concat",
                 ("+", 2) => "Add",
                 ("-", 2) => "Sub",
                 ("*", 2) => "Mul",

@@ -529,6 +529,7 @@ fn integer_digits(contents: &str) -> Answer<Value> {
 fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
     let (operator, arity, output) = match name {
         "Add" => ("+", 2, Sort::Int),
+        "Concat" => ("str.++", 2, Sort::String),
         "Sub" => ("-", 2, Sort::Int),
         "Mul" => ("*", 2, Sort::Int),
         "Div" => ("div", 2, Sort::Int),
@@ -552,6 +553,7 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
             return Err("Go Equal requires scalar operands".into());
         }
         "Equal" | "VariantEqual" => args[0].sort.clone(),
+        "Concat" => Sort::String,
         _ => Sort::Int,
     };
     let mut safe = "true".to_owned();

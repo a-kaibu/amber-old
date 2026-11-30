@@ -4,8 +4,66 @@ fn string_code(ctx: Core, spelling: String) -> String effects {} {
 }
 
 fn smt_text_literal(spelling: String) -> String effects {} {
-    // Keep compiler text literals distinct from the quoted site keys used by foreign effects.
-    return three("\"@", smt_text_hex(spelling, 0, text.length(spelling)), "\"");
+    // Two letters per byte preserve concatenation and keep effect sites distinct.
+    return three("\"", proof_text_bytes(spelling, 1, text.length(spelling) - 1), "\"");
+}
+
+fn proof_text_bytes(spelling: String, at: Int, end: Int) -> String effects {} {
+    if at == end { return ""; }
+    let escape = until_byte(spelling, at, 92);
+    if escape >= end { return proof_text_nibbles(spelling, at, end - at); }
+    let head = proof_text_nibbles(spelling, at, escape - at);
+    let name = text.byte(spelling, escape + 1);
+    if name == 120 {
+        return three(head, proof_text_byte(model_hex_number(spelling, escape + 2, 2)), proof_text_bytes(spelling, escape + 4, end));
+    }
+    if name == 117 || name == 85 {
+        let width = proof_text_escape_width(name);
+        let scalar = model_hex_number(spelling, escape + 2, width);
+        return three(head, proof_text_utf8(scalar), proof_text_bytes(spelling, escape + 2 + width, end));
+    }
+    return three(head, proof_text_byte(proof_text_escape(name)), proof_text_bytes(spelling, escape + 2, end));
+}
+
+fn proof_text_escape_width(name: Int) -> Int effects {} {
+    if name == 117 { return 4; }
+    return 8;
+}
+
+fn proof_text_escape(name: Int) -> Int effects {} {
+    if name == 97 { return 7; }
+    if name == 98 { return 8; }
+    if name == 102 { return 12; }
+    if name == 110 { return 10; }
+    if name == 114 { return 13; }
+    if name == 116 { return 9; }
+    if name == 118 { return 11; }
+    return name;
+}
+
+fn proof_text_utf8(scalar: Int) -> String effects {} {
+    if scalar < 128 { return proof_text_byte(scalar); }
+    let part = binary_division(scalar, 64, 1);
+    let last = proof_text_byte(128 + part.remainder);
+    if scalar < 2048 { return pair(proof_text_byte(192 + part.quotient), last); }
+    let middle = binary_division(part.quotient, 64, 1);
+    let tail = pair(proof_text_byte(128 + middle.remainder), last);
+    if scalar < 65536 { return pair(proof_text_byte(224 + middle.quotient), tail); }
+    let upper = binary_division(middle.quotient, 64, 1);
+    return three(proof_text_byte(240 + upper.quotient), proof_text_byte(128 + upper.remainder), tail);
+}
+
+fn proof_text_nibbles(data: String, start: Int, size: Int) -> String effects {} {
+    if size == 0 { return ""; }
+    if size == 1 { return proof_text_byte(text.byte(data, start)); }
+    let left = binary_division(size, 2, 1).quotient;
+    return pair(proof_text_nibbles(data, start, left), proof_text_nibbles(data, start + left, size - left));
+}
+
+fn proof_text_byte(value: Int) -> String effects {} {
+    let digit = binary_division(value, 16, 1);
+    let alphabet = "ABCDEFGHIJKLMNOP";
+    return pair(text.slice(alphabet, digit.quotient, digit.quotient + 1), text.slice(alphabet, digit.remainder, digit.remainder + 1));
 }
 
 fn smt_text_hex(data: String, start: Int, size: Int) -> String effects {} {
@@ -22,6 +80,12 @@ fn smt_text_hex(data: String, start: Int, size: Int) -> String effects {} {
 fn model_text(source: String, at: Int) -> ModelValue effects {} {
     let atom = model_atom(source, at);
     let size = text.length(atom.json);
+    if size >= 2 && text.byte(atom.json, 0) == 34 && text.byte(atom.json, size - 1) == 34 && text.byte(atom.json, 1) != 64 {
+        let pairs = binary_division(size - 2, 2, 1);
+        if pairs.remainder != 0 { return new ModelValue(text.fail("invalid Amber String in solver model"), atom.next_offset); }
+        let spelling = text.quote(model_text_bytes(atom.json, 1, pairs.quotient));
+        return new ModelValue(three("\"", model_json_text(spelling, 1), "\""), atom.next_offset);
+    }
     if size < 7 || !same(text.slice(atom.json, 0, 2), "\"@") || text.byte(atom.json, size - 1) != 34 {
         return new ModelValue(text.fail("expected an Amber String in solver model"), atom.next_offset);
     }
@@ -31,6 +95,18 @@ fn model_text(source: String, at: Int) -> ModelValue effects {} {
     }
     let spelling = smt_text_unhex(atom.json, 2, pairs.quotient);
     return new ModelValue(three("\"", model_json_text(spelling, 1), "\""), atom.next_offset);
+}
+
+fn model_text_bytes(data: String, at: Int, length: Int) -> String effects {} {
+    if length == 0 { return ""; }
+    if length == 1 {
+        let high = text.byte(data, at) - 65;
+        let low = text.byte(data, at + 1) - 65;
+        if high < 0 || high >= 16 || low < 0 || low >= 16 { return text.fail("invalid byte pair in String model"); }
+        return binary_byte(16 * high + low);
+    }
+    let left = binary_division(length, 2, 1).quotient;
+    return pair(model_text_bytes(data, at, left), model_text_bytes(data, at + 2 * left, length - left));
 }
 
 fn smt_text_unhex(data: String, start: Int, length: Int) -> String effects {} {

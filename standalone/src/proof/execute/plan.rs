@@ -198,6 +198,9 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                     .ok_or("invalid verified String literal")?
                     .into(),
             ),
+            ("text-concat", [left, right]) => self
+                .expression(left, scope, next)?
+                .concatenate(self.expression(right, scope, next)?)?,
             ("var", [name]) => scope
                 .get(string(name)?)
                 .cloned()

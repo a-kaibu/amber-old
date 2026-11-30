@@ -314,7 +314,7 @@ impl<'a> Lowering<'a> {
                         Sort::Int,
                     )))
                 }
-                literal if literal.starts_with("\"@") => {
+                literal if text::is_literal(literal) => {
                     let identity = self.text.literal(literal)?;
                     Ok(Value::Text(Scalar::new(identity.to_string(), Sort::Int)))
                 }
@@ -399,13 +399,26 @@ impl<'a> Lowering<'a> {
                 let divisor = divisor.clone().of_sort(Sort::Int)?;
                 self.division(operator, value, divisor).map(Value::Scalar)
             }
+            ("str.++", [Value::Text(left), Value::Text(right)]) => Ok(Value::Text(Scalar::new(
+                self.text.concat(&left.code, &right.code)?,
+                Sort::Int,
+            ))),
             ("and" | "or" | "not" | "=>", _) => {
                 scalar_operation(operator, args, Sort::Bool, Sort::Bool)
             }
             ("+" | "-" | "*", _) => scalar_operation(operator, args, Sort::Int, Sort::Int),
             ("<" | "<=" | ">" | ">=", _) => scalar_operation(operator, args, Sort::Int, Sort::Bool),
             ("=" | "distinct", [lhs, rhs]) => {
-                let equal = equal_values(lhs, rhs)?;
+                let equal = if let (Value::Text(left), Value::Text(right)) = (&*lhs, &*rhs)
+                    && let Some((left, right)) = self.text.cancel(&left.code, &right.code)
+                {
+                    equality(
+                        &Scalar::new(left, Sort::Int),
+                        &Scalar::new(right, Sort::Int),
+                    )
+                } else {
+                    equal_values(lhs, rhs)?
+                };
                 if operator == "=" {
                     Ok(Value::Scalar(equal))
                 } else {

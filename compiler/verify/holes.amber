@@ -4,6 +4,7 @@ fn expected_or(expected: String, inferred: String) -> String effects {} {
 }
 
 fn operator_expected(op: String, other: String) -> String effects {} {
+    if same(op, "+") && same(other, "String") { return "String"; }
     let priority = precedence(op);
     if priority == 1 || priority == 2 { return "Bool"; }
     if priority == 3 { return other; }

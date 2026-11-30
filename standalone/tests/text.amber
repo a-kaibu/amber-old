@@ -30,6 +30,17 @@ fn payload(value: Option<String>) -> String effects {} {
     return match value { Some(content) => content, None => "none" };
 }
 
+fn decorate(left: String, right: String) -> String effects {}
+ensures result == left + (":" + right);
+ensures result == "" + (left + ":" + right) + ""; {
+    return (left + ":") + right;
+}
+
+fn same_suffix(prefix: String, left: String, right: String) -> Bool effects {}
+ensures result == (left == right); {
+    return prefix + left + "雪" == prefix + right + "雪";
+}
+
 fn main() -> Bool effects {}
 ensures result; {
     return recognized("雪😀\a\v\x00")
@@ -37,5 +48,7 @@ ensures result; {
         && payload(Option::<String>.None) == "none"
         && wrap("") != Label.Missing
         && "\xff" != "\u00ff"
+        && "\xc3" + "\xa9" == "\u00e9"
+        && "\xFF" + "\x00" != "\u00ff" + "\x00"
         && only_empty("") == "";
 }
