@@ -247,7 +247,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("cbor") || names.contains("json") {
         names.insert("utf8");
     }
-    if names.contains("base64") || names.contains("utf8") {
+    if names.contains("base64") || names.contains("utf8") || names.contains("zstd") {
         names.insert("bytes");
     }
     if names.contains("winpath") {
@@ -276,6 +276,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
+            "zstd" => Ok(include_bytes!("../../stdlib/zstd.amber").as_slice()),
             _ => Err(format!("E_POLICY: unknown standard module {name}")),
         })
         .collect::<Answer<Vec<_>>>()?;

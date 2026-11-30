@@ -350,6 +350,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `checksum.crc32(value)` と `checksum.adler32(value)` は、任意のバイト列から IEEE CRC-32 と Adler-32 を計算します。`crc32_update(previous, chunk)` と `adler32_update(previous, chunk)` には前回の戻り値を渡して続きを処理できます。初回の状態はそれぞれ 0 と 1 で、空のチャンクで更新しても状態は変わりません。`AdlerState` は上下の 16 ビットがそれぞれ 65521 未満の整数です。状態の範囲、空チャンクの結果、範囲走査の停止性を検証します。
 
+`stdlib` で `zstd` を選ぶと、`zstd.compress(value)` でバイナリを含む `String` を Zstandard の単一フレームに符号化できます。最大 128 KiB のブロックごとに、生データか同一バイトの連長符号化（RLE）を選びます。生成したフレームは既存の zstd 実装で展開できます。Amber 側ではフレームとブロックのヘッダーが読めます。
+
+`zstd.frame_header(input, offset)` は通常フレームのウィンドウサイズ、内容サイズ、辞書 ID、チェックサムの有無と最初のブロック位置を読み取ります。スキップ可能フレームでは末尾の位置を返します。`zstd.block_header(input, offset)` はブロックの種別、ペイロード範囲、最終ブロックかどうかを読み取ります。これらの読み取りで、不明な形式や途切れたヘッダーは `None` になります。 [RFC 8878 §3](https://www.rfc-editor.org/rfc/rfc8878.html#section-3)
+
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
 
 `strings` は空文字を判定する `is_empty`、空文字に既定値を使う `or_else`、真偽値を変換する `bool_text` と `parse_bool` を提供します。`parse_bool` が受け付ける表記は `"true"` と `"false"` です。
