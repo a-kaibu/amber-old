@@ -1,6 +1,6 @@
 set -eu
 amber=$1
-work=build/gate-smoke
+work=${2:-build/gate-smoke}
 mkdir -p "$work"
 source=$work/counter.amber
 tests=$work/counter_test.amber
@@ -56,4 +56,12 @@ for kind in fuzz property; do
     fi
     grep -q '"ok":false' "$work/$kind-replay.json"
     grep -q '"first_failure"' "$work/$kind-replay.json"
+done
+
+sed 's/assert x <= 0;/assert x <= 1;/; s/assert x >= 0;/assert x >= -1;/' "$tests" > "$work/corrected-tests"
+mv "$work/corrected-tests" "$tests"
+for kind in fuzz property; do
+    PATH= "$amber" test "$source" --replay "$work/$kind.json" > "$work/$kind-fixed.json"
+    grep -q '"ok":true' "$work/$kind-fixed.json"
+    grep -q '"tested":1' "$work/$kind-fixed.json"
 done

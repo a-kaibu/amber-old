@@ -60,6 +60,10 @@ Windows では PowerShell で `./standalone/build-windows-template.ps1 x86_64-wi
 
 テンプレートをソースから用意する工程では Rust とターゲットのリンカーを使います。GitHub Actions の `amber-portable-*` には、アプリ用の実行器を同梱した AOT 版が入ります。各実行ファイルから同じターゲットの次世代を生成できます。
 
+CI の `standalone-portable-clean-room` は、配布成果物の Linux x86-64 版と Preview 3 版を使います。ツールチェーンとネットワークのない環境で、両版が生成した次世代の一致、請求サンプルの AOT ビルドと実行、証明書、パッチ、失敗入力の再生を検査します。
+
+Preview 3 版で Linux や macOS 向けの実行ファイルを生成した場合は、ホストで `chmod +x OUTPUT` を実行してから起動します。WASI のファイルシステム API は Unix の実行権限をホストに委ねています。 [WASI Filesystem](https://github.com/WebAssembly/WASI/blob/main/proposals/filesystem/imports.md)
+
 実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。`main() -> Bool` の AOT 成果物は標準入力を読みません。ネイティブと WASI Preview 3 は `true` を成功、`false` を失敗の終了状態として返します。ブラウザ用 Wasm の `main()` は `true` を `1`、`false` を `0` で返します。エフェクト付きの入口では事前条件を評価してから本体を実行し、エフェクトや再生には型付き JSON コマンドと同じ実行器を使います。
 
 純粋な関数の直接コード生成では、`Bool`、`Int`、それらを含む入れ子の構造体を扱います。構造体はフィールドに展開して関数の引数と戻り値に使います。WASI Preview 3 とブラウザ用 Wasm は任意精度の加減乗算と比較に対応します。Linux ELF、Windows PE、macOS Mach-O では中間値の範囲を検査し、符号付き 64 ビット、128 ビット、または 30 ビット単位に分けた固定幅の整数を使います。直接コード生成の範囲や命令数を超える場合も、通常のビルドは任意精度で動く実行器を組み込みます。
