@@ -352,7 +352,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `xxhash.xxh64(value)` と `xxhash.xxh64_seed(value, seed)` はバイト列の XXH64 を返します。seed を省略する場合は 0 です。`Word` は 0 以上 2⁶⁴ 未満の整数です。 [xxHash の XXH64 仕様](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md#xxh64-algorithm-description)
 
-`stdlib` で `gzip` を選ぶと、`gzip.compress(value)` でバイナリを含む `String` を、非圧縮 DEFLATE ブロックを使う単一の gzip メンバーに符号化できます。`gzip.decompress(input, limit)` は非圧縮ブロック、固定および動的 Huffman ブロックを展開し、同じメンバー内ではブロックをまたぐ最大32 KiB の履歴参照を処理します。連結メンバーは順に展開し、出力全体に上限を適用します。gzip ヘッダーの補助フィールドとヘッダー CRC、各メンバーの CRC-32 と ISIZE も検査します。 [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html) [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952.html)
+`stdlib` で `gzip` を選ぶと、`gzip.compress(value)` でバイナリを含む `String` を単一の gzip メンバーに符号化できます。LZ77 の一致を固定 Huffman ブロックとして符号化し、出力が小さくなる場合に採用します。ほかの入力には非圧縮 DEFLATE ブロックを使います。`gzip.decompress(input, limit)` は非圧縮ブロック、固定および動的 Huffman ブロックを展開し、同じメンバー内ではブロックをまたぐ最大32 KiB の履歴参照を処理します。連結メンバーは順に展開し、出力全体に上限を適用します。gzip ヘッダーの補助フィールドとヘッダー CRC、各メンバーの CRC-32 と ISIZE も検査します。 [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html) [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952.html)
 
 `stdlib` で `zstd` を選ぶと、`zstd.compress(value)` でバイナリを含む `String` を Zstandard の単一フレームに符号化できます。最大128 KiB のブロックごとに、生データ、同一バイトの連長符号化（RLE）、または LZ77 の一致をひとつ含む圧縮ブロックを選びます。`zstd.compress_checksummed(value)` は XXH64 の下位 32 ビットをフレーム末尾に付けます。`zstd.decompress_basic(frame, limit)` は生データと RLE で構成された単一フレームを復号し、出力上限、宣言された内容サイズ、チェックサムを検査します。チェックサムが一致しなければ `ChecksumMismatch` が返ります。圧縮ブロック、辞書を指定するフレーム、スキップ可能フレームには `Unsupported` を返します。 [RFC 8878 §3.1.1](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1)
 

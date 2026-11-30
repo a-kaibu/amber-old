@@ -119,9 +119,24 @@ def check(host):
         if plain:
             assert call(host, "decompress", encoded, len(plain) - 1) == tag("Err", "OutputLimit")
 
-    for plain in (b"", b"gzip\0\xff", bytes(range(256)) * 260):
+    for plain, block_type in (
+        (b"", 0),
+        (b"gzip\0\xff", 0),
+        (random_bytes, 0),
+        (random_bytes[:20] * 2 + random_bytes[40:4096], 0),
+        (bytes(range(256)) * 260, 1),
+        (b"a" * 261, 1),
+        (b"abc" * 88 + b"!", 1),
+        (b"abc/def/" * 20000 + b"tail", 1),
+        (random_bytes[:2048] + b"pattern-" * 256, 1),
+    ):
         wire_frame = call(host, "compress", plain)
         encoded = wire_frame.encode() if isinstance(wire_frame, str) else bytes.fromhex(wire_frame["bytes"])
+        assert (encoded[10] >> 1 & 3) == block_type
+        if block_type == 1 and len(plain) >= 65535:
+            assert len(encoded) < len(plain) // 16
+        if block_type == 0:
+            assert len(encoded) == len(plain) + 18 + 5 * max(1, (len(plain) + 65534) // 65535)
         assert gzip.decompress(encoded) == plain
         assert call(host, "decompress", encoded, len(plain)) == tag("Ok", wire(plain))
 

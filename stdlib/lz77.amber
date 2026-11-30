@@ -1,0 +1,79 @@
+module lz77 layer stdlib;
+
+enum MatchCandidate { Prior(Int, Int, Int) }
+
+fn common_prefix(value: String, a: Int, b: Int, count: Int) -> Int effects {}
+  decreases 2 * count;
+  requires 0 <= a && 0 <= b && count >= 0;
+  requires a + count <= text.length(value) && b + count <= text.length(value);
+  ensures 0 <= result && result <= count;
+{
+  let half = count / 2;
+  return if (count == 0) { 0 }
+  else { if (count == 1) { if (text.byte(value, a) == text.byte(value, b)) { 1 } else { 0 } }
+    else { common_suffix(value, a, b, half, count - half, common_prefix(value, a, b, half)) } };
+}
+
+private fn common_suffix(value: String, a: Int, b: Int, prefix: Int, count: Int, found: Int) -> Int effects {}
+  decreases 2 * count + 1;
+  requires 0 <= a && 0 <= b && prefix >= 0 && count >= 0 && 0 <= found && found <= prefix;
+  requires a + prefix + count <= text.length(value) && b + prefix + count <= text.length(value);
+  ensures 0 <= result && result <= prefix + count;
+{
+  return if (found < prefix) { found }
+  else { prefix + common_prefix(value, a + prefix, b + prefix, count) };
+}
+
+private fn candidate(value: String, anchor: Int, position: Int, end: Int) -> MatchCandidate effects {}
+  decreases 262145;
+  requires 0 <= anchor && anchor < position && position + 16 <= end && end <= text.length(value);
+  requires end - anchor <= 131072;
+{
+  return if (text.byte(value, anchor) == text.byte(value, position)
+    && text.byte(value, anchor + 1) == text.byte(value, position + 1)
+    && text.byte(value, anchor + 2) == text.byte(value, position + 2)
+    && text.byte(value, anchor + 3) == text.byte(value, position + 3)) {
+    extend_candidate(value, anchor, position, end)
+  } else { MatchCandidate.Prior(anchor, position, 0) };
+}
+
+private fn extend_candidate(value: String, anchor: Int, position: Int, end: Int) -> MatchCandidate effects {}
+  decreases 262144;
+  requires 0 <= anchor && anchor < position && position + 16 <= end && end <= text.length(value);
+  requires end - anchor <= 131072;
+{
+  let width = 4 + common_prefix(value, anchor + 4, position + 4, end - position - 4);
+  return if (width >= 16) { MatchCandidate.Prior(anchor, position, width) }
+  else { MatchCandidate.Prior(anchor, position, 0) };
+}
+
+private fn search_matches(value: String, anchor: Int, first: Int, end: Int, count: Int) -> MatchCandidate effects {}
+  decreases 2 * count + 262145;
+  requires 0 <= anchor && anchor < first && count >= 0 && first + count + 15 <= end;
+  requires end <= text.length(value) && end - anchor <= 131072;
+{
+  let half = count / 2;
+  return if (count == 0) { MatchCandidate.Prior(anchor, first, 0) }
+  else {
+    if (count == 1) { candidate(value, anchor, first, end) }
+    else { match (search_matches(value, anchor, first, end, half)) {
+        Prior(start, position, width) => if (width > 0) { MatchCandidate.Prior(start, position, width) }
+        else { search_matches(value, anchor, first + half, end, count - half) },
+    } }
+  };
+}
+
+fn find_match(value: String, start: Int, size: Int, window: Int) -> MatchCandidate effects {}
+  decreases 524290;
+  requires 0 <= start && 0 <= size && size <= 131072 && start + size <= text.length(value);
+{
+  let end = start + size;
+  let middle = start + size / 2;
+  let early = if (size - 16 < window) { size - 16 } else { window };
+  let late = if (end - middle - 16 < window) { end - middle - 16 } else { window };
+  return if (size < 32 || window < 1) { MatchCandidate.Prior(start, start, 0) }
+  else { match (search_matches(value, start, start + 1, end, early)) {
+      Prior(anchor, position, width) => if (width > 0) { MatchCandidate.Prior(anchor, position, width) }
+      else { search_matches(value, middle, middle + 1, end, late) },
+  } };
+}

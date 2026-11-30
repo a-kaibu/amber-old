@@ -1,0 +1,262 @@
+module deflate_write layer stdlib;
+
+enum Code { Bits(Int, Int) }
+enum Packed { Chunk(String, Int, Int) }
+enum Group { Band(Int, Int, Int) }
+
+private fn reverse(value: Int, width: Int, out: Int) -> Int effects {}
+  decreases width;
+  requires width >= 0;
+{
+  return if (width == 0) { out } else { reverse(value / 2, width - 1, 2 * out + value % 2) };
+}
+
+private fn power(width: Int) -> Int effects {}
+  decreases width;
+  requires width >= 0;
+  ensures result > 0;
+{
+  return if (width == 0) { 1 } else { 2 * power(width - 1) };
+}
+
+private fn bucket(value: Int, highest: Int, base: Int, width: Int, budget: Int) -> Group effects {}
+  decreases budget;
+  requires budget >= 0;
+{
+  return if (value < highest || budget == 0) { Group.Band(value, base, width) }
+  else { bucket(value / 2, highest, 2 * base, width + 1, budget - 1) };
+}
+
+private fn symbol(code: Int) -> Code effects {}
+  decreases 10;
+{
+  return if (code < 144) { Code.Bits(reverse(code + 48, 8, 0), 8) }
+  else { if (code < 256) { Code.Bits(reverse(code + 256, 9, 0), 9) }
+    else { if (code < 280) { Code.Bits(reverse(code - 256, 7, 0), 7) }
+      else { Code.Bits(reverse(code - 88, 8, 0), 8) } } };
+}
+
+private fn symbol_extra(code: Int, extra: Int, width: Int) -> Code effects {}
+  decreases 16;
+{
+  return match (symbol(code)) {
+    Bits(value, count) => if (count < 0 || count > 9) { Code.Bits(0, 0) }
+    else { Code.Bits(value + power(count) * extra, count + width) },
+  };
+}
+
+private fn length(count: Int) -> Option<Code> effects {}
+  decreases 17;
+{
+  return if (count < 3 || count > 258) { Option::<Code>.None }
+  else { if (count <= 10 || count == 258) {
+      Option::<Code>.Some(symbol(if (count == 258) { 285 } else { 254 + count }))
+    } else { match (bucket(count - 3, 8, 1, 0, 5)) {
+        Band(quantum, base, width) => Option::<Code>.Some(symbol_extra(257 + 4 * width + quantum, count - 3 - quantum * base, width)),
+  } } };
+}
+
+private fn distance(back: Int) -> Option<Code> effects {}
+  decreases 14;
+{
+  return if (back < 1 || back > 32768) { Option::<Code>.None }
+  else { if (back <= 4) { Option::<Code>.Some(Code.Bits(reverse(back - 1, 5, 0), 5)) }
+    else { match (bucket(back - 1, 4, 1, 0, 13)) {
+        Band(quantum, base, width) => Option::<Code>.Some(Code.Bits(reverse(2 * width + quantum, 5, 0) + 32 * (back - 1 - quantum * base), 5 + width)),
+  } } };
+}
+
+private fn unpack(value: Int, width: Int) -> Packed effects {}
+  decreases width;
+  requires width >= 0;
+{
+  return if (width < 8) { Packed.Chunk("", value, width) }
+  else { match (unpack(value / 256, width - 8)) {
+      Chunk(suffix, pending, used) => Packed.Chunk(bytes.from_byte(value % 256) + suffix, pending, used),
+  } };
+}
+
+private fn append(pending: Int, used: Int, value: Int, width: Int) -> Option<Packed> effects {}
+  decreases 50;
+{
+  return if (pending < 0 || pending >= 256 || used < 0 || used > 7 || value < 0 || width < 0 || width > 32) {
+    Option::<Packed>.None
+  } else { if (pending >= power(used) || value >= power(width)) { Option::<Packed>.None }
+    else { Option::<Packed>.Some(unpack(pending + value * power(used), used + width)) } };
+}
+
+private fn octet(pending: Int, used: Int, byte: Int) -> Option<Packed> effects {}
+  decreases 51;
+{
+  return match (symbol(byte)) {
+    Bits(code, width) => append(pending, used, code, width),
+  };
+}
+
+private fn literals(value: String, first: Int, count: Int, pending: Int, used: Int) -> Option<Packed> effects {}
+  decreases 2 * count + 60;
+  requires 0 <= first && count >= 0 && first + count <= text.length(value);
+{
+  let half = count / 2;
+  return if (count == 0) { Option::<Packed>.Some(Packed.Chunk("", pending, used)) }
+  else { if (count == 1) { octet(pending, used, text.byte(value, first)) }
+    else { match (literals(value, first, half, pending, used)) {
+        Some(piece) => match (piece) {
+          Chunk(data, next, bits) => more_literals(value, first + half, count - half, next, bits, data),
+        },
+        None => Option::<Packed>.None,
+  } } };
+}
+
+private fn more_literals(value: String, first: Int, count: Int, pending: Int, used: Int, prefix: String) -> Option<Packed> effects {}
+  decreases 2 * count + 61;
+  requires 0 <= first && count >= 0 && first + count <= text.length(value);
+{
+  return match (literals(value, first, count, pending, used)) {
+    Some(piece) => match (piece) {
+      Chunk(data, next, bits) => Option::<Packed>.Some(Packed.Chunk(prefix + data, next, bits)),
+    },
+    None => Option::<Packed>.None,
+  };
+}
+
+private fn copies(code: Int, width: Int, count: Int, pending: Int, used: Int) -> Option<Packed> effects {}
+  decreases 2 * count + 60;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { Option::<Packed>.Some(Packed.Chunk("", pending, used)) }
+  else { if (count == 1) { append(pending, used, code, width) }
+    else { match (copies(code, width, half, pending, used)) {
+        Some(piece) => match (piece) {
+          Chunk(data, next, bits) => more_copies(code, width, count - half, next, bits, data),
+        },
+        None => Option::<Packed>.None,
+  } } };
+}
+
+private fn more_copies(code: Int, width: Int, count: Int, pending: Int, used: Int, prefix: String) -> Option<Packed> effects {}
+  decreases 2 * count + 61;
+  requires count >= 0;
+{
+  return match (copies(code, width, count, pending, used)) {
+    Some(piece) => match (piece) {
+      Chunk(data, next, bits) => Option::<Packed>.Some(Packed.Chunk(prefix + data, next, bits)),
+    },
+    None => Option::<Packed>.None,
+  };
+}
+
+private fn finish(prefix: String, pending: Int, used: Int) -> Option<String> effects {}
+  decreases 51;
+{
+  return match (append(pending, used, 0, 7)) {
+    Some(last) => match (last) {
+      Chunk(data, rest, width) => if (rest < 0 || rest > 255 || width < 0 || width > 7) { Option::<String>.None }
+      else { Option::<String>.Some(prefix + data + (if (width == 0) { "" } else { bytes.from_byte(rest) })) },
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn suffix(value: String, first: Int, prefix: String, pending: Int, used: Int) -> Option<String> effects {}
+  decreases 2 * text.length(value) + 64;
+  requires 0 <= first && first <= text.length(value);
+{
+  return match (literals(value, first, text.length(value) - first, pending, used)) {
+    Some(piece) => match (piece) {
+      Chunk(data, next, bits) => finish(prefix + data, next, bits),
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn final_match(value: String, first: Int, prefix: String, pending: Int, used: Int, count: Int,
+  dist_code: Int, dist_width: Int) -> Option<String> effects {}
+  decreases 2 * text.length(value) + 65;
+  requires 0 <= first && first <= text.length(value) && 0 <= count && first + count <= text.length(value);
+{
+  return if (count < 3) { suffix(value, first, prefix, pending, used) }
+  else { match (length(count)) {
+      Some(code) => match (code) {
+        Bits(run_code, run_width) => if (run_width < 0 || run_width > 14) { Option::<String>.None }
+        else { match (append(pending, used, run_code + dist_code * power(run_width), run_width + dist_width)) {
+            Some(piece) => match (piece) {
+              Chunk(data, next, bits) => suffix(value, first + count, prefix + data, next, bits),
+            },
+            None => Option::<String>.None,
+        } },
+      },
+      None => Option::<String>.None,
+  } };
+}
+
+private fn match_codes(value: String, first: Int, count: Int, prefix: String, pending: Int, used: Int, dist_code: Int,
+  dist_width: Int) -> Option<String> effects {}
+  decreases 2 * text.length(value) + 66;
+  requires 0 <= first && 0 <= count && first + count <= text.length(value);
+{
+  let full = count / 258;
+  let tail = count % 258;
+  // Fixed literal/length code 285 has wire value 163 (the reversed eight-bit code 197).
+  return match (copies(163 + 256 * dist_code, 8 + dist_width, full, pending, used)) {
+    Some(piece) => match (piece) {
+      Chunk(data, next, bits) => final_match(value, first + 258 * full, prefix + data, next, bits, tail, dist_code, dist_width),
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn emit_match(value: String, first: Int, count: Int, back: Int, prefix: String, pending: Int, used: Int) -> Option<String> effects {}
+  decreases 2 * text.length(value) + 67;
+  requires 0 <= first && 0 <= count && first + count <= text.length(value);
+{
+  return match (distance(back)) {
+    Some(code) => match (code) {
+      Bits(dist_code, dist_width) => match_codes(value, first, count, prefix, pending, used, dist_code, dist_width),
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn same_bytes(value: String, left: Int, right: Int, count: Int) -> Bool effects {}
+  decreases count;
+  requires 0 <= left && 0 <= right && count >= 0;
+  requires left + count <= text.length(value) && right + count <= text.length(value);
+{
+  let half = count / 2;
+  return if (count == 0) { true }
+  else { if (count == 1) { text.byte(value, left) == text.byte(value, right) }
+    else { same_bytes(value, left, right, half) && same_bytes(value, left + half, right + half, count - half) } };
+}
+
+private fn matched(value: String, first: Int, count: Int, back: Int) -> Option<String> effects {}
+  decreases 2 * text.length(value) + 68;
+{
+  return if (back < 1 || back > 32768 || first < back || count < 3 || first + count > text.length(value)) { Option::<String>.None }
+  else { if (!same_bytes(value, first - back, first, count)) { Option::<String>.None }
+    else { match (literals(value, 0, first, 3, 3)) {
+        Some(piece) => match (piece) {
+          Chunk(prefix, next, bits) => emit_match(value, first, count, back, prefix, next, bits),
+        },
+        None => Option::<String>.None,
+  } } };
+}
+
+private fn extended_match(value: String, source: Int, first: Int) -> Option<String> effects {}
+  decreases 2 * text.length(value) + 69;
+  requires 0 <= source && source < first && first <= text.length(value);
+{
+  return matched(value, first, lz77.common_prefix(value, source, first, text.length(value) - first), first - source);
+}
+
+fn compress(value: String) -> Option<String> effects {}
+  decreases 2 * text.length(value) + 524301;
+{
+  let length = text.length(value);
+  let sample = if (length < 131072) { length } else { 131072 };
+  return match (lz77.find_match(value, 0, sample, 32768)) {
+    Prior(source, first, width) => if (source < 0 || first <= source || first > length || width < 16) { Option::<String>.None }
+    else { extended_match(value, source, first) },
+  };
+}

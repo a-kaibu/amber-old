@@ -250,6 +250,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("gzip") {
         names.insert("checksum");
         names.insert("deflate");
+        names.insert("deflate_write");
         names.insert("strings");
     }
     if names.contains("deflate") {
@@ -264,6 +265,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("base64")
         || names.contains("deflate_huffman")
+        || names.contains("deflate_write")
         || names.contains("utf8")
         || names.contains("zstd")
     {
@@ -272,6 +274,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("zstd") {
         names.insert("xxhash");
         names.insert("zstd_blocks");
+    }
+    if names.contains("deflate_write") || names.contains("zstd") {
+        names.insert("lz77");
     }
     if names.contains("zstd_blocks") {
         names.insert("zstd_exec");
@@ -309,8 +314,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "deflate_dynamic" => Ok(include_bytes!("../../stdlib/deflate_dynamic.amber").as_slice()),
             "deflate_huffman" => Ok(include_bytes!("../../stdlib/deflate_huffman.amber").as_slice()),
             "deflate_symbol" => Ok(include_bytes!("../../stdlib/deflate_symbol.amber").as_slice()),
+            "deflate_write" => Ok(include_bytes!("../../stdlib/deflate_write.amber").as_slice()),
             "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
             "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
+            "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
