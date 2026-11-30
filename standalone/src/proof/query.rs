@@ -316,6 +316,19 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 })
                 .or(Err(original))
         })
+        .or_else(|original| {
+            if !matches!(
+                original.as_str(),
+                "unsupported integer proof operator amber_slice"
+                    | "unsupported integer proof operator amber_word"
+            ) {
+                return Err(original);
+            }
+            // Preserve existing proof rows when their normalization succeeds.
+            reduce::lower(input, names, reduce::Mode::Discriminants)
+                .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                .or(Err(original))
+        })
 }
 
 fn normalization_limit(error: &str) -> bool {

@@ -45,6 +45,11 @@ def check(host):
     def accepted_response(status, fields, body, used):
         return tag("Ok", tag("Message", status, wire(fields), wire(body), used))
 
+    fields = b"Host: localhost\r\nConnection: close\r\nContent-Length: 0\r\n"
+    message = b"GET /health HTTP/1.1\r\n" + fields + b"\r\n"
+    assert call(host, "encode_and_read_request") == accepted_request(
+        "GET", "/health", fields, b"", len(message))
+
     start = b"POST /items?q=1 HTTP/1.1\r\n"
     fields = b"hOsT: example.org\r\nContent-Length: 4\r\nX-Binary:\t\x80 \t\r\n"
     head = start + fields + b"\r\n"
@@ -210,6 +215,13 @@ fn encode_request(method: String, target: String, host: String, fields: String, 
 
 fn encode_response(status: Int, method: String, fields: String, body: String) -> Result<String, http.Error> effects {} {
   return http.encode_response(status, method, fields, body);
+}
+
+fn encode_and_read_request() -> Result<http.Request, http.Error> effects {} {
+  return match (http.encode_request("GET", "/health", "localhost", "Connection: close\\r\\n", "")) {
+    Ok(data) => http.read_request(data, 256, 256),
+    Err(error) => Result::<http.Request, http.Error>.Err(error),
+  };
 }
 """
 

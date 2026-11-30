@@ -221,13 +221,18 @@ pub(super) enum Mode {
     SharedTerms,
     FusedTables,
     MeasuredRelations,
+    Discriminants,
 }
 
 impl Mode {
     fn bounded_text(&self) -> bool {
         matches!(
             self,
-            Self::BoundedText | Self::SharedTerms | Self::FusedTables | Self::MeasuredRelations
+            Self::BoundedText
+                | Self::SharedTerms
+                | Self::FusedTables
+                | Self::MeasuredRelations
+                | Self::Discriminants
         )
     }
 
@@ -242,7 +247,7 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
     let mut forms = Vec::new();
     let use_sharing = matches!(
         mode,
-        Mode::SharedTerms | Mode::FusedTables | Mode::MeasuredRelations
+        Mode::SharedTerms | Mode::FusedTables | Mode::MeasuredRelations | Mode::Discriminants
     );
     let mut lists = use_sharing.then(shared::Lists::default);
     while parser.peek().is_some() {
@@ -520,6 +525,20 @@ impl<'a> Lowering<'a> {
             };
             return self.text_length(&value.code, depth).map(Value::Scalar);
         }
+        if self.mode == Mode::Discriminants
+            && let (op @ ("=" | "distinct"), [left, right]) = (operator, operands)
+        {
+            for (subject, constructor) in [(left, right), (right, left)] {
+                if let Some(test) = self.reconstruction_test(subject, constructor, scope, depth)? {
+                    let value = Value::Scalar(test);
+                    return if op == "=" {
+                        Ok(value)
+                    } else {
+                        scalar_operation("not", vec![value], Sort::Bool, Sort::Bool)
+                    };
+                }
+            }
+        }
         let mut args = operands
             .iter()
             .map(|operand| self.term(operand, scope, depth))
@@ -586,6 +605,50 @@ impl<'a> Lowering<'a> {
             }
             _ => self.application(operator, args, depth),
         }
+    }
+
+    fn reconstruction_test(
+        &mut self,
+        subject: &Expr<'a>,
+        constructor: &Expr<'a>,
+        scope: &Scope<'a>,
+        depth: usize,
+    ) -> Answer<Option<Scalar>> {
+        let Expr::List(parts) = constructor else {
+            return Ok(None);
+        };
+        let [head, field] = parts.as_slice() else {
+            return Ok(None);
+        };
+        let (tag, annotation) = match head {
+            Expr::Atom(tag) => (*tag, None),
+            Expr::List(parts) => match parts.as_slice() {
+                [Expr::Atom("as"), Expr::Atom(tag), sort] => (*tag, Some(sort)),
+                _ => return Ok(None),
+            },
+        };
+        let Ok((selector, [selected])) = field.prefix() else {
+            return Ok(None);
+        };
+        if selected != subject
+            || self.data.selector(selector) != Some((tag, 0))
+            || self
+                .data
+                .variant(tag)
+                .is_none_or(|variant| variant.arity != 1)
+        {
+            return Ok(None);
+        }
+        let Value::Data(value) = self.term(subject, scope, depth)? else {
+            return Err("expected a datatype in proof reconstruction".into());
+        };
+        let fields = &field_shape(&value.shape, tag)?.fields;
+        if self.data.constructor_shape(tag, annotation, fields)? != value.shape {
+            return Err("incompatible proof reconstruction types".into());
+        }
+        // Rebuilding a constructor from its own field equals the subject
+        // exactly when that constructor is active. No field comparison is needed.
+        discriminant(&value, tag).map(Some)
     }
 
     fn bounded_equality(&mut self, left: &Value, right: &Value, depth: usize) -> Answer<Scalar> {
@@ -822,13 +885,7 @@ impl<'a> Lowering<'a> {
                 {
                     return Err("incompatible proof discriminant types".into());
                 }
-                let active = value
-                    .cases
-                    .iter()
-                    .filter(|case| case.tag == *tag)
-                    .map(|case| case.active.clone())
-                    .collect();
-                Ok(Value::Scalar(variant::combine("or", active)?))
+                discriminant(&value, tag).map(Value::Scalar)
             }
             _ => Err("unsupported qualified proof application".into()),
         }
@@ -1398,6 +1455,16 @@ fn field_shape<'a>(shape: &'a data::Shape, tag: &str) -> Answer<&'a data::CaseSh
         .iter()
         .find(|variant| variant.tag == tag)
         .ok_or("unknown case of proof datatype".into())
+}
+
+fn discriminant(value: &variant::Data, tag: &str) -> Answer<Scalar> {
+    let active = value
+        .cases
+        .iter()
+        .filter(|case| case.tag == tag)
+        .map(|case| case.active.clone())
+        .collect();
+    variant::combine("or", active)
 }
 
 fn equal_values(left: &Value, right: &Value) -> Answer<Scalar> {
