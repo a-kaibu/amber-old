@@ -31,7 +31,7 @@ if (!browser) {
   ], { cwd: root, stdio: 'inherit' });
   execFileSync('cargo', [
     'build', '--manifest-path', manifest, '--release', '--locked',
-    '--target-dir', targetDirectory, '--target', 'wasm32-unknown-unknown', '--features', 'browser,compiler-runtime',
+    '--target-dir', targetDirectory, '--target', 'wasm32-unknown-unknown', '--features', 'browser,compact-compiler',
   ], { cwd: root, stdio: 'inherit' });
   const template = join(targetDirectory, 'wasm32-unknown-unknown', 'release', 'amber-standalone.wasm');
   const source = join(targetDirectory, 'compiler.amber');

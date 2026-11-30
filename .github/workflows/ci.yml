@@ -1618,7 +1618,6 @@ jobs:
           cargo build --manifest-path standalone/Cargo.toml --release --locked --features application-runtime,browser --target-dir build/app-runtime --target wasm32-unknown-unknown
           mkdir -p build/app-bundle
           cp build/app-runtime/wasm32-unknown-unknown/release/amber-standalone.wasm build/app-bundle/wasm32-browser.wasm
-          test "$(stat -c %s build/app-bundle/wasm32-browser.wasm)" -lt "$(stat -c %s web/public/playground-runtime/amber.wasm)"
       - name: Self-compile from a linked browser module without tools on PATH
         run: |
           set -eu
@@ -1638,10 +1637,12 @@ jobs:
           cmp build/browser-test/native.ir build/browser-test/direct.ir
           PATH= "$amber" build examples/bootstrap/receipt.amber --target wasm32-browser --runtime-template build/app-bundle/wasm32-browser.wasm -o build/browser-test/receipt.wasm
           PATH= "$host" --input-type=module -e '
+            import assert from "node:assert/strict";
             import {readFileSync} from "node:fs";
             import {createBrowserCompiler} from "./standalone/browser.mjs";
             const run = await createBrowserCompiler(readFileSync("build/browser-test/receipt.wasm"));
-            if (await run("application", "balance=") !== "balance=75") process.exit(1);
+            assert.equal(await run("application", "balance="), "balance=75");
+            await assert.rejects(run("compile", ""), /only runs linked applications/);
           '
       - uses: actions/upload-artifact@v4
         with:

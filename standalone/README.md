@@ -435,11 +435,11 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 ## ブラウザ版のコンパイラ
 
-Playground はコンパイラを直接生成した Wasm を使います。式を評価し、`emit-core` と同じ形式で単一モジュールの検証済み IR を表示できます。ブラウザ API の `core` が検証済み IR を、`ir` が自己コンパイル用の IR を返します。内蔵の検証器で扱えない問い合わせは、Playground が同梱する Z3 の Wasm に渡します。外部ソルバーから応答を受け取ると、記録済みの照会と応答を照合しながら同じコンパイルを再開します。
+Playground はコンパイラを直接生成した Wasm を使います。配布モジュールには AOT リンク用の小さな識別子を置き、初期実行器用の IR シードと固定領域を省いています。式を評価し、`emit-core` と同じ形式で単一モジュールの検証済み IR を表示できます。ブラウザ API の `core` が検証済み IR を、`ir` が自己コンパイル用の IR を返します。内蔵の検証器で扱えない問い合わせは、Playground が同梱する Z3 の Wasm に渡します。外部ソルバーから応答を受け取ると、記録済みの照会と応答を照合しながら同じコンパイルを再開します。
 
 ```sh
 rustup target add wasm32-unknown-unknown
-sh standalone/build-compiler-template.sh wasm32-browser build/browser-template.wasm
+sh standalone/build-compiler-template.sh wasm32-browser build/browser-template.wasm --compact
 "$amber" assemble compiler build/compiler.amber
 "$amber" link-compiler build/compiler.amber build/browser-template.wasm build/browser-compiler.wasm --aot
 "$amber" link-compiler build/compiler.amber build/browser-compiler.wasm build/browser-next.wasm --aot

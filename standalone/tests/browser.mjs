@@ -8,6 +8,19 @@ const [module, program, reference] = await Promise.all([
   readFile(source, 'utf8'),
   readFile(expected, 'utf8'),
 ]);
+const prefix = Buffer.from('\0amber-compiler-image:v1\x1e\r\n');
+const suffix = Buffer.from('\r\n\x1fend-amber-compiler-image\0');
+const marker = Buffer.from('amber-compiler-code-v1\n');
+const length = Buffer.alloc(4);
+length.writeUInt32LE(marker.length);
+const compactSlot = Buffer.concat([prefix, length, marker, suffix]);
+const slot = module.indexOf(compactSlot);
+assert.ok(slot >= 0, 'missing compact compiler slot');
+assert.equal(module.lastIndexOf(compactSlot), slot);
+for (let offset = module.indexOf(prefix); offset !== -1; offset = module.indexOf(prefix, offset + 1)) {
+  const paddedEnd = offset + prefix.length + length.length + 4 * 1024 * 1024;
+  assert.ok(!module.subarray(paddedEnd, paddedEnd + suffix.length).equals(suffix), 'IR slot is embedded');
+}
 assert.deepEqual(WebAssembly.Module.imports(await WebAssembly.compile(module)), []);
 const compile = await createBrowserCompiler(module);
 assert.equal(await compile('ir', program), reference);
