@@ -91,7 +91,7 @@ impl CommandImport {
             .find(|import| import.effect() == Some(name))
     }
 
-    #[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
+    #[cfg(feature = "command-runtime")]
     pub(crate) fn from_operation(tag: i32) -> Option<Self> {
         Self::ALL.into_iter().find(|&import| import as i32 == tag)
     }
@@ -113,6 +113,13 @@ impl CommandImport {
             }
             Self::Receive | Self::GetLocal => CommandResult::OptionInt,
         }
+    }
+
+    pub(crate) fn uses_nodes(self) -> bool {
+        matches!(
+            self,
+            Self::Send | Self::Receive | Self::Alive | Self::GetLocal | Self::PutLocal
+        )
     }
 }
 
@@ -529,6 +536,13 @@ impl Program {
         let encoder = aot::Encoder { compiler, cache };
         if target == "wasm32-wasip3" {
             aot::wasi_command::emit(&module, command, &encoder)
+        } else if module
+            .imports
+            .values()
+            .copied()
+            .any(CommandImport::uses_nodes)
+        {
+            aot::native_command::emit(&module, command, &encoder)
         } else {
             aot::verified_command::emit(&module, command, &encoder)
         }

@@ -73,7 +73,7 @@ x86-64 Linux と WASI Preview 3 の `--aot` は、整数を引数に取り、整
 
 この経路では `Clock`、`Random`、`Storage` を使用できます。時計と乱数は既定でシードから再現できる値を返し、`--wall-clock` と `--system-random` を指定すると実行ホストから値を取得します。`--storage FILE` を指定すると通常版と共通のスナップショットを読み書きします。スナップショット内のキーと値は符号付き 64 ビットに収まる必要があります。リクエストの `"faults":{"write":[2]}` を使うと、証明が許す範囲で指定した回の書き込みを失敗させられます。
 
-WASI Preview 3 の AOT は `Network` と `Process` にも対応します。`--network FILE` で UDP を使うか、既定のシミュレーターで遅延・分断・ノードのクラッシュを注入できます。受信値とノードローカルの値は符号付き 64 ビットの範囲で扱います。UDP の記録はソケットを開かずに再生できます。
+x86-64 Linux と WASI Preview 3 の AOT は `Network` と `Process` にも対応します。`--network FILE` で UDP を使うか、既定のシミュレーターで遅延・分断・ノードのクラッシュを注入できます。受信値とノードローカルの値は符号付き 64 ビットの範囲で扱います。UDP の記録はソケットを開かずに再生できます。
 
 `requires` の `state(key)` と `old_state(key)` は、入口と内部呼び出しの両方で実行時に評価します。参照した初期値は再生用の記録に含めます。AOT の整数範囲検査では、短絡評価と分岐ごとの比較条件を使います。
 
@@ -97,7 +97,7 @@ printf '%s\n' '{"function":"main","args":[100,25]}' | build/command
 printf '%s\n' '{"function":"main","args":[100,25]}' | wasmtime run build/command.wasm
 ```
 
-この入口の入出力コードを変更した場合は、Linux 上で `sh standalone/src/ir/aot/verified_command/rebuild.sh` を実行して同梱の機械語を更新します。WASI Preview 3 の入出力ランナーを変更した場合は、同ターゲットを含む Rust ツールチェーンで `sh standalone/src/ir/aot/wasi_command/rebuild.sh` を実行します。
+Linux の小型ランナーは `sh standalone/src/ir/aot/verified_command/rebuild.sh` で更新します。ネットワークとノードを扱う Linux ランナーは `sh standalone/src/ir/aot/native_command/rebuild.sh`、WASI Preview 3 のランナーは `sh standalone/src/ir/aot/wasi_command/rebuild.sh` で更新します。ランナーの再生成には各ターゲットの開発用ツールチェーンを使います。
 
 `init [DIRECTORY]` は最小の `policy.json` と `main.amber` を作成します。`run PROJECT` は成果物を作らずに、`build PROJECT` で生成する実行ファイルと同じ入口を実行します。`run PROJECT FUNCTION` で関数名、引数、シードを指定できます。
 

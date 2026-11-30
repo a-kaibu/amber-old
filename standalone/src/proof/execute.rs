@@ -7,17 +7,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+#[cfg(feature = "command-runtime")]
+mod command_runtime;
 mod direct;
 mod plan;
 mod simulation;
 mod tests;
-#[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
-mod wasi_runtime;
+#[cfg(feature = "command-runtime")]
+pub(crate) use command_runtime::run as run_aot_command;
 pub(crate) use direct::VerifiedCommand;
 pub use simulation::{Clock, EffectSources, FaultPlan, Random, Recording, Storage};
 pub use tests::{TestRecording, TestReport};
-#[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
-pub(crate) use wasi_runtime::run as run_aot_wasi;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Value {

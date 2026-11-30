@@ -42,10 +42,17 @@ pub(in crate::ir) fn emit(
     relocate(&mut prefix, entry, checked)?;
     prefix.extend([0x49, 0x89, 0xd2]); // mov r10, rdx (guards also use rdx)
     conditions(&mut prefix, &command.guard)?;
-    prefix.extend([0x41, 0x54, 0x4d, 0x89, 0xd4]); // save r12; mov r12, r10 (runtime context)
+    prefix.extend([0x4c, 0x89, 0xd2]); // restore rdx (runtime context)
+    let result = entry_abi(&mut prefix, arity, words);
+    let code = x86_code::emit_entry(module, prefix, &result, &imports, Width::Word, encoder)?;
+    link_elf(encoder.compiler, &code, b"x86_64")
+}
+
+pub(super) fn entry_abi(prefix: &mut Vec<u8>, arity: usize, words: usize) -> Vec<u8> {
+    prefix.extend([0x41, 0x54, 0x49, 0x89, 0xd4]); // save r12; mov r12, rdx (runtime context)
     prefix.push(0x56); // save the result pointer in rsi across the Amber call
     if words > 1 {
-        adjust_stack(&mut prefix, 0xec, words); // sub rsp, result bytes
+        adjust_stack(prefix, 0xec, words); // sub rsp, result bytes
     }
     for index in 0..arity {
         prefix.extend([0xff, 0xb7]); // push qword [rdi + index * 8]
@@ -66,8 +73,7 @@ pub(in crate::ir) fn emit(
         result.extend([0x48, 0x89, 0x06]); // mov [rsi], rax
     }
     result.extend([0x41, 0x5c, 0xb8, 1, 0, 0, 0, 0xc3]); // pop r12; return true
-    let code = x86_code::emit_entry(module, prefix, &result, &imports, Width::Word, encoder)?;
-    link_elf(encoder.compiler, &code, b"x86_64")
+    result
 }
 
 fn adjust_stack(code: &mut Vec<u8>, operation: u8, words: usize) {

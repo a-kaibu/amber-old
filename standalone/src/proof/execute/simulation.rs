@@ -217,7 +217,7 @@ pub(super) struct Simulation<'a> {
 }
 
 impl<'a> Simulation<'a> {
-    #[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
+    #[cfg(feature = "command-runtime")]
     pub(super) fn check_word_storage(&self) -> Answer<()> {
         if self.storage.fits_word() {
             Ok(())

@@ -1,4 +1,4 @@
-use super::direct::WasiDescriptor;
+use super::direct::CommandDescriptor;
 use super::simulation::{EffectSources, FaultPlan, Recording, Simulation, Storage};
 use super::{Json, Layout, Value, encode, plan};
 use crate::application::{Options, Request};
@@ -17,7 +17,7 @@ pub(crate) fn run() -> Answer<()> {
     let size = unsafe { amber_metadata(std::ptr::null_mut()) } as usize;
     let mut bytes = vec![0; size];
     unsafe { amber_metadata(bytes.as_mut_ptr()) };
-    let descriptor: WasiDescriptor =
+    let descriptor: CommandDescriptor =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     let options = std::env::args_os()
         .skip(1)
@@ -95,7 +95,7 @@ pub(crate) fn run() -> Answer<()> {
 }
 
 fn invoke(
-    descriptor: &WasiDescriptor,
+    descriptor: &CommandDescriptor,
     arguments: &[i64],
     seed: u32,
     faults: FaultPlan,

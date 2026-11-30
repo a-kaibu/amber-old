@@ -196,9 +196,12 @@ def run_command(command, request, *options, error=None):
 aot_source = build / "udp-aot.amber"
 aot_source.write_text("""module packets layer app;
 type Word = Int where self >= -9223372036854775808 && self <= 9223372036854775807;
+private fn receive_word() -> Option<Int> effects {Network} {
+    return sim.receive(2);
+}
 fn round_trip(value: Word) -> Option<Int> effects {Network} {
     let sent = sim.send(1, 2, value);
-    return sim.receive(2);
+    return receive_word();
 }
 fn local_round_trip(value: Word) -> Option<Int> effects {Process} {
     let saved = sim.put_local(2, 5, value);
@@ -214,6 +217,14 @@ assert aot.read_bytes() == alternate.read_bytes()
 assert b"wasi:sockets" in aot.read_bytes() and b"amber-ir-v1" not in aot.read_bytes()
 live = [wasmtime, "run", "--dir", ".", "-S", "inherit-network=y", aot]
 offline = [wasmtime, "run", "--dir", ".", aot]
+native_aot = build / "udp-aot-elf"
+native_alternate = build / "udp-aot-elf-from-wasi"
+flags = ["build", aot_source, "--aot", "--entry", "round_trip", "--target", "x86_64-linux"]
+for host, product in ((native, native_aot), (wasi, native_alternate)):
+    subprocess.run([*host, *flags, "-o", product], env=env, check=True, timeout=40)
+assert native_aot.read_bytes() == native_alternate.read_bytes()
+assert native_aot.read_bytes().startswith(b"\x7fELF") and b"amber-ir-v1" not in native_aot.read_bytes()
+native_alternate.chmod(0o755)
 payload = -(1 << 63)
 request = {"function": "round_trip", "args": [payload], "seed": 23, "trace": True}
 aot_config = build / "udp-aot.json"
@@ -226,7 +237,15 @@ run_command(live, {**request, "faults": {"delay": [[1, 2]]}}, "--network", aot_c
 aot_config.unlink()
 aot_recording.write_bytes(record)
 assert run_command(offline, request, "--replay", aot_recording) == record
+assert run_command([native_alternate], request, "--replay", aot_recording) == record
 assert run([amber], "round_trip", "--args", json.dumps([payload]), "--replay", aot_recording) == record
+with socket.socket(type=socket.SOCK_DGRAM) as first, socket.socket(type=socket.SOCK_DGRAM) as second:
+    write_config(aot_config, reserve(first), reserve(second), True)
+native_record = round_trip(lambda: run_command([native_aot], request, "--network", aot_config), payload)
+aot_config.unlink()
+assert native_record == record
+aot_recording.write_bytes(native_record)
+assert run_command(offline, request, "--replay", aot_recording) == native_record
 altered = json.loads(record)
 altered["trace"][1]["arguments"] = [1]
 aot_recording.write_text(json.dumps(altered))
@@ -236,6 +255,7 @@ wide_payload = {"tag": "Some", "values": [1 << 63]}
 altered["trace"][1]["value"] = altered["result"] = wide_payload
 aot_recording.write_text(json.dumps(altered))
 run_command(offline, request, "--replay", aot_recording, error="E_EFFECT_RANGE")
+run_command([native_aot], request, "--replay", aot_recording, error="E_EFFECT_RANGE")
 
 local = build / "process-aot.wasm"
 subprocess.run(
@@ -253,12 +273,14 @@ request["faults"] = {"crash": [[2, 2, 3]]}
 assert json.loads(run_command(local_command, request))["result"] == "None"
 
 replication = build / "replication-aot.wasm"
+replication_elf = build / "replication-aot-elf"
 example = Path("examples/billing")
 entry = "replication.replication_recovers"
-subprocess.run(
-    [amber, "build", example, "--aot", "--entry", entry, "--target", "wasm32-wasip3", "-o", replication],
-    env=env, check=True, timeout=40,
-)
+for target, product in (("wasm32-wasip3", replication), ("x86_64-linux", replication_elf)):
+    subprocess.run(
+        [amber, "build", example, "--aot", "--entry", entry, "--target", target, "-o", product],
+        env=env, check=True, timeout=40,
+    )
 oracle = build / "replication-oracle"
 subprocess.run([amber, "build", example, "--target", "x86_64-linux", "-o", oracle],
                env=env, check=True, timeout=40)
@@ -267,10 +289,11 @@ faults = {"delay": [[1, 2]], "partition": [[2, 1, 3, 5]], "crash": [[2, 7, 9]]}
 for seed in range(32):
     request = {"function": entry, "args": [], "seed": seed, "trace": True, "faults": faults}
     output = run_command(process, request)
-    assert output == run_command([oracle], request)
+    assert output == run_command([oracle], request) == run_command([replication_elf], request)
     assert json.loads(output)["result"] is True
     aot_recording.write_bytes(output)
     del request["faults"]
     assert run_command(process, request, "--replay", aot_recording) == output
+    assert run_command([replication_elf], request, "--replay", aot_recording) == output
 
-print("WASI Preview 3 AOT matched live UDP, offline replay and simulated replica failures")
+print("Linux and WASI Preview 3 AOT matched live UDP, offline replay and simulated replica failures")

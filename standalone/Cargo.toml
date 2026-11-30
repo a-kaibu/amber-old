@@ -7,7 +7,8 @@ edition = "2024"
 bundled-z3 = []
 browser = []
 application-runtime = []
-wasi-command-runtime = []
+command-runtime = []
+wasi-command-runtime = ["command-runtime"]
 wasi-command-network = ["wasi-command-runtime"]
 
 [dependencies]

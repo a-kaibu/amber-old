@@ -2,6 +2,8 @@ use super::{Answer, Encoder, Value, Width, operations::Operations, relocations, 
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
+pub(super) const FAILURE_IMPORT: usize = usize::MAX;
+
 pub(super) fn emit(
     module: &ssa::Module,
     startup: &[u8],
@@ -50,6 +52,7 @@ pub(super) fn emit_entry(
             function,
             slots,
             width,
+            check_failure: imports.contains_key(&FAILURE_IMPORT),
         };
         lowering.block(&function.body, None)?;
     }
@@ -129,6 +132,7 @@ struct Lowering<'a> {
     function: &'a Function,
     slots: Slots,
     width: Width,
+    check_failure: bool,
 }
 
 impl Lowering<'_> {
@@ -170,6 +174,9 @@ impl Lowering<'_> {
                         arguments.len() * self.width.bytes(),
                     );
                     self.receive(results);
+                    if self.check_failure {
+                        self.check_call_failure();
+                    }
                 }
                 Instruction::If {
                     condition,
@@ -241,6 +248,22 @@ impl Lowering<'_> {
                 stack_adjust(self.code, Operation::StackFree, fields.len() * bytes);
             }
         }
+    }
+
+    fn check_call_failure(&mut self) {
+        self.calls
+            .push((self.code.push(Operation::Call), FAILURE_IMPORT));
+        let okay = self.code.push(Operation::IfFalse);
+        let words = self.function.returns.len();
+        self.code.operand(Operation::Immediate, 0, 0);
+        if words > 1 {
+            for index in 0..words {
+                let offset = (16 + (self.function.parameters + index) * self.width.bytes()) as i32;
+                access(self.code, Operation::WriteFrame, 0, offset);
+            }
+        }
+        self.code.push(Operation::Leave);
+        self.jumps.push((okay, self.code.index()));
     }
 
     fn value(&mut self, value: Id, operand: u8) -> Answer<()> {

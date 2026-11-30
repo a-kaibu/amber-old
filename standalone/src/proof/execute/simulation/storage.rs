@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub struct Storage(BTreeMap<BigInt, BigInt>);
 
 impl Storage {
-    #[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
+    #[cfg(feature = "command-runtime")]
     pub(super) fn fits_word(&self) -> bool {
         self.0
             .iter()

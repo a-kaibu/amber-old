@@ -27,7 +27,7 @@ pub(crate) struct VerifiedCommand<'a> {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct WasiDescriptor {
+pub(super) struct CommandDescriptor {
     pub name: String,
     pub guard: Vec<Vec<crate::proof::integer_guard::Inequality>>,
     pub arity: usize,
@@ -37,8 +37,8 @@ pub(super) struct WasiDescriptor {
 }
 
 impl VerifiedCommand<'_> {
-    pub(crate) fn wasi_descriptor(&self, words: usize) -> Answer<Vec<u8>> {
-        serde_json::to_vec(&WasiDescriptor {
+    pub(crate) fn runtime_descriptor(&self, words: usize) -> Answer<Vec<u8>> {
+        serde_json::to_vec(&CommandDescriptor {
             name: self.name.to_owned(),
             arity: self.guard.arity,
             words,
@@ -281,7 +281,10 @@ impl<'a> Lower<'a> {
                 !matches!(
                     (self.target, effect.as_str()),
                     (Some(_), "Clock" | "Random" | "Storage")
-                        | (Some("wasm32-wasip3"), "Network" | "Process")
+                        | (
+                            Some("wasm32-wasip3" | "x86_64-linux"),
+                            "Network" | "Process"
+                        )
                 )
             })
         {

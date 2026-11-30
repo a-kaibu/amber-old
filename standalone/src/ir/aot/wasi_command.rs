@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 
 const CORE: &[u8] = b"\0asm\x01\0\0\0";
 const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
-#[cfg(not(feature = "wasi-command-runtime"))]
+#[cfg(not(feature = "command-runtime"))]
 const RUNNER: &[u8] = include_bytes!("wasi_command/runner.wasm");
-#[cfg(not(feature = "wasi-command-runtime"))]
+#[cfg(not(feature = "command-runtime"))]
 const NETWORK_RUNNER: &[u8] = include_bytes!("wasi_command/network.wasm");
-#[cfg(feature = "wasi-command-runtime")]
+#[cfg(feature = "command-runtime")]
 const RUNNER: &[u8] = b"";
-#[cfg(feature = "wasi-command-runtime")]
+#[cfg(feature = "command-runtime")]
 const NETWORK_RUNNER: &[u8] = b"";
 
 pub(in crate::ir) fn emit(
@@ -108,7 +108,7 @@ fn link(
     }
 
     let entry = &module.functions[&module.entry];
-    let descriptor = command.wasi_descriptor(entry.returns.len())?;
+    let descriptor = command.runtime_descriptor(entry.returns.len())?;
     let metadata = *exports
         .get(b"amber_metadata".as_slice())
         .ok_or("missing WASI metadata slot")?;
