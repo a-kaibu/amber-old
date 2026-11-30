@@ -8,6 +8,8 @@ use num_traits::Signed;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+mod streaming;
+
 const MAX_VALUES: usize = 8;
 const MAX_REWRITE_STEPS: usize = 2_000_000;
 const MAX_INTERVAL_ROW_VISITS: usize = 2_000_000;
@@ -62,6 +64,21 @@ pub(super) fn cases(
     variables: &BTreeMap<String, Sort>,
     assertions: &[Expr<'_>],
 ) -> Answer<Option<Choices>> {
+    expand_cases(variables, assertions, false)
+}
+
+pub(super) fn streamed_cases(
+    variables: &BTreeMap<String, Sort>,
+    assertions: &[Expr<'_>],
+) -> Answer<Choices> {
+    expand_cases(variables, assertions, true)?.ok_or_else(|| "expected streamed proof paths".into())
+}
+
+fn expand_cases(
+    variables: &BTreeMap<String, Sort>,
+    assertions: &[Expr<'_>],
+    streaming: bool,
+) -> Answer<Option<Choices>> {
     let mut ranges = BTreeMap::new();
     for assertion in assertions {
         collect_bounds(assertion, variables, &mut ranges);
@@ -81,11 +98,17 @@ pub(super) fn cases(
         })
         .max_by_key(|(_, _, count, uses)| (*uses, std::cmp::Reverse(*count)));
     let Some((symbol, low, count, _)) = selected else {
+        if streaming {
+            let mut search = streaming::Paths::new(variables);
+            search.visit(assertions, initial_bounds(variables))?;
+            return Ok(Some(search.finish()));
+        }
         return Ok(None);
     };
     let mut result = Vec::new();
     let mut fuel = MAX_REWRITE_STEPS;
     let mut pruning = MAX_INTERVAL_ROW_VISITS;
+    let mut search = streaming.then(|| streaming::Paths::new(variables));
     for offset in 0..count {
         let value = low + offset;
         let magnitude = value.magnitude().to_string();
@@ -119,6 +142,10 @@ pub(super) fn cases(
                 bound: -value,
             },
         ]);
+        if let Some(search) = &mut search {
+            search.visit(&formulas, bounds)?;
+            continue;
+        }
         let mut expand = Expand {
             variables,
             fuel: &mut pruning,
@@ -132,7 +159,7 @@ pub(super) fn cases(
         }
         result = either::<true>(result, branches)?;
     }
-    Ok(Some(result))
+    Ok(Some(search.map_or(result, streaming::Paths::finish)))
 }
 
 struct Expand<'a> {

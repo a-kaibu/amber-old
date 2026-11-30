@@ -302,12 +302,17 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
 }
 
 fn normalization_limit(error: &str) -> bool {
+    branch_expansion_limit(error)
+        || matches!(
+            error,
+            reduce::TERM_BUDGET | "symbolic byte lookup in a literal exceeds the proof limit"
+        )
+}
+
+fn branch_expansion_limit(error: &str) -> bool {
     matches!(
         error,
-        reduce::TERM_BUDGET
-            | "too many Boolean proof branches"
-            | "too many piecewise integer terms"
-            | "symbolic byte lookup in a literal exceeds the proof limit"
+        "too many Boolean proof branches" | "too many piecewise integer terms"
     )
 }
 
@@ -325,16 +330,17 @@ fn read_reduced_with_finite_cases(
         read_linear::<false>(&reduced.bytes).or_else(|_| read_linear::<true>(&reduced.bytes))
     };
     let mut query = linear.or_else(|error| {
-        if try_finite_cases
-            && matches!(
-                error.as_str(),
-                "too many Boolean proof branches" | "too many piecewise integer terms"
-            )
-        {
+        if try_finite_cases && branch_expansion_limit(&error) {
             let (variables, assertions) = parse_linear(&reduced.bytes)?;
-            if let Some(branches) = finite::cases(&variables, &assertions)? {
-                return Ok(linear_query(variables, branches));
-            }
+            let branches = match finite::cases(&variables, &assertions) {
+                Ok(Some(branches)) => branches,
+                Ok(None) => finite::streamed_cases(&variables, &assertions)?,
+                Err(error) if branch_expansion_limit(&error) => {
+                    finite::streamed_cases(&variables, &assertions)?
+                }
+                Err(error) => return Err(error),
+            };
+            return Ok(linear_query(variables, branches));
         }
         Err(error)
     })?;
