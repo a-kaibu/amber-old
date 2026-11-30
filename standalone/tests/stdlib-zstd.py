@@ -34,22 +34,24 @@ def tag(name, *values):
     return {"tag": name, "values": list(values)} if values else name
 
 
-def call(host, function, data, *numbers):
+def call(host, function, data, *arguments):
     name = function if "." in function else "zstd." + function
-    request = json.dumps({"function": name, "args": [wire(data), *numbers]}).encode()
+    values = [wire(value) if isinstance(value, bytes) else value for value in (data, *arguments)]
+    request = json.dumps({"function": name, "args": values}).encode()
     return invoke(host, request=request)
 
 
-def reference(operation, data, checksum=False, level=3):
+def reference(operation, data, checksum=False, level=3, dictionary=b""):
     code = (
         'const zlib = require("node:zlib"); '
         'const data = require("node:fs").readFileSync(0); '
-        'const options = process.argv[2] === "checked" '
-        '  ? {params: {[zlib.constants.ZSTD_c_checksumFlag]: 1, '
-        '              [zlib.constants.ZSTD_c_compressionLevel]: Number(process.argv[3])}} : undefined; '
+        'const options = {}; '
+        'if (process.argv[2] === "checked") options.params = {[zlib.constants.ZSTD_c_checksumFlag]: 1, '
+        '  [zlib.constants.ZSTD_c_compressionLevel]: Number(process.argv[3])}; '
+        'if (process.argv[4]) options.dictionary = Buffer.from(process.argv[4], "hex"); '
         'process.stdout.write(zlib[process.argv[1]](data, options));'
     )
-    return subprocess.run([node, "-e", code, operation, "checked" if checksum else "plain", str(level)],
+    return subprocess.run([node, "-e", code, operation, "checked" if checksum else "plain", str(level), dictionary.hex()],
                           input=data, capture_output=True,
                           env=environment, check=True, timeout=30).stdout
 
@@ -105,6 +107,64 @@ def compressed_frames():
     return frames
 
 
+def dictionary_frames():
+    raw = random.Random(20261201).randbytes(4096)
+    # A dictionary trained by libzstd from compile-log samples.
+    trained = bytes.fromhex(
+        "37a430ecfe8bd25e1710103d75000000000000f8ffffff6bdd7befbdb7e49f90a30600000047c2ad"
+        "03000004c0c90300c0c70040aa140200000000000000a0430000008004e0010000d81d0004000000"
+        "0000c450d30b000000000000000000000000000000010000000400000008000000616d65223a3030"
+        "30372c2272616d65223a303131302c22726573756c74223a22322d7665726966696564227d7b2272"
+        "6567696f6e223a223135222c22746172616d65223a303130312c22726573756c74223a22322d7665"
+        "726966696564227d7b22726567696f6e223a2236222c2274616d65223a303038342c22726573756c"
+        "74223a22302d7665726966696564227d7b22726567696f6e223a2235222c227461736b65223a3030"
+        "37332c22726573756c74223a22312d7665726966696564227d7b22726567696f6e223a223130222c"
+        "227461736b6d65223a303036372c22726573756c74223a22312d7665726966696564227d7b227265"
+        "67696f6e223a2234222c227461736b6d65223a303034392c22726573756c74223a22312d76657269"
+        "66696564227d7b22726567696f6e223a2232222c227461736b616d65223a303033382c2272657375"
+        "6c74223a22322d7665726966696564227d7b22726567696f6e223a2237222c227461736d65223a30"
+        "3033342c22726573756c74223a22312d7665726966696564227d7b2272656769"
+    )
+    trained_frame = bytes.fromhex(
+        "28b52ffd23fe8bd25e9f9501000402223a22636f6d70696c6520416d626572206d6f64756c65222c"
+        "2266720a31333305f040bda69edd809b24ee3d9014990e"
+    )
+    trained_data = bytes.fromhex(
+        "7b22726567696f6e223a2235222c227461736b223a22636f6d70696c6520416d626572206d6f6475"
+        "6c65222c226672616d65223a303033372c22726573756c74223a22312d7665726966696564227d0a"
+        "7b22726567696f6e223a2235222c227461736b223a22636f6d70696c6520416d626572206d6f6475"
+        "6c65222c226672616d65223a303133332c22726573756c74223a22312d7665726966696564227d"
+    )
+    reused_tree_frame = bytes.fromhex(
+        "28b52ffd23fe8bd25e8095030003881b7fe5e3be071783d4384ab4adcddfa8b701e5a8b6e97d7662"
+        "9fd1067e859d3ee0c93e698be63a0cc05d2081e650a41db07e869866782edb8daafa91f424622911"
+        "38f6b1762203c0bb26861c79d8b646460167db9f2359af88acc4b44571d37c5555224c345125e121"
+        "10e190fd542500"
+    )
+    reused_tree_data = bytes.fromhex(
+        "59a332473435fc330cae51201cae39c2d7e635dec839364933b6923331df74223091dfc730928a51"
+        "f3f468a1393531323c1ca9351e3138368239ac3031ddeb3430d71b373139343f958b6c1e11e40679"
+        "30d5dea3cd31fb3037320f31300738d33221d3323037de38e9fa3031393b3137da30303555306e87"
+        "281831303142b331"
+    )
+    small = b"0123456789abc"
+    frame_header = magic + b"\0\0"
+    raw_prefix = block(0, 1024, b"R" * 1024, last=False)
+    at_window = bytes.fromhex("000154000a000404")
+    beyond_window = bytes.fromhex("000154000a000504")
+    expired = frame_header + raw_prefix + block(0, 1, b"R", last=False) + block(2, len(beyond_window), beyond_window)
+    vectors = (
+        (bytes.fromhex("28b52ffd204f450000000100cc7e140201"), raw, raw[23:102]),
+        (trained_frame, trained, trained_data),
+        (reused_tree_frame, trained, reused_tree_data),
+        (bytes.fromhex("28b52ffd000018000078797a3d000000015400030408"), small, b"xyzbcxyzbc"),
+        (frame_header + raw_prefix + block(2, len(at_window), at_window), small, b"R" * 1024 + b"cRR"),
+    )
+    for frame, dictionary, data in vectors:
+        assert reference("zstdDecompressSync", frame, dictionary=dictionary) == data
+    return vectors, expired, small
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-zstd-", dir="build") as directory:
     work = Path(directory).resolve().relative_to(Path.cwd())
     project = work / "project"
@@ -147,6 +207,8 @@ fn pack(value: String) -> String effects {}
     many_blocks = single(1, block(0, 0, last=False) * 4096 + block(1, 1, b"z"))
     mixed_blocks = single(5, block(0, 3, b"abc", last=False) + block(1, 2, b"z"))
     advanced_frames = compressed_frames()
+    dict_frames, expired_dictionary_frame, small_dictionary = dictionary_frames()
+    trained_frame, trained_dictionary, trained_data = dict_frames[1]
     first_frame, first_data = advanced_frames[1]
     second_frame, second_data = advanced_frames[2]
     first_skip = skippable(0x50, b"before")
@@ -196,6 +258,20 @@ fn pack(value: String) -> String effects {}
         bad_checksum = second_frame[:-1] + bytes([second_frame[-1] ^ 1])
         for damaged in (bad_checksum + first_frame, first_frame + bad_checksum + empty_skip):
             assert call(host, "decompress", damaged, len(stream_data)) == tag("Err", "ChecksumMismatch")
+        for frame, dictionary, value in dict_frames:
+            assert call(host, "decompress_with_dictionary", frame, dictionary, len(value)) == tag("Ok", wire(value))
+            assert call(host, "decompress_with_dictionary", frame, dictionary, len(value) - 1) == tag("Err", "OutputLimit")
+        assert call(host, "decompress_with_dictionary", expired_dictionary_frame, small_dictionary, 4096) == tag("Err", "Malformed")
+        assert call(host, "decompress", trained_frame, len(trained_data)) == tag("Err", "Unsupported")
+        wrong_id = trained_dictionary[:4] + bytes([trained_dictionary[4] ^ 1]) + trained_dictionary[5:]
+        for wrong in (wrong_id, small_dictionary):
+            assert call(host, "decompress_with_dictionary", trained_frame, wrong, len(trained_data)) == tag("Err", "DictionaryMismatch")
+        for invalid in (b"1234567", trained_dictionary[:8]):
+            assert call(host, "decompress_with_dictionary", trained_frame, invalid, len(trained_data)) == tag("Err", "InvalidDictionary")
+        without_id = trained_frame[:4] + bytes([trained_frame[4] & 252]) + trained_frame[9:]
+        assert call(host, "decompress_with_dictionary", without_id, trained_dictionary, len(trained_data)) == tag("Ok", wire(trained_data))
+        assert call(host, "decompress_with_dictionary", trained_frame + empty_skip + trained_frame, trained_dictionary,
+                    2 * len(trained_data)) == tag("Ok", wire(trained_data * 2))
         assert call(host, "decompress_basic", checked_binary, 3) == tag("Ok", wire(binary))
         assert call(host, "decompress_basic", checked_repeat, 4) == tag("Ok", wire(b"\xff" * 4))
         assert call(host, "decompress_basic", checked_repeat, 3) == tag("Err", "OutputLimit")

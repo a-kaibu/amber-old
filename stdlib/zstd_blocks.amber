@@ -128,11 +128,11 @@ private fn payload_only(data: String, cursor: Int, end: Int, previous_ll: String
   } else { Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed) };
 }
 
-private fn command_output(history: String, literals: String, commands: String, window: Int, limit: Int,
+private fn command_output(history: String, dictionary: String, literals: String, commands: String, window: Int, limit: Int,
   ll_table: String, of_table: String, ml_table: String, a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
   decreases 220001;
 {
-  return match (zstd_exec.execute_commands(history, literals, commands, window, limit, a, b, c)) {
+  return match (zstd_exec.execute_commands(history, dictionary, literals, commands, window, limit, a, b, c)) {
     Ok(decoded) => match (decoded) {
       Expanded(data, recent, second, third) => Result::<DecodedBlock, BlockError>.Ok(
         DecodedBlock.Expanded(data, ll_table, of_table, ml_table, recent, second, third)),
@@ -144,31 +144,31 @@ private fn command_output(history: String, literals: String, commands: String, w
   };
 }
 
-private fn read_commands(value: String, stream: Int, end: Int, count: Int, literals: String, history: String, window: Int, limit: Int,
+private fn read_commands(value: String, stream: Int, end: Int, count: Int, literals: String, history: String, dictionary: String, window: Int, limit: Int,
   ll_table: String, ll_log: Int, of_table: String, of_log: Int, ml_table: String, ml_log: Int,
   a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
   decreases 220002;
 {
   return match (zstd_sequences.commands(value, stream, end, ll_table, ll_log, of_table, of_log, ml_table, ml_log, count)) {
-    Some(commands) => command_output(history, literals, commands, window, limit, ll_table, of_table, ml_table, a, b, c),
+    Some(commands) => command_output(history, dictionary, literals, commands, window, limit, ll_table, of_table, ml_table, a, b, c),
     None => Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed),
   };
 }
 
-private fn commands_in(value: String, offset: Int, end: Int, count: Int, literals: String, history: String, window: Int, limit: Int,
+private fn commands_in(value: String, offset: Int, end: Int, count: Int, literals: String, history: String, dictionary: String, window: Int, limit: Int,
   previous_ll: String, previous_of: String, previous_ml: String, a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
   decreases 220003;
 {
   return match (zstd_fse.sequence_tables(value, offset, end, previous_ll, previous_of, previous_ml)) {
     Some(parsed) => match (parsed) {
       SequenceTables(ll_table, ll_log, of_table, of_log, ml_table, ml_log, stream) => read_commands(value, stream, end, count,
-        literals, history, window, limit, ll_table, ll_log, of_table, of_log, ml_table, ml_log, a, b, c),
+        literals, history, dictionary, window, limit, ll_table, ll_log, of_table, of_log, ml_table, ml_log, a, b, c),
     },
     None => Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed),
   };
 }
 
-private fn materialized(value: String, data: String, offset: Int, end: Int, history: String, window: Int, limit: Int,
+private fn materialized(value: String, data: String, offset: Int, end: Int, history: String, dictionary: String, window: Int, limit: Int,
   previous_ll: String, previous_of: String, previous_ml: String, a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
   decreases 220004;
 {
@@ -176,20 +176,20 @@ private fn materialized(value: String, data: String, offset: Int, end: Int, hist
     Some(parsed) => match (parsed) {
       Both(count, next) => if (count == 0) {
         payload_only(data, next, end, previous_ll, previous_of, previous_ml, a, b, c)
-      } else { commands_in(value, next, end, count, data, history, window, limit, previous_ll, previous_of, previous_ml, a, b, c) },
+      } else { commands_in(value, next, end, count, data, history, dictionary, window, limit, previous_ll, previous_of, previous_ml, a, b, c) },
     },
     None => Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed),
   };
 }
 
 private fn plain_block(value: String, repeat: Bool, first: Int, next: Int, size: Int, end: Int,
-  history: String, window: Int, limit: Int, previous_ll: String, previous_of: String, previous_ml: String,
+  history: String, dictionary: String, window: Int, limit: Int, previous_ll: String, previous_of: String, previous_ml: String,
   a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
   decreases 220005;
 {
   return if (size > window) { Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed) }
   else { match (checked_literal_data(value, repeat, first, next, size, limit)) {
-      Ok(data) => materialized(value, data, next, end, history, window, limit, previous_ll, previous_of, previous_ml, a, b, c),
+      Ok(data) => materialized(value, data, next, end, history, dictionary, window, limit, previous_ll, previous_of, previous_ml, a, b, c),
       Err(error) => Result::<DecodedBlock, BlockError>.Err(error),
   } };
 }
@@ -204,48 +204,48 @@ private fn carry_tree(decoded: Result<DecodedBlock, BlockError>, table: String) 
 }
 
 private fn huffman_data(value: String, first: Int, next: Int, size: Int, streams: Int, table: String, end: Int,
-  history: String, window: Int, limit: Int, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<CompressedBlock, BlockError> effects {}
+  history: String, dictionary: String, window: Int, limit: Int, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<CompressedBlock, BlockError> effects {}
   decreases 262193;
 {
   return match (zstd_huffman.literals(value, first, next, table, size, streams)) {
-    Some(literals) => carry_tree(materialized(value, literals, next, end, history, window, limit, ll, of, ml, a, b, c), table),
+    Some(literals) => carry_tree(materialized(value, literals, next, end, history, dictionary, window, limit, ll, of, ml, a, b, c), table),
     None => Result::<CompressedBlock, BlockError>.Err(BlockError.Malformed),
   };
 }
 
-private fn huffman_tree(value: String, first: Int, next: Int, size: Int, streams: Int, end: Int, history: String,
+private fn huffman_tree(value: String, first: Int, next: Int, size: Int, streams: Int, end: Int, history: String, dictionary: String,
   window: Int, limit: Int, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<CompressedBlock, BlockError> effects {}
   decreases 262194;
 {
   return match (zstd_huffman.tree(value, first, next)) {
     Some(tree) => match (tree) {
-      Compiled(entries, stream) => huffman_data(value, stream, next, size, streams, entries, end, history, window, limit, ll, of, ml, a, b, c),
+      Compiled(entries, stream) => huffman_data(value, stream, next, size, streams, entries, end, history, dictionary, window, limit, ll, of, ml, a, b, c),
     },
     None => Result::<CompressedBlock, BlockError>.Err(BlockError.Malformed),
   };
 }
 
 private fn huffman_block(value: String, regenerate: Bool, first: Int, next: Int, size: Int, streams: Int, end: Int,
-  history: String, window: Int, limit: Int, table: String, ll: String, of: String, ml: String,
+  history: String, dictionary: String, window: Int, limit: Int, table: String, ll: String, of: String, ml: String,
   a: Int, b: Int, c: Int) -> Result<CompressedBlock, BlockError> effects {}
   decreases 262195;
 {
   return if (size > window) { Result::<CompressedBlock, BlockError>.Err(BlockError.Malformed) }
   else { if (size > limit) { Result::<CompressedBlock, BlockError>.Err(BlockError.OutputLimit) }
-    else { if (regenerate) { huffman_tree(value, first, next, size, streams, end, history, window, limit, ll, of, ml, a, b, c) }
-      else { huffman_data(value, first, next, size, streams, table, end, history, window, limit, ll, of, ml, a, b, c) } } };
+    else { if (regenerate) { huffman_tree(value, first, next, size, streams, end, history, dictionary, window, limit, ll, of, ml, a, b, c) }
+      else { huffman_data(value, first, next, size, streams, table, end, history, dictionary, window, limit, ll, of, ml, a, b, c) } } };
 }
 
-fn decode(value: String, first: Int, end: Int, history: String, window: Int, limit: Int, table: String,
+fn decode(value: String, first: Int, end: Int, history: String, dictionary: String, window: Int, limit: Int, table: String,
   ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<CompressedBlock, BlockError> effects {}
   decreases 263000;
 {
   return match (literals_header(value, first, end)) {
     Some(parsed) => match (parsed) {
-      Plain(repeat, start, next, size) => carry_tree(plain_block(value, repeat, start, next, size, end, history, window, limit,
+      Plain(repeat, start, next, size) => carry_tree(plain_block(value, repeat, start, next, size, end, history, dictionary, window, limit,
           ll, of, ml, a, b, c), table),
       Huffman(regenerate, start, next, size, streams) => huffman_block(value, regenerate, start, next, size, streams,
-        end, history, window, limit, table, ll, of, ml, a, b, c),
+        end, history, dictionary, window, limit, table, ll, of, ml, a, b, c),
     },
     None => Result::<CompressedBlock, BlockError>.Err(BlockError.Malformed),
   };

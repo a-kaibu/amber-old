@@ -214,7 +214,7 @@ fn compress_checksummed(value: String) -> String effects {}
   return encode_frame(value, true) + little_endian(xxhash.xxh64(value) % 4294967296, 4);
 }
 
-enum DecodeError { Malformed, OutputLimit, Unsupported, ChecksumMismatch }
+enum DecodeError { Malformed, OutputLimit, Unsupported, ChecksumMismatch, InvalidDictionary, DictionaryMismatch }
 // Cursor values -1, -2, and -3 represent these errors in declaration order.
 enum Progress { Chunk(Bool, Int, String) }
 
@@ -279,11 +279,11 @@ private fn keep_history(history: String, payload: String, window: Int) -> String
       else { text.slice(history, previous + added - window, previous) + payload } } };
 }
 
-private fn compressed_block(value: String, last: Bool, first: Int, next: Int, history: String, window: Int, limit: Int,
+private fn compressed_block(value: String, last: Bool, first: Int, next: Int, history: String, dictionary: String, window: Int, limit: Int,
   huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
   decreases 263001;
 {
-  return match (zstd_blocks.decode(value, first, next, history, window, limit, huf, ll, of, ml, a, b, c)) {
+  return match (zstd_blocks.decode(value, first, next, history, dictionary, window, limit, huf, ll, of, ml, a, b, c)) {
     Ok(decoded) => match (decoded) {
       Restored(content, next_huf) => match (content) {
         Expanded(payload, next_ll, next_of, next_ml, recent, second, third) =>
@@ -297,7 +297,7 @@ private fn compressed_block(value: String, last: Bool, first: Int, next: Int, hi
   };
 }
 
-private fn advance_frame(value: String, offset: Int, window: Int, limit: Int, advanced: Bool, history: String,
+private fn advance_frame(value: String, offset: Int, window: Int, limit: Int, advanced: Bool, history: String, dictionary: String,
   huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
   decreases 263002;
 {
@@ -306,35 +306,36 @@ private fn advance_frame(value: String, offset: Int, window: Int, limit: Int, ad
   let size = header / 8;
   let first = offset + 3;
   return if (advanced && header >= 0 && kind == 2 && size <= 131072 && size <= window && first + size <= text.length(value)) {
-    compressed_block(value, header % 2 == 1, first, first + size, history, window, limit, huf, ll, of, ml, a, b, c)
+    compressed_block(value, header % 2 == 1, first, first + size, history, dictionary, window, limit, huf, ll, of, ml, a, b, c)
   } else { match (advance_raw(value, offset, header, window, limit)) {
       Chunk(last, next, payload) => FrameProgress.BlockRead(last, next, payload, huf, ll, of, ml, a, b, c),
   } };
 }
 
-private fn walk(value: String, offset: Int, window: Int, limit: Int, budget: Int, advanced: Bool, history: String,
+private fn walk(value: String, offset: Int, window: Int, limit: Int, budget: Int, advanced: Bool, history: String, dictionary: String,
   huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
   decreases 2 * budget + 263002;
   requires budget >= 0;
 {
   let half = budget / 2;
   return if (budget == 0) { FrameProgress.BlockRead(false, offset, "", huf, ll, of, ml, a, b, c) }
-  else { if (budget == 1) { advance_frame(value, offset, window, limit, advanced, history, huf, ll, of, ml, a, b, c) }
-    else { match (walk(value, offset, window, limit, half, advanced, history, huf, ll, of, ml, a, b, c)) {
+  else { if (budget == 1) { advance_frame(value, offset, window, limit, advanced, history, dictionary, huf, ll, of, ml, a, b, c) }
+    else { match (walk(value, offset, window, limit, half, advanced, history, dictionary, huf, ll, of, ml, a, b, c)) {
         BlockRead(last, next, payload, next_huf, next_ll, next_of, next_ml, recent, second, third) => if (last || next < 0) {
           FrameProgress.BlockRead(last, next, payload, next_huf, next_ll, next_of, next_ml, recent, second, third)
-        } else { walk_next(value, next, window, limit - text.length(payload), budget - half, advanced, history, payload,
+        } else { walk_next(value, next, window, limit - text.length(payload), budget - half, advanced, history, dictionary, payload,
             next_huf, next_ll, next_of, next_ml, recent, second, third) },
   } } };
 }
 
-private fn walk_next(value: String, offset: Int, window: Int, limit: Int, budget: Int, advanced: Bool, history: String, prefix: String,
+private fn walk_next(value: String, offset: Int, window: Int, limit: Int, budget: Int, advanced: Bool, history: String, dictionary: String, prefix: String,
   huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> FrameProgress effects {}
   decreases 2 * budget + 263003;
   requires budget >= 0;
 {
   let prior = if (advanced) { keep_history(history, prefix, window) } else { "" };
-  return match (walk(value, offset, window, limit, budget, advanced, prior, huf, ll, of, ml, a, b, c)) {
+  let active = if (text.length(history) + text.length(prefix) <= window) { dictionary } else { "" };
+  return match (walk(value, offset, window, limit, budget, advanced, prior, active, huf, ll, of, ml, a, b, c)) {
     BlockRead(last, next, suffix, next_huf, next_ll, next_of, next_ml, recent, second, third) =>
     FrameProgress.BlockRead(last, next, prefix + suffix, next_huf, next_ll, next_of, next_ml, recent, second, third),
   };
@@ -354,7 +355,7 @@ private fn decompress_frame(value: String, first: Int, window: Int, size: Int, l
   Err(error) => true,
 };
 {
-  return match (walk(value, first, window, limit, text.length(value) / 3, advanced, "", "", "", "", "", 1, 4, 8)) {
+  return match (walk(value, first, window, limit, text.length(value) / 3, advanced, "", "", "", "", "", "", 1, 4, 8)) {
     BlockRead(last, next, payload, huf, ll, of, ml, a, b, c) => if (next == -2 || text.length(payload) > limit) {
       Result::<String, DecodeError>.Err(DecodeError.OutputLimit)
     } else { if (next == -3) { Result::<String, DecodeError>.Err(DecodeError.Unsupported) }
@@ -434,24 +435,38 @@ private fn finish_segment(value: String, last: Bool, start: Int, next: Int, payl
       } else { segment(value, next, payload, checksum) } } };
 }
 
-private fn standard_segment(value: String, first: Int, window: Int, expected: Int, limit: Int, checksum: Bool) -> Result<StreamProgress, DecodeError> effects {}
+private fn standard_segment(value: String, first: Int, window: Int, expected: Int, limit: Int, checksum: Bool,
+  dictionary: String, huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<StreamProgress, DecodeError> effects {}
   decreases 2 * (text.length(value) / 3) + limit + 263005;
   requires limit >= 0;
 {
-  return match (walk(value, first, window, limit, text.length(value) / 3, true, "", "", "", "", "", 1, 4, 8)) {
-    BlockRead(last, next, payload, huf, ll, of, ml, a, b, c) => finish_segment(value, last, first, next, payload, expected, limit, checksum),
+  return match (walk(value, first, window, limit, text.length(value) / 3, true, "", dictionary, huf, ll, of, ml, a, b, c)) {
+    BlockRead(last, next, payload, new_huf, new_ll, new_of, new_ml, recent, second, third) =>
+    finish_segment(value, last, first, next, payload, expected, limit, checksum),
   };
 }
 
-private fn read_segment(value: String, offset: Int, limit: Int) -> Result<StreamProgress, DecodeError> effects {}
+private fn frame_segment(value: String, first: Int, window: Int, expected: Int, limit: Int, checksum: Bool,
+  id: Int, dictionary_id: Int, dictionary: String, huf: String, ll: String, of: String, ml: String,
+  a: Int, b: Int, c: Int) -> Result<StreamProgress, DecodeError> effects {}
   decreases 2 * (text.length(value) / 3) + limit + 263006;
+  requires limit >= 0;
+{
+  return if (id == 0 || id == dictionary_id) {
+    standard_segment(value, first, window, expected, limit, checksum, dictionary, huf, ll, of, ml, a, b, c)
+  } else { if (text.length(dictionary) == 0) { Result::<StreamProgress, DecodeError>.Err(DecodeError.Unsupported) }
+    else { Result::<StreamProgress, DecodeError>.Err(DecodeError.DictionaryMismatch) } };
+}
+
+private fn read_segment(value: String, offset: Int, limit: Int, dictionary_id: Int, dictionary: String,
+  huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<StreamProgress, DecodeError> effects {}
+  decreases 2 * (text.length(value) / 3) + limit + 263007;
   requires limit >= 0;
 {
   return match (frame_header(value, offset)) {
     Some(parsed) => match (parsed) {
-      Standard(first, window, expected, id, checksum) => if (id != 0) {
-        Result::<StreamProgress, DecodeError>.Err(DecodeError.Unsupported)
-      } else { standard_segment(value, first, window, expected_length(expected), limit, checksum) },
+      Standard(first, window, expected, id, checksum) => frame_segment(value, first, window, expected_length(expected), limit,
+        checksum, id, dictionary_id, dictionary, huf, ll, of, ml, a, b, c),
       Skippable(next) => if (offset < next && next <= text.length(value)) {
         Result::<StreamProgress, DecodeError>.Ok(StreamProgress.Segment(next, ""))
       } else { Result::<StreamProgress, DecodeError>.Err(DecodeError.Malformed) },
@@ -460,28 +475,31 @@ private fn read_segment(value: String, offset: Int, limit: Int) -> Result<Stream
   };
 }
 
-private fn read_stream_group(value: String, offset: Int, limit: Int, budget: Int) -> Result<StreamProgress, DecodeError> effects {}
-  decreases 2 * (text.length(value) / 3) + limit + 2 * budget + 263006;
+private fn read_stream_group(value: String, offset: Int, limit: Int, budget: Int, dictionary_id: Int, dictionary: String,
+  huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<StreamProgress, DecodeError> effects {}
+  decreases 2 * (text.length(value) / 3) + limit + 2 * budget + 263007;
   requires limit >= 0 && budget >= 0;
 {
   let half = budget / 2;
   return if (budget == 0 || offset == text.length(value)) {
     Result::<StreamProgress, DecodeError>.Ok(StreamProgress.Segment(offset, ""))
-  } else { if (budget == 1) { read_segment(value, offset, limit) }
-    else { match (read_stream_group(value, offset, limit, half)) {
+  } else { if (budget == 1) { read_segment(value, offset, limit, dictionary_id, dictionary, huf, ll, of, ml, a, b, c) }
+    else { match (read_stream_group(value, offset, limit, half, dictionary_id, dictionary, huf, ll, of, ml, a, b, c)) {
         Ok(decoded) => match (decoded) {
           Segment(next, payload) => if (text.length(payload) > limit) { Result::<StreamProgress, DecodeError>.Err(DecodeError.OutputLimit) }
-          else { read_stream_tail(value, next, limit - text.length(payload), budget - half, payload) },
+          else { read_stream_tail(value, next, limit - text.length(payload), budget - half, payload, dictionary_id,
+              dictionary, huf, ll, of, ml, a, b, c) },
         },
         Err(error) => Result::<StreamProgress, DecodeError>.Err(error),
   } } };
 }
 
-private fn read_stream_tail(value: String, offset: Int, limit: Int, budget: Int, prefix: String) -> Result<StreamProgress, DecodeError> effects {}
-  decreases 2 * (text.length(value) / 3) + limit + 2 * budget + 263007;
+private fn read_stream_tail(value: String, offset: Int, limit: Int, budget: Int, prefix: String, dictionary_id: Int, dictionary: String,
+  huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<StreamProgress, DecodeError> effects {}
+  decreases 2 * (text.length(value) / 3) + limit + 2 * budget + 263008;
   requires limit >= 0 && budget >= 0;
 {
-  return match (read_stream_group(value, offset, limit, budget)) {
+  return match (read_stream_group(value, offset, limit, budget, dictionary_id, dictionary, huf, ll, of, ml, a, b, c)) {
     Ok(decoded) => match (decoded) {
       Segment(next, suffix) => Result::<StreamProgress, DecodeError>.Ok(StreamProgress.Segment(next, prefix + suffix)),
     },
@@ -489,15 +507,104 @@ private fn read_stream_tail(value: String, offset: Int, limit: Int, budget: Int,
   };
 }
 
-fn decompress(value: String, limit: Int) -> Result<String, DecodeError> effects {}
+private fn decode_stream(value: String, limit: Int, dictionary_id: Int, dictionary: String,
+  huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Result<String, DecodeError> effects {}
+  decreases 2 * (text.length(value) / 3) + limit + 2 * (text.length(value) / 8) + 263008;
   requires limit >= 0;
 {
   return if (text.length(value) < 8) { Result::<String, DecodeError>.Err(DecodeError.Malformed) }
-  else { match (read_stream_group(value, 0, limit, text.length(value) / 8)) {
+  else { match (read_stream_group(value, 0, limit, text.length(value) / 8, dictionary_id, dictionary, huf, ll, of, ml, a, b, c)) {
       Ok(decoded) => match (decoded) {
         Segment(next, payload) => if (next == text.length(value)) { Result::<String, DecodeError>.Ok(payload) }
         else { Result::<String, DecodeError>.Err(DecodeError.Malformed) },
       },
       Err(error) => Result::<String, DecodeError>.Err(error),
   } };
+}
+
+fn decompress(value: String, limit: Int) -> Result<String, DecodeError> effects {}
+  requires limit >= 0;
+{
+  return decode_stream(value, limit, 0, "", "", "", "", "", 1, 4, 8);
+}
+
+enum Dictionary { Ready(Int, String, String, String, String, String, Int, Int, Int) }
+
+private fn dictionary_content(value: String, first: Int, id: Int, huf: String, ll: String, of: String, ml: String) -> Option<Dictionary> effects {}
+  decreases 5;
+{
+  let length = text.length(value);
+  return if (first < 0 || first + 12 >= length) { Option::<Dictionary>.None }
+  else { repeat_offsets(value, first + 12, id, huf, ll, of, ml, unsigned_le(value, first, 4),
+      unsigned_le(value, first + 4, 4), unsigned_le(value, first + 8, 4)) };
+}
+
+private fn repeat_offsets(value: String, first: Int, id: Int, huf: String, ll: String, of: String, ml: String, a: Int, b: Int, c: Int) -> Option<Dictionary> effects {} {
+  let length = text.length(value) - first;
+  return if (first < 0 || a < 1 || b < 1 || c < 1 || a > length || b > length || c > length) { Option::<Dictionary>.None }
+  else { Option::<Dictionary>.Some(Dictionary.Ready(id, text.slice(value, first, text.length(value)), huf, ll, of, ml, a, b, c)) };
+}
+
+private fn dictionary_literals(value: String, first: Int, id: Int, huf: String, of: String, ml: String) -> Option<Dictionary> effects {}
+  decreases 4001;
+{
+  return match (zstd_fse.decode_table(value, first, text.length(value), 36, 9)) {
+    Some(decoded) => match (decoded) {
+      Decode(log, ll, next) => dictionary_content(value, next, id, huf, ll, of, ml),
+    },
+    None => Option::<Dictionary>.None,
+  };
+}
+
+private fn dictionary_matches(value: String, first: Int, id: Int, huf: String, of: String) -> Option<Dictionary> effects {}
+  decreases 4002;
+{
+  return match (zstd_fse.decode_table(value, first, text.length(value), 53, 9)) {
+    Some(decoded) => match (decoded) {
+      Decode(log, ml, next) => dictionary_literals(value, next, id, huf, of, ml),
+    },
+    None => Option::<Dictionary>.None,
+  };
+}
+
+private fn dictionary_offsets(value: String, first: Int, id: Int, huf: String) -> Option<Dictionary> effects {}
+  decreases 4003;
+{
+  return match (zstd_fse.decode_table(value, first, text.length(value), 32, 8)) {
+    Some(decoded) => match (decoded) {
+      Decode(log, of, next) => dictionary_matches(value, next, id, huf, of),
+    },
+    None => Option::<Dictionary>.None,
+  };
+}
+
+private fn formatted_dictionary(value: String, id: Int) -> Option<Dictionary> effects {}
+  decreases 4004;
+{
+  return if (id == 0) { Option::<Dictionary>.None }
+  else { match (zstd_huffman.tree(value, 8, text.length(value))) {
+      Some(tree) => match (tree) {
+        Compiled(huf, next) => dictionary_offsets(value, next, id, huf),
+      },
+      None => Option::<Dictionary>.None,
+  } };
+}
+
+private fn parse_dictionary(value: String) -> Option<Dictionary> effects {}
+  decreases 4005;
+{
+  return if (text.length(value) < 8) { Option::<Dictionary>.None }
+  else { if (text.slice(value, 0, 4) == "\x37\xa4\x30\xec") { formatted_dictionary(value, unsigned_le(value, 4, 4)) }
+    else { Option::<Dictionary>.Some(Dictionary.Ready(0, value, "", "", "", "", 1, 4, 8)) } };
+}
+
+fn decompress_with_dictionary(value: String, dictionary: String, limit: Int) -> Result<String, DecodeError> effects {}
+  requires limit >= 0;
+{
+  return match (parse_dictionary(dictionary)) {
+    Some(parsed) => match (parsed) {
+      Ready(id, history, huf, ll, of, ml, a, b, c) => decode_stream(value, limit, id, history, huf, ll, of, ml, a, b, c),
+    },
+    None => Result::<String, DecodeError>.Err(DecodeError.InvalidDictionary),
+  };
 }
