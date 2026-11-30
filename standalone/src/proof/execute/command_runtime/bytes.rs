@@ -103,6 +103,7 @@ mod linked {
     pub(crate) struct LinkedCompiler {
         entries: BTreeMap<String, Entry>,
         arity: usize,
+        pub(crate) image_sha256: Option<[u8; 32]>,
         constants: Constants,
     }
 
@@ -138,12 +139,14 @@ mod linked {
             integers,
             text,
             entries,
+            image_sha256,
         } = serde_json::from_slice(payload)
             .map_err(|error| format!("invalid AOT compiler metadata: {error}"))?;
         let constants = Constants::new(&integers, text)?;
         Ok(Some(Rc::new(LinkedCompiler {
             entries,
             arity,
+            image_sha256,
             constants,
         })))
     }

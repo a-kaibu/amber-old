@@ -15,6 +15,8 @@ pub(crate) const COMPILER_COMMAND: &[u8] = b"amber-compiler-code-v1\n";
 pub(crate) struct CompilerCommand {
     pub arity: usize,
     pub entries: std::collections::BTreeMap<String, Entry>,
+    #[serde(default)]
+    pub image_sha256: Option<[u8; 32]>,
     pub integers: Vec<String>,
     pub text: Vec<Vec<u8>>,
 }

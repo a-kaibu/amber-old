@@ -410,6 +410,16 @@ impl Program {
         }
     }
 
+    pub(crate) fn aot_image_sha256(&self) -> Option<[u8; 32]> {
+        #[cfg(feature = "compiler-runtime")]
+        return self
+            .linked
+            .as_ref()
+            .and_then(|compiler| compiler.image_sha256);
+        #[cfg(not(feature = "compiler-runtime"))]
+        None
+    }
+
     #[cfg(all(
         feature = "compiler-runtime",
         feature = "browser",

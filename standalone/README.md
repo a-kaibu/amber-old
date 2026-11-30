@@ -18,7 +18,7 @@ cmp build/native.ir build/wasi.ir
 
 WASI 版の作成には Rust 1.100 以降を使います。コンパイラは Wasmtime 51 で実行できます。7 ターゲットの実行器を内蔵したビルド済みコンポーネントは、GitHub Actions の `amber-portable-wasip3` 成果物に入っています。
 
-各 `self-compile` は同梱のシードから三世代の IR を生成し、第2世代と第3世代が一致した場合に出力を保存します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
+`self-compile` は、実行中の AOT コンパイラが自分自身と同じ IR を出力した場合、その一致で固定点を確認します。比較に使う IR の SHA-256 は AOT リンク時に記録されます。`self-compile SOURCE OUTPUT --require-aot` はこの確認ができたときに出力を保存します。通常の `self-compile` では、ソースの変更後や初期実行器からの起動時に、生成した IR を実行して次の世代を作り、第2世代と第3世代の一致を確認します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
 
 `self-compile SOURCE OUTPUT --aot --target TARGET` は、ソースを Amber IR に変換するブートストラップコンパイラを直接生成します。Linux・Windows（各 x86-64・ARM64）、macOS（ARM64）、WASI Preview 3 の生成物は標準入出力を使います。`wasm32-browser` の生成物には、`browser.mjs` の `application` 操作でソースを渡すと IR が返ります。次の例では、生成物を使ってコンパイラの全ソースを再コンパイルします。
 
@@ -44,6 +44,8 @@ wasmtime run --dir . "$wasm" link-compiler build/compiler.amber "$wasm" build/am
 ```
 
 `link-compiler SOURCE TEMPLATE OUTPUT --aot` は、ネイティブと WASI Preview 3 の CLI やブラウザ用モジュールに Amber コンパイラの直接生成コードをリンクします。生成した CLI は `check`、`certify`、`audit`、`build` から Amber のコンパイラコードを呼び出し、証明キャッシュと独立した証明書検査を使えます。配布された AOT 版そのものをテンプレートにして、次世代をリンクできます。
+
+ソースを変更した後も、AOT 版から `link-compiler --aot` で次の世代を作れます。新しい版で同じソースを `self-compile ... --require-aot` に渡すと、生成済みの IR と再コンパイルの結果が一致するか確認できます。
 
 ```sh
 sh standalone/build-compiler-template.sh x86_64-linux build/linux-template

@@ -32,6 +32,7 @@ mod wasm_format;
 mod windows_stub;
 
 use crate::ir::{Answer, Program};
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -224,14 +225,19 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             Ok(())
         }
         [mode, source, output] if mode == Path::new("self-compile") => {
-            write(output, &self_compile(&read(source)?)?)
+            write(output, &self_compile(&read(source)?, false)?)
+        }
+        [mode, source, output, require]
+            if mode == Path::new("self-compile") && require == Path::new("--require-aot") =>
+        {
+            write(output, &self_compile(&read(source)?, true)?)
         }
         [mode, source, output, aot, flag, target]
             if mode == Path::new("self-compile") && aot == Path::new("--aot") && flag == Path::new("--target") =>
         {
             let target = target.to_str().ok_or("invalid AOT target")?;
             let input = read(source)?;
-            let program = Program::read(&self_compile(&input)?)?;
+            let program = Program::read(&self_compile(&input, false)?)?;
             let executable = program.emit_byte_command("a_compile_portable", true, target, &seed::compiler()?, None)?;
             filesystem::atomic_write(output, &executable, None)?;
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
@@ -248,13 +254,13 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             Ok(())
         }
         [mode, source, template, output] if mode == Path::new("link-compiler") => {
-            let image = self_compile(&read(source)?)?;
+            let image = self_compile(&read(source)?, false)?;
             let executable = seed::link(read(template)?, &image)?;
             write(output, &executable)?;
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt [PATH] [--check] | build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint [PROJECT] [--cache DIRECTORY] [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE | --replay FILE] [--network FILE] [--files MANIFEST] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--network FILE] [--files MANIFEST] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--cache DIR] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | emit-core PROJECT OUTPUT [--cache DIR] | run-ir IMAGE [OPTIONS] | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT [--aot --target TARGET] | link-compiler SOURCE TEMPLATE OUTPUT [--aot] | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt [PATH] [--check] | build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint [PROJECT] [--cache DIRECTORY] [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE | --replay FILE] [--network FILE] [--files MANIFEST] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--network FILE] [--files MANIFEST] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--cache DIR] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | emit-core PROJECT OUTPUT [--cache DIR] | run-ir IMAGE [OPTIONS] | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT [--require-aot | --aot --target TARGET] | link-compiler SOURCE TEMPLATE OUTPUT [--aot] | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 
@@ -356,8 +362,27 @@ fn emit_core(source: &Path, output: &Path, cache: Option<&Path>) -> Answer<()> {
     filesystem::atomic_write(output, &image, None)
 }
 
-fn self_compile(input: &[u8]) -> Answer<Vec<u8>> {
-    let first = compile(&seed::compiler()?, input)?;
+fn self_compile(input: &[u8], require_aot: bool) -> Answer<Vec<u8>> {
+    let (first, linked_image) = {
+        let compiler = seed::compiler()?;
+        let linked_image = compiler.aot_image_sha256();
+        if require_aot && linked_image.is_none() {
+            return Err(
+                "E_SELF_COMPILE_AOT: the running compiler has no linked AOT image fingerprint"
+                    .into(),
+            );
+        }
+        (compile(&compiler, input)?, linked_image)
+    };
+    if linked_image.is_some_and(|expected| Sha256::digest(&first)[..] == expected) {
+        // This compiler is the AOT translation of the IR it just emitted.
+        return Ok(first);
+    }
+    if require_aot {
+        return Err(
+            "E_SELF_COMPILE_AOT: the source did not reproduce the running compiler's IR".into(),
+        );
+    }
     let second = compile(&Program::read(&first)?, input)?;
     let third = compile(&Program::read(&second)?, input)?;
     if second != third {

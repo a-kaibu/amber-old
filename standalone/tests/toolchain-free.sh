@@ -29,8 +29,8 @@ wasm() {
     PATH= ./wasmtime run --dir . amber.wasm.from-native "$@"
 }
 
-native self-compile compiler.amber native.ir
-wasm self-compile compiler.amber wasi.ir
+native self-compile compiler.amber native.ir --require-aot
+wasm self-compile compiler.amber wasi.ir --require-aot
 cmp compiler.ir native.ir
 cmp native.ir wasi.ir
 

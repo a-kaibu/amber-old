@@ -94,11 +94,33 @@ try {
 
     $native = './amber-from-wasi.exe'
     $wasi = @('./wasmtime.exe', 'run', '--dir', '.', 'amber-from-native.wasm')
-    $null = Invoke-Amber $native @('self-compile', 'compiler.amber', 'native.ir')
-    $null = Invoke-Amber $wasi @('self-compile', 'compiler.amber', 'wasi.ir')
+    $null = Invoke-Amber $native @('self-compile', 'compiler.amber', 'native.ir', '--require-aot')
+    $null = Invoke-Amber $wasi @('self-compile', 'compiler.amber', 'wasi.ir', '--require-aot')
     Assert-SameFile 'compiler.ir' 'native.ir'
     Assert-SameFile 'native.ir' 'wasi.ir'
     Write-Output 'The Windows and Preview 3 compilers rebuilt each other byte-for-byte.'
+
+    Copy-Item -LiteralPath 'compiler.amber' -Destination 'changed-compiler.amber'
+    Add-Content -LiteralPath 'changed-compiler.amber' -Value @'
+
+fn self_compile_probe() -> String effects {} { return ""; }
+'@
+    $strict = @('self-compile', 'changed-compiler.amber', 'strict.ir', '--require-aot')
+    $null = Invoke-Amber $native $strict -ExpectedExit 1 -ExpectedError 'E_SELF_COMPILE_AOT'
+    $null = Invoke-Amber $wasi $strict -ExpectedExit 1 -ExpectedError 'E_SELF_COMPILE_AOT'
+    if (Test-Path -LiteralPath 'strict.ir') { throw 'The mismatched compiler wrote a strict output.' }
+    $null = Invoke-Amber $native @('self-compile', 'changed-compiler.amber', 'changed.ir')
+    if ((Get-FileHash -LiteralPath 'changed.ir').Hash -eq (Get-FileHash -LiteralPath 'native.ir').Hash) {
+        throw 'The changed compiler must produce different IR.'
+    }
+    $null = Invoke-Amber $wasi @('link-compiler', 'changed-compiler.amber', $native, 'changed.exe', '--aot')
+    $null = Invoke-Amber $native @('link-compiler', 'changed-compiler.amber', 'amber-from-native.wasm', 'changed.wasm', '--aot')
+    $null = Invoke-Amber './changed.exe' @('self-compile', 'changed-compiler.amber', 'changed-native.ir', '--require-aot')
+    $changedWasi = @('./wasmtime.exe', 'run', '--dir', '.', 'changed.wasm')
+    $null = Invoke-Amber $changedWasi @('self-compile', 'changed-compiler.amber', 'changed-wasi.ir', '--require-aot')
+    Assert-SameFile 'changed.ir' 'changed-native.ir'
+    Assert-SameFile 'changed-native.ir' 'changed-wasi.ir'
+    Write-Output 'The edited compiler reached the same fixed point through both AOT backends.'
 
     foreach ($target in $WindowsTarget, 'wasm32-wasip3') {
         $suffix = if ($target -eq $WindowsTarget) { '.exe' } else { '.wasm' }

@@ -1,6 +1,7 @@
 use super::command_text::{COMPILER_COMMAND, CompilerCommand, Entry};
 use super::{Answer, Json, Kind, Layout, Program, aot, ssa};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub(crate) fn link(image: &[u8], template: Vec<u8>, compiler: &Program) -> Answer<Vec<u8>> {
@@ -63,6 +64,7 @@ pub(crate) fn link(image: &[u8], template: Vec<u8>, compiler: &Program) -> Answe
         .expect("managed compiler constants");
     let descriptor = CompilerCommand {
         arity,
+        image_sha256: Some(Sha256::digest(image).into()),
         integers: std::mem::take(&mut constants.constants),
         text: std::mem::take(&mut constants.text),
         entries: names
