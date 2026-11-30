@@ -222,6 +222,7 @@ pub(super) enum Mode {
     FusedTables,
     MeasuredRelations,
     Discriminants,
+    LengthBounds,
 }
 
 impl Mode {
@@ -233,6 +234,7 @@ impl Mode {
                 | Self::FusedTables
                 | Self::MeasuredRelations
                 | Self::Discriminants
+                | Self::LengthBounds
         )
     }
 
@@ -247,7 +249,11 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
     let mut forms = Vec::new();
     let use_sharing = matches!(
         mode,
-        Mode::SharedTerms | Mode::FusedTables | Mode::MeasuredRelations | Mode::Discriminants
+        Mode::SharedTerms
+            | Mode::FusedTables
+            | Mode::MeasuredRelations
+            | Mode::Discriminants
+            | Mode::LengthBounds
     );
     let mut lists = use_sharing.then(shared::Lists::default);
     while parser.peek().is_some() {
@@ -525,7 +531,7 @@ impl<'a> Lowering<'a> {
             };
             return self.text_length(&value.code, depth).map(Value::Scalar);
         }
-        if self.mode == Mode::Discriminants
+        if matches!(self.mode, Mode::Discriminants | Mode::LengthBounds)
             && let (op @ ("=" | "distinct"), [left, right]) = (operator, operands)
         {
             for (subject, constructor) in [(left, right), (right, left)] {
@@ -584,6 +590,16 @@ impl<'a> Lowering<'a> {
                 Ok(Value::Scalar(Scalar::new(product, Sort::Int)))
             }
             ("+" | "-" | "*", _) => scalar_operation(operator, args, Sort::Int, Sort::Int),
+            ("<=", [Value::Scalar(zero), Value::Scalar(value)])
+            | (">=", [Value::Scalar(value), Value::Scalar(zero)])
+                if self.mode == Mode::LengthBounds
+                    && zero.sort == Sort::Int
+                    && value.sort == Sort::Int
+                    && zero.code == "0"
+                    && bounds::nonnegative(&parse_term(&value.code)?, &self.text) =>
+            {
+                Ok(Value::Scalar(variant::boolean("true")))
+            }
             ("<" | "<=" | ">" | ">=", _) => scalar_operation(operator, args, Sort::Int, Sort::Bool),
             ("=" | "distinct", [lhs, rhs]) => {
                 let equal = if let (Value::Text(left), Value::Text(right)) = (&*lhs, &*rhs) {

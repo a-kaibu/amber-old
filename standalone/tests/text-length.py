@@ -169,4 +169,35 @@ fn slice(value: String) -> Bool effects {}
     go.write_text(code.replace(original, "return amber.Integer(\"-1\")", 1), encoding="utf8")
     execute(native, "validate-go", access, go, "--strict", fails=True)
 
+    fragmented = work / "fragmented.amber"
+    joined = " + ".join(["piece()"] * 17)
+    fragmented.write_text(f"""module fragmented layer app;
+private fn piece() -> String effects {{ Tcp }} {{
+  return match (tcp.read(7, 1)) {{
+    Some(bytes) => bytes,
+    None => "",
+  }};
+}}
+
+private fn measure_prefix(prefix: String) -> Int effects {{ Tcp }} {{
+  return 8 * text.length(prefix + {joined}) + 136;
+}}
+
+fn measure(value: String, present: Bool) -> Int effects {{ Tcp }}
+  ensures result >= 0;
+{{
+  let status = if (present) {{
+    Result::<String, Int>.Ok("HTTP/1.1 X-Header: " + value)
+  }} else {{
+    Result::<String, Int>.Err(1)
+  }};
+  return match (status) {{
+    Ok(prefix) => measure_prefix(prefix),
+    Err(error) => 0,
+  }};
+}}
+""", encoding="utf-8")
+    execute(native, "certify", fragmented, proof)
+    execute(wasi, "audit", fragmented, proof)
+
 print("String byte operations agree across proofs, diagnostics and native / Preview 3 AOT")

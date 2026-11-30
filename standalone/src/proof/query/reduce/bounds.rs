@@ -5,6 +5,26 @@ use num_traits::{Signed, Zero};
 // Bound the cost of inspecting nested shapes separately from SMT lowering.
 const MAX_DEPTH: usize = 64;
 
+// A normalized String length is nonnegative in every branch that produced it.
+pub(super) fn nonnegative(term: &Expr<'_>, lengths: &text::Model) -> bool {
+    fn walk(term: &Expr<'_>, lengths: &text::Model, depth: usize) -> bool {
+        if depth == MAX_DEPTH {
+            return false;
+        }
+        if let Expr::Atom(atom) = term {
+            return lengths.is_length(atom)
+                || atom.parse::<BigInt>().is_ok_and(|n| !n.is_negative());
+        }
+        match term.prefix() {
+            Ok(("+" | "*", [left, right])) | Ok(("ite", [_, left, right])) => {
+                walk(left, lengths, depth + 1) && walk(right, lengths, depth + 1)
+            }
+            _ => false,
+        }
+    }
+    walk(term, lengths, 0)
+}
+
 struct Range {
     low: BigInt,
     high: BigInt,

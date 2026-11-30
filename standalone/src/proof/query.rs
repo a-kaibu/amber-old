@@ -270,13 +270,7 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 })
         })
         .or_else(|original| {
-            if !normalization_limit(&original)
-                && !matches!(
-                    original.as_str(),
-                    "unsupported integer proof operator amber_slice"
-                        | "unsupported integer proof operator amber_word"
-                )
-            {
+            if !normalization_limit(&original) && !unresolved_text(&original) {
                 return Err(original);
             }
             if !input.windows(4).any(|word| word == b"str.") {
@@ -317,15 +311,21 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 .or(Err(original))
         })
         .or_else(|original| {
-            if !matches!(
-                original.as_str(),
-                "unsupported integer proof operator amber_slice"
-                    | "unsupported integer proof operator amber_word"
-            ) {
+            if !unresolved_text(&original) {
                 return Err(original);
             }
             // Preserve existing proof rows when their normalization succeeds.
             reduce::lower(input, names, reduce::Mode::Discriminants)
+                .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                .or(Err(original))
+        })
+        .or_else(|original| {
+            if !(branch_expansion_limit(&original) || unresolved_text(&original))
+                || !input.windows(7).any(|word| word == b"str.len")
+            {
+                return Err(original);
+            }
+            reduce::lower(input, names, reduce::Mode::LengthBounds)
                 .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
                 .or(Err(original))
         })
@@ -337,6 +337,14 @@ fn normalization_limit(error: &str) -> bool {
             error,
             reduce::TERM_BUDGET | "symbolic byte lookup in a literal exceeds the proof limit"
         )
+}
+
+fn unresolved_text(error: &str) -> bool {
+    matches!(
+        error,
+        "unsupported integer proof operator amber_slice"
+            | "unsupported integer proof operator amber_word"
+    )
 }
 
 fn branch_expansion_limit(error: &str) -> bool {

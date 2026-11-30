@@ -269,6 +269,10 @@ impl Model {
         !self.lengths.is_empty()
     }
 
+    pub(super) fn is_length(&self, symbol: &str) -> bool {
+        self.lengths.values().any(|length| length == symbol)
+    }
+
     pub(super) fn length_constraints(&mut self, used_symbols: &BTreeSet<&str>) -> Vec<String> {
         self.observed_identities.extend(
             self.lengths
