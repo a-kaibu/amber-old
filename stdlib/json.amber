@@ -75,7 +75,7 @@ private fn encode_scalar(point: utf8.CodePoint) -> String effects {}
     return utf8.encode(point);
 }
 
-private fn scan_piece(value: String, offset: Int) -> StringScan effects {}
+private fn scan_piece(value: String, offset: Int, decode: Bool) -> StringScan effects {}
     decreases 3;
     requires 0 <= offset && offset <= text.length(value);
     ensures match result {
@@ -86,12 +86,14 @@ private fn scan_piece(value: String, offset: Int) -> StringScan effects {}
     return if offset == text.length(value) || byte < 32 { StringScan.Position(false, false, "", offset) }
         else { if byte == 34 { StringScan.Position(true, true, "", offset + 1) }
         else { if byte == 92 { match read_escape(value, offset) {
-            Scalar(point, end) => StringScan.Position(true, false, encode_scalar(point), end),
+            Scalar(point, end) => StringScan.Position(true, false, if decode { encode_scalar(point) } else { "" }, end),
             Invalid => StringScan.Position(false, false, "", offset),
-        } } else { StringScan.Position(true, false, text.slice(value, offset, offset + 1), offset + 1) } } };
+        } } else {
+            StringScan.Position(true, false, if decode { text.slice(value, offset, offset + 1) } else { "" }, offset + 1)
+        } } };
 }
 
-private fn scan_string(value: String, offset: Int, budget: Int) -> StringScan effects {}
+private fn scan_string(value: String, offset: Int, budget: Int, decode: Bool) -> StringScan effects {}
     decreases 2 * budget + 3;
     requires 0 <= offset && offset <= text.length(value) && budget >= 0;
     ensures match result {
@@ -102,14 +104,16 @@ private fn scan_string(value: String, offset: Int, budget: Int) -> StringScan ef
     // Each half consumes a bounded number of pieces without using a linear stack.
     let first = budget / 2;
     return if budget == 0 { StringScan.Position(true, false, "", offset) }
-        else { if budget == 1 { scan_piece(value, offset) }
-        else { match scan_string(value, offset, first) {
-            Position(ok, closed, part, end) => if ok && !closed { append_string(value, part, end, budget - first) }
+        else { if budget == 1 { scan_piece(value, offset, decode) }
+        else { match scan_string(value, offset, first, decode) {
+            Position(ok, closed, part, end) => if ok && !closed {
+                append_string(value, part, end, budget - first, decode)
+            }
                 else { StringScan.Position(ok, closed, part, end) },
         } } };
 }
 
-private fn append_string(value: String, prefix: String, offset: Int, budget: Int) -> StringScan effects {}
+private fn append_string(value: String, prefix: String, offset: Int, budget: Int, decode: Bool) -> StringScan effects {}
     decreases 2 * budget + 4;
     requires 0 <= offset && offset <= text.length(value) && budget >= 0;
     ensures match result {
@@ -117,12 +121,12 @@ private fn append_string(value: String, prefix: String, offset: Int, budget: Int
             && (!closed || offset < end) && (closed || offset + budget <= end)),
     };
 {
-    return match scan_string(value, offset, budget) {
-        Position(ok, closed, part, end) => StringScan.Position(ok, closed, prefix + part, end),
+    return match scan_string(value, offset, budget, decode) {
+        Position(ok, closed, part, end) => StringScan.Position(ok, closed, if decode { prefix + part } else { "" }, end),
     };
 }
 
-fn read_string(value: String, offset: Int) -> Quoted effects {}
+private fn scan_token(value: String, offset: Int, decode: Bool) -> Quoted effects {}
     decreases 2 * text.length(value) + 4;
     ensures match result {
         Token(decoded, end) => 0 <= offset && offset + 1 < end && end <= text.length(value),
@@ -131,12 +135,22 @@ fn read_string(value: String, offset: Int) -> Quoted effects {}
 {
     let length = text.length(value);
     return if offset < 0 || offset >= length || text.byte(value, offset) != 34 { Quoted.Invalid }
-        else { match scan_string(value, offset + 1, length - offset - 1) {
+        else { match scan_string(value, offset + 1, length - offset - 1, decode) {
             // The bytes after the closing quote belong to the next token.
             Position(ok, closed, part, end) => if ok && closed && utf8.is_valid_range(value, offset, end) {
                 Quoted.Token(part, end)
             } else { Quoted.Invalid },
         } };
+}
+
+fn read_string(value: String, offset: Int) -> Quoted effects {}
+    decreases 2 * text.length(value) + 5;
+    ensures match result {
+        Token(decoded, end) => 0 <= offset && offset + 1 < end && end <= text.length(value),
+        Invalid => true,
+    };
+{
+    return scan_token(value, offset, true);
 }
 
 fn decode_string(value: String) -> Option<String> effects {} {
@@ -285,6 +299,161 @@ fn number_end(value: String, offset: Int) -> Option<Int> effects {}
 fn is_number(value: String) -> Bool effects {} {
     return match number_end(value, 0) {
         Some(end) => end == text.length(value),
+        None => false,
+    };
+}
+
+enum ValueCursor { Position(Bool, Int, String) }
+
+private fn whitespace(byte: Int) -> Bool effects {} {
+    return byte == 9 || byte == 10 || byte == 13 || byte == 32;
+}
+
+private fn literal(value: String, offset: Int, token: String, stack: String) -> ValueCursor effects {}
+    requires 0 <= offset;
+{
+    let end = offset + text.length(token);
+    return if end <= text.length(value) && text.slice(value, offset, end) == token {
+        ValueCursor.Position(true, end, stack)
+    } else { ValueCursor.Position(false, offset, stack) };
+}
+
+private fn scalar_end(value: String, offset: Int, byte: Int, stack: String) -> ValueCursor effects {}
+    decreases 2 * text.length(value) + 5;
+    requires 0 <= offset && offset < text.length(value);
+    ensures match result {
+        Position(ok, end, rest) => !ok || (offset < end && end <= text.length(value)),
+    };
+{
+    return if byte == 34 { match scan_token(value, offset, false) {
+        Token(decoded, end) => ValueCursor.Position(true, end, stack),
+        Invalid => ValueCursor.Position(false, offset, stack),
+    } } else { if byte == 116 { literal(value, offset, "true", stack) }
+        else { if byte == 102 { literal(value, offset, "false", stack) }
+        else { if byte == 110 { literal(value, offset, "null", stack) }
+        else { match number_end(value, offset) {
+            Some(end) => ValueCursor.Position(true, end, stack),
+            None => ValueCursor.Position(false, offset, stack),
+        } } } } };
+}
+
+private fn enter_value(value: String, offset: Int, byte: Int, stack: String) -> ValueCursor effects {}
+    decreases 2 * text.length(value) + 6;
+    requires 0 <= offset && offset < text.length(value);
+    ensures match result {
+        Position(ok, end, rest) => !ok || (offset < end && end <= text.length(value)),
+    };
+{
+    return if byte == 91 { ValueCursor.Position(true, offset + 1, stack + "A") }
+        else { if byte == 123 { ValueCursor.Position(true, offset + 1, stack + "K") }
+        else { scalar_end(value, offset, byte, stack) } };
+}
+
+private fn key_end(value: String, offset: Int, byte: Int, stack: String, empty: Bool) -> ValueCursor effects {}
+    decreases 2 * text.length(value) + 5;
+    requires 0 <= offset && offset < text.length(value);
+    ensures match result {
+        Position(ok, end, rest) => !ok || (offset < end && end <= text.length(value)),
+    };
+{
+    return if empty && byte == 125 { ValueCursor.Position(true, offset + 1, stack) }
+        else { match scan_token(value, offset, false) {
+            Token(decoded, end) => ValueCursor.Position(true, end, stack + "C"),
+            Invalid => ValueCursor.Position(false, offset, stack),
+        } };
+}
+
+private fn member_end(offset: Int, byte: Int, stack: String, array: Bool) -> ValueCursor effects {} {
+    return if byte == 44 {
+        ValueCursor.Position(true, offset + 1, stack + (if array { "E" } else { "k" }))
+    } else { if (array && byte == 93) || (!array && byte == 125) {
+        ValueCursor.Position(true, offset + 1, stack)
+    } else { ValueCursor.Position(false, offset, stack) } };
+}
+
+private fn step_value(value: String, offset: Int, stack: String) -> ValueCursor effects {}
+    decreases 2 * text.length(value) + 7;
+    requires 0 <= offset && offset <= text.length(value);
+    requires text.length(stack) > 0;
+    ensures match result {
+        Position(ok, end, rest) => !ok || (offset < end && end <= text.length(value)),
+    };
+{
+    let byte = text.byte(value, offset);
+    return if offset == text.length(value) { ValueCursor.Position(false, offset, stack) }
+        else { if whitespace(byte) { ValueCursor.Position(true, offset + 1, stack) }
+        else { step_frame(value, offset, stack, byte) } };
+}
+
+private fn step_frame(value: String, offset: Int, stack: String, byte: Int) -> ValueCursor effects {}
+    requires 0 <= offset && offset < text.length(value) && text.length(stack) > 0;
+{
+    // Last frame holds the next symbol to read. A/K permit empty containers,
+    // E/k require an element or key, C requires a colon, and O requires a value.
+    // Lowercase a/o expect a delimiter after a completed member. V is the root.
+    let top = text.length(stack) - 1;
+    let frame = text.byte(stack, top);
+    let rest = text.slice(stack, 0, top);
+    return if frame == 97 || frame == 111 { member_end(offset, byte, rest, frame == 97) }
+        else { if frame == 75 || frame == 107 { key_end(value, offset, byte, rest, frame == 75) }
+        else { if frame == 67 {
+            if byte == 58 { ValueCursor.Position(true, offset + 1, rest + "O") }
+            else { ValueCursor.Position(false, offset, stack) }
+        } else { if frame == 65 || frame == 69 {
+            if frame == 65 && byte == 93 { ValueCursor.Position(true, offset + 1, rest) }
+            else { enter_value(value, offset, byte, rest + "a") }
+        } else { if frame == 79 { enter_value(value, offset, byte, rest + "o") }
+        else { if frame == 86 { enter_value(value, offset, byte, rest) }
+        else { ValueCursor.Position(false, offset, stack) } } } } } };
+}
+
+private fn walk_value(value: String, offset: Int, stack: String, budget: Int) -> ValueCursor effects {}
+    decreases 2 * text.length(value) + budget + 7;
+    requires 0 <= offset && offset <= text.length(value) && budget >= 0;
+    ensures match result {
+        Position(ok, end, rest) => !ok || (offset <= end && end <= text.length(value)
+            && (text.length(stack) == 0 || budget == 0 || offset < end)
+            && (text.length(rest) == 0 || offset + budget <= end)),
+    };
+{
+    let first = budget / 2;
+    return if text.length(stack) == 0 || budget == 0 { ValueCursor.Position(true, offset, stack) }
+        else { if budget == 1 { step_value(value, offset, stack) }
+        else { match walk_value(value, offset, stack, first) {
+            Position(ok, end, rest) => if ok && text.length(rest) > 0 { walk_value(value, end, rest, budget - first) }
+                else { ValueCursor.Position(ok, end, rest) },
+        } } };
+}
+
+fn value_end(value: String, offset: Int) -> Option<Int> effects {}
+    decreases 3 * text.length(value) + 8;
+    ensures match result {
+        Some(end) => 0 <= offset && offset < end && end <= text.length(value),
+        None => true,
+    };
+{
+    let length = text.length(value);
+    return if offset < 0 || offset >= length { Option::<Int>.None }
+        else { match walk_value(value, offset, "V", length - offset) {
+            Position(ok, end, rest) => if ok && text.length(rest) == 0 { Option::<Int>.Some(end) }
+                else { Option::<Int>.None },
+        } };
+}
+
+private fn whitespace_range(value: String, start: Int, count: Int) -> Bool effects {}
+    decreases count;
+    requires 0 <= start && count >= 0 && start + count <= text.length(value);
+{
+    let first = count / 2;
+    return if count == 0 { true }
+        else { if count == 1 { whitespace(text.byte(value, start)) }
+        else { whitespace_range(value, start, first)
+            && whitespace_range(value, start + first, count - first) } };
+}
+
+fn is_value(value: String) -> Bool effects {} {
+    return match value_end(value, 0) {
+        Some(end) => whitespace_range(value, end, text.length(value) - end),
         None => false,
     };
 }

@@ -30,6 +30,23 @@ def some(value):
     return {"tag": "Some", "values": [value]}
 
 
+valid_documents = (
+    "false", "null", " \t\ntrue\r\n ", "-0.001E+2", '  "雪😀"', "[]", "{ \n }",
+    ' [ ] ', '{"a":[[], {}, -0, true, false, null, "x"], "b":{"snow":"\\u96EA"}}\n',
+    '{"same":1,"same":2}', "[" * 4096 + "null" + "]" * 4096,
+    '{"x":[' * 2048 + "false" + "]}" * 2048,
+    '["' + "雪😀" * 4096 + '"]',
+)
+invalid_documents = (
+    "", " \r\n", "\vnull", "\u00a0null", "\ufeffnull", "true false", "nullx",
+    "false!", "2 !", '""1', "tru", "nul", "01", "-0.00e+", "NaN", "Infinity",
+    "{", "[", "[}", "{]", "[1,]", "[,1]", "[1 2]", "[truefalse]", "[1e+]",
+    "[1]],", '{"a":}', '{"a" 1}', '{1:2}', '{"a":1,}', '{"a":1 "b":2}',
+    '{"a":01}', '{"a":"\\uD800"}', '{"\\uDC00":5}', "[[0]", "{" * 4096,
+    {"bytes": "5b22c2225d"}, {"bytes": "7b22ff223a307d"},
+)
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-json-", dir="build") as directory:
     work = Path(directory).resolve().relative_to(Path.cwd())
     project = work / "codec"
@@ -130,6 +147,16 @@ fn read_token(value: String, offset: Int) -> json.Quoted effects {}
         for offset in (-1, 1, 2**100):
             assert call(host, "json.number_end", "0", offset) == "None", offset
 
+        for document in valid_documents:
+            assert call(host, "json.is_value", document) is True, document[:60]
+        for document in invalid_documents:
+            assert call(host, "json.is_value", document) is False, repr(document)[:60]
+        body = ' \t["雪",null]'.encode("utf-8")
+        document = {"bytes": (b"\xff" + body + b"\xff").hex()}
+        assert call(host, "json.value_end", document, 1) == some(1 + len(body))
+        for offset in (-1, 0, 1 + len(body), 2 + len(body), 2**100):
+            assert call(host, "json.value_end", document, offset) == "None", offset
+
     mutation = work / "discarded-byte"
     mutation.mkdir()
     config["stdlib"] = ["utf8"]
@@ -141,4 +168,4 @@ fn read_token(value: String, offset: Int) -> json.Quoted effects {}
     diagnostic, = invoke(native, "check", mutation, "--json", fails=True)["diagnostics"]
     assert diagnostic["code"] == "E_MEASURE" and "json.escaped_byte" in diagnostic["message"], diagnostic
 
-print("JSON string and number tokens agree with the reference on native, Preview 3 and browser AOT")
+print("JSON strings, numbers and nested values agree on native, Preview 3 and browser AOT")
