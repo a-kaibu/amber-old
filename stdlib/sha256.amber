@@ -240,6 +240,14 @@ fn init() -> String effects {}
   + "\x00\x00\x00\x00\x00\x00\x00\x00";
 }
 
+fn init_block(block: String) -> String effects {}
+  decreases 161;
+  requires text.length(block) == 64;
+  ensures text.length(result) == 40;
+{
+  return transform(block, text.slice(init(), 0, 32)) + write_length(1);
+}
+
 private fn read_count(ctx: String) -> Int effects {}
   decreases 1;
   requires text.length(ctx) >= 40;

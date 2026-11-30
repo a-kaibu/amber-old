@@ -1,0 +1,56 @@
+module hmac_sha256 layer stdlib;
+
+private fn xor_bits(left: Int, right: Int, count: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { 0 }
+  else { (left + right) % 2 + 2 * xor_bits(left / 2, right / 2, count - 1) };
+}
+
+private fn pad(key: String, offset: Int, count: Int, mask: Int) -> String effects {}
+  decreases count + 8;
+  requires count >= 0;
+  ensures text.length(result) == count;
+{
+  let byte = text.byte(key, offset);
+  let value = if (byte < 0) { 0 } else { byte };
+  return if (count == 0) { "" }
+  else { bytes.from_byte(xor_bits(value, mask, 8) % 256) + pad(key, offset + 1, count - 1, mask) };
+}
+
+// The outer SHA-256 context occupies 40 bytes. The inner context follows it.
+fn init(key: String) -> String effects {}
+  decreases 2 * text.length(key) + 340;
+  ensures text.length(result) == 80;
+{
+  let block_key = if (text.length(key) > 64) { sha256.digest(key) } else { key };
+  let outer = sha256.init_block(pad(block_key, 0, 64, 92));
+  let inner = sha256.init_block(pad(block_key, 0, 64, 54));
+  return outer + inner;
+}
+
+fn update(ctx: String, value: String) -> String effects {}
+  decreases 2 * text.length(value) + 164;
+  requires 80 <= text.length(ctx) && text.length(ctx) < 144;
+  ensures 80 <= text.length(result) && text.length(result) < 144;
+{
+  return text.slice(ctx, 0, 40) + sha256.update(text.slice(ctx, 40, text.length(ctx)), value);
+}
+
+fn finish(ctx: String) -> String effects {}
+  decreases 250;
+  requires 80 <= text.length(ctx) && text.length(ctx) < 144;
+  ensures text.length(result) == 32;
+{
+  let outer = text.slice(ctx, 0, 40);
+  let inner = sha256.finish(text.slice(ctx, 40, text.length(ctx)));
+  return sha256.finish(sha256.update(outer, inner));
+}
+
+fn digest(key: String, value: String) -> String effects {}
+  decreases 2 * text.length(key) + 2 * text.length(value) + 341;
+  ensures text.length(result) == 32;
+{
+  return finish(update(init(key), value));
+}

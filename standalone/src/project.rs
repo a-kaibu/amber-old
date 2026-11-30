@@ -270,6 +270,15 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("deflate_huffman") {
         names.insert("zstd_bits");
     }
+    if names.contains("tls13_kdf") {
+        names.insert("hkdf_sha256");
+    }
+    if names.contains("hkdf_sha256") {
+        names.insert("hmac_sha256");
+    }
+    if names.contains("hmac_sha256") {
+        names.insert("sha256");
+    }
     if names.contains("base64")
         || names.contains("deflate_huffman")
         || names.contains("deflate_write")
@@ -329,6 +338,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "deflate_write" => Ok(include_bytes!("../../stdlib/deflate_write.amber").as_slice()),
             "der" => Ok(include_bytes!("../../stdlib/der.amber").as_slice()),
             "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
+            "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),
+            "hmac_sha256" => Ok(include_bytes!("../../stdlib/hmac_sha256.amber").as_slice()),
             "http" => Ok(include_bytes!("../../stdlib/http.amber").as_slice()),
             "http_chunked" => Ok(include_bytes!("../../stdlib/http_chunked.amber").as_slice()),
             "http_head" => Ok(include_bytes!("../../stdlib/http_head.amber").as_slice()),
@@ -339,6 +350,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
             "sha256" => Ok(include_bytes!("../../stdlib/sha256.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
+            "tls13_kdf" => Ok(include_bytes!("../../stdlib/tls13_kdf.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
             "x509" => Ok(include_bytes!("../../stdlib/x509.amber").as_slice()),

@@ -1,0 +1,43 @@
+module tls13_kdf layer stdlib;
+
+fn expand_label(secret: String, label: String, context: String, length: Int) -> Option<String> effects {}
+  decreases 16000;
+  ensures match (result) { Some(key) => text.length(key) == length, None => true, };
+{
+  let label_size = text.length(label);
+  let context_size = text.length(context);
+  return if (text.length(secret) != 32 || label_size < 1 || label_size > 249
+    || context_size > 255 || length < 0 || length > 8160) {
+    Option::<String>.None
+  } else { expand_checked(secret, label, context, length) };
+}
+
+private fn expand_checked(secret: String, label: String, context: String, length: Int) -> Option<String> effects {}
+  decreases 15999;
+  requires text.length(secret) == 32 && 1 <= text.length(label) && text.length(label) <= 249;
+  requires text.length(context) <= 255 && 0 <= length && length <= 8160;
+  ensures match (result) { Some(key) => text.length(key) == length, None => true, };
+{
+  let name = bytes.from_byte(6 + text.length(label)) + "tls13 " + label;
+  let encoded_context = bytes.from_byte(text.length(context)) + context;
+  return hkdf_sha256.expand(secret, bytes.encode_u16_be(length) + name + encoded_context, length);
+}
+
+fn derive_secret(secret: String, label: String, transcript_hash: String) -> Option<String> effects {}
+  decreases 16001;
+  ensures match (result) { Some(key) => text.length(key) == 32, None => true, };
+{
+  return if (text.length(transcript_hash) != 32) { Option::<String>.None }
+  else { expand_label(secret, label, transcript_hash, 32) };
+}
+
+fn finished_data(secret: String, transcript_hash: String) -> Option<String> effects {}
+  decreases 16001;
+  ensures match (result) { Some(data) => text.length(data) == 32, None => true, };
+{
+  return if (text.length(transcript_hash) != 32) { Option::<String>.None }
+  else { match (expand_label(secret, "finished", "", 32)) {
+      Some(key) => Option::<String>.Some(hmac_sha256.digest(key, transcript_hash)),
+      None => Option::<String>.None,
+  } };
+}

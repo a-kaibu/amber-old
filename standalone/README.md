@@ -362,6 +362,12 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` で `sha256` を選ぶと、`sha256.digest(value)` で32バイトの SHA-256 ダイジェストを計算できます。分割入力は `sha256.init()` から始め、`sha256.update(context, chunk)` の戻り値を次の呼び出しに渡し、最後に `sha256.finish(context)` を呼び出します。コンテキストはハッシュの中間状態と最大63バイトの未処理データを保持します。 [NIST FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final)
 
+`hmac_sha256.digest(key, value)` は32バイトの MAC を計算します。分割入力は `hmac_sha256.init(key)`、`update(context, chunk)`、`finish(context)` を使います。鍵とコンテキストは秘密データとして扱ってください。現在の SHA-256 実装には、計算中の値でアクセス先が決まるテーブル参照があります。 [RFC 2104](https://www.rfc-editor.org/rfc/rfc2104.html#section-2)
+
+`hkdf_sha256.extract(salt, key_material)` は32バイトの PRK を返します。ソルトを省略する場合は空の `String` を渡します。`hkdf_sha256.expand(prk, info, length)` は32バイト以上の PRK と0〜8,160バイトの出力長を受け付け、有効な入力には `Some`、範囲外の入力には `None` を返します。 [RFC 5869 §2](https://www.rfc-editor.org/rfc/rfc5869.html#section-2)
+
+`tls13_kdf.expand_label(secret, label, context, length)` は、渡したラベルに TLS 1.3 の接頭辞を付けて鍵素材を導出します。`derive_secret(secret, label, transcript_hash)` は32バイトのトランスクリプトハッシュを使って秘密値を導出し、`finished_data(secret, transcript_hash)` は Finished メッセージに入れる32バイトの値を計算します。`stdlib` で `tls13_kdf` を選ぶと、HKDF・HMAC・SHA-256 も組み込まれます。 [RFC 8446 §4.4.4](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.4) · [RFC 8446 §7.1](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.1)
+
 `stdlib` で `http` を選ぶと、受信したバイト列から HTTP/1.1 のメッセージを1件読み取れます。`http.read_request(input, header_limit, body_limit)` はメソッド、リクエストターゲット、ヘッダー、本体、消費バイト数を返します。`http.read_response(input, request_method, eof, header_limit, body_limit)` はステータス、ヘッダー、本体、消費バイト数を返します。接続の終了で本体の終わりが決まるレスポンスでは、入力が終了した時点で `eof` を `true` にします。`http.header_at(headers, offset)` はヘッダー1行分の名前、前後の空白を除いた値、次の位置を返します。 [RFC 9112 §2–§6](https://www.rfc-editor.org/rfc/rfc9112.html#section-2)
 
 固定長と chunked の本体を読み取り、chunked の拡張とトレーラーの構文も検査します。本体の上限は復号後に適用し、ヘッダーの上限は最初のヘッダー部、各チャンクのサイズ行、トレーラー部に適用します。重複した `Content-Length`、`Content-Length` と `Transfer-Encoding` の併用、不正な改行はエラーになります。本体を持たないレスポンスはヘッダー末尾で読み取りを終えます。 [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) [RFC 9112 §6.3・§7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)

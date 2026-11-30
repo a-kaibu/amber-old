@@ -1,0 +1,41 @@
+module hkdf_sha256 layer stdlib;
+
+fn extract(salt: String, key_material: String) -> String effects {}
+  decreases 2 * text.length(salt) + 2 * text.length(key_material) + 342;
+  ensures text.length(result) == 32;
+{
+  // An empty salt and a 32-byte zero salt have the same HMAC key block.
+  return hmac_sha256.digest(salt, key_material);
+}
+
+private fn next_block(ctx: String, previous: String, info: String, counter: Int) -> String effects {}
+  decreases 2 * text.length(info) + 260;
+  requires text.length(ctx) == 80 && text.length(previous) <= 32;
+  requires 1 <= counter && counter <= 255;
+  ensures text.length(result) == 32;
+{
+  let chained = hmac_sha256.update(ctx, previous);
+  let described = hmac_sha256.update(chained, info);
+  return hmac_sha256.finish(hmac_sha256.update(described, bytes.from_byte(counter)));
+}
+
+private fn blocks(ctx: String, previous: String, info: String, length: Int, counter: Int) -> String effects {}
+  decreases 2 * text.length(info) + length + 261;
+  requires text.length(ctx) == 80 && text.length(previous) <= 32;
+  requires 1 <= counter && counter <= 255;
+  requires 0 < length && length <= (256 - counter) * 32;
+  ensures text.length(result) == length;
+{
+  let current = next_block(ctx, previous, info, counter);
+  return if (length <= 32) { text.slice(current, 0, length) }
+  else { current + blocks(ctx, current, info, length - 32, counter + 1) };
+}
+
+fn expand(prk: String, info: String, length: Int) -> Option<String> effects {}
+  decreases 2 * text.length(prk) + 2 * text.length(info) + 8502;
+  ensures match (result) { Some(key) => text.length(key) == length, None => true, };
+{
+  return if (text.length(prk) < 32 || length < 0 || length > 8160) { Option::<String>.None }
+  else { if (length == 0) { Option::<String>.Some("") }
+    else { Option::<String>.Some(blocks(hmac_sha256.init(prk), "", info, length, 1)) } };
+}
