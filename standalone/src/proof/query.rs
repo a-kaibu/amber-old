@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 mod division;
 pub(super) use division::DivisionRecovery;
+mod finite;
 mod polynomial;
 mod quantifier;
 mod reduce;
@@ -294,7 +295,7 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 return Err(original);
             }
             reduce::lower(input, names, reduce::Mode::SharedTerms)
-                .and_then(read_reduced)
+                .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
                 .or(Err(original))
         })
 }
@@ -310,11 +311,32 @@ fn normalization_limit(error: &str) -> bool {
 }
 
 fn read_reduced(reduced: reduce::Lowered) -> Answer<Query> {
-    let mut query = if reduced.compact {
+    read_reduced_with_finite_cases(reduced, false)
+}
+
+fn read_reduced_with_finite_cases(
+    reduced: reduce::Lowered,
+    try_finite_cases: bool,
+) -> Answer<Query> {
+    let linear = if reduced.compact {
         read_linear::<true>(&reduced.bytes)
     } else {
         read_linear::<false>(&reduced.bytes).or_else(|_| read_linear::<true>(&reduced.bytes))
-    }?;
+    };
+    let mut query = linear.or_else(|error| {
+        if try_finite_cases
+            && matches!(
+                error.as_str(),
+                "too many Boolean proof branches" | "too many piecewise integer terms"
+            )
+        {
+            let (variables, assertions) = parse_linear(&reduced.bytes)?;
+            if let Some(branches) = finite::cases(&variables, &assertions)? {
+                return Ok(linear_query(variables, branches));
+            }
+        }
+        Err(error)
+    })?;
     query.text = reduced.text;
     query.structured = reduced.structured;
     query.branches = division::specialize(query.branches, &reduced.divisions);
@@ -324,6 +346,13 @@ fn read_reduced(reduced: reduce::Lowered) -> Answer<Query> {
 }
 
 fn read_linear<const COMPACT: bool>(input: &[u8]) -> Answer<Query> {
+    let (variables, assertions) = parse_linear(input)?;
+    let branches =
+        expand_assertions::<COMPACT>(&variables, &assertions, initial_bounds(&variables))?;
+    Ok(linear_query(variables, branches))
+}
+
+fn parse_linear(input: &[u8]) -> Answer<(BTreeMap<String, Sort>, Vec<Expr<'_>>)> {
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let tokens = Tokens { remainder: text };
     let mut variables = BTreeMap::new();
@@ -369,18 +398,30 @@ fn read_linear<const COMPACT: bool>(input: &[u8]) -> Answer<Query> {
         return Err("expected an SMT assertion and check-sat".into());
     }
     check_limit(variables.len(), ROW_LIMIT, "too many proof variables")?;
-    let mut branches = vec![initial_bounds(&variables)];
-    for statement in &assertions {
-        branches = meet::<COMPACT>(&branches, &boolean::<COMPACT>(statement, &variables, true)?)?;
+    Ok((variables, assertions))
+}
+
+fn expand_assertions<const COMPACT: bool>(
+    variables: &BTreeMap<String, Sort>,
+    assertions: &[Expr<'_>],
+    bounds: Branch,
+) -> Answer<Choices> {
+    let mut branches = vec![bounds];
+    for statement in assertions {
+        branches = meet::<COMPACT>(&branches, &boolean::<COMPACT>(statement, variables, true)?)?;
     }
-    Ok(Query {
+    Ok(branches)
+}
+
+fn linear_query(variables: BTreeMap<String, Sort>, branches: Choices) -> Query {
+    Query {
         variables,
         branches,
         text: text::Model::default(),
         structured: reduce::Model::default(),
         fixed_divisions: Vec::new(),
         divisions: Vec::new(),
-    })
+    }
 }
 
 fn initial_bounds(variables: &BTreeMap<String, Sort>) -> Branch {
@@ -407,6 +448,14 @@ fn check_limit<T>(length: usize, limit: usize, error: T) -> Result<(), T> {
 }
 
 fn meet<const COMPACT: bool>(left: &[Branch], right: &[Branch]) -> Answer<Choices> {
+    meet_pruned::<COMPACT>(left, right, |_| true)
+}
+
+fn meet_pruned<const COMPACT: bool>(
+    left: &[Branch],
+    right: &[Branch],
+    mut keep: impl FnMut(&BTreeMap<BTreeMap<String, BigInt>, BigInt>) -> bool,
+) -> Answer<Choices> {
     let mut combos = BTreeSet::new();
     for first in left {
         for second in right {
@@ -427,6 +476,9 @@ fn meet<const COMPACT: bool>(left: &[Branch], right: &[Branch]) -> Answer<Choice
                     continue;
                 }
                 row_limits.remove(&BTreeMap::new());
+            }
+            if !keep(&row_limits) {
+                continue;
             }
             combos.insert(
                 row_limits

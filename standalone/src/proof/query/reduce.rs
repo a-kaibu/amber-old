@@ -1443,7 +1443,7 @@ fn choose_scalar(cond: &Scalar, yes: &Scalar, no: &Scalar) -> Scalar {
     )
 }
 
-fn constant_integer(term: &Expr<'_>) -> Option<BigInt> {
+pub(super) fn constant_integer(term: &Expr<'_>) -> Option<BigInt> {
     if let Expr::Atom(number) = term {
         return number.parse().ok();
     }
