@@ -1,0 +1,209 @@
+module zstd_blocks layer stdlib;
+
+private fn unsigned_le(value: String, offset: Int, width: Int) -> Int effects {}
+  decreases width;
+  requires 0 <= offset && 0 <= width && width <= 8;
+  requires offset + width <= text.length(value);
+  ensures result >= 0;
+{
+  return if (width == 0) { 0 }
+  else { text.byte(value, offset) + 256 * unsigned_le(value, offset + 1, width - 1) };
+}
+
+enum Literals {
+  Plain(Bool, Int, Int, Int),
+  Huffman(Bool, Int, Int, Int, Int),
+}
+
+private fn plain_literals(value: String, offset: Int, end: Int, descriptor: Index<256>) -> Option<Literals> effects {}
+  requires 0 <= offset && offset < end && end <= text.length(value);
+{
+  let format = (descriptor / 4) % 4;
+  let repeat = descriptor % 4 == 1;
+  let width = if (format == 1) { 2 } else { if (format == 3) { 3 } else { 1 } };
+  let first = offset + width;
+  return if (first >= end) { Option::<Literals>.None }
+  else { plain_payload(first, end, repeat,
+      if (width == 1) { descriptor / 8 } else { unsigned_le(value, offset, width) / 16 }) };
+}
+
+private fn plain_payload(first: Int, end: Int, repeat: Bool, size: Int) -> Option<Literals> effects {} {
+  let next = first + (if (repeat) { 1 } else { size });
+  return if (size > 131072 || next >= end) { Option::<Literals>.None }
+  else { Option::<Literals>.Some(Literals.Plain(repeat, first, next, size)) };
+}
+
+private fn huffman_literals(value: String, offset: Int, end: Int, descriptor: Index<256>) -> Option<Literals> effects {}
+  requires 0 <= offset && offset < end && end <= text.length(value);
+{
+  let format = (descriptor / 4) % 4;
+  let tree = descriptor % 4 == 2;
+  let streams = if (format == 0) { 1 } else { 4 };
+  let width = if (format < 2) { 3 } else { format + 2 };
+  let first = offset + width;
+  return if (first >= end) { Option::<Literals>.None }
+  else { huffman_payload(first, end, tree, streams, width, unsigned_le(value, offset, width) / 16) };
+}
+
+private fn huffman_payload(first: Int, end: Int, tree: Bool, streams: Int, width: Int, field: Int) -> Option<Literals> effects {} {
+  return if (width == 3) { bounded_huffman(first, end, tree, streams, field % 1024, field / 1024) }
+  else { if (width == 4) { bounded_huffman(first, end, tree, streams, field % 16384, field / 16384) }
+    else { bounded_huffman(first, end, tree, streams, field % 262144, field / 262144) } };
+}
+
+private fn bounded_huffman(first: Int, end: Int, tree: Bool, streams: Int, size: Int, encoded: Int) -> Option<Literals> effects {} {
+  let next = first + encoded;
+  let minimum = if (streams == 1) { 1 } else { 10 };
+  return if (size > 131072 || encoded < minimum || next >= end) { Option::<Literals>.None }
+  else { Option::<Literals>.Some(Literals.Huffman(tree, first, next, size, streams)) };
+}
+
+private fn literals_header(value: String, offset: Int, end: Int) -> Option<Literals> effects {}
+  decreases 6;
+{
+  return if (offset < 0 || offset >= end || end > text.length(value)) { Option::<Literals>.None }
+  else { literals_at(value, offset, end, text.byte(value, offset)) };
+}
+
+private fn literals_at(value: String, offset: Int, end: Int, descriptor: Index<256>) -> Option<Literals> effects {}
+  requires 0 <= offset && offset < end && end <= text.length(value);
+{
+  return if (descriptor % 4 < 2) { plain_literals(value, offset, end, descriptor) }
+  else { huffman_literals(value, offset, end, descriptor) };
+}
+
+private fn sequence_count(value: String, offset: Int, end: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 3;
+{
+  return if (offset < 0 || offset >= end || end > text.length(value)) { Option::<Pair<Int, Int>>.None }
+  else { sequence_count_at(value, offset, end, text.byte(value, offset)) };
+}
+
+private fn sequence_count_at(value: String, offset: Int, end: Int, first: Index<256>) -> Option<Pair<Int, Int>> effects {}
+  requires 0 <= offset && offset < end && end <= text.length(value);
+{
+  return if (first == 0) {
+    if (offset + 1 == end) { Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(0, end)) }
+    else { Option::<Pair<Int, Int>>.None }
+  } else {
+    if (first < 128) { Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(first, offset + 1)) }
+    else { if (first < 255 && offset + 2 <= end) {
+        Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both((first - 128) * 256 + text.byte(value, offset + 1), offset + 2))
+      } else { if (first == 255 && offset + 3 <= end) {
+          Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(32512 + unsigned_le(value, offset + 1, 2), offset + 3))
+        } else { Option::<Pair<Int, Int>>.None } } }
+  };
+}
+
+private fn repeat_literal(unit: String, size: Int) -> String effects {}
+  decreases size;
+  requires 0 <= size && size <= 131072 && text.length(unit) == 1;
+  ensures text.length(result) == size;
+{
+  let count = size / 2;
+  let half = if (size > 1) { repeat_literal(unit, count) } else { "" };
+  return if (size == 0) { "" }
+  else { if (size == 1) { unit }
+    else { half + half + (if (size % 2 == 0) { "" } else { unit }) } };
+}
+
+private fn checked_literal_data(value: String, repeat: Bool, first: Int, next: Int, size: Int, limit: Int) -> Result<String, BlockError> effects {}
+  decreases 131073;
+{
+  let stored = if (repeat) { 1 } else { size };
+  return if (first < 0 || size < 0 || size > 131072 || next != first + stored || next > text.length(value)) {
+    Result::<String, BlockError>.Err(BlockError.Malformed)
+  } else { if (size > limit) { Result::<String, BlockError>.Err(BlockError.OutputLimit) }
+    else { Result::<String, BlockError>.Ok(if (repeat) { repeat_literal(text.slice(value, first, next), size) }
+        else { text.slice(value, first, next) }) } };
+}
+
+enum BlockError { Malformed, OutputLimit, Unsupported }
+enum DecodedBlock { Expanded(String, String, String, String, Int, Int, Int) }
+
+private fn payload_only(data: String, cursor: Int, end: Int, previous_ll: String, previous_of: String, previous_ml: String,
+  a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {} {
+  return if (cursor == end) {
+    Result::<DecodedBlock, BlockError>.Ok(DecodedBlock.Expanded(data, previous_ll, previous_of, previous_ml, a, b, c))
+  } else { Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed) };
+}
+
+private fn command_output(history: String, literals: String, commands: String, window: Int, limit: Int,
+  ll_table: String, of_table: String, ml_table: String, a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
+  decreases 220001;
+{
+  return match (zstd_exec.execute_commands(history, literals, commands, window, limit, a, b, c)) {
+    Ok(decoded) => match (decoded) {
+      Expanded(data, recent, second, third) => Result::<DecodedBlock, BlockError>.Ok(
+        DecodedBlock.Expanded(data, ll_table, of_table, ml_table, recent, second, third)),
+    },
+    Err(error) => match (error) {
+      Malformed => Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed),
+      OutputLimit => Result::<DecodedBlock, BlockError>.Err(BlockError.OutputLimit),
+    },
+  };
+}
+
+private fn read_commands(value: String, stream: Int, end: Int, count: Int, literals: String, history: String, window: Int, limit: Int,
+  ll_table: String, ll_log: Int, of_table: String, of_log: Int, ml_table: String, ml_log: Int,
+  a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
+  decreases 220002;
+{
+  return match (zstd_sequences.commands(value, stream, end, ll_table, ll_log, of_table, of_log, ml_table, ml_log, count)) {
+    Some(commands) => command_output(history, literals, commands, window, limit, ll_table, of_table, ml_table, a, b, c),
+    None => Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed),
+  };
+}
+
+private fn commands_in(value: String, offset: Int, end: Int, count: Int, literals: String, history: String, window: Int, limit: Int,
+  previous_ll: String, previous_of: String, previous_ml: String, a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
+  decreases 220003;
+{
+  return match (zstd_fse.sequence_tables(value, offset, end, previous_ll, previous_of, previous_ml)) {
+    Some(parsed) => match (parsed) {
+      SequenceTables(ll_table, ll_log, of_table, of_log, ml_table, ml_log, stream) => read_commands(value, stream, end, count,
+        literals, history, window, limit, ll_table, ll_log, of_table, of_log, ml_table, ml_log, a, b, c),
+    },
+    None => Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed),
+  };
+}
+
+private fn materialized(value: String, data: String, offset: Int, end: Int, history: String, window: Int, limit: Int,
+  previous_ll: String, previous_of: String, previous_ml: String, a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
+  decreases 220004;
+{
+  return match (sequence_count(value, offset, end)) {
+    Some(parsed) => match (parsed) {
+      Both(count, next) => if (count == 0) {
+        payload_only(data, next, end, previous_ll, previous_of, previous_ml, a, b, c)
+      } else { commands_in(value, next, end, count, data, history, window, limit, previous_ll, previous_of, previous_ml, a, b, c) },
+    },
+    None => Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed),
+  };
+}
+
+private fn plain_block(value: String, repeat: Bool, first: Int, next: Int, size: Int, end: Int,
+  history: String, window: Int, limit: Int, previous_ll: String, previous_of: String, previous_ml: String,
+  a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
+  decreases 220005;
+{
+  return if (size > window) { Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed) }
+  else { match (checked_literal_data(value, repeat, first, next, size, limit)) {
+      Ok(data) => materialized(value, data, next, end, history, window, limit, previous_ll, previous_of, previous_ml, a, b, c),
+      Err(error) => Result::<DecodedBlock, BlockError>.Err(error),
+  } };
+}
+
+fn decode(value: String, first: Int, end: Int, history: String, window: Int, limit: Int,
+  previous_ll: String, previous_of: String, previous_ml: String, a: Int, b: Int, c: Int) -> Result<DecodedBlock, BlockError> effects {}
+  decreases 221000;
+{
+  return match (literals_header(value, first, end)) {
+    Some(parsed) => match (parsed) {
+      Plain(repeat, start, next, size) => plain_block(value, repeat, start, next, size, end, history, window, limit,
+        previous_ll, previous_of, previous_ml, a, b, c),
+      Huffman(tree, start, next, size, streams) => Result::<DecodedBlock, BlockError>.Err(BlockError.Unsupported),
+    },
+    None => Result::<DecodedBlock, BlockError>.Err(BlockError.Malformed),
+  };
+}

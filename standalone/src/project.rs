@@ -252,6 +252,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("zstd") {
         names.insert("xxhash");
+        names.insert("zstd_blocks");
+    }
+    if names.contains("zstd_blocks") {
+        names.insert("zstd_exec");
+        names.insert("zstd_sequences");
+    }
+    if names.contains("zstd_sequences") {
+        names.insert("zstd_fse");
     }
     if names.contains("zstd_fse") {
         names.insert("bytes");
@@ -286,7 +294,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "xxhash" => Ok(include_bytes!("../../stdlib/xxhash.amber").as_slice()),
             "zstd" => Ok(include_bytes!("../../stdlib/zstd.amber").as_slice()),
             "zstd_bits" => Ok(include_bytes!("../../stdlib/zstd_bits.amber").as_slice()),
+            "zstd_blocks" => Ok(include_bytes!("../../stdlib/zstd_blocks.amber").as_slice()),
+            "zstd_exec" => Ok(include_bytes!("../../stdlib/zstd_exec.amber").as_slice()),
             "zstd_fse" => Ok(include_bytes!("../../stdlib/zstd_fse.amber").as_slice()),
+            "zstd_sequences" => Ok(include_bytes!("../../stdlib/zstd_sequences.amber").as_slice()),
             _ => Err(format!("E_POLICY: unknown standard module {name}")),
         })
         .collect::<Answer<Vec<_>>>()?;

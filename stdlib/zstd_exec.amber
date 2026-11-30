@@ -1,0 +1,172 @@
+module zstd_exec layer stdlib;
+
+// The first member is the distance for this sequence. The rest is the updated history.
+enum Distance { Resolved(Int, Int, Int, Int) }
+enum Output { Sequence(String, Int, Int, Int, Int) }
+
+private fn distance(code: Int, literals: Int, a: Int, b: Int, c: Int) -> Option<Distance> effects {}
+  decreases 0;
+{
+  let repeat = if (literals == 0) { code + 1 } else { code };
+  return if (code < 1 || literals < 0 || a <= 0 || b <= 0 || c <= 0) {
+    Option::<Distance>.None
+  } else { if (code > 3) { Option::<Distance>.Some(Distance.Resolved(code - 3, code - 3, a, b)) }
+    else { if (repeat == 1) { Option::<Distance>.Some(Distance.Resolved(a, a, b, c)) }
+      else { if (repeat == 2) { Option::<Distance>.Some(Distance.Resolved(b, b, a, c)) }
+        else { if (repeat == 3) { Option::<Distance>.Some(Distance.Resolved(c, c, a, b)) }
+          else { if (a == 1) { Option::<Distance>.None }
+            else { Option::<Distance>.Some(Distance.Resolved(a - 1, a - 1, a, b)) } } } } } };
+}
+
+private fn expand(pattern: String, size: Int) -> String effects {}
+  decreases (if (size > text.length(pattern)) { size - text.length(pattern) } else { 0 });
+  requires 0 < text.length(pattern) && 0 <= size;
+  ensures text.length(result) == size;
+{
+  return if (size <= text.length(pattern)) { text.slice(pattern, 0, size) }
+  else { expand(pattern + pattern, size) };
+}
+
+private fn pattern(prefix: String, history: String, distance: Int, width: Int) -> String effects {}
+  decreases 0;
+  requires 0 < width && width <= distance && distance <= text.length(history) + text.length(prefix);
+  ensures text.length(result) == width;
+{
+  let boundary = text.length(history);
+  let first = boundary + text.length(prefix) - distance;
+  let last = first + width;
+  return if (first >= boundary) { text.slice(prefix, first - boundary, last - boundary) }
+  else { if (last <= boundary) { text.slice(history, first, last) }
+    else { text.slice(history, first, boundary) + text.slice(prefix, 0, last - boundary) } };
+}
+
+private fn overlap(prefix: String, history: String, distance: Int, count: Int) -> String effects {}
+  decreases count + 1;
+  requires 0 < distance && distance <= text.length(history) + text.length(prefix) && count > 0;
+  ensures text.length(result) == text.length(prefix) + count;
+{
+  let width = if (count < distance) { count } else { distance };
+  return prefix + expand(pattern(prefix, history, distance, width), count);
+}
+
+private fn copy_match(output: String, history: String, distance: Int, limit: Int, size: Int, window: Int, last_literal: Int,
+  a: Int, b: Int, c: Int) -> Option<Output> effects {}
+  decreases (if (size >= 0) { size } else { 0 }) + 2;
+{
+  let available = text.length(history) + text.length(output);
+  return if (distance < 1 || distance > window || distance > available || size < 3 || text.length(output) + size > limit) {
+    Option::<Output>.None
+  } else {
+    Option::<Output>.Some(Output.Sequence(overlap(output, history, distance, size), last_literal, a, b, c))
+  };
+}
+
+private fn with_distance(output: String, history: String, code: Int, literals: Int, size: Int, limit: Int, window: Int, next: Int,
+  a: Int, b: Int, c: Int) -> Option<Output> effects {}
+  decreases (if (size >= 0) { size } else { 0 }) + 3;
+{
+  return match (distance(code, literals, a, b, c)) {
+    Some(resolved) => match (resolved) {
+      Resolved(back, latest, second, third) => copy_match(output, history, back, limit, size, window, next, latest, second, third),
+    },
+    None => Option::<Output>.None,
+  };
+}
+
+private fn execute(output: String, history: String, literals: String, cursor: Int, count: Int, code: Int, size: Int, limit: Int, window: Int,
+  a: Int, b: Int, c: Int) -> Option<Output> effects {}
+  decreases (if (size >= 0) { size } else { 0 }) + 4;
+{
+  let next = cursor + count;
+  return if (cursor < 0 || count < 0 || next > text.length(literals) || text.length(output) + count + size > limit) {
+    Option::<Output>.None
+  } else {
+    with_distance(output + text.slice(literals, cursor, next), history, code, count, size, limit, window, next, a, b, c)
+  };
+}
+
+
+enum CommandStatus { Moved(Int, String, Int, Int, Int, Int) }
+enum CommandError { Malformed, OutputLimit }
+enum BlockOutput { Expanded(String, Int, Int, Int) }
+
+private fn word_at(commands: String, offset: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= offset && offset + 4 <= text.length(commands);
+{
+  return text.byte(commands, offset) + 256 * text.byte(commands, offset + 1)
+  + 65536 * text.byte(commands, offset + 2) + 16777216 * text.byte(commands, offset + 3);
+}
+
+private fn run_one(history: String, literals: String, commands: String, first: Int, window: Int, block_limit: Int, limit: Int,
+  payload: String, cursor: Int, a: Int, b: Int, c: Int) -> CommandStatus effects {}
+  decreases 131078;
+  requires 0 <= block_limit && block_limit <= 131072;
+{
+  return if (first < 0 || first + 12 > text.length(commands)) { CommandStatus.Moved(-1, "", 0, a, b, c) }
+  else { checked_match(history, literals, window, block_limit, limit, payload, cursor, a, b, c,
+      word_at(commands, first), word_at(commands, first + 4), word_at(commands, first + 8)) };
+}
+
+private fn checked_match(history: String, literals: String, window: Int, block_limit: Int, limit: Int,
+  payload: String, cursor: Int, a: Int, b: Int, c: Int, count: Int, code: Int, size: Int) -> CommandStatus effects {}
+  decreases 131077;
+  requires 0 <= block_limit && block_limit <= 131072;
+{
+  let total = text.length(payload) + count + size;
+  return if (count < 0 || size < 3 || total > block_limit) { CommandStatus.Moved(-1, "", 0, a, b, c) }
+  else { if (total > limit) { CommandStatus.Moved(-2, "", 0, a, b, c) }
+    else { match (execute(payload, history, literals, cursor, count, code, size, limit, window, a, b, c)) {
+        Some(decoded) => match (decoded) {
+          Sequence(output, next, recent, second, third) => CommandStatus.Moved(0, output, next, recent, second, third),
+        },
+        None => CommandStatus.Moved(-1, "", 0, a, b, c),
+  } } };
+}
+
+private fn apply_group(history: String, literals: String, commands: String, first: Int, count: Int,
+  window: Int, block_limit: Int, limit: Int, payload: String, cursor: Int, a: Int, b: Int, c: Int) -> CommandStatus effects {}
+  decreases 2 * count + 131078;
+  requires count >= 0 && 0 <= block_limit && block_limit <= 131072;
+{
+  let left = count / 2;
+  return if (count == 0) { CommandStatus.Moved(0, payload, cursor, a, b, c) }
+  else { if (count == 1) { run_one(history, literals, commands, first, window, block_limit, limit, payload, cursor, a, b, c) }
+    else { match (apply_group(history, literals, commands, first, left, window, block_limit, limit, payload, cursor, a, b, c)) {
+        Moved(status, prefix, next, recent, second, third) => apply_rest(history, literals, commands, first + 12 * left,
+          count - left, window, block_limit, limit, status, prefix, next, recent, second, third),
+  } } };
+}
+
+private fn apply_rest(history: String, literals: String, commands: String, first: Int, count: Int,
+  window: Int, block_limit: Int, limit: Int, status: Int, payload: String, cursor: Int, a: Int, b: Int, c: Int) -> CommandStatus effects {}
+  decreases 2 * count + 131079;
+  requires count >= 0 && 0 <= block_limit && block_limit <= 131072;
+{
+  return if (status < 0) { CommandStatus.Moved(status, payload, cursor, a, b, c) }
+  else { apply_group(history, literals, commands, first, count, window, block_limit, limit, payload, cursor, a, b, c) };
+}
+
+private fn finish_commands(literals: String, block_limit: Int, limit: Int, payload: String, cursor: Int, a: Int, b: Int, c: Int) -> Result<BlockOutput, CommandError> effects {} {
+  let length = text.length(literals);
+  let total = text.length(payload) + length - cursor;
+  return if (cursor < 0 || cursor > length || total > block_limit) {
+    Result::<BlockOutput, CommandError>.Err(CommandError.Malformed)
+  } else { if (total > limit) { Result::<BlockOutput, CommandError>.Err(CommandError.OutputLimit) }
+    else { Result::<BlockOutput, CommandError>.Ok(BlockOutput.Expanded(payload + text.slice(literals, cursor, length), a, b, c)) } };
+}
+
+fn execute_commands(history: String, literals: String, commands: String, window: Int, limit: Int, a: Int, b: Int, c: Int) -> Result<BlockOutput, CommandError> effects {}
+  decreases 220000;
+{
+  let length = text.length(commands);
+  let block_limit = if (window < 131072) { window } else { 131072 };
+  return if (window < 0 || length % 12 != 0 || length > 12 * 43690) {
+    Result::<BlockOutput, CommandError>.Err(CommandError.Malformed)
+  } else { match (apply_group(history, literals, commands, 0, length / 12, window, block_limit, limit, "", 0, a, b, c)) {
+      Moved(status, payload, cursor, recent, second, third) => if (status == -2) {
+        Result::<BlockOutput, CommandError>.Err(CommandError.OutputLimit)
+      } else { if (status != 0) { Result::<BlockOutput, CommandError>.Err(CommandError.Malformed) }
+        else { finish_commands(literals, block_limit, limit, payload, cursor, recent, second, third) } },
+  } };
+}

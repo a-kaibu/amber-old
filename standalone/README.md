@@ -356,6 +356,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `zstd.frame_header(input, offset)` は通常フレームのウィンドウサイズ、内容サイズ、辞書 ID、チェックサムの有無と最初のブロック位置を読み取ります。スキップ可能フレームでは末尾の位置を返します。`zstd.block_header(input, offset)` はブロックの種別、ペイロード範囲、最終ブロックかどうかを読み取ります。これらの読み取りで、不明な形式や途切れたヘッダーは `None` になります。 [RFC 8878 §3](https://www.rfc-editor.org/rfc/rfc8878.html#section-3)
 
+`zstd.decompress(frame, limit)` は、リテラルを生データまたは RLE で格納した圧縮ブロックも展開します。定義済み・RLE・FSE 符号化・再利用の各シーケンステーブルを扱い、同じフレーム内で過去のブロックのデータ、テーブル、繰り返しオフセットを参照できます。Huffman リテラル、辞書を指定するフレーム、スキップ可能フレームには `Unsupported` を返します。`decompress` は単一フレームを受け取ります。 [RFC 8878 §3.1.1.3–5](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1.3)
+
 `zstd_fse` は確率分布ヘッダーを読み、状態ごとのシンボル、消費ビット数、次の状態の基準値を持つ FSE 復号表を生成します。`step` は表と後方ビット列からシンボル、次の状態、次のビット位置を返します。入力の欠落やシンボル数・精度の上限超過は `None` です。 [RFC 8878 §4.1](https://www.rfc-editor.org/rfc/rfc8878.html#section-4.1)
 
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。

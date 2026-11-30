@@ -1,0 +1,244 @@
+module zstd_sequences layer stdlib;
+
+// Bit cursor, literal/offset/match FSE states, and the commands read so far.
+enum Progress { Read(Int, Int, Int, Int, String) }
+
+private fn word(value: Int) -> String effects {} {
+  return bytes.from_byte(value % 256) + bytes.from_byte((value / 256) % 256)
+  + bytes.from_byte((value / 65536) % 256) + bytes.from_byte((value / 16777216) % 256);
+}
+
+private fn symbol(entries: String, slot: Int) -> Int effects {} {
+  return if (slot < 0 || 4 * slot + 4 > text.length(entries)) { -1 }
+  else { text.byte(entries, 4 * slot) };
+}
+
+private fn update_offset(value: String, floor: Int, cursor: Int, offsets: String, of_log: Int, of: Int,
+  ll: Int, ml: Int, command: String) -> Progress effects {}
+  decreases 42;
+{
+  return match (zstd_fse.step(offsets, of_log, of, value, floor, cursor)) {
+    Some(change) => match (change) {
+      Decoded(used, next, position) => Progress.Read(position, ll, next, ml, command),
+    },
+    None => Progress.Read(-1, 0, 0, 0, ""),
+  };
+}
+
+private fn update_match(value: String, floor: Int, cursor: Int, offsets: String, of_log: Int, of: Int,
+  matches: String, ml_log: Int, ml: Int, ll: Int, command: String) -> Progress effects {}
+  decreases 43;
+{
+  return match (zstd_fse.step(matches, ml_log, ml, value, floor, cursor)) {
+    Some(change) => match (change) {
+      Decoded(used, next, position) => update_offset(value, floor, position, offsets, of_log, of, ll, next, command),
+    },
+    None => Progress.Read(-1, 0, 0, 0, ""),
+  };
+}
+
+private fn update_literal(value: String, floor: Int, cursor: Int, literals: String, ll_log: Int, ll: Int,
+  offsets: String, of_log: Int, of: Int, matches: String, ml_log: Int, ml: Int, command: String) -> Progress effects {}
+  decreases 44;
+{
+  return match (zstd_fse.step(literals, ll_log, ll, value, floor, cursor)) {
+    Some(change) => match (change) {
+      Decoded(used, next, position) => update_match(value, floor, position, offsets, of_log, of, matches, ml_log, ml, next, command),
+    },
+    None => Progress.Read(-1, 0, 0, 0, ""),
+  };
+}
+
+private fn read_one(value: String, floor: Int, cursor: Int, literals: String, ll_log: Int, ll: Int,
+  offsets: String, of_log: Int, of: Int, matches: String, ml_log: Int, ml: Int, more: Bool) -> Progress effects {}
+  decreases 46;
+{
+  return match (read_sequence(value, floor, cursor, symbol(literals, ll), symbol(matches, ml), symbol(offsets, of))) {
+    Some(decoded) => match (decoded) {
+      Sequence(literal, offset, matched, next) => finish_one(value, floor, next, literals, ll_log, ll,
+        offsets, of_log, of, matches, ml_log, ml, more, word(literal) + word(offset) + word(matched)),
+    },
+    None => Progress.Read(-1, 0, 0, 0, ""),
+  };
+}
+
+private fn finish_one(value: String, floor: Int, cursor: Int, literals: String, ll_log: Int, ll: Int,
+  offsets: String, of_log: Int, of: Int, matches: String, ml_log: Int, ml: Int, more: Bool, command: String) -> Progress effects {}
+  decreases 45;
+{
+  return if (more) { update_literal(value, floor, cursor, literals, ll_log, ll, offsets, of_log, of, matches, ml_log, ml, command) }
+  else { Progress.Read(cursor, ll, of, ml, command) };
+}
+
+private fn read_group(value: String, floor: Int, cursor: Int, literals: String, ll_log: Int, ll: Int,
+  offsets: String, of_log: Int, of: Int, matches: String, ml_log: Int, ml: Int, count: Int, more: Bool) -> Progress effects {}
+  decreases 2 * count + 46;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0 || cursor < 0) { Progress.Read(cursor, ll, of, ml, "") }
+  else { if (count == 1) { read_one(value, floor, cursor, literals, ll_log, ll, offsets, of_log, of, matches, ml_log, ml, more) }
+    else { match (read_group(value, floor, cursor, literals, ll_log, ll, offsets, of_log, of, matches, ml_log, ml, half, true)) {
+        Read(next, next_ll, next_of, next_ml, prefix) => read_suffix(value, floor, next, literals, ll_log, next_ll,
+          offsets, of_log, next_of, matches, ml_log, next_ml, count - half, more, prefix),
+  } } };
+}
+
+private fn read_suffix(value: String, floor: Int, cursor: Int, literals: String, ll_log: Int, ll: Int,
+  offsets: String, of_log: Int, of: Int, matches: String, ml_log: Int, ml: Int, count: Int, more: Bool, prefix: String) -> Progress effects {}
+  decreases 2 * count + 47;
+  requires count >= 0;
+{
+  return match (read_group(value, floor, cursor, literals, ll_log, ll, offsets, of_log, of, matches, ml_log, ml, count, more)) {
+    Read(next, next_ll, next_of, next_ml, suffix) => Progress.Read(next, next_ll, next_of, next_ml, prefix + suffix),
+  };
+}
+
+private fn start_match(value: String, floor: Int, cursor: Int, literals: String, ll_log: Int, ll: Int,
+  offsets: String, of_log: Int, of: Int, matches: String, ml_log: Int, count: Int) -> Option<String> effects {}
+  decreases 2 * count + 48;
+  requires count >= 0;
+{
+  return match (zstd_bits.backward(value, floor, cursor, ml_log)) {
+    Some(initial) => match (initial) {
+      Both(ml, next) => run_commands(value, floor, next, literals, ll_log, ll, offsets, of_log, of, matches, ml_log, ml, count),
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn run_commands(value: String, floor: Int, cursor: Int, literals: String, ll_log: Int, ll: Int,
+  offsets: String, of_log: Int, of: Int, matches: String, ml_log: Int, ml: Int, count: Int) -> Option<String> effects {}
+  decreases 2 * count + 47;
+  requires count >= 0;
+{
+  return match (read_group(value, floor, cursor, literals, ll_log, ll, offsets, of_log, of, matches, ml_log, ml, count, false)) {
+    Read(next, next_ll, next_of, next_ml, commands) => if (next == floor) { Option::<String>.Some(commands) }
+    else { Option::<String>.None },
+  };
+}
+
+private fn start_offset(value: String, floor: Int, cursor: Int, literals: String, ll_log: Int, ll: Int,
+  offsets: String, of_log: Int, matches: String, ml_log: Int, count: Int) -> Option<String> effects {}
+  decreases 2 * count + 49;
+  requires count >= 0;
+{
+  return match (zstd_bits.backward(value, floor, cursor, of_log)) {
+    Some(initial) => match (initial) {
+      Both(of, next) => start_match(value, floor, next, literals, ll_log, ll, offsets, of_log, of, matches, ml_log, count),
+    },
+    None => Option::<String>.None,
+  };
+}
+
+private fn start_literal(value: String, floor: Int, cursor: Int, literals: String, ll_log: Int,
+  offsets: String, of_log: Int, matches: String, ml_log: Int, count: Int) -> Option<String> effects {}
+  decreases 2 * count + 50;
+  requires count >= 0;
+{
+  return match (zstd_bits.backward(value, floor, cursor, ll_log)) {
+    Some(initial) => match (initial) {
+      Both(ll, next) => start_offset(value, floor, next, literals, ll_log, ll, offsets, of_log, matches, ml_log, count),
+    },
+    None => Option::<String>.None,
+  };
+}
+
+fn commands(value: String, first: Int, end: Int, literals: String, ll_log: Int, offsets: String, of_log: Int,
+  matches: String, ml_log: Int, count: Int) -> Option<String> effects {}
+  decreases 87500;
+{
+  return if (count < 1 || count > 43690) { Option::<String>.None }
+  else { match (zstd_bits.reverse_start(value, first, end)) {
+      Some(cursor) => start_literal(value, 8 * first, cursor, literals, ll_log, offsets, of_log, matches, ml_log, count),
+      None => Option::<String>.None,
+  } };
+}
+
+enum Lengths { Sequence(Int, Int, Int, Int) }
+
+private fn literal_codes() -> String effects {} {
+  return "\x00\x00\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x03\x00\x00"
+  + "\x00\x04\x00\x00\x00\x05\x00\x00\x00\x06\x00\x00\x00\x07\x00\x00"
+  + "\x00\x08\x00\x00\x00\x09\x00\x00\x00\x0a\x00\x00\x00\x0b\x00\x00"
+  + "\x00\x0c\x00\x00\x00\x0d\x00\x00\x00\x0e\x00\x00\x00\x0f\x00\x00"
+  + "\x01\x10\x00\x00\x01\x12\x00\x00\x01\x14\x00\x00\x01\x16\x00\x00"
+  + "\x02\x18\x00\x00\x02\x1c\x00\x00\x03\x20\x00\x00\x03\x28\x00\x00"
+  + "\x04\x30\x00\x00\x06\x40\x00\x00\x07\x80\x00\x00\x08\x00\x01\x00"
+  + "\x09\x00\x02\x00\x0a\x00\x04\x00\x0b\x00\x08\x00\x0c\x00\x10\x00"
+  + "\x0d\x00\x20\x00\x0e\x00\x40\x00\x0f\x00\x80\x00\x10\x00\x00\x01";
+}
+
+private fn match_codes() -> String effects {} {
+  return "\x00\x03\x00\x00\x00\x04\x00\x00\x00\x05\x00\x00\x00\x06\x00\x00"
+  + "\x00\x07\x00\x00\x00\x08\x00\x00\x00\x09\x00\x00\x00\x0a\x00\x00"
+  + "\x00\x0b\x00\x00\x00\x0c\x00\x00\x00\x0d\x00\x00\x00\x0e\x00\x00"
+  + "\x00\x0f\x00\x00\x00\x10\x00\x00\x00\x11\x00\x00\x00\x12\x00\x00"
+  + "\x00\x13\x00\x00\x00\x14\x00\x00\x00\x15\x00\x00\x00\x16\x00\x00"
+  + "\x00\x17\x00\x00\x00\x18\x00\x00\x00\x19\x00\x00\x00\x1a\x00\x00"
+  + "\x00\x1b\x00\x00\x00\x1c\x00\x00\x00\x1d\x00\x00\x00\x1e\x00\x00"
+  + "\x00\x1f\x00\x00\x00\x20\x00\x00\x00\x21\x00\x00\x00\x22\x00\x00"
+  + "\x01\x23\x00\x00\x01\x25\x00\x00\x01\x27\x00\x00\x01\x29\x00\x00"
+  + "\x02\x2b\x00\x00\x02\x2f\x00\x00\x03\x33\x00\x00\x03\x3b\x00\x00"
+  + "\x04\x43\x00\x00\x04\x53\x00\x00\x05\x63\x00\x00\x07\x83\x00\x00"
+  + "\x08\x03\x01\x00\x09\x03\x02\x00\x0a\x03\x04\x00\x0b\x03\x08\x00"
+  + "\x0c\x03\x10\x00\x0d\x03\x20\x00\x0e\x03\x40\x00\x0f\x03\x80\x00"
+  + "\x10\x03\x00\x01";
+}
+
+private fn take_length(codes: String, code: Int, value: String, first: Int, cursor: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 41;
+{
+  let index = 4 * code;
+  return if (code < 0 || index + 4 > text.length(codes)) { Option::<Pair<Int, Int>>.None }
+  else { read_length(value, first, cursor, text.byte(codes, index), text.byte(codes, index + 1)
+      + 256 * text.byte(codes, index + 2) + 65536 * text.byte(codes, index + 3)) };
+}
+
+private fn read_length(value: String, first: Int, cursor: Int, width: Int, base: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 40;
+{
+  return match (zstd_bits.backward(value, first, cursor, width)) {
+    Some(bits) => match (bits) {
+      Both(extra, next) => Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(base + extra, next)),
+    },
+    None => Option::<Pair<Int, Int>>.None,
+  };
+}
+
+private fn power_of_two(exponent: Int) -> Int effects {}
+  decreases exponent;
+  requires 0 <= exponent && exponent <= 31;
+{
+  return if (exponent == 0) { 1 } else { 2 * power_of_two(exponent - 1) };
+}
+
+private fn finish_sequence(value: String, first: Int, cursor: Int, literal: Int, matched: Int, offset: Int) -> Option<Lengths> effects {} {
+  return match (take_length(literal_codes(), literal, value, first, cursor)) {
+    Some(bits) => match (bits) {
+      Both(literals, next) => Option::<Lengths>.Some(Lengths.Sequence(literals, offset, matched, next)),
+    },
+    None => Option::<Lengths>.None,
+  };
+}
+
+private fn matched_length(value: String, first: Int, cursor: Int, literal: Int, matched: Int, offset: Int) -> Option<Lengths> effects {} {
+  return match (take_length(match_codes(), matched, value, first, cursor)) {
+    Some(bits) => match (bits) {
+      Both(count, next) => finish_sequence(value, first, next, literal, count, offset),
+    },
+    None => Option::<Lengths>.None,
+  };
+}
+
+private fn read_sequence(value: String, first: Int, cursor: Int, literal: Int, matched: Int, offset: Int) -> Option<Lengths> effects {}
+  decreases 45;
+{
+  return if (offset < 0 || offset > 31) { Option::<Lengths>.None }
+  else { match (read_length(value, first, cursor, offset, power_of_two(offset))) {
+      Some(bits) => match (bits) {
+        Both(back, next) => matched_length(value, first, next, literal, matched, back),
+      },
+      None => Option::<Lengths>.None,
+  } };
+}

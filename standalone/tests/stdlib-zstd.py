@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,36 @@ def single(size, blocks, flags=0):
     return magic + bytes((0x20 | flags, size)) + blocks
 
 
+def compressed_frames():
+    rng = random.Random(25878)
+    tokens = [rng.randbytes(rng.randrange(4, 27)) for _ in range(37)]
+    many_sequences = b"".join(rng.choice(tokens) for _ in range(1000))
+    frames = [
+        (reference("zstdCompressSync", value, checksum=checksum), value)
+        for value, checksum in (
+            (b"abc" * 100, False),
+            (b"Zstandard frame sequences \0" * 256, True),
+            (many_sequences, True),
+            (b"abc" * 50000, True),
+        )
+    ]
+    # A raw block provides the history for two sequences using RLE tables.
+    frames.append((bytes.fromhex("28b52ffd00001800006162633d00000002540002001a"), b"abcabcabc"))
+    # RLE literals and all three RLE sequence tables in a compressed block.
+    frames.append((bytes.fromhex("28b52ffd00004500001141025401020010"), b"A" * 8))
+    # Three FSE-coded tables, including a zero-probability symbol before the offset code.
+    frames.append((bytes.fromhex("28b52ffd00001800006162636500000001a8e003e007e003820f02"), b"abcabc"))
+    rle_commands = b"\x00\x02\x54\x00\x02\x00\x1a"
+    repeat_commands = b"\x00\x02\xfc\x1a"
+    repeated = magic + b"\0\0" + block(0, 3, b"abc", last=False) + block(
+        2, len(rle_commands), rle_commands, last=False
+    ) + block(2, len(repeat_commands), repeat_commands)
+    frames.append((repeated, b"abc" * 5))
+    for frame, value in frames:
+        assert reference("zstdDecompressSync", frame) == value
+    return frames
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-zstd-", dir="build") as directory:
     work = Path(directory).resolve().relative_to(Path.cwd())
     project = work / "project"
@@ -101,6 +132,12 @@ fn pack(value: String) -> String effects {}
     no_content_size = magic + b"\0\0" + block(0, 3, b"abc")
     many_blocks = single(1, block(0, 0, last=False) * 4096 + block(1, 1, b"z"))
     mixed_blocks = single(5, block(0, 3, b"abc", last=False) + block(1, 2, b"z"))
+    advanced_frames = compressed_frames()
+    invalid_compressed = [magic + b"\0\0" + block(2, len(contents), contents) for contents in (
+        b"\0\x02\xfc\x1a",  # Repeat mode without previous tables.
+        b"\x18abc\0\0",  # Zero sequences with trailing data.
+        b"\0\x01\x54\0\x02\0\0",  # Missing end marker in the backward bitstream.
+    )]
     assert reference("zstdDecompressSync", many_blocks) == b"z"
     assert reference("zstdDecompressSync", mixed_blocks) == b"abczz"
     for host in hosts:
@@ -115,6 +152,14 @@ fn pack(value: String) -> String effects {}
             assert call(host, "decompress_basic", frame, len(data)) == tag("Ok", wire(data))
             tampered = frame[:-1] + bytes([frame[-1] ^ 1])
             assert call(host, "decompress_basic", tampered, len(data)) == tag("Err", "ChecksumMismatch")
+        for frame, value in advanced_frames:
+            assert call(host, "decompress", frame, len(value)) == tag("Ok", wire(value))
+            assert call(host, "decompress", frame, len(value) - 1) == tag("Err", "OutputLimit")
+            if frame[4] & 4:
+                tampered = frame[:-1] + bytes([frame[-1] ^ 1])
+                assert call(host, "decompress", tampered, len(value)) == tag("Err", "ChecksumMismatch")
+        for frame in invalid_compressed:
+            assert call(host, "decompress", frame, 4096) == tag("Err", "Malformed")
         assert call(host, "decompress_basic", checked_binary, 3) == tag("Ok", wire(binary))
         assert call(host, "decompress_basic", checked_repeat, 4) == tag("Ok", wire(b"\xff" * 4))
         assert call(host, "decompress_basic", checked_repeat, 3) == tag("Err", "OutputLimit")
@@ -171,4 +216,4 @@ fn pack(value: String) -> String effects {}
             assert call(host, "frame_header", header[:-1], 0) == "None"
             assert call(host, "frame_header", header, 0) == tag("Some", tag("Standard", 5 + width, size, tag("Some", size), 0, False))
 
-print(f"Zstandard raw and RLE frames agree with libzstd on native, Preview 3 and browser AOT ({obligations} audited obligations)")
+print(f"Zstandard raw, RLE and FSE sequence frames agree with libzstd on native, Preview 3 and browser AOT ({obligations} audited obligations)")
