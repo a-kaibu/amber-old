@@ -188,7 +188,7 @@ fn portable_function(ctx: Core, id: Token, params: Parameters, kind: String, eff
     let value = body.value;
     let returns = pair_name("result", kind, value.smt, params.bindings);
     let post = clauses(contract_context(scope, returns, body.final_state), effects_decl.next, "ensures");
-    let invalid = both(both(params.domain, pre.pre), smt_unary("not", both(value.safe, both(domain(ctx, kind, value), post.post))));
+    let invalid = both(both(params.domain, pre.pre), smt_unary("not", both(value.safe, both(domain(ctx, kind, value), both(post.safe, post.post)))));
     let faults = storage_fault_safe(ctx, effects_decl.code, params.smt_declarations, invalid);
     let header_code = portable_signature(ctx, id, params, kind, pre);
     let facts = three(",\"effects\":[", names_json(effects_decl.code), "]");

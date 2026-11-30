@@ -173,6 +173,20 @@ fn main() -> Bool effects {} ensures result; { return guarded(2) && is_nonzero(-
     invoke(wasi, "build", valid, "--aot", "-o", module)
     invoke([wasmtime, "run"], module)
 
+    fault = work / "postcondition-fault.amber"
+    fault.write_text("""module faults layer domain;
+fn run() -> Bool effects {Storage}
+    ensures if state(0) == 0 { 1 / 0 == 1 / 0 } else { true };
+{
+    let wrote = sim.save(0, 1);
+    return true;
+}
+""")
+    for host in (native, wasi):
+        assert report(host, "run", fault, "run")["result"] is True
+        failed = invoke(host, "run", fault, "run", "--faults", "[1]", passes=False)
+        assert b"E_FAULT_CONTRACT" in failed.stderr, failed.stderr
+
     model = work / "model.amber"
     model.write_text("""module models layer domain;
 enum Container { Data(Option<Result<Int, Bool>>, String), Empty }
