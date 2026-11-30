@@ -1,6 +1,9 @@
 module compiler layer bootstrap;
 
 fn main(source: String) -> String effects {} {
+    if source_is_project(source) {
+        return verified_module(source, module_start(source));
+    }
     if num.less(1048576, text.length(source)) {
         return text.fail("compiler source exceeds 1048576 bytes");
     }

@@ -908,6 +908,11 @@ jobs:
           fi
           test ! -e build/missing-module.wasm
           grep -q 'contract or call obligation failed for empty.broken' build/module-error
+      - name: Verify and build a project larger than 64 KiB on both compiler hosts
+        run: |
+          python3 standalone/tests/large-project.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Fold identical functions in all direct target formats
         run: |
           set -eu

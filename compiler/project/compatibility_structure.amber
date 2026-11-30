@@ -45,7 +45,7 @@ fn changed_modules(previous: Core, current: Core, at: Token) -> String effects {
     let source = previous.source;
     if same(at.spelling, "module") || module_boundary(at) {
         let header = read_module_header(source, at);
-        let actual = find_module(current.source, scan(current.source, 0), header.name.spelling);
+        let actual = find_module(current.source, header.name.spelling);
         let tail = changed_modules(previous, current, header.body);
         if actual.name.kind == 0 || !same(header.layer_token.spelling, actual.layer_token.spelling) {
             return append_json(text.quote(header.name.spelling), tail);

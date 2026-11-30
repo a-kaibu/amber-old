@@ -42,7 +42,7 @@ struct Symbols {
 pub struct Program {
     symbols: Symbols,
     functions: Vec<Function>,
-    indexed_sources: [Option<usize>; 2],
+    indexed_sources: Vec<usize>,
 }
 
 struct Function {
@@ -153,7 +153,7 @@ impl Program {
         let indexed_sources = if layout.compiler {
             frontend_cache::entries(&symbols, &functions)
         } else {
-            [None; 2]
+            Vec::new()
         };
         Ok(Self {
             symbols,
@@ -303,10 +303,10 @@ impl Program {
                     let base = stack.len() - arity;
                     let memo = self
                         .indexed_sources
-                        .contains(&Some(*index))
+                        .contains(index)
                         .then(|| frontend.key(*index, &stack[base..]))
                         .flatten();
-                    if let Some(cached) = memo.and_then(|key| frontend.get(key)) {
+                    if let Some(cached) = memo.as_ref().and_then(|key| frontend.get(key)) {
                         stack.truncate(base);
                         stack.push(cached);
                         continue;
@@ -322,7 +322,7 @@ impl Program {
                     }
                 }
                 Op::Return => {
-                    if let Some(key) = frame.memo {
+                    if let Some(key) = frame.memo.take() {
                         frontend.save(key, stack.last().expect("verified return value"));
                     }
                     frames.pop();

@@ -3,19 +3,7 @@ fn test_boundary(token: Token) -> Bool effects {} {
 }
 
 fn in_test_source(source: String, offset: Int) -> Bool effects {} {
-    let boundary = nearest_test_boundary(source, offset, 256);
-    if boundary < 0 { return false; }
-    let byte = text.byte(source, boundary);
-    if byte == 28 { return true; }
-    if byte == 29 { return false; }
-    return in_test_source(source, boundary);
-}
-
-fn nearest_test_boundary(source: String, offset: Int, budget: Int) -> Int effects {} {
-    if offset < 0 || budget == 0 { return offset; }
-    let byte = text.byte(source, offset);
-    if byte == 28 || byte == 29 { return offset; }
-    return nearest_test_boundary(source, offset - 1, budget - 1);
+    return text.byte(source, source_marker_before(source, offset)) == 28;
 }
 
 fn test_definition(keyword: String) -> Bool effects {} {

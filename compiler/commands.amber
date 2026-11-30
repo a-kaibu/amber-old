@@ -5,12 +5,20 @@ fn canonical(source: String, token: Token, end: Int) -> String effects {} {
 }
 
 fn module_start(source: String) -> Token effects {} {
-    if text.length(source) > 65536 {
-        let issue = text.fail("source exceeds 65536 bytes");
-    }
+    let size_check = verified_source_size(source);
     let name = identifier(source, take(source, scan(source, 0), "module"));
     let layer_name = identifier(source, take(source, name.next, "layer"));
     return take(source, layer_name.next, ";");
+}
+
+fn verified_source_size(source: String) -> String effects {} {
+    let size = text.length(source);
+    if source_is_project(source) {
+        if size > 1048576 { return text.fail("project source exceeds 1048576 bytes"); }
+        return "";
+    }
+    if size > 65536 { return text.fail("source exceeds 65536 bytes"); }
+    return "";
 }
 
 fn format_baseline(source: String, start: Token, program: VerifiedModule) -> String effects {} {

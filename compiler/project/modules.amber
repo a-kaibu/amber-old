@@ -44,41 +44,84 @@ fn module_boundary(token: Token) -> Bool effects {} {
     return same(token.spelling, "<module boundary>");
 }
 
-fn module_before(source: String, cursor: Token, position: Int, current: ModuleHeader) -> ModuleHeader effects {} {
-    if cursor.kind == 0 || cursor.start > position { return current; }
-    if module_boundary(cursor) {
-        let next = read_module_header(source, cursor);
-        return module_before(source, next.body, position, next);
-    }
-    return module_before(source, scan(source, cursor.end), position, current);
+// The packer reserves the marker bytes. Block-aligned searches share scan results.
+fn source_marker_before(source: String, offset: Int) -> Int effects {} {
+    if offset < 0 { return -1; }
+    let lower = offset - binary_division(offset, 256, 1).remainder;
+    let marker = marker_in_previous_block(source, offset, lower);
+    if marker >= 0 { return marker; }
+    return source_marker_before(source, lower - 1);
+}
+
+fn marker_in_previous_block(source: String, offset: Int, lower: Int) -> Int effects {} {
+    if offset < lower { return -1; }
+    let byte = text.byte(source, offset);
+    if byte == 28 || byte == 29 || byte == 31 { return offset; }
+    return marker_in_previous_block(source, offset - 1, lower);
+}
+
+fn source_module_start(source: String, position: Int) -> Int effects {} {
+    let marker = source_marker_before(source, position);
+    if marker < 0 { return source_payload_start(source); }
+    if text.byte(source, marker) == 28 { return source_module_start(source, marker - 1); }
+    return step(marker);
 }
 
 fn source_owner(source: String, position: Int) -> ModuleHeader effects {} {
-    let initial = read_module_header(source, scan(source, 0));
-    return module_before(source, initial.body, position, initial);
+    if !source_is_project(source) { return read_module_header(source, scan(source, 0)); }
+    return read_module_header(source, scan(source, source_module_start(source, position)));
 }
 
-fn find_module(source: String, cursor: Token, name: String) -> ModuleHeader effects {} {
+fn next_module_marker(source: String, offset: Int) -> Int effects {} {
+    let end = text.length(source);
+    if offset >= end { return end; }
+    let upper = offset + 256 - binary_division(offset, 256, 1).remainder;
+    let marker = marker_in_next_block(source, offset, upper);
+    if marker >= 0 { return marker; }
+    return next_module_marker(source, upper);
+}
+
+fn marker_in_next_block(source: String, offset: Int, upper: Int) -> Int effects {} {
+    if offset == upper { return -1; }
+    let byte = text.byte(source, offset);
+    if byte == 29 || byte < 0 { return offset; }
+    return marker_in_next_block(source, step(offset), upper);
+}
+
+fn find_module(source: String, name: String) -> ModuleHeader effects {} {
+    return find_module_from(source, scan(source, 0), name);
+}
+
+fn find_module_from(source: String, cursor: Token, name: String) -> ModuleHeader effects {} {
     if cursor.kind == 0 { return new ModuleHeader(cursor, cursor, cursor); }
-    if same(cursor.spelling, "module") || module_boundary(cursor) {
-        let current = read_module_header(source, cursor);
-        if same(current.name.spelling, name) { return current; }
-        return find_module(source, current.body, name);
-    }
-    return find_module(source, scan(source, cursor.end), name);
+    let current = read_module_header(source, cursor);
+    if same(current.name.spelling, name) { return current; }
+    if !source_is_project(source) { return find_module_from(source, scan(source, text.length(source)), name); }
+    return find_module_from(source, scan(source, next_module_marker(source, current.body.start)), name);
 }
 
-fn project_declaration(source: String, token: Token, keyword: String, name: String, owner: String) -> Token effects {} {
-    if token.kind == 0 { return token; }
-    if module_boundary(token) {
-        let next = read_module_header(source, token);
-        return project_declaration(source, next.body, keyword, name, next.name.spelling);
+fn project_lookup(source: String, query: String) -> Token effects {} {
+    let split = until_byte(query, 0, 32);
+    let key = text.slice(query, step(split), text.length(query));
+    let end = text.length(key);
+    if end <= 8 || !same(text.slice(key, 0, 8), "project_") {
+        return scan(source, text.length(source));
     }
+    let size_end = until_byte(key, 8, 95);
+    let owner_start = step(size_end);
+    let owner_end = owner_start + amber_number(text.slice(key, 8, size_end));
+    let owner = find_module(source, text.slice(key, owner_start, owner_end));
+    let keyword = text.slice(query, 0, split);
+    return module_declaration(source, owner.body, keyword, text.slice(key, step(owner_end), end));
+}
+
+fn module_declaration(source: String, token: Token, keyword: String, name: String) -> Token effects {} {
+    if token.kind == 0 || module_boundary(token) { return scan(source, text.length(source)); }
     if same(token.spelling, keyword) {
         let id = scan(source, token.end);
-        if same(symbol_in(source, owner, id.spelling), name) { return id; }
+        if same(id.spelling, name) { return id; }
     }
-    return project_declaration(source, scan(source, token.end), keyword, name, owner);
+    return module_declaration(source, scan(source, token.end), keyword, name);
 }
 
 fn symbol_in(source: String, module_name: String, name: String) -> String effects {} {
@@ -148,7 +191,7 @@ fn validate_module(source: String, current: ModuleHeader) -> String effects {} {
     if same(current.name.spelling, "sim") {
         return error_at(current.name.start, "E_MODULE: reserved module sim");
     }
-    let first = find_module(source, scan(source, 0), current.name.spelling);
+    let first = find_module(source, current.name.spelling);
     if first.name.start != current.name.start {
         return error_at(current.name.start, pair("E_MODULE: duplicate module ", current.name.spelling));
     }
@@ -201,6 +244,13 @@ fn check_layer_effect(source: String, token: Token) -> String effects {} {
 }
 
 fn private_function_at(source: String, cursor: Token, function_name: Token) -> Bool effects {} {
+    if source_is_project(source) {
+        return private_function_from(source, source_owner(source, function_name.start).body, function_name);
+    }
+    return private_function_from(source, cursor, function_name);
+}
+
+fn private_function_from(source: String, cursor: Token, function_name: Token) -> Bool effects {} {
     if cursor.kind == 0 || cursor.start >= function_name.start { return false; }
     if same(cursor.spelling, "private") {
         let fn_keyword = scan(source, cursor.end);
@@ -208,7 +258,7 @@ fn private_function_at(source: String, cursor: Token, function_name: Token) -> B
             return true;
         }
     }
-    return private_function_at(source, scan(source, cursor.end), function_name);
+    return private_function_from(source, scan(source, cursor.end), function_name);
 }
 
 fn check_function_visibility(source: String, reference: Token, target: Token) -> String effects {} {
@@ -216,7 +266,7 @@ fn check_function_visibility(source: String, reference: Token, target: Token) ->
     let origin = source_owner(source, reference.start);
     let destination = source_owner(source, target.start);
     if same(origin.name.spelling, destination.name.spelling) { return ""; }
-    if private_function_at(source, scan(source, 0), target) {
+    if private_function_from(source, destination.body, target) {
         return error_at(reference.start, pair("E_MODULE: private function ", public_symbol(source, target)));
     }
     return check_layer(source, reference, destination);
@@ -226,7 +276,7 @@ fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effe
     let source = ctx.source;
     let after = scan(source, member.end);
     if source_is_project(source) {
-        let target = find_module(source, scan(source, 0), prefix_token.spelling);
+        let target = find_module(source, prefix_token.spelling);
         if target.name.kind != 0 {
             let key = symbol_in(source, target.name.spelling, member.spelling);
             if double_colon(source, after) { return explicit_call(ctx, prefix_token, after, key); }

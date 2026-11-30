@@ -110,8 +110,7 @@ fn binding(data: String, name: String, from: Int, token: Token) -> Term effects 
 
 fn declaration(ctx: Core, token: Token, keyword: String, name: String) -> Token effects {} {
     if source_is_project(ctx.source) {
-        let initial = read_module_header(ctx.source, scan(ctx.source, 0));
-        return project_declaration(ctx.source, token, keyword, name, initial.name.spelling);
+        return project_lookup(ctx.source, three(keyword, " ", name));
     }
     if token.kind == 0 { return token; }
     if same(token.spelling, keyword) {
@@ -125,7 +124,7 @@ fn recognized_type(ctx: Core, token: Token) -> Parsed effects {} {
     let next = scan(ctx.source, token.end);
     if builtin_enum_name(token.spelling) && same(next.spelling, "<") { return builtin_type_arguments(ctx, token.spelling, next); }
     if source_is_project(ctx.source) && same(next.spelling, ".") {
-        let target = find_module(ctx.source, scan(ctx.source, 0), token.spelling);
+        let target = find_module(ctx.source, token.spelling);
         if target.name.kind == 0 {
             let issue = error_at(token.start, pair("unknown module ", token.spelling));
         }
