@@ -104,8 +104,7 @@ private fn response_message(value: String, method: String, status: Int, first: I
   max_header: Int, limit: Int, eof: Bool) -> Result<Response, Error> effects {}
   decreases 7 * text.length(value) + 89;
 {
-  let no_body = method == "HEAD" || status < 200 || status == 204 || status == 304
-  || (method == "CONNECT" && status < 300);
+  let no_body = method == "HEAD" || body_forbidden(status, method);
   return if (first < 0 || end < first + 2 || end > text.length(value)) { Result::<Response, Error>.Err(Error.Malformed) }
   else { match (payload(value, end, size, chunked, max_header, limit, eof, true, no_body)) {
       Failed(reason) => Result::<Response, Error>.Err(reason),
@@ -167,4 +166,65 @@ fn header_at(value: String, first: Int) -> Option<Field> effects {}
     Pending => Option::<Field>.None,
     Broken => Option::<Field>.None,
   };
+}
+
+private fn body_forbidden(status: Int, method: String) -> Bool effects {} {
+  return status < 200 || status == 204 || status == 304 || (method == "CONNECT" && 200 <= status && status < 300);
+}
+
+private fn digits(value: Int) -> String effects {}
+  decreases value;
+  requires value >= 0;
+{
+  let last = bytes.from_byte(48 + value % 10);
+  return if (value < 10) { last } else { digits(value / 10) + last };
+}
+
+private fn length_header(value: String) -> String effects {}
+  decreases text.length(value) + 1;
+{
+  return "Content-Length: " + digits(text.length(value)) + "\r\n";
+}
+
+private fn supported_headers(value: String, needs_host: Bool) -> Bool effects {}
+  decreases 8 * text.length(value) + 150;
+{
+  return match (http_head.headers(value, 0, text.length(value), 0, needs_host)) {
+    Frame(end, size, chunked) => end == text.length(value) && size < 0 && !chunked,
+    Pending => false,
+    Broken => false,
+    Unsupported => false,
+  };
+}
+
+private fn line_boundary(fields: String) -> Bool effects {} {
+  let end = text.length(fields);
+  return end == 0 || (end >= 2 && text.byte(fields, end - 2) == 13 && text.byte(fields, end - 1) == 10);
+}
+
+private fn valid_target(value: String) -> Bool effects {}
+  decreases text.length(value) + 1;
+{
+  return text.length(value) > 0 && http_syntax.target_bytes(value, 0, text.length(value));
+}
+
+fn encode_request(method: String, target: String, host: String, fields: String, body: String) -> Result<String, Error> effects {} {
+  let headers = "Host: " + host + "\r\n" + fields;
+  return if (text.length(method) == 0 || !http_syntax.token(method, 0, text.length(method))
+    || !valid_target(target) || !valid_target(host) || !line_boundary(fields)) {
+    Result::<String, Error>.Err(Error.Malformed)
+  } else { if (supported_headers(headers + "\r\n", true)) {
+      Result::<String, Error>.Ok(method + " " + target + " HTTP/1.1\r\n" + headers + length_header(body) + "\r\n" + body)
+    } else { Result::<String, Error>.Err(Error.Malformed) } };
+}
+
+fn encode_response(status: Int, request_method: String, fields: String, body: String) -> Result<String, Error> effects {} {
+  let empty = body_forbidden(status, request_method);
+  let content = if (empty) { "" } else { length_header(body) };
+  let message_body = if (request_method == "HEAD") { "" } else { body };
+  return if (status < 100 || status > 599 || ((empty || status == 205) && text.length(body) != 0) || !line_boundary(fields)) {
+    Result::<String, Error>.Err(Error.Malformed)
+  } else { if (supported_headers(fields + "\r\n", false)) {
+      Result::<String, Error>.Ok("HTTP/1.1 " + digits(status) + " \r\n" + fields + content + "\r\n" + message_body)
+    } else { Result::<String, Error>.Err(Error.Malformed) } };
 }

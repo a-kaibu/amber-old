@@ -153,6 +153,42 @@ def check(host):
         assert response(head + b"following octets", method=method, body_limit=0) == accepted_response(
             status, header_fields, b"", len(head))
 
+    def rendered(result):
+        assert result["tag"] == "Ok", result
+        data, = result["values"]
+        return data.encode() if isinstance(data, str) else bytes.fromhex(data["bytes"])
+
+    body = b"binary:\xff\0"
+    extra = b"Content-Type: application/octet-stream\r\n"
+    length = f"Content-Length: {len(body)}\r\n".encode()
+    data = rendered(call(host, "encode_request", "POST", "/upload", "example.org", extra, body))
+    fields = b"Host: example.org\r\n" + extra + length
+    assert data == b"POST /upload HTTP/1.1\r\n" + fields + b"\r\n" + body
+    assert request(data) == accepted_request("POST", "/upload", fields, body, len(data))
+    for header in (b"Host: duplicate\r\n", b"Content-Length: 0\r\n", b"Transfer-Encoding: chunked\r\n",
+                   b"X-No-Line-End: test", b"\r\n"):
+        assert call(host, "encode_request", "POST", "/", "example.org", header, body) == tag("Err", "Malformed")
+    assert call(host, "encode_request", "POST", "/", b"example.org\r\nX: extra", extra, body) == tag("Err", "Malformed")
+    assert call(host, "encode_request", "POST", "/bad target", "example.org", extra, body) == tag("Err", "Malformed")
+
+    for method, status, offered, emitted, declared in (
+        ("GET", 200, body, body, length),
+        ("HEAD", 200, body, b"", length),
+        ("GET", 204, b"", b"", b""),
+        ("GET", 205, b"", b"", b"Content-Length: 0\r\n"),
+        ("GET", 304, b"", b"", b""),
+        ("CONNECT", 200, b"", b"", b""),
+    ):
+        data = rendered(call(host, "encode_response", status, method, extra, offered))
+        assert data == f"HTTP/1.1 {status} \r\n".encode() + extra + declared + b"\r\n" + emitted
+        reference = http.client.HTTPResponse(Socket(data), method=method)
+        reference.begin()
+        assert reference.status == status and reference.read() == emitted
+        assert response(data, method=method, eof=True) == accepted_response(status, extra + declared, emitted, len(data))
+    for method, status in (("GET", 99), ("GET", 204), ("GET", 205), ("GET", 304), ("CONNECT", 200)):
+        assert call(host, "encode_response", status, method, extra, body) == tag("Err", "Malformed")
+    assert call(host, "encode_response", 200, "GET", b"Content-Length: 0\r\n", body) == tag("Err", "Malformed")
+
 
 source = """module probe layer app;
 
@@ -166,6 +202,14 @@ fn read_response(value: String, method: String, eof: Bool, head: Int, body: Int)
 
 fn header_at(value: String, first: Int) -> Option<http.Field> effects {} {
   return http.header_at(value, first);
+}
+
+fn encode_request(method: String, target: String, host: String, fields: String, body: String) -> Result<String, http.Error> effects {} {
+  return http.encode_request(method, target, host, fields, body);
+}
+
+fn encode_response(status: Int, method: String, fields: String, body: String) -> Result<String, http.Error> effects {} {
+  return http.encode_response(status, method, fields, body);
 }
 """
 
@@ -197,4 +241,4 @@ with tempfile.TemporaryDirectory(prefix="stdlib-http-", dir="build") as director
                  [node, "standalone/tests/browser-command.mjs", str(browser.resolve())]):
         check(host)
 
-print(f"HTTP/1.1 request and response framing passed on native, Preview 3 and browser AOT ({obligations} audited obligations)")
+print(f"HTTP/1.1 framing and encoding passed on native, Preview 3 and browser AOT ({obligations} audited obligations)")

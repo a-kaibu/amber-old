@@ -273,6 +273,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("base64")
         || names.contains("deflate_huffman")
         || names.contains("deflate_write")
+        || names.contains("http")
         || names.contains("sha256")
         || names.contains("utf8")
         || names.contains("zstd")

@@ -356,6 +356,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 固定長と chunked の本体を読み取り、chunked の拡張とトレーラーの構文も検査します。本体の上限は復号後に適用し、ヘッダーの上限は最初のヘッダー部、各チャンクのサイズ行、トレーラー部に適用します。重複した `Content-Length`、`Content-Length` と `Transfer-Encoding` の併用、不正な改行はエラーになります。本体を持たないレスポンスはヘッダー末尾で読み取りを終えます。 [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) [RFC 9112 §6.3・§7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
 
+`http.encode_request(method, target, host, fields, body)` と `http.encode_response(status, request_method, fields, body)` は HTTP/1.1 のバイト列を生成します。`fields` には CRLF で終わる追加ヘッダーを並べます。エンコーダーがリクエストの `Host` と、必要な場合の `Content-Length` を組み立て、競合するフレーミング指定や不正なヘッダーを拒否します。HEAD のレスポンスでは `body` の長さを `Content-Length` に使い、ヘッダーだけを出力します。 [RFC 9112 §3・§6](https://www.rfc-editor.org/rfc/rfc9112.html#section-3)
+
 `xxhash.xxh64(value)` と `xxhash.xxh64_seed(value, seed)` はバイト列の XXH64 を返します。seed を省略する場合は 0 です。`Word` は 0 以上 2⁶⁴ 未満の整数です。 [xxHash の XXH64 仕様](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md#xxh64-algorithm-description)
 
 `stdlib` で `gzip` を選ぶと、`gzip.compress(value)` でバイナリを含む `String` を単一の gzip メンバーに符号化できます。LZ77 の一致を固定 Huffman ブロックとして符号化し、出力が小さくなる場合に採用します。ほかの入力には非圧縮 DEFLATE ブロックを使います。`gzip.decompress(input, limit)` は非圧縮ブロック、固定および動的 Huffman ブロックを展開し、同じメンバー内ではブロックをまたぐ最大32 KiB の履歴参照を処理します。連結メンバーは順に展開し、出力全体に上限を適用します。gzip ヘッダーの補助フィールドとヘッダー CRC、各メンバーの CRC-32 と ISIZE も検査します。 [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html) [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952.html)
