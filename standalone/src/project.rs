@@ -55,7 +55,7 @@ pub fn init(directory: &Path) -> Answer<()> {
     Ok(())
 }
 
-fn unique_policy_map<'de, D, T>(input: D) -> Result<BTreeMap<String, T>, D::Error>
+pub(crate) fn unique_policy_map<'de, D, T>(input: D) -> Result<BTreeMap<String, T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -369,7 +369,14 @@ fn policy_header(policy: &Policy) -> Answer<String> {
         let effects = policy_items(&layer.effects, |value| {
             matches!(
                 value,
-                "Clock" | "Random" | "Schedule" | "Storage" | "Network" | "Process" | "Foreign"
+                "Clock"
+                    | "Random"
+                    | "Schedule"
+                    | "Storage"
+                    | "Network"
+                    | "Process"
+                    | "Foreign"
+                    | "FileSystem"
             )
         })?;
         output.push_str(&format!("{name}\t{dependencies}\t{effects}\n"));

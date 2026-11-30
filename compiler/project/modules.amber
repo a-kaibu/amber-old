@@ -304,6 +304,9 @@ fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effe
     if same(prefix_token.spelling, "text") && same(member.spelling, "slice") {
         return verified_text_slice(ctx, after);
     }
+    if (same(prefix_token.spelling, "fs") && same(member.spelling, "read")) {
+      return file_read(ctx, member, after);
+    }
     let name = three(prefix_token.spelling, ".", member.spelling);
     return plain_term(error_at(prefix_token.start, pair("unknown qualified expression ", name)), "", "", "", member);
 }

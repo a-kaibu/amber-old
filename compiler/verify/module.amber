@@ -185,6 +185,7 @@ fn verification_context(source: String, start: Token) -> Core effects {} {
 }
 
 fn verified_executable(source: String, program: VerifiedModule) -> String effects {} {
+    let supported = require_go_effects(source, scan(source, 0), false);
     let targets = three("}, map[string]uint64{\n", program.boolean_entries, "}, map[string]string{\n");
     let testing = three("}, map[string]amber.TestTarget{\n", program.tests, "}) }\n");
     let dispatch = three("func main() { amber.SimulationMainWithTests(map[string]amber.SimulationEntry{\n", program.entries, three(targets, program.fault_entries, testing));

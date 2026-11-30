@@ -2,8 +2,30 @@ fn effect_supported(name: String) -> Bool effects {} {
     return same(name, "Storage") || simulation_effect(name);
 }
 
+fn require_go_effects(source: String, token: Token, inside: Bool) -> String effects {} {
+  if (token.kind == 0) { return ""; }
+  if (inside && token.kind == 1 && same(token.spelling, "FileSystem")) {
+    return text.fail("E_GO_EFFECT: FileSystem requires the Amber runtime");
+  }
+  let next = scan(source, token.end);
+  if (token.kind == 1 && same(token.spelling, "effects") && same(next.spelling, "{")) {
+    return require_go_effects(source, scan(source, next.end), true);
+  }
+  return require_go_effects(source, next, inside && !same(token.spelling, "}"));
+}
+
 fn simulation_effect(name: String) -> Bool effects {} {
+    if (same(name, "FileSystem")) { return true; }
     return same(name, "Clock") || same(name, "Random") || same(name, "Schedule") || same(name, "Network") || same(name, "Process") || same(name, "Foreign");
+}
+
+fn file_read(ctx: Core, member: Token, open: Token) -> Term effects {} {
+  let allowed = require_effect(ctx, member, "FileSystem");
+  let args = enum_arguments(ctx, "String ", take(ctx.source, open, "("));
+  let site = text.quote(effect_site(ctx, member));
+  let legacy = three("amber.FileRead(", text.slice(args.go_code, 2, text.length(args.go_code)), ")");
+  return new Term(effect_code(ctx, "sim.file_read", args.go_code, legacy),
+    smt_unary("amber_file_read", site), option_type("String"), args.safe, args.next, args.state_after, args.moves);
 }
 
 fn function_effects(source: String, token: Token) -> Parsed effects {} {
@@ -79,5 +101,9 @@ fn simulation_smt(names: String) -> String effects {} {
     if !simulation_effects(names) { return ""; }
     let scheduling = "(declare-fun amber_schedule_state (String) (Array Int Int))\n";
     let nodes = "(declare-fun amber_node_bool (String) Bool)\n(declare-fun amber_node_option (String) (AmberOption Int))\n";
-    return three("(declare-fun amber_clock (String) Int)\n(declare-fun amber_roll (String) Int)\n", scheduling, nodes);
+    let shared = three("(declare-fun amber_clock (String) Int)\n(declare-fun amber_roll (String) Int)\n", scheduling, nodes);
+    if (has_word(names, "FileSystem")) {
+      return pair(shared, "(declare-fun amber_file_read (String) (AmberOption String))\n");
+    }
+    return shared;
 }

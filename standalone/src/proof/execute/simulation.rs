@@ -7,8 +7,10 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod files;
 mod network;
 mod storage;
+use files::Files;
 use network::{Network, Udp};
 pub use storage::Storage;
 
@@ -47,6 +49,7 @@ pub struct EffectSources<'a> {
     pub clock: Clock,
     pub random: Random,
     pub udp: Option<&'a Path>,
+    pub files: Option<&'a Path>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -200,6 +203,7 @@ pub(super) struct Simulation<'a> {
     random_source: Random,
     network: Network,
     udp: Option<Udp>,
+    files: Files,
     time: BigInt,
     random: u32,
     scheduler: u32,
@@ -237,6 +241,9 @@ impl<'a> Simulation<'a> {
         if expected.is_some() && sources.udp.is_some() {
             return Err("E_NETWORK: --network and --replay cannot be combined".into());
         }
+        if expected.is_some() && sources.files.is_some() {
+            return Err("E_FILES: --files and --replay cannot be combined".into());
+        }
         let network = expected.map_or_else(
             || {
                 if sources.udp.is_some() {
@@ -262,6 +269,11 @@ impl<'a> Simulation<'a> {
             network,
             // Replay uses the recorded mode and events without opening sockets.
             udp: sources.udp.map(Udp::open).transpose()?,
+            files: sources
+                .files
+                .map(Files::open)
+                .transpose()?
+                .unwrap_or_default(),
             time: CLOCK_EPOCH.into(),
             random: seed,
             scheduler: seed ^ 0x9e3779b9,
@@ -422,6 +434,12 @@ impl<'a> Simulation<'a> {
     }
 
     pub(super) fn effect(&mut self, name: &str, args: Vec<Value>) -> Answer<Value> {
+        if name == "sim.file_read" {
+            let [Value::Text(key)] = args.as_slice() else {
+                return Err("invalid file read arguments".into());
+            };
+            return self.file_read(key);
+        }
         let arguments = args.iter().map(scalar_json).collect::<Answer<Vec<_>>>()?;
         let ints = args
             .into_iter()
@@ -493,6 +511,41 @@ impl<'a> Simulation<'a> {
             _ => return Err(format!("invalid simulation effect {name}")),
         };
         self.record(name, arguments, event_json(&result)?);
+        Ok(result)
+    }
+
+    pub(super) fn file_read(&mut self, key: &[u8]) -> Answer<Value> {
+        const EFFECT: &str = "sim.file_read";
+        const INVALID: &str = "E_REPLAY_FILES: missing or invalid fs.read";
+        let arguments = vec![crate::text::to_json(key)];
+        let value = if self.expected.is_some() {
+            let recorded = self.recorded_value(EFFECT, &arguments).ok_or(INVALID)?;
+            if recorded.as_str() == Some("None") {
+                None
+            } else {
+                let [value] = recorded
+                    .as_object()
+                    .filter(|fields| {
+                        fields.len() == 2
+                            && fields.get("tag").and_then(Json::as_str) == Some("Some")
+                    })
+                    .and_then(|fields| fields.get("values"))
+                    .and_then(Json::as_array)
+                    .map(Vec::as_slice)
+                    .ok_or(INVALID)?
+                else {
+                    return Err(INVALID.into());
+                };
+                Some(crate::text::from_json(value.clone()).map_err(|_| INVALID)?)
+            }
+        } else {
+            self.files.read(key)?
+        };
+        let result = match value {
+            Some(value) => Value::Variant("amber_some".into(), vec![Value::Text(value.into())]),
+            None => Value::Variant("amber_none".into(), Vec::new()),
+        };
+        self.record(EFFECT, arguments, event_json(&result)?);
         Ok(result)
     }
 
@@ -636,6 +689,9 @@ fn event_json(value: &Value) -> Answer<Json> {
     match value {
         Value::Variant(symbol, fields) => match (symbol.as_str(), fields.as_slice()) {
             ("amber_none", []) => Ok(json!("None")),
+            ("amber_some", [Value::Text(bytes)]) => {
+                Ok(json!({"tag":"Some", "values":[crate::text::to_json(bytes)]}))
+            }
             ("amber_some", [value]) => Ok(json!({"tag":"Some", "values":[scalar_json(value)?]})),
             _ => Err("invalid variant in simulation trace".into()),
         },

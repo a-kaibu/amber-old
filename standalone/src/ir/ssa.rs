@@ -75,7 +75,10 @@ impl Module {
                     index,
                     import as i32,
                     import.arguments(),
-                    matches!(import.result(), super::CommandResult::OptionInt),
+                    matches!(
+                        import.result(),
+                        super::CommandResult::OptionInt | super::CommandResult::OptionText
+                    ),
                 )
             })
             .chain(self.integer_words.iter().flat_map(|words| {

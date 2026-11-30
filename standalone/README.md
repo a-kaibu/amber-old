@@ -244,6 +244,18 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 `run PROJECT FUNCTION --storage FILE` と `APPLICATION --storage FILE` は、検証済みプログラムの `Storage` をローカルファイルに保存します。Preview 3 ではファイルのあるディレクトリを Wasmtime の `--dir` で公開します。実行がエラーなく完了した時点で書き込みを反映します。トレースには実行が参照した初期値が含まれるため、`--replay` ではファイルを指定せずに再現できます。
 
+`fs.read(name)` は `FileSystem` エフェクトを宣言する関数で使えます。プロジェクトではレイヤーの `effects` にも `FileSystem` を指定します。`run PROJECT --files MANIFEST`、`run PROJECT FUNCTION --files MANIFEST`、および `APPLICATION --files MANIFEST` は、実行側で指定した名前ごとの読み取り先を提供します。名前が登録されていない場合や登録先のファイルが見つからない場合は `None`、空ファイルは空の `String` を含む `Some` になります。
+
+```json
+{
+  "settings": {"file": "settings.json"},
+  "example": {"text": "雪"},
+  "packet": {"bytes": "00ff"}
+}
+```
+
+`file` の相対パスはマニフェストのあるディレクトリを基準に解決します。Preview 3 では Wasmtime の `--dir` で対象を公開します。`text` と `bytes` は固定入力を提供します。トレースは読み取りの名前と結果を保持し、`--replay` はその読み取りをディスクにアクセスせず再現します。x86-64 Windows と Preview 3 の AOT 成果物はマニフェストから読み取れます。ブラウザー AOT はトレースを再生できます。
+
 ネイティブ版のパッチ・整形・永続ストレージは OS のファイルロックを使い、中断されたネイティブ書き込みのマーカーを次回に回収します。ネイティブ版は、WASI 版と排他制御を共有するマーカーをハードリンクで公開します。WASI 上の中断や旧版から空のロックファイルが残った場合は、対象への書き込みをすべて停止してから、`E_CONCURRENT` が示すマーカーを削除して再実行します。WASI のマーカーには取得時刻が記録されます。
 
 `--wall-clock` を指定すると、ネイティブ実行器と Preview 3 の `Clock` はホストの Unix 時刻を秒単位で読みます。時刻の下限は既存の契約どおり 1700000000 秒です。`--replay` はトレースから時刻を復元します。

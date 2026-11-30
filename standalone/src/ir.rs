@@ -42,6 +42,7 @@ pub(crate) enum CommandImport {
     ForeignBoolRead,
     ForeignIntCommit,
     ForeignBoolCommit,
+    FileRead,
 }
 
 pub(crate) const COMMAND_FAILED: i32 = -1;
@@ -52,10 +53,11 @@ pub(crate) enum CommandResult {
     Int,
     Bool,
     OptionInt,
+    OptionText,
 }
 
 impl CommandImport {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::Clock,
         Self::Random,
         Self::Load,
@@ -77,6 +79,7 @@ impl CommandImport {
         Self::ForeignBoolRead,
         Self::ForeignIntCommit,
         Self::ForeignBoolCommit,
+        Self::FileRead,
     ];
 
     pub(crate) fn symbol(self) -> &'static str {
@@ -102,6 +105,7 @@ impl CommandImport {
             Self::ForeignBoolRead => "__amber_aot_foreign_bool_read",
             Self::ForeignIntCommit => "__amber_aot_foreign_int_commit",
             Self::ForeignBoolCommit => "__amber_aot_foreign_bool_commit",
+            Self::FileRead => "__amber_aot_file_read",
         }
     }
 
@@ -116,6 +120,7 @@ impl CommandImport {
             Self::Alive => "sim.alive",
             Self::GetLocal => "sim.get_local",
             Self::PutLocal => "sim.put_local",
+            Self::FileRead => "sim.file_read",
             _ => return None,
         })
     }
@@ -133,6 +138,7 @@ impl CommandImport {
 
     pub(crate) fn argument_kinds(self) -> &'static [&'static str] {
         match self {
+            Self::FileRead => &["String"],
             Self::Clock
             | Self::Random
             | Self::StartGroup
@@ -167,6 +173,7 @@ impl CommandImport {
             | Self::Schedule
             | Self::ForeignIntRead => CommandResult::Int,
             Self::Receive | Self::GetLocal => CommandResult::OptionInt,
+            Self::FileRead => CommandResult::OptionText,
             _ => CommandResult::Bool,
         }
     }
@@ -182,6 +189,7 @@ impl CommandImport {
                     | Self::PutLocal
                     | Self::StartGroup
                     | Self::Schedule
+                    | Self::FileRead
             )
     }
 
@@ -762,6 +770,22 @@ impl Program {
         target: &str,
         encoder: &aot::Encoder<'_, '_>,
     ) -> Answer<Vec<u8>> {
+        if module
+            .imports
+            .values()
+            .any(|import| *import == CommandImport::FileRead)
+            && !matches!(
+                target,
+                "x86_64-windows"
+                    | "wasm32-wasip3"
+                    | "wasm32-wasi"
+                    | "wasm32-browser"
+            )
+        {
+            return Err(format!(
+                "E_AOT_ENTRY: {target} has no AOT file effect runtime"
+            ));
+        }
         match target {
             "x86_64-linux" | "aarch64-linux" | "x86_64-windows" | "aarch64-windows"
             | "aarch64-macos" => aot::native_command::emit(target, module, descriptor, encoder),

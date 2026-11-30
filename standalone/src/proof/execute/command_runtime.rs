@@ -406,6 +406,9 @@ impl Context<'_, '_, '_> {
                 self.simulation.stored(&self.decode_word(words[0])?),
             )),
             Some(Import::StartGroup) => Ok(Value::Int(self.simulation.start_group().into())),
+            Some(Import::FileRead) => {
+                self.simulation.file_read(self.text.get(words[0])?.as_ref())
+            }
             Some(Import::Schedule) => {
                 let group = u64::try_from(self.decode_word(words[0])?)
                     .map_err(|_| "invalid scheduler group")?;
@@ -482,6 +485,10 @@ impl Context<'_, '_, '_> {
                 ("amber_none", []) => Ok(0),
                 ("amber_some", [Value::Int(value)]) => {
                     self.payload = self.encode_word(value.clone())?;
+                    self.encode_word(1.into())
+                }
+                ("amber_some", [Value::Text(value)]) => {
+                    self.payload = self.text.insert(Rc::from(value.as_ref()))?;
                     self.encode_word(1.into())
                 }
                 _ => Err("invalid native command option result".into()),

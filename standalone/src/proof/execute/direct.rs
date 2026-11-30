@@ -580,7 +580,7 @@ impl<'a> Lower<'a> {
         if function.scenario.is_some()
             || function.effects.iter().any(|effect| match effect.as_str() {
                 "Clock" | "Random" | "Storage" => self.target.is_none(),
-                "Network" | "Process" | "Schedule" | "Foreign" => {
+                "Network" | "Process" | "Schedule" | "Foreign" | "FileSystem" => {
                     !self.target.is_some_and(crate::ir::supports_managed_command)
                 }
                 _ => true,
@@ -829,8 +829,13 @@ impl<'a> Lower<'a> {
                     return Err("incorrect direct effect arity".into());
                 }
                 let mut call = vec![json!("call"), json!(["get", import.symbol()])];
-                for argument in arguments {
-                    call.push(self.expression(argument, scope, Some(&int_layout()))?.code);
+                for (argument, kind) in arguments.iter().zip(import.argument_kinds()) {
+                    let layout = if *kind == "String" {
+                        text_layout()
+                    } else {
+                        int_layout()
+                    };
+                    call.push(self.expression(argument, scope, Some(&layout))?.code);
                 }
                 self.imports.insert(import);
                 let layout = command_layout(import.result());
@@ -1348,7 +1353,7 @@ fn command_layout(result: CommandResult) -> Layout {
     match result {
         CommandResult::Int => int_layout(),
         CommandResult::Bool => bool_layout(),
-        CommandResult::OptionInt => Layout::Enum {
+        CommandResult::OptionInt | CommandResult::OptionText => Layout::Enum {
             variants: BTreeMap::from([
                 (
                     "None".into(),
@@ -1361,7 +1366,11 @@ fn command_layout(result: CommandResult) -> Layout {
                     "Some".into(),
                     Constructor {
                         symbol: "amber_some".into(),
-                        fields: vec![int_layout()],
+                        fields: vec![if matches!(result, CommandResult::OptionText) {
+                            text_layout()
+                        } else {
+                            int_layout()
+                        }],
                     },
                 ),
             ]),

@@ -37,6 +37,13 @@ impl<'a> Options<'a> {
             } else if argument == Path::new("--network") && options.sources.udp.is_none() {
                 options.sources.udp =
                     Some(arguments.next().ok_or("missing --network file")?.as_path());
+            } else if argument == Path::new("--files") && options.sources.files.is_none() {
+                options.sources.files = Some(
+                    arguments
+                        .next()
+                        .ok_or("missing --files manifest")?
+                        .as_path(),
+                );
             } else if argument == Path::new("--wall-clock")
                 && options.sources.clock == Clock::Simulated
             {
