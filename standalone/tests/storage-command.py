@@ -1,0 +1,145 @@
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+amber, wasmtime, component = sys.argv[1:4]
+native = [amber]
+wasi = [wasmtime, "run", "--dir", ".", component]
+target = ("--target", "x86_64-linux")
+
+
+def run(command, *arguments, request=None, error=None):
+    result = subprocess.run(
+        [*command, *map(str, arguments)],
+        input=json.dumps(request).encode() if request is not None else None,
+        capture_output=True, timeout=60, env={**os.environ, "PATH": ""},
+    )
+    if error:
+        assert result.returncode != 0 and error.encode() in result.stderr and not result.stdout, result
+    else:
+        assert result.returncode == 0, result
+    return result.stdout
+
+
+def request(function, *args, **fields):
+    return dict(function=function, args=args, trace=True, seed=23, **fields)
+
+
+with (
+    tempfile.TemporaryDirectory(prefix="storage-command-", dir="build") as directory,
+    tempfile.TemporaryDirectory(prefix="storage-state-") as state_directory,
+):
+    work = Path(directory)
+    if work.is_absolute():
+        work = work.relative_to(Path.cwd())
+    inventory = work / "inventory"
+    shutil.copytree("examples/verified/inventory", inventory)
+    source = inventory / "inventory.amber"
+    source.write_text(source.read_text().replace("private fn checkout(", "fn checkout("))
+    alternate = work / "alternate"
+    machine = work / "checkout"
+    oracle = work / "oracle"
+    entry = ("--aot", "--entry", "inventory.checkout", *target)
+    run(native, "build", inventory, *entry, "-o", machine)
+    run(wasi, "build", inventory, *entry, "-o", alternate)
+    assert machine.read_bytes() == alternate.read_bytes()
+    assert b"amber-application-v1" not in machine.read_bytes()
+    run(native, "build", inventory, *target, "-o", oracle)
+    for plan, outcome, writes in [(None, True, 2), ([1], False, 1), ({"write": [2]}, True, 3),
+                                  ([3, 2], False, 3), ({"write": [4294967295]}, True, 2)]:
+        message = request("inventory.checkout", faults=plan)
+        answer = run([machine], request=message)
+        assert answer == run([oracle], request=message)
+        record = json.loads(answer)
+        assert record["result"] is outcome and len(record["trace"]) == writes
+
+    for plan in ([0], [1, 1], [-1], [4294967296], {"write": [2], "write-bis": []}):
+        run([machine], request=request("inventory.checkout", faults=plan), error="E_FAULT_PLAN")
+
+    source = work / "commands.amber"
+    source.write_text("""module storage_commands layer app;
+type Word = Int where self >= -9223372036854775808 && self <= 9223372036854775807;
+fn write(key: Word, value: Word) -> Bool effects {Storage} { return sim.save(key, value); }
+fn read(key: Word) -> Int effects {Storage} { return sim.load(key); }
+fn write_and_read(key: Word, value: Word) -> Int effects {Storage}
+    ensures result == value;
+{
+    let saved = sim.save(key, value);
+    return sim.load(key);
+}
+""")
+    products = {name: [work / name] for name in ("read", "write", "write_and_read")}
+    for name, product in products.items():
+        run(native, "build", source, "--aot", "--entry", name, *target, "-o", *product)
+    run(native, "build", source, *target, "-o", oracle)
+    reader, writer, guaranteed = (products[name] for name in ("read", "write", "write_and_read"))
+    state = Path(state_directory) / "state.json"
+    marker = Path(str(state) + ".amber-lock")
+    kernel = Path(str(marker) + ".native")
+    options = ("--storage", state)
+    run([oracle], *options, request=request("write", -11, 34))
+    run([oracle], *options, request=request("write", 0, 9223372036854775807))
+    state.chmod(0o640)
+    raw = state.read_bytes()
+    notice = request("read", -11)
+    recorded = run(reader, *options, request=notice)
+    assert recorded == run([oracle], *options, request=notice)
+    assert json.loads(recorded)["initial_storage"] == [["-11", "34"]]
+    capture = work / "capture.json"
+    capture.write_bytes(recorded)
+    assert run([oracle], "--replay", capture, request=notice) == recorded
+    assert state.read_bytes() == raw
+
+    inode = state.stat().st_ino
+    run(writer, *options, request=request("write", -11, 34))
+    assert state.stat().st_ino == inode
+    run(writer, *options, request=request("write", -11, 0, faults=[1]))
+    assert state.read_bytes() == raw
+    run(guaranteed, *options, request=request("write_and_read", -11, 900, faults=[1]),
+        error="E_FAULT_CONTRACT")
+    assert state.read_bytes() == raw and not marker.exists()
+    change = run(guaranteed, *options, request=request("write_and_read", -11, -9223372036854775808))
+    assert json.loads(change)["result"] == -9223372036854775808
+    assert "initial_storage" not in json.loads(change)
+    assert run(reader, *options, request=notice) == run([oracle], *options, request=notice)
+    run(writer, *options, request=request("write", -11, 0))
+    assert state.read_bytes() == b'{"format":"amber-storage-v1","entries":[["0","9223372036854775807"]]}\n'
+    assert state.stat().st_mode & 0o777 == 0o640
+
+    marker.write_text("amber-lock-v2 native\n")
+    with kernel.open("r+") as active:
+        fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(writer, *options, request=request("write", 1, 3), error="E_CONCURRENT")
+        run([oracle], *options, request=request("write", 1, 3), error="E_CONCURRENT")
+        assert marker.read_text() == "amber-lock-v2 native\n"
+    run(writer, *options, request=request("write", 1, 3))
+    assert not marker.exists()
+    marker.write_text("amber-lock-v2 wasi started=1\n")
+    run(writer, *options, request=request("write", 1, 4), error="E_CONCURRENT")
+    assert marker.read_text() == "amber-lock-v2 wasi started=1\n"
+    marker.unlink()
+
+    for invalid in ([["1", "9223372036854775808"]], [["-0", "1"]], [["1", "0"], ["1", "2"]]):
+        state.write_text(json.dumps(dict(entries=invalid, format="amber-storage-v1")))
+        raw = state.read_bytes()
+        run(writer, *options, request=request("write", 2, 3), error="E_STORAGE")
+        assert state.read_bytes() == raw and not marker.exists()
+
+    entries = [[str(key), str(key + 501)] for key in range(-250, 251)]
+    state.write_text(json.dumps(dict(entries=entries, format="amber-storage-v1")))
+    update = request("write", -31, -4321)
+    run(writer, *options, request=update)
+    entries[-31 + 250][1] = "-4321"
+    assert json.loads(state.read_bytes())["entries"] == entries
+    link = state.with_name("symlink.json")
+    link.symlink_to(state.name)
+    run(writer, "--storage", link, request=update, error="E_STORAGE")
+    assert link.is_symlink() and json.loads(state.read_bytes())["entries"] == entries
+
+print("Amber AOT storage matched the verified runtime, including faults, snapshots and ownership")

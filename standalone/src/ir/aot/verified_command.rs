@@ -25,6 +25,7 @@ pub(in crate::ir) fn emit(
     prefix.extend(command.name.as_bytes());
     prefix.push(0);
     let output = prefix.len();
+    prefix.push(u8::from(command.fault_safe));
     prefix.extend(&command.output);
     let imports = module
         .imports
@@ -80,9 +81,18 @@ fn append_import(prefix: &mut Vec<u8>, import: CommandImport) {
     // Amber uses its own stack ABI. Align it before calling the runner's C ABI.
     prefix.extend([0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0]); // push rbp; mov rbp,rsp; and rsp,-16
     prefix.extend([0x4c, 0x89, 0xe7]); // mov rdi, r12 (runtime context)
+    let arguments = import.arguments();
+    if arguments >= 1 {
+        prefix.extend([0x48, 0x8b, 0x75, (8 + arguments * 8) as u8]); // mov rsi, [rbp + first argument]
+    }
+    if arguments == 2 {
+        prefix.extend([0x48, 0x8b, 0x55, 16]); // mov rdx, [rbp + second argument]
+    }
     let offset = match import {
         CommandImport::Clock => 0,
         CommandImport::Random => 8,
+        CommandImport::Load => 16,
+        CommandImport::Save => 24,
     };
     prefix.extend([0x41, 0xff, 0x54, 0x24, offset, 0xc9, 0xc3]); // call [r12 + offset]; leave; ret
 }

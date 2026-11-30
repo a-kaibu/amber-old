@@ -3,15 +3,49 @@ typedef unsigned long u64;
 typedef long i64;
 #define CLOCK_EPOCH 1700000000UL
 
-struct runtime;
+struct cell;
+struct cell_page;
+struct trace_page;
+struct snapshot {
+    char *bytes;
+    u64 length;
+    unsigned mode;
+};
+
+struct storage_file {
+    const char *path, *marker, *pending, *temporary;
+    i64 kernel_lock;
+    int marker_owned, pending_owned, temporary_owned;
+    struct snapshot original;
+};
+
+struct runtime {
+    /* These leading pointers are read by the generated import trampolines. */
+    i64 (*clock)(struct runtime *);
+    i64 (*roll)(struct runtime *);
+    i64 (*load)(struct runtime *, i64);
+    i64 (*save)(struct runtime *, i64, i64);
+    struct trace_page *first, *last;
+    struct cell_page *arena;
+    struct cell *cells, *failed_writes;
+    struct storage_file storage;
+    u64 time, writes, observed, changed;
+    unsigned random;
+    int trace;
+};
+
 typedef int (*checked_fn)(const i64 *, i64 *, struct runtime *);
 
-static inline i64 io(i64 service, i64 fd, const char *bytes, u64 length) {
+static inline i64 syscall3(i64 service, u64 first, u64 second, u64 third) {
     i64 result;
     __asm__ volatile ("syscall" : "=a"(result)
-                      : "0"(service), "D"(fd), "S"(bytes), "d"(length)
+                      : "0"(service), "D"(first), "S"(second), "d"(third)
                       : "rcx", "r11", "memory");
     return result;
+}
+
+static inline i64 io(i64 service, i64 fd, const char *bytes, u64 length) {
+    return syscall3(service, (u64)fd, (u64)bytes, length);
 }
 
 __attribute__((noreturn)) static void finish(int status) {
@@ -30,6 +64,29 @@ static int output(i64 fd, const char *bytes, u64 left) {
     return 1;
 }
 
+static void storage_release(struct runtime *runtime);
+
+__attribute__((noreturn)) static void runtime_error(struct runtime *runtime,
+                                                   const char *message, u64 length) {
+    storage_release(runtime);
+    output(2, message, length);
+    finish(1);
+}
+
+#define FAIL(runtime, message) runtime_error(runtime, message "\n", sizeof(message))
+
+static void *allocate(struct runtime *runtime, u64 capacity) {
+    i64 result;
+    register i64 flags __asm__("r10") = 0x22; /* private and anonymous */
+    register i64 fd __asm__("r8") = -1;
+    register i64 offset __asm__("r9") = 0;
+    __asm__ volatile ("syscall" : "=a"(result)
+                      : "0"(9L), "D"(0L), "S"(capacity), "d"(3L), "r"(flags), "r"(fd), "r"(offset)
+                      : "rcx", "r11", "memory");
+    if ((u64)result >= (u64)-4095L) FAIL(runtime, "amber: E_MEMORY: cannot allocate runtime memory");
+    return (void *)result;
+}
+
 static void write_stdout(const char *bytes, u64 length) {
     if (!output(1, bytes, length)) finish(1);
 }
@@ -44,21 +101,33 @@ __attribute__((noreturn)) static void input_error(void) {
 
 struct stream {
     char bytes[256];
+    const char *memory;
     u64 position, length;
+    struct runtime *runtime;
+    int fault;
 };
+
+__attribute__((noreturn)) static void stream_error(struct stream *stream) {
+    if (stream->memory) {
+        FAIL(stream->runtime, "amber: E_STORAGE: expected an amber-storage-v1 snapshot with signed 64-bit entries");
+    }
+    if (stream->fault) FAIL(stream->runtime, "amber: E_FAULT_PLAN: expected distinct positive 32-bit write numbers");
+    input_error();
+}
 
 static int peek(struct stream *stream) {
     if (stream->position == stream->length) {
+        if (stream->memory) return -1;
         i64 length;
         do {
             length = io(0, 0, stream->bytes, sizeof(stream->bytes));
         } while (length == -4);
         if (!length) return -1;
-        if (length < 0) input_error();
+        if (length < 0) stream_error(stream);
         stream->position = 0;
         stream->length = (u64)length;
     }
-    return (unsigned char)stream->bytes[stream->position];
+    return (unsigned char)(stream->memory ? stream->memory : stream->bytes)[stream->position];
 }
 
 static int take(struct stream *stream) {
@@ -76,28 +145,28 @@ static int space(struct stream *stream) {
 }
 
 static void expect(struct stream *stream, int expected) {
-    if (space(stream) != expected) input_error();
+    if (space(stream) != expected) stream_error(stream);
     take(stream);
 }
 
-static int hex(int value) {
+static int hex(struct stream *stream, int value) {
     if (value >= '0' && value <= '9') return value - '0';
     if (value >= 'a' && value <= 'f') return 10 + value - 'a';
     if (value >= 'A' && value <= 'F') return 10 + value - 'A';
-    input_error();
+    stream_error(stream);
 }
 
 /* Return -1 at the closing quote. Only the expected ASCII names can match. */
 static int character(struct stream *stream) {
     int value = take(stream);
     if (value == '"') return -1;
-    if (value < 32 || value > 127) input_error();
+    if (value < 32 || value > 127) stream_error(stream);
     if (value != '\\') return value;
     value = take(stream);
     if (value == '"' || value == '\\' || value == '/') return value;
-    if (value != 'u') input_error();
+    if (value != 'u') stream_error(stream);
     int decoded = 0;
-    for (int i = 0; i < 4; i++) decoded = decoded * 16 + hex(take(stream));
+    for (int i = 0; i < 4; i++) decoded = decoded * 16 + hex(stream, take(stream));
     return decoded;
 }
 
@@ -109,28 +178,34 @@ static int equal(const char *actual, unsigned length, const char *expected) {
     return i == length && !expected[i];
 }
 
-static int key(struct stream *stream) {
+static unsigned name_token(struct stream *stream, char *name, unsigned capacity) {
     expect(stream, '"');
-    char name[8];
     unsigned length = 0;
     int value;
     while ((value = character(stream)) >= 0) {
-        if (length == sizeof(name) || value > 127) input_error();
+        if (length == capacity || value > 127) stream_error(stream);
         name[length++] = (char)value;
     }
+    return length;
+}
+
+static int key(struct stream *stream) {
+    char name[8];
+    unsigned length = name_token(stream, name, sizeof(name));
     if (equal(name, length, "function")) return 1;
     if (equal(name, length, "args")) return 2;
     if (equal(name, length, "seed")) return 4;
     if (equal(name, length, "trace")) return 8;
-    input_error();
+    if (equal(name, length, "faults")) return 16;
+    stream_error(stream);
 }
 
 static void expect_name(struct stream *stream, const char *name) {
     expect(stream, '"');
     for (; *name; name++) {
-        if (character(stream) != *name) input_error();
+        if (character(stream) != *name) stream_error(stream);
     }
-    if (character(stream) != -1) input_error();
+    if (character(stream) != -1) stream_error(stream);
 }
 
 static int digit(int value) { return value >= '0' && value <= '9'; }
@@ -138,16 +213,16 @@ static int digit(int value) { return value >= '0' && value <= '9'; }
 static i64 integer(struct stream *stream) {
     int negative = space(stream) == '-';
     if (negative) take(stream);
-    if (!digit(peek(stream))) input_error();
+    if (!digit(peek(stream))) stream_error(stream);
     if (peek(stream) == '0') {
         take(stream);
-        if (digit(peek(stream))) input_error();
+        if (digit(peek(stream))) stream_error(stream);
         return 0;
     }
     u64 amount = 0, limit = 0x7fffffffffffffffUL + (u64)negative;
     while (digit(peek(stream))) {
         u64 value = (u64)(take(stream) - '0');
-        if (amount > (limit - value) / 10) input_error();
+        if (amount > (limit - value) / 10) stream_error(stream);
         amount = amount * 10 + value;
     }
     return (i64)(negative ? 0 - amount : amount);
@@ -155,7 +230,7 @@ static i64 integer(struct stream *stream) {
 
 static void word(struct stream *stream, const char *expected) {
     while (*expected) {
-        if (take(stream) != *expected++) input_error();
+        if (take(stream) != *expected++) stream_error(stream);
     }
 }
 
@@ -164,6 +239,8 @@ struct request {
     int trace;
 };
 
+static void read_faults(struct stream *stream);
+
 static void request(struct stream *stream, const char *name, i64 *inputs, u64 arity, struct request *call) {
     int seen = 0;
     call->seed = 1;
@@ -171,7 +248,7 @@ static void request(struct stream *stream, const char *name, i64 *inputs, u64 ar
     expect(stream, '{');
     do {
         int field = key(stream);
-        if (seen & field) input_error();
+        if (seen & field) stream_error(stream);
         seen |= field;
         expect(stream, ':');
         if (field == 1) {
@@ -187,20 +264,22 @@ static void request(struct stream *stream, const char *name, i64 *inputs, u64 ar
             if (space(stream) == 'n') {
                 word(stream, "null");
             } else {
-                if (peek(stream) == '-') input_error();
+                if (peek(stream) == '-') stream_error(stream);
                 i64 seed = integer(stream);
-                if (seed > 0xffffffffL) input_error();
+                if (seed > 0xffffffffL) stream_error(stream);
                 call->seed = (u64)seed;
             }
-        } else {
+        } else if (field == 8) {
             call->trace = space(stream) == 't';
             word(stream, call->trace ? "true" : "false");
+        } else {
+            read_faults(stream);
         }
         if (space(stream) == '}') break;
         expect(stream, ',');
     } while (1);
     expect(stream, '}');
-    if ((seen & 3) != 3 || space(stream) != -1) input_error();
+    if ((seen & 3) != 3 || space(stream) != -1) stream_error(stream);
 }
 
 static char *decimal(char *end, i64 number) {
@@ -219,6 +298,8 @@ static void print_integer(i64 number) {
     char *start = decimal(end, number);
     write_stdout(start, (u64)(end - start));
 }
+
+#include "storage.inc"
 
 static unsigned shape_count(const unsigned char **descriptor) {
     const unsigned char *p = *descriptor;
@@ -279,86 +360,56 @@ static const unsigned char *print_value(const unsigned char *descriptor, const i
     return descriptor;
 }
 
-enum effect { CLOCK, RANDOM };
+enum effect { CLOCK, RANDOM, LOAD, SAVE };
 
 struct event {
     enum effect effect;
-    i64 value;
+    i64 value, key, argument;
 };
 
 struct trace_page {
     struct trace_page *next;
     u64 length;
-    struct event events[250];
+    struct event events[120];
 };
 
-struct runtime {
-    /* The generated import trampolines read these two leading pointers. */
-    i64 (*clock)(struct runtime *);
-    i64 (*roll)(struct runtime *);
-    struct trace_page *first, *last;
-    u64 time;
-    unsigned random;
-    int trace;
-};
-
-static struct trace_page *trace_page(void) {
+static i64 record(struct runtime *runtime, enum effect effect, i64 value, i64 key, i64 argument) {
     _Static_assert(sizeof(struct trace_page) <= 4096, "trace page exceeds allocation");
-    i64 result;
-    register i64 flags __asm__("r10") = 0x22; /* private and anonymous */
-    register i64 fd __asm__("r8") = -1;
-    register i64 offset __asm__("r9") = 0;
-    __asm__ volatile ("syscall" : "=a"(result)
-                      : "0"(9L), "D"(0L), "S"(4096L), "d"(3L), "r"(flags), "r"(fd), "r"(offset)
-                      : "rcx", "r11", "memory");
-    if ((u64)result >= (u64)-4095L) {
-        static const char message[] = "amber: E_TRACE: cannot allocate trace buffer\n";
-        output(2, message, sizeof(message) - 1);
-        finish(1);
-    }
-    return (struct trace_page *)result;
-}
-
-static i64 record(struct runtime *runtime, enum effect effect, i64 value) {
     if (!runtime->trace) return value;
     struct trace_page *last = runtime->last;
     if (!last || last->length == sizeof(last->events) / sizeof(last->events[0])) {
-        struct trace_page *next = trace_page();
+        struct trace_page *next = allocate(runtime, 4096);
         if (last) last->next = next;
         else runtime->first = next;
         runtime->last = last = next;
     }
-    last->events[last->length++] = (struct event){effect, value};
+    last->events[last->length++] = (struct event){effect, value, key, argument};
     return value;
 }
 
 static i64 simulated_clock(struct runtime *runtime) {
     if (runtime->time > 0x7fffffffffffffffUL) {
-        static const char message[] = "amber: E_CLOCK: simulated clock exceeds signed 64 bits\n";
-        output(2, message, sizeof(message) - 1);
-        finish(1);
+        FAIL(runtime, "amber: E_CLOCK: simulated clock exceeds signed 64 bits");
     }
-    return record(runtime, CLOCK, (i64)runtime->time++);
+    return record(runtime, CLOCK, (i64)runtime->time++, 0, 0);
 }
 
 static i64 simulated_random(struct runtime *runtime) {
     runtime->random = runtime->random * 1664525U + 1013904223U;
-    return record(runtime, RANDOM, runtime->random % 100U);
+    return record(runtime, RANDOM, runtime->random % 100U, 0, 0);
 }
 
 static i64 wall_clock(struct runtime *runtime) {
     i64 timestamp[2];
     const i64 status = io(228, 0, (const char *)timestamp, 0); /* clock_gettime(CLOCK_REALTIME) */
     if (status || timestamp[0] < 0) {
-        static const char message[] = "amber: E_CLOCK: cannot read the wall clock\n";
-        output(2, message, sizeof(message) - 1);
-        finish(1);
+        FAIL(runtime, "amber: E_CLOCK: cannot read the wall clock");
     }
     const i64 time = timestamp[0];
-    return record(runtime, CLOCK, time < (i64)CLOCK_EPOCH ? (i64)CLOCK_EPOCH : time);
+    return record(runtime, CLOCK, time < (i64)CLOCK_EPOCH ? (i64)CLOCK_EPOCH : time, 0, 0);
 }
 
-static unsigned random_word(void) {
+static unsigned random_word(struct runtime *runtime) {
     unsigned word;
     unsigned char *next = (unsigned char *)&word;
     u64 left = sizeof(word);
@@ -369,9 +420,7 @@ static unsigned random_word(void) {
                           : "rcx", "r11", "memory");
         if (length == -4) continue; /* EINTR */
         if (length <= 0) {
-            static const char message[] = "amber: E_RANDOM: cannot read system random bytes\n";
-            output(2, message, sizeof(message) - 1);
-            finish(1);
+            FAIL(runtime, "amber: E_RANDOM: cannot read system random bytes");
         }
         next += length;
         left -= (u64)length;
@@ -382,9 +431,32 @@ static unsigned random_word(void) {
 static i64 system_random(struct runtime *runtime) {
     unsigned draw;
     do {
-        draw = random_word();
+        draw = random_word(runtime);
     } while (draw >= 0xffffffffU - 0xffffffffU % 100U);
-    return record(runtime, RANDOM, draw % 100U);
+    return record(runtime, RANDOM, draw % 100U, 0, 0);
+}
+
+static i64 storage_load(struct runtime *runtime, i64 key) {
+    struct cell *cell = find_cell(runtime->cells, key);
+    if (runtime->trace && cell && cell->initial && !cell->written && !cell->observed) {
+        cell->observed = 1;
+        runtime->observed++;
+    }
+    return record(runtime, LOAD, cell ? cell->value : 0, key, 0);
+}
+
+static i64 storage_save(struct runtime *runtime, i64 key, i64 value) {
+    u64 write = ++runtime->writes;
+    int success = write > 0xffffffffUL || !find_cell(runtime->failed_writes, (i64)write);
+    if (success) {
+        struct cell *cell = find_cell(runtime->cells, key);
+        if (!cell) runtime->cells = insert_cell(runtime, runtime->cells, key, &cell);
+        const int before = cell->value != cell->initial, after = value != cell->initial;
+        runtime->changed = runtime->changed + (u64)after - (u64)before;
+        cell->written = 1;
+        cell->value = value;
+    }
+    return record(runtime, SAVE, success, key, value);
 }
 
 static void print_trace(const struct runtime *runtime) {
@@ -394,9 +466,23 @@ static void print_trace(const struct runtime *runtime) {
             const struct event *event = &page->events[i];
             if (comma) PRINT(",");
             comma = 1;
-            if (event->effect == CLOCK) PRINT("{\"call\":\"sim.now\",\"value\":");
-            else PRINT("{\"call\":\"sim.roll\",\"value\":");
-            print_integer(event->value);
+            switch (event->effect) {
+                case CLOCK:  PRINT("{\"call\":\"sim.now\",\"value\":"); break;
+                case RANDOM: PRINT("{\"call\":\"sim.roll\",\"value\":"); break;
+                case LOAD:   PRINT("{\"call\":\"sim.load\",\"arguments\":["); break;
+                case SAVE:   PRINT("{\"call\":\"sim.save\",\"arguments\":["); break;
+            }
+            if (event->effect == LOAD || event->effect == SAVE) {
+                print_integer(event->key);
+                if (event->effect == SAVE) {
+                    PRINT(",");
+                    print_integer(event->argument);
+                }
+                PRINT("],\"value\":");
+            }
+            if (event->effect != SAVE) print_integer(event->value);
+            else if (event->value) PRINT("true");
+            else PRINT("false");
             PRINT("}");
         }
     }
@@ -413,6 +499,11 @@ static void select_sources(struct runtime *runtime, const u64 *stack) {
             wall = 1;
         } else if (!system && equal(option, length, "--system-random")) {
             system = 1;
+        } else if (!runtime->storage.path && equal(option, length, "--storage") && index + 1 < argc) {
+            const char *path = (const char *)stack[++index + 1];
+            const u64 size = string_length(path);
+            if (!size || path[size - 1] == '/') FAIL(runtime, "amber: E_STORAGE: expected a state file path");
+            runtime->storage.path = path;
         } else {
             static const char message[] = "amber: E_INPUT: unexpected runtime option\n";
             output(2, message, sizeof(message) - 1);
@@ -421,36 +512,58 @@ static void select_sources(struct runtime *runtime, const u64 *stack) {
     }
     runtime->clock = wall ? wall_clock : simulated_clock;
     runtime->roll = system ? system_random : simulated_random;
+    runtime->load = storage_load;
+    runtime->save = storage_save;
 }
 
 __attribute__((noreturn, section(".text.amber_entry")))
 void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *stack,
                  const unsigned char *layout, u64 words) {
     struct runtime runtime = {0};
+    runtime.storage.kernel_lock = -1;
     select_sources(&runtime, stack);
     runtime.time = CLOCK_EPOCH;
     struct stream stream;
     stream.position = stream.length = 0;
+    stream.memory = 0;
+    stream.runtime = &runtime;
+    stream.fault = 0;
     i64 inputs[arity ? arity : 1];
     struct request call;
     request(&stream, name, inputs, arity, &call);
     runtime.random = (unsigned)call.seed;
     runtime.trace = call.trace;
+    if (runtime.failed_writes && !*layout) {
+        FAIL(&runtime, "amber: E_FAULT_CONTRACT: storage write failures could violate a contract or call precondition");
+    }
+    if (runtime.storage.path) storage_open(&runtime);
     i64 result[words ? words : 1];
     if (!checked(inputs, result, &runtime)) {
-        static const char message[] = "amber: E_PRECONDITION: arguments violate the verified input contract\n";
-        output(2, message, sizeof(message) - 1);
-        finish(1);
+        FAIL(&runtime, "amber: E_PRECONDITION: arguments violate the verified input contract");
     }
+    if (runtime.storage.path && runtime.changed) storage_commit(&runtime);
+    storage_release(&runtime);
     u64 position = 0;
     if (call.trace) PRINT("{\"result\":");
-    print_value(layout, result, &position, 1);
+    print_value(layout + 1, result, &position, 1);
     if (call.trace) {
         PRINT(",\"seed\":");
         print_integer((i64)call.seed);
         PRINT(",\"trace\":[");
         print_trace(&runtime);
         PRINT("]");
+        if (runtime.failed_writes) {
+            int comma = 0;
+            PRINT(",\"faults\":{\"write\":[");
+            if (!output_faults(runtime.failed_writes, &comma)) finish(1);
+            PRINT("]}");
+        }
+        if (runtime.observed) {
+            int comma = 0;
+            PRINT(",\"initial_storage\":[");
+            if (!output_cells(1, runtime.cells, 1, &comma)) finish(1);
+            PRINT("]");
+        }
         if (runtime.clock == wall_clock) PRINT(",\"clock\":\"wall\"");
         if (runtime.roll == system_random) PRINT(",\"random\":\"system\"");
         PRINT("}");

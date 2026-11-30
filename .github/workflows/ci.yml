@@ -929,6 +929,11 @@ jobs:
           python3 standalone/tests/integer-command.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Compare native AOT storage with the verified runtime
+        run: |
+          python3 standalone/tests/storage-command.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Fold identical functions in all direct target formats
         run: |
           set -eu

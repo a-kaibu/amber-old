@@ -22,6 +22,7 @@ pub(crate) struct VerifiedCommand<'a> {
     pub guard: IntegerGuard,
     pub imports: BTreeSet<CommandImport>,
     pub output: Vec<u8>,
+    pub fault_safe: bool,
 }
 
 impl Executable {
@@ -83,6 +84,7 @@ impl Executable {
             guard,
             imports,
             output,
+            fault_safe: main.fault_safe != Some(false),
         };
         program
             .emit_verified_command(target, &command, compiler, cache)
@@ -181,12 +183,19 @@ impl<'a> Lower<'a> {
         for import in &self.imports {
             // Program's typed call representation gives each import a signature.
             // The command backend keeps these calls opaque and binds native code.
+            let parameters = (0..import.arguments())
+                .map(|index| json!([format!("argument{index}"), "Int"]))
+                .collect::<Vec<_>>();
+            let (output, stub) = match import {
+                CommandImport::Save => ("Bool", json!(false)),
+                _ => ("Int", integer(0)),
+            };
             self.declarations.push(json!([
                 "fn",
                 import.symbol(),
-                [],
-                "Int",
-                [["return", ["int", "0"]]]
+                parameters,
+                output,
+                [["return", stub]]
             ]));
         }
         let module = json!(["amber-ir-v1", "verified", "application", self.declarations]);
@@ -209,12 +218,14 @@ impl<'a> Lower<'a> {
     fn declare(&mut self, name: &str, function: &Function) -> Answer<Json> {
         if function.foreign.is_some()
             || function.scenario.is_some()
-            || function
-                .effects
-                .iter()
-                .any(|effect| !self.simulated || !matches!(effect.as_str(), "Clock" | "Random"))
+            || function.effects.iter().any(|effect| {
+                !self.simulated || !matches!(effect.as_str(), "Clock" | "Random" | "Storage")
+            })
         {
             return Err("unsupported effects in a direct verified build".into());
+        }
+        if reads_storage(&function.requires) {
+            return Err("storage-dependent preconditions require the verified runtime".into());
         }
         let mut scope = Scope::new();
         let mut parameters = Vec::new();
@@ -348,17 +359,28 @@ impl<'a> Lower<'a> {
                 })
             }
             ("call", [name, args @ ..]) => self.call(string(name)?, args, scope),
-            ("effect", [effect]) if self.simulated => {
+            ("effect", [effect, arguments @ ..]) if self.simulated => {
                 let import = match string(effect)? {
                     "sim.now" => CommandImport::Clock,
                     "sim.roll" => CommandImport::Random,
+                    "sim.load" => CommandImport::Load,
+                    "sim.save" => CommandImport::Save,
                     _ => return Err("unsupported direct verified effect".into()),
                 };
+                if arguments.len() != import.arguments() {
+                    return Err("incorrect direct effect arity".into());
+                }
+                let mut call = vec![json!("call"), json!(["get", import.symbol()])];
+                for argument in arguments {
+                    call.push(self.expression(argument, scope, Some(&int_layout()))?.code);
+                }
                 self.imports.insert(import);
-                Ok(typed(
-                    &int_layout(),
-                    json!(["call", ["get", import.symbol()]]),
-                ))
+                let layout = if import == CommandImport::Save {
+                    bool_layout()
+                } else {
+                    int_layout()
+                };
+                Ok(typed(&layout, Json::Array(call)))
             }
             ("inline", [names, args, body]) => {
                 self.inline(array(names)?, array(args)?, array(body)?, scope, expected)
@@ -693,6 +715,15 @@ impl<'a> Lower<'a> {
         };
         Ok(with(bindings, typed(&bool_layout(), code)))
     }
+}
+
+fn reads_storage(value: &Json) -> bool {
+    value.as_array().is_some_and(|node| {
+        node.first()
+            .and_then(Json::as_str)
+            .is_some_and(|tag| matches!(tag, "state" | "old_state"))
+            || node.iter().any(reads_storage)
+    })
 }
 
 fn with(bindings: Bindings, value: Typed) -> Typed {

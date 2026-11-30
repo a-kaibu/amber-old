@@ -18,6 +18,8 @@ pub enum ApplicationEntry {
 pub(crate) enum CommandImport {
     Clock,
     Random,
+    Load,
+    Save,
 }
 
 impl CommandImport {
@@ -25,6 +27,16 @@ impl CommandImport {
         match self {
             Self::Clock => "__amber_aot_clock",
             Self::Random => "__amber_aot_random",
+            Self::Load => "__amber_aot_load",
+            Self::Save => "__amber_aot_save",
+        }
+    }
+
+    pub(crate) fn arguments(self) -> usize {
+        match self {
+            Self::Clock | Self::Random => 0,
+            Self::Load => 1,
+            Self::Save => 2,
         }
     }
 }

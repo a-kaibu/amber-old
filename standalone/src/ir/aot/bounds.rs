@@ -169,6 +169,8 @@ impl Bounds<'_> {
             let (low, high) = match import {
                 CommandImport::Clock => (1_700_000_000, i64::MAX),
                 CommandImport::Random => (0, 99),
+                CommandImport::Load => (i64::MIN, i64::MAX),
+                CommandImport::Save => (0, 1),
             };
             let range = Range {
                 low: low.into(),
