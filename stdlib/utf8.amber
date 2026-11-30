@@ -80,3 +80,38 @@ fn decode(value: String, offset: Int) -> Decoded effects {}
             Decoded.Scalar(four, 4)
         } else { Decoded.Invalid } } } } } } } };
 }
+
+fn encode(point: CodePoint) -> String effects {}
+    ensures let upper = point / 64 in
+        let high = upper / 64 in
+        let top = high / 64 in
+        if point < 128 {
+            text.length(result) == 1 && text.byte(result, 0) == point % 128
+        } else { if point < 2048 {
+            text.length(result) == 2
+                && text.byte(result, 0) == 192 + upper % 32
+                && text.byte(result, 1) == 128 + point % 64
+        } else { if point < 65536 {
+            text.length(result) == 3
+                && text.byte(result, 0) == 224 + high % 16
+                && text.byte(result, 1) == 128 + upper % 64
+                && text.byte(result, 2) == 128 + point % 64
+        } else {
+            text.length(result) == 4
+                && text.byte(result, 0) == 240 + top % 8
+                && text.byte(result, 1) == 128 + high % 64
+                && text.byte(result, 2) == 128 + upper % 64
+                && text.byte(result, 3) == 128 + point % 64
+        } } };
+{
+    // Split the scalar into six-bit groups for the continuation bytes.
+    let upper = point / 64;
+    let high = upper / 64;
+    let last = bytes.from_byte(128 + point % 64);
+    let next = bytes.from_byte(128 + upper % 64);
+    let middle = bytes.from_byte(128 + high % 64);
+    return if point < 128 { bytes.from_byte(point % 128) }
+        else { if point < 2048 { bytes.from_byte(192 + upper % 32) + last }
+        else { if point < 65536 { bytes.from_byte(224 + high % 16) + next + last }
+        else { bytes.from_byte(240 + (high / 64) % 8) + middle + next + last } } };
+}

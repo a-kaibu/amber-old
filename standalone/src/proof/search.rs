@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 const PAIR_LIMIT: usize = 8192;
 const DIVISION_PAIR_LIMIT: usize = 32_768;
+const ELIMINATION_LIMIT: &str = "proof search exceeded the linear elimination limit";
 type Weights = BTreeMap<usize, BigInt>;
 
 enum Outcome {
@@ -15,16 +16,22 @@ enum Outcome {
 }
 
 pub fn prove(query: &Query) -> Answer<Evidence> {
+    if query.has_dynamic_divisions() {
+        return prove_with_order(query, DIVISION_PAIR_LIMIT, true);
+    }
+    // Byte indexing can introduce many auxiliary variables. Retry with the
+    // sparsest elimination order if the default order exhausts the budget.
+    match prove_with_order(query, PAIR_LIMIT, false) {
+        Err(error) if error == ELIMINATION_LIMIT => prove_with_order(query, PAIR_LIMIT, true),
+        result => result,
+    }
+}
+
+fn prove_with_order(query: &Query, mut budget: usize, minimize_pairs: bool) -> Answer<Evidence> {
     let mut contradictions = Vec::new();
     let mut limitation = None;
-    let dynamic = query.has_dynamic_divisions();
-    let mut budget = if dynamic {
-        DIVISION_PAIR_LIMIT
-    } else {
-        PAIR_LIMIT
-    };
     for branch in &query.branches {
-        match eliminate(branch, query.variables.keys(), &mut budget, dynamic) {
+        match eliminate(branch, query.variables.keys(), &mut budget, minimize_pairs) {
             Ok(Outcome::Contradiction(weights)) => {
                 contradictions.push(
                     weights
@@ -90,7 +97,7 @@ fn eliminate<'a>(
         }
         *budget = budget
             .checked_sub(upper.len() * lower.len())
-            .ok_or("proof search exceeded the linear elimination limit")?;
+            .ok_or(ELIMINATION_LIMIT)?;
         for (positive, left_weights) in &upper {
             for (negative, right_weights) in &lower {
                 let left = -&negative.coefficients[name];

@@ -55,8 +55,10 @@ const contractLocals = await readFile(new URL('../../standalone/tests/contract-l
 assert.equal((await execute(contractLocals, 'indexed(2, 2)')).output?.trim(), '2');
 assert.equal((await execute(contractLocals, 'checked_divide(11, 0)')).output?.trim(), '11');
 const utf8 = await readFile(new URL('../../stdlib/utf8.amber', import.meta.url), 'utf8');
-assert.equal((await execute(utf8, 'match decode("雪😀", 3) { End => 0, Invalid => -1, Scalar(point, width) => point }')).output?.trim(), '128512');
-assert.equal((await execute(utf8, 'decode(text.slice("😀", 0, 3), 0) == Decoded.Invalid')).output?.trim(), 'true');
+// The Playground takes one module at a time. Exercise the self-contained decoder.
+const decoder = utf8.split('\nfn encode(', 1)[0];
+assert.equal((await execute(decoder, 'match decode("雪😀", 3) { End => 0, Invalid => -1, Scalar(point, width) => point }')).output?.trim(), '128512');
+assert.equal((await execute(decoder, 'decode(text.slice("😀", 0, 3), 0) == Decoded.Invalid')).output?.trim(), 'true');
 const bytes = await readFile(new URL('../../stdlib/bytes.amber', import.meta.url), 'utf8');
 assert.equal((await execute(bytes, 'text.byte(encode_u32_be(2164195329), 1)')).output?.trim(), '255');
 async function core(source) {

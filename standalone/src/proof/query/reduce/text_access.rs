@@ -90,7 +90,7 @@ impl Lowering<'_> {
         if view.selects_one()
             && let Some(size) = self.large_literal_size(&view.subject)
         {
-            if self.remainder_within(first, size) {
+            if self.literal_index_in_range(first, size) {
                 return Ok(number("1"));
             }
             let valid = boolean(format!("(and (<= 0 {first}) (< {first} {}))", length.code));
@@ -185,7 +185,7 @@ impl Lowering<'_> {
             }
             if bytes.len() > 128 {
                 self.compact = true;
-                let within = self.remainder_within(&index.code, bytes.len());
+                let within = self.literal_index_in_range(&index.code, bytes.len());
                 return affine_literal_byte(bytes, &index, within).ok_or_else(|| {
                     "symbolic byte lookup in a literal exceeds the proof limit".into()
                 });
@@ -289,12 +289,29 @@ impl Lowering<'_> {
             .filter(|&size| size > 128)
     }
 
-    fn remainder_within(&self, value: &str, size: usize) -> bool {
-        self.divisions.iter().any(|((_, modulus), (_, remainder))| {
-            remainder.code == value
+    fn literal_index_in_range(&self, index: &str, size: usize) -> bool {
+        let Ok(term) = parse_term(index) else {
+            return false;
+        };
+        let (remainder, shift) = match term {
+            Expr::Atom(name) => (name, 0),
+            _ => {
+                let Ok(("+", [offset, Expr::Atom(name)])) = term.prefix() else {
+                    return false;
+                };
+                let Some(offset) =
+                    constant_integer(offset).and_then(|value| usize::try_from(value).ok())
+                else {
+                    return false;
+                };
+                (*name, offset)
+            }
+        };
+        self.divisions.iter().any(|((_, modulus), (_, residual))| {
+            residual.code == remainder
                 && modulus
                     .parse::<usize>()
-                    .is_ok_and(|bound| (1..=size).contains(&bound))
+                    .is_ok_and(|bound| (1..=size.saturating_sub(shift)).contains(&bound))
         })
     }
 

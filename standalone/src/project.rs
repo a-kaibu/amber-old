@@ -244,6 +244,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             return Err(format!("E_POLICY: repeated standard module {name}"));
         }
     }
+    if names.contains("utf8") {
+        names.insert("bytes");
+    }
     let modules = names
         .into_iter()
         .map(|name| match name {

@@ -160,8 +160,8 @@ jobs:
           python3 standalone/tests/text-length.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Round-trip binary Strings across JSON, proofs and replay
         run: python3 standalone/tests/binary-json.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
-      - name: Verify UTF-8 decoding on native and WASI Preview 3
-        run: python3 standalone/tests/utf8.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Verify UTF-8 codecs on native, Preview 3 and browser targets
+        run: python3 standalone/tests/utf8.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify byte construction and binary integer codecs
         run: python3 standalone/tests/stdlib-bytes.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Verify specification locals and contract safety
