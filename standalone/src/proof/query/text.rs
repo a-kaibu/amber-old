@@ -236,6 +236,10 @@ impl Model {
         self.reads.get(key)
     }
 
+    pub(super) fn has_reads(&self) -> bool {
+        !self.reads.is_empty()
+    }
+
     pub(super) fn record_read(
         &mut self,
         key: (String, String),

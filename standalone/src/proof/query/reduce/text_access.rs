@@ -217,6 +217,10 @@ impl Lowering<'_> {
         }
         let length = self.text_length(subject, depth + 1)?;
         let key = (subject.to_owned(), index.code.clone());
+        let valid = boolean(format!(
+            "(and (<= 0 {0}) (< {0} {1}))",
+            index.code, length.code
+        ));
         let byte = if let Some(read) = self.text.read(&key) {
             number(read.byte.clone())
         } else {
@@ -231,16 +235,21 @@ impl Lowering<'_> {
                 symbol
             };
             let byte = fresh(&mut self.symbols, Sort::Int);
-            self.assertions
-                .push(boolean(format!("(and (<= 0 {0}) (<= {0} 255))", byte.code)));
+            let bounds = format!("(and (<= 0 {0}) (<= {0} 255))", byte.code);
+            let assertion = if self.alias_byte_reads {
+                format!("(ite {} {bounds} (= {} (- 1)))", valid.code, byte.code)
+            } else {
+                bounds
+            };
+            self.assertions.push(boolean(assertion));
             self.text.record_read(key, position, byte.code.clone())?;
             byte
         };
-        let valid = boolean(format!(
-            "(and (<= 0 {0}) (< {0} {1}))",
-            index.code, length.code
-        ));
-        Ok(choose_scalar(&valid, &byte, &number("(- 1)")))
+        if self.alias_byte_reads {
+            Ok(byte)
+        } else {
+            Ok(choose_scalar(&valid, &byte, &number("(- 1)")))
+        }
     }
 
     fn add_byte_offsets(&self, start: &str, index: &str) -> Answer<Scalar> {

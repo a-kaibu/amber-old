@@ -220,18 +220,30 @@ pub fn read(input: &[u8]) -> Answer<Query> {
 
 pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
     read_linear::<false>(input).or_else(|_| {
-        let reduced = reduce::lower(input, names)?;
-        let mut query = if reduced.compact {
-            read_linear::<true>(&reduced.bytes)
-        } else {
-            read_linear::<false>(&reduced.bytes).or_else(|_| read_linear::<true>(&reduced.bytes))
-        }?;
-        query.text = reduced.text;
-        query.structured = reduced.structured;
-        query.branches = division::specialize(query.branches, &reduced.divisions);
-        query.divisions = reduced.divisions;
-        Ok(query)
+        let reduced = reduce::lower(input, names, false)?;
+        let has_byte_reads = reduced.text.has_reads();
+        read_reduced(reduced).or_else(|original| {
+            if !has_byte_reads {
+                return Err(original);
+            }
+            // Keep the original rows for existing certificates. If their
+            // expansion fails, share each byte's range check across its uses.
+            read_reduced(reduce::lower(input, names, true)?).or(Err(original))
+        })
     })
+}
+
+fn read_reduced(reduced: reduce::Lowered) -> Answer<Query> {
+    let mut query = if reduced.compact {
+        read_linear::<true>(&reduced.bytes)
+    } else {
+        read_linear::<false>(&reduced.bytes).or_else(|_| read_linear::<true>(&reduced.bytes))
+    }?;
+    query.text = reduced.text;
+    query.structured = reduced.structured;
+    query.branches = division::specialize(query.branches, &reduced.divisions);
+    query.divisions = reduced.divisions;
+    Ok(query)
 }
 
 fn read_linear<const COMPACT: bool>(input: &[u8]) -> Answer<Query> {

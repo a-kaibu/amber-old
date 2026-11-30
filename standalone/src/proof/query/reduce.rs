@@ -165,6 +165,7 @@ struct Lowering<'a> {
     bound_depth: usize,
     bound_index: usize,
     compact: bool,
+    alias_byte_reads: bool,
 }
 
 pub(super) struct Lowered {
@@ -185,7 +186,7 @@ struct Projection {
     result: Value,
 }
 
-pub(super) fn lower(input: &[u8], names: &[&str]) -> Answer<Lowered> {
+pub(super) fn lower(input: &[u8], names: &[&str], alias_byte_reads: bool) -> Answer<Lowered> {
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let mut parser = Tokens { remainder: text }.peekable();
     let mut forms = Vec::new();
@@ -209,6 +210,7 @@ pub(super) fn lower(input: &[u8], names: &[&str]) -> Answer<Lowered> {
         bound_depth: 0,
         bound_index: 0,
         compact: false,
+        alias_byte_reads,
     };
     let Some((last, forms)) = forms.split_last() else {
         return Err("missing SMT commands".into());
