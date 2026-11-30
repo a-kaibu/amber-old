@@ -107,10 +107,32 @@ fn encode_bytes(value: String) -> String effects {}
 }
 
 fn decode_bytes(value: String) -> Option<String> effects {} {
-    return match decode_head(value) {
+    return decode_string(value, 2);
+}
+
+fn encode_text(value: String) -> Option<String> effects {}
+    ensures match result {
+        Some(packet) => text.length(value) < text.length(packet) && text.length(packet) <= text.length(value) + 9,
+        None => true,
+    };
+{
+    let size = text.length(value);
+    return if size < 18446744073709551616 && utf8.is_valid(value) {
+        Option::<String>.Some(prepend_head(3, size, value))
+    } else { Option::<String>.None };
+}
+
+fn decode_text(value: String) -> Option<String> effects {} {
+    return decode_string(value, 3);
+}
+
+private fn decode_string(value: String, expected: Int) -> Option<String> effects {} {
+    let size = text.length(value);
+    return match bounded_head(value, 0) {
         Some(head) => match head {
-            Argument(major, argument, width) => if major == 2 && text.length(value) == width + argument {
-                Option::<String>.Some(text.slice(value, width, text.length(value)))
+            Argument(major, argument, width) => if major == expected && size == width + argument
+                && (major != 3 || utf8.is_valid_range(value, width, size)) {
+                Option::<String>.Some(text.slice(value, width, size))
             } else { Option::<String>.None },
         },
         None => Option::<String>.None,
@@ -184,8 +206,36 @@ private fn step_argument(length: Int, start: Int, pending: Int, major: Int, argu
         else { Cursor.Position(false, start, pending) };
 }
 
-private fn walk(value: String, offset: Int, pending: Int, budget: Int) -> Cursor effects {}
-    decreases budget + 1;
+private fn text_item_is_valid(value: String, offset: Int, end: Int) -> Bool effects {}
+    decreases text.length(value) + 3;
+    requires 0 <= offset && offset < end && end <= text.length(value);
+{
+    return if text.byte(value, offset) / 32 != 3 { true }
+        else { match bounded_head(value, offset) {
+            Some(head) => match head {
+                Argument(major, argument, width) => utf8.is_valid_range(value, offset + width, end),
+            },
+            None => false,
+        } };
+}
+
+private fn step_checked(value: String, offset: Int, pending: Int, check_text: Bool) -> Cursor effects {}
+    decreases text.length(value) + 4;
+    requires 0 <= offset && offset <= text.length(value);
+    requires pending > 0;
+    ensures match result {
+        Position(ok, end, next) => !ok || (offset < end && end <= text.length(value) && next >= 0),
+    };
+{
+    return match step_item(value, offset, pending) {
+        Position(ok, end, next) => if ok && check_text && !text_item_is_valid(value, offset, end) {
+            Cursor.Position(false, offset, pending)
+        } else { Cursor.Position(ok, end, next) },
+    };
+}
+
+private fn walk(value: String, offset: Int, pending: Int, budget: Int, check_text: Bool) -> Cursor effects {}
+    decreases text.length(value) + budget + 4;
     requires 0 <= offset && offset <= text.length(value);
     requires pending >= 0 && budget >= 0;
     ensures match result {
@@ -199,15 +249,15 @@ private fn walk(value: String, offset: Int, pending: Int, budget: Int) -> Cursor
     let first = budget / 2;
     return if pending == 0 || budget == 0 { Cursor.Position(true, offset, pending) }
         else { if pending > text.length(value) - offset { Cursor.Position(false, offset, pending) }
-        else { if budget == 1 { step_item(value, offset, pending) }
-        else { match walk(value, offset, pending, first) {
-            Position(ok, end, next) => if ok && next > 0 { walk(value, end, next, budget - first) }
+        else { if budget == 1 { step_checked(value, offset, pending, check_text) }
+        else { match walk(value, offset, pending, first, check_text) {
+            Position(ok, end, next) => if ok && next > 0 { walk(value, end, next, budget - first, check_text) }
                 else { Cursor.Position(ok, end, next) },
         } } } };
 }
 
-fn item_end(value: String, offset: Int) -> Option<Int> effects {}
-    decreases text.length(value) + 2;
+private fn find_item_end(value: String, offset: Int, check_text: Bool) -> Option<Int> effects {}
+    decreases 2 * text.length(value) + 5;
     ensures match result {
         Some(end) => 0 <= offset && offset < end && end <= text.length(value),
         None => true,
@@ -215,14 +265,30 @@ fn item_end(value: String, offset: Int) -> Option<Int> effects {}
 {
     let length = text.length(value);
     return if offset < 0 || offset >= length { Option::<Int>.None }
-        else { match walk(value, offset, 1, length - offset) {
+        else { match walk(value, offset, 1, length - offset, check_text) {
             Position(ok, end, next) => if ok && next == 0 { Option::<Int>.Some(end) }
                 else { Option::<Int>.None },
         } };
 }
 
+fn item_end(value: String, offset: Int) -> Option<Int> effects {}
+    ensures match result {
+        Some(end) => 0 <= offset && offset < end && end <= text.length(value),
+        None => true,
+    };
+{
+    return find_item_end(value, offset, false);
+}
+
 fn is_well_formed_item(value: String) -> Bool effects {} {
     return match item_end(value, 0) {
+        Some(end) => end == text.length(value),
+        None => false,
+    };
+}
+
+fn validate_text(value: String) -> Bool effects {} {
+    return match find_item_end(value, 0, true) {
         Some(end) => end == text.length(value),
         None => false,
     };
@@ -236,7 +302,7 @@ private fn prepend_head(major: Index<7>, argument: Index<18446744073709551616>, 
 }
 
 private fn wrap_items(major: Index<7>, argument: Index<18446744073709551616>, value: String, count: Int) -> Option<String> effects {}
-    decreases text.length(value) + 2;
+    decreases 2 * text.length(value) + 5;
     requires count >= 0;
     ensures match result {
         Some(packet) => text.length(value) < text.length(packet) && text.length(packet) <= text.length(value) + 9,
@@ -244,7 +310,7 @@ private fn wrap_items(major: Index<7>, argument: Index<18446744073709551616>, va
     };
 {
     let size = text.length(value);
-    return match walk(value, 0, count, size) {
+    return match walk(value, 0, count, size, true) {
         Position(ok, end, next) => if ok && end == size && next == 0 {
             Option::<String>.Some(prepend_head(major, argument, value))
         } else { Option::<String>.None },

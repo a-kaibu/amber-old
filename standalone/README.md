@@ -332,17 +332,21 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `utf8.encode(point)` は Unicode スカラー値を最短の UTF-8 バイト列に変換します。入力型の `utf8.CodePoint` はサロゲートと Unicode の範囲外を拒否し、出力の長さと各バイトの値を契約で検証します。`stdlib` で `utf8` を選ぶと、符号化に使う `bytes` も読み込みます。
 
+`utf8.is_valid(value)` はバイト列全体を検査し、`utf8.is_valid_range(value, start, end)` は `start` から `end` の直前までを検査します。範囲外の指定、途中で切れた文字、継続バイトから始まる列には `false` を返します。各ステップが読み取り位置を進め、指定した終端を越えないことを契約で検証します。 [RFC 3629 §4](https://www.rfc-editor.org/rfc/rfc3629.html#section-4)
+
 `base64.encode_block(value)` は、0〜3 バイトを標準 Base64 の1ブロックに変換します。空の入力は空の結果になり、1・2 バイトの入力には `=` が付きます。`base64.decode_block(value)` は空の入力または4文字のブロックを `Option<String>` に復号し、アルファベット外の文字、不正なパディング、非ゼロのパッドビットを `None` で拒否します。符号化結果と復号のバイト再構成を契約で検証し、0〜3 バイトすべての往復についても証明書を生成できます。`stdlib` で `base64` を選ぶと `bytes` も読み込みます。 [RFC 4648 §3.5・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-3.5)
 
 `base64.encode(value)` と `base64.decode(value)` はバイナリを含む任意長の `String` を扱います。空の入力は空の結果になり、復号時は最後のブロックに限って正規のパディングを受け付けます。復号に成功すると `Some` が返り、長さが4の倍数でない入力や、途中にパディングがある入力は `None` になります。ブロック数に対して再帰の深さは対数で増え、符号化後のバイト数と復号後のバイト数の範囲を契約で検証します。 [RFC 4648 §3・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-4)
 
 `cbor` は CBOR の整数とバイト文字列を最短形式で符号化します。`encode_int` と `decode_int` は `-2^64` から `2^64 - 1` までの整数を扱い、`encode_bytes` と `decode_bytes` はバイナリを含む `String` を扱います。復号関数は非最短形式、途切れた入力、後続バイトのある入力を `None` で拒否します。 [RFC 8949 §3・§4.1](https://www.rfc-editor.org/rfc/rfc8949.html#section-3)
 
-`cbor.encode_head` と `cbor.decode_head` は、主型 0〜6 の確定長ヘッダーを扱います。読み取った `Head.Argument` には主型、符号なし引数、ヘッダーのバイト数が入ります。契約は成功時の読み取り範囲、形式の最短性、元のバイトから復元した引数を検証します。ヘッダーに続くバイトは呼び出し元が処理します。`stdlib` で `cbor` を選ぶと `bytes` も読み込みます。 [RFC 8949 §3.1](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.1)
+`cbor.encode_head` と `cbor.decode_head` は、主型 0〜6 の確定長ヘッダーを扱います。読み取った `Head.Argument` には主型、符号なし引数、ヘッダーのバイト数が入ります。契約は成功時の読み取り範囲、形式の最短性、元のバイトから復元した引数を検証します。ヘッダーに続くバイトは呼び出し元が処理します。`stdlib` で `cbor` を選ぶと `utf8` と `bytes` も読み込みます。 [RFC 8949 §3.1](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.1)
 
 `cbor.decode_head_at(value, offset)` は、元のバイト列の指定位置からヘッダーを読みます。`cbor.item_end(value, offset)` は確定長のデータ項目を一つ読み進め、成功時はその直後の位置を `Some` で返します。入れ子の配列・マップ・タグ、単純値、浮動小数点のバイト幅を処理し、途切れた入力や不正なヘッダーは `None` で拒否します。`is_well_formed_item` は入力全体が一つの項目かを確認します。検証する契約には、成功時に位置が進むことと、位置が入力の範囲内に収まることが含まれます。 [RFC 8949 §3](https://www.rfc-editor.org/rfc/rfc8949.html#section-3)
 
-`cbor.wrap_array(count, items)`、`cbor.wrap_map(count, items)`、`cbor.wrap_tag(tag, item)` は、既に符号化した項目列にヘッダーを付けます。配列では `count` が要素数になり、マップではキーと値の組数になります。個数が合わない場合や途中で切れた項目を含む場合は `None` を返します。項目の構文とバイト数を検査し、キーの重複や並び順、タグ固有の意味、テキストの UTF-8 妥当性は対応するデータモデルの検査に委ねます。 [RFC 8949 §5.3](https://www.rfc-editor.org/rfc/rfc8949.html#section-5.3)
+`cbor.encode_text` と `cbor.decode_text` は、UTF-8 テキストと主型 3 のデータ項目を変換します。無効な UTF-8 や、宣言されたバイト範囲内で文字が完結しない入力には `None` を返します。`cbor.validate_text` は入力がちょうど一つの項目であることを確認し、入れ子にあるすべてのテキストを検査します。バイト文字列は任意のバイトを保持します。 [RFC 8949 §3.1・§5.3.1](https://www.rfc-editor.org/rfc/rfc8949.html#section-5.3.1)
+
+`cbor.wrap_array(count, items)`、`cbor.wrap_map(count, items)`、`cbor.wrap_tag(tag, item)` は、既に符号化した項目列にヘッダーを付けます。配列では `count` が要素数になり、マップではキーと値の組数になります。個数が合わない場合、途中で切れた項目を含む場合、無効な UTF-8 テキストを含む場合は `None` を返します。キーの重複や並び順、タグ固有の意味は対応するデータモデルの検査に委ねます。 [RFC 8949 §5.3](https://www.rfc-editor.org/rfc/rfc8949.html#section-5.3)
 
 `decimal.Fixed2` は、100 分の 1 単位までの数を任意精度整数で表します。`from_parts(whole, fraction)` は `whole * 100 + fraction` を保存し、`fraction` の範囲を `Index<100>` で検証します。たとえば `-1.25` は整数部 `-2` と小数部 `75` に分解されます。`add` は同じ単位で正確に加算します。
 

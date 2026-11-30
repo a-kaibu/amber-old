@@ -115,3 +115,63 @@ fn encode(point: CodePoint) -> String effects {}
         else { if point < 65536 { bytes.from_byte(224 + high % 16) + next + last }
         else { bytes.from_byte(240 + (high / 64) % 8) + middle + next + last } } };
 }
+
+private fn scalar_width(value: String, offset: Int) -> Int effects {}
+    decreases 0;
+    requires 0 <= offset && offset <= text.length(value);
+    ensures 0 <= result && result <= 4 && offset + result <= text.length(value);
+{
+    return match decode(value, offset) {
+        Scalar(point, width) => width,
+        End => 0,
+        Invalid => 0,
+    };
+}
+
+private fn advance(value: String, offset: Int, limit: Int) -> Int effects {}
+    decreases 1;
+    requires 0 <= offset && offset < limit && limit <= text.length(value);
+    ensures result == -1 || (offset < result && result <= limit);
+{
+    let width = scalar_width(value, offset);
+    let after = offset + width;
+    return if width == 0 || after > limit { -1 } else { after };
+}
+
+private fn scan_range(value: String, offset: Int, limit: Int, budget: Int) -> Int effects {}
+    decreases budget + 1;
+    requires 0 <= offset && offset <= limit && limit <= text.length(value);
+    requires budget >= 0;
+    ensures result == -1 || (offset <= result && result <= limit
+        && (result == limit || offset + budget <= result));
+    ensures !(offset == limit || budget == 0) || result == offset;
+{
+    // Splitting the budget limits stack depth even for long ASCII ranges.
+    let first = budget / 2;
+    return if offset == limit || budget == 0 { offset }
+        else { if budget == 1 { advance(value, offset, limit) }
+        else {
+            continue_range(value, scan_range(value, offset, limit, first), limit, budget - first)
+        } };
+}
+
+private fn continue_range(value: String, offset: Int, limit: Int, budget: Int) -> Int effects {}
+    requires offset == -1 || (0 <= offset && offset <= limit);
+    requires limit <= text.length(value) && budget >= 0;
+{
+    return if offset == -1 || offset == limit { offset }
+        else { scan_range(value, offset, limit, budget) };
+}
+
+fn is_valid_range(value: String, start: Int, end: Int) -> Bool effects {}
+    decreases text.length(value) + 2;
+    ensures !result || (0 <= start && start <= end && end <= text.length(value));
+    ensures !(0 <= start && start == end && end <= text.length(value)) || result;
+{
+    return 0 <= start && start <= end && end <= text.length(value)
+        && scan_range(value, start, end, end - start) == end;
+}
+
+fn is_valid(value: String) -> Bool effects {} {
+    return is_valid_range(value, 0, text.length(value));
+}

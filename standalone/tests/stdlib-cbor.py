@@ -65,16 +65,17 @@ fn encode_example() -> String effects {}
 }
 """, encoding="utf-8")
     proof = work / "codec.proof"
-    obligations = json.loads(invoke(native, "certify", project, proof).stdout)["proved"]
+    cache = work / "proof-cache"
+    obligations = json.loads(invoke(native, "certify", project, proof, "--cache", cache).stdout)["proved"]
     assert obligations > 0
     assert json.loads(invoke(wasi, "audit", project, proof).stdout)["certified"] == obligations
 
     exe = work / f"codec{suffix}"
     component = work / "codec.component.wasm"
     browser = work / "codec.wasm"
-    invoke(native, "build", project, "--aot", "--target", target, "-o", exe)
-    invoke(wasi, "build", project, "--aot", "--target", "wasm32-wasip3", "-o", component)
-    invoke(native, "build", project, "--aot", "--target", "wasm32-browser", "-o", browser)
+    invoke(native, "build", project, "--cache", cache, "--aot", "--target", target, "-o", exe)
+    invoke(wasi, "build", project, "--cache", cache, "--aot", "--target", "wasm32-wasip3", "-o", component)
+    invoke(native, "build", project, "--cache", cache, "--aot", "--target", "wasm32-browser", "-o", browser)
     hosts = (
         [str(exe.resolve())],
         [wasmtime, "run", str(component.resolve())],
@@ -102,6 +103,24 @@ fn encode_example() -> String effects {}
             encoded = wire(reference_head(2, len(data)) + data)
             assert call(host, "encode_bytes", wire(data)) == encoded
             assert call(host, "decode_bytes", encoded) == some(wire(data))
+        for text in ("", "A\u0000雪😀", "\U0010ffff", "A雪😀" * 512):
+            raw = text.encode("utf-8")
+            item = reference_head(3, len(raw)) + raw
+            assert call(host, "encode_text", text) == some(wire(item))
+            assert call(host, "decode_text", wire(item)) == some(text)
+            assert call(host, "validate_text", wire(b"\x81" + item)) is True
+            assert call(host, "decode_text", wire(item + b"\xf6")) == "None"
+        for raw in (b"\xc0\xae", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xe2\x82"):
+            item = reference_head(3, len(raw)) + raw
+            assert call(host, "encode_text", wire(raw)) == "None"
+            assert call(host, "decode_text", wire(item)) == "None"
+            assert call(host, "validate_text", wire(item)) is False
+            assert call(host, "is_well_formed_item", wire(item)) is True
+        assert call(host, "decode_text", wire(b"\x41\xff")) == "None"
+        assert call(host, "validate_text", wire(b"\x41\xff")) is True
+        for whole in (bytes.fromhex(raw) for raw in ("8261c280", "a161ff01", "c061ff")):
+            assert call(host, "is_well_formed_item", wire(whole)) is True
+            assert call(host, "validate_text", wire(whole)) is False
         for invalid in ("", "\x18", "\x19\x01", "\x1a\x00", "\x1b\x00", "\x1c", "\x1f",
                         "\x18\x17", "\x19\x00\xff", "\x1a\x00\x00\xff\xff",
                         "\x1b\x00\x00\x00\x00\xff\xff\xff\xff", "\xff"):
@@ -151,6 +170,8 @@ fn encode_example() -> String effects {}
         for constructor, argument, payload in (
             ("wrap_array", 3, array_items), ("wrap_map", 1, map_items),
             ("wrap_tag", 1, b""), ("wrap_tag", 1, b"\x81"),
+            ("wrap_array", 1, b"\x61\xff"), ("wrap_map", 1, b"\x61\xff\x01"),
+            ("wrap_tag", 1, b"\x61\xff"),
         ):
             assert call(host, constructor, argument, wire(payload)) == "None"
 
@@ -162,10 +183,10 @@ fn encode_example() -> String effects {}
     invalid_cursor = work / "invalid-cursor"
     invalid_cursor.mkdir()
     (invalid_cursor / "policy.json").write_text(json.dumps({
-        "stdlib": ["bytes"],
+        "stdlib": ["utf8"],
         "layers": {"stdlib": {"depends_on": [], "effects": []}},
     }), encoding="utf-8")
-    source = Path("stdlib/cbor.amber").read_text(encoding="utf-8").split("private fn walk(", 1)[0]
+    source = Path("stdlib/cbor.amber").read_text(encoding="utf-8")
     guard = "if width > 0 && end <= text.length(value)"
     assert source.count(guard) == 1
     (invalid_cursor / "cbor.amber").write_text(
@@ -176,4 +197,4 @@ fn encode_example() -> String effects {}
     assert diagnostic["code"] == "E_MEASURE" and "cbor.step_item" in diagnostic["message"], diagnostic
     assert "a_value" in diagnostic["counterexample"], diagnostic
 
-print("CBOR scalars and nested definite items agree on native, Preview 3 and browser AOT")
+print("CBOR scalars, UTF-8 text and nested definite items agree on native, Preview 3 and browser AOT")

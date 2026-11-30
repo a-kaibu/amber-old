@@ -244,7 +244,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             return Err(format!("E_POLICY: repeated standard module {name}"));
         }
     }
-    if names.contains("base64") || names.contains("cbor") || names.contains("utf8") {
+    if names.contains("cbor") {
+        names.insert("utf8");
+    }
+    if names.contains("base64") || names.contains("utf8") {
         names.insert("bytes");
     }
     let modules = names

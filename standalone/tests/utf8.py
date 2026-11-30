@@ -103,6 +103,28 @@ fn next(value: String, offset: Int) -> utf8.Decoded effects {}
         for app in apps:
             assert call(app, "reader.next", encoded, offset) == expected, (value, offset, app)
 
+    def valid(raw):
+        try:
+            raw.decode("utf-8", errors="strict")
+            return True
+        except UnicodeDecodeError:
+            return False
+
+    whole = {value.encode("utf-8") if isinstance(value, str) else value for value, _ in cases}
+    whole.update(("A雪😀" * 2048).encode("utf-8") + suffix for suffix in (b"", b"\xe2\x82"))
+    for raw in sorted(whole):
+        for app in apps:
+            assert call(app, "utf8.is_valid", {"bytes": raw.hex()}) is valid(raw)
+    surrounded = b"\xff" + "A雪😀Z".encode("utf-8") + b"\x80"
+    ranges = [(surrounded, 1, 10), (surrounded, 2, 5), (surrounded, 3, 5),
+              (surrounded, 2, 4), (surrounded, 5, 8), (surrounded, 5, 9),
+              (surrounded, 6, 6), (surrounded, -1, 4), (surrounded, 5, 4),
+              (surrounded, 0, len(surrounded) + 1), (b"\xc2\x80", 0, 1)]
+    for raw, first, last in ranges:
+        expected = 0 <= first <= last <= len(raw) and valid(raw[first:last])
+        for app in apps:
+            assert call(app, "utf8.is_valid_range", {"bytes": raw.hex()}, first, last) is expected
+
     for point in (
         0, 9, 65, 127, 128, 0xA2, 0x7FF, 0x800, 0xD7FF, 0xE000,
         0x96EA, 0xFFFF, 0x10000, 0x1F600, 0x10FFFF,
