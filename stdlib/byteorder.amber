@@ -74,3 +74,10 @@ fn encode_u64_le(value: Index<18446744073709551616>) -> String effects {}
 {
   return encode_u32_le(value % 4294967296) + encode_u32_le(value / 4294967296);
 }
+
+fn decode_u64_le_at(value: String, first: Int) -> Index<18446744073709551616> effects {}
+  decreases 1;
+  requires 0 <= first && first + 8 <= text.length(value);
+{
+  return decode_u32_le_at(value, first) + 4294967296 * decode_u32_le_at(value, first + 4);
+}

@@ -270,6 +270,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("deflate_huffman") {
         names.insert("zstd_bits");
     }
+    if names.contains("tls13_kex") {
+        names.insert("tls13_kdf");
+        names.insert("x25519");
+    }
     if names.contains("tls13_kdf") {
         names.insert("hkdf_sha256");
     }
@@ -292,6 +296,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("chacha20") || names.contains("poly1305") {
         names.insert("byteorder");
         names.insert("word32");
+    }
+    if names.contains("x25519") {
+        names.insert("byteorder");
     }
     if names.contains("byteorder") {
         names.insert("bytes");
@@ -373,10 +380,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "sha256" => Ok(include_bytes!("../../stdlib/sha256.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
             "tls13_kdf" => Ok(include_bytes!("../../stdlib/tls13_kdf.amber").as_slice()),
+            "tls13_kex" => Ok(include_bytes!("../../stdlib/tls13_kex.amber").as_slice()),
             "tls13_record" => Ok(include_bytes!("../../stdlib/tls13_record.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
             "word32" => Ok(include_bytes!("../../stdlib/word32.amber").as_slice()),
+            "x25519" => Ok(include_bytes!("../../stdlib/x25519.amber").as_slice()),
             "x509" => Ok(include_bytes!("../../stdlib/x509.amber").as_slice()),
             "xxhash" => Ok(include_bytes!("../../stdlib/xxhash.amber").as_slice()),
             "zstd" => Ok(include_bytes!("../../stdlib/zstd.amber").as_slice()),

@@ -112,9 +112,8 @@ fn lookup(position: Int) -> Int effects {}
             expected = binary(value.to_bytes(bits // 8, "little"))
             for app in apps:
                 assert call(app, f"byteorder.encode_u{bits}_le", value) == expected, (bits, value)
-                if bits == 32:
-                    packet = binary(b"H" + value.to_bytes(4, "little") + b"T")
-                    assert call(app, "byteorder.decode_u32_le_at", packet, 1) == value
+                packet = binary(b"H" + value.to_bytes(bits // 8, "little") + b"T")
+                assert call(app, f"byteorder.decode_u{bits}_le_at", packet, 1) == value
 
     for app in apps:
         for name, value in [
@@ -124,8 +123,11 @@ fn lookup(position: Int) -> Int effects {}
             ("byteorder.encode_u32_le", 2**32), ("byteorder.encode_u64_le", 2**64),
         ]:
             assert b"E_PRECONDITION" in call(app, name, value, fails=True).stderr
-        for offset in (-1, 2, 2**120):
-            assert b"E_PRECONDITION" in call(app, "byteorder.decode_u32_le_at", "hello", offset, fails=True).stderr
+        for bits in (32, 64):
+            for offset in (-1, 2, 2**120):
+                packet = "x" * (bits // 8 + 1)
+                name = f"byteorder.decode_u{bits}_le_at"
+                assert b"E_PRECONDITION" in call(app, name, packet, offset, fails=True).stderr
 
     source = Path("stdlib/bytes.amber")
     go = work / "bytes.go"

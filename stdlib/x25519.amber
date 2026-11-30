@@ -1,0 +1,133 @@
+module x25519 layer stdlib;
+
+private fn prime() -> Int effects {} {
+  return 57896044618658097711785492504343953926634992332820282019728792003956564819949;
+}
+
+private fn read_word(value: String) -> Int effects {}
+  decreases 2;
+  requires text.length(value) == 32;
+{
+  let a = byteorder.decode_u64_le_at(value, 0);
+  let b = byteorder.decode_u64_le_at(value, 8);
+  let c = byteorder.decode_u64_le_at(value, 16);
+  let d = byteorder.decode_u64_le_at(value, 24);
+  return a + 18446744073709551616 * (b + 18446744073709551616 * (c + 18446744073709551616 * d));
+}
+
+private fn write_word(value: Int) -> String effects {}
+  decreases 2;
+  ensures text.length(result) == 32;
+{
+  let b = value / 18446744073709551616;
+  let c = b / 18446744073709551616;
+  let d = c / 18446744073709551616;
+  return byteorder.encode_u64_le(value % 18446744073709551616) + byteorder.encode_u64_le(b % 18446744073709551616)
+  + byteorder.encode_u64_le(c % 18446744073709551616) + byteorder.encode_u64_le(d % 18446744073709551616);
+}
+
+private fn square(value: Int, count: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { value } else { square((value * value) % prime(), count - 1) };
+}
+
+private fn affine(x: Int, z: Int) -> Int effects {}
+  decreases 101;
+{
+  let p = prime();
+  let z2 = square(z, 1);
+  let z9 = (z * square(z2, 2)) % p;
+  let z11 = (z2 * z9) % p;
+  // These powers have exponents 2^n - 1. The last step reaches 2^255 - 21.
+  let ones5 = (square(z11, 1) * z9) % p;
+  let ones10 = (square(ones5, 5) * ones5) % p;
+  let ones20 = (square(ones10, 10) * ones10) % p;
+  let ones40 = (square(ones20, 20) * ones20) % p;
+  let ones50 = (square(ones40, 10) * ones10) % p;
+  let ones100 = (square(ones50, 50) * ones50) % p;
+  let ones200 = (square(ones100, 100) * ones100) % p;
+  let ones250 = (square(ones200, 50) * ones50) % p;
+  let reciprocal = (square(ones250, 5) * z11) % p;
+  return (x * reciprocal) % p;
+}
+
+// The next scalar bit is shifted into bit 254 at each iteration.
+private fn ladder(u: Int, scalar: Index<57896044618658097711785492504343953926634992332820282019728792003956564819968>, count: Int,
+  previous: Index<2>, x2: Int, z2: Int, x3: Int, z3: Int) -> Int effects {}
+  decreases 2 * count + 102;
+  requires count >= 0;
+{
+  let bit = scalar / 28948022309329048855892746252171976963317496166410141009864396001978282409984;
+  let swap = (previous + bit) % 2;
+  let dx = swap * (x3 - x2);
+  let dz = swap * (z3 - z2);
+  return if (count == 0) { affine(x2 + previous * (x3 - x2), z2 + previous * (z3 - z2)) }
+  else { ladder_step(u, (2 * scalar) % 57896044618658097711785492504343953926634992332820282019728792003956564819968, count,
+      bit, x2 + dx, z2 + dz, x3 - dx, z3 - dz) };
+}
+
+private fn ladder_step(u: Int, scalar: Index<57896044618658097711785492504343953926634992332820282019728792003956564819968>, count: Int,
+  bit: Index<2>, x2: Int, z2: Int, x3: Int, z3: Int) -> Int effects {}
+  decreases 2 * count + 101;
+  requires count > 0;
+{
+  let p = prime();
+  let a = x2 + z2;
+  let aa = (a * a) % p;
+  let b = x2 - z2;
+  let bb = (b * b) % p;
+  let e = aa - bb;
+  let da = ((x3 - z3) * a) % p;
+  let cb = ((x3 + z3) * b) % p;
+  let add = da + cb;
+  let sub = da - cb;
+  return ladder(u, scalar, count - 1, bit, (aa * bb) % p, (e * (aa + 121665 * e)) % p,
+    (add * add) % p, (u * ((sub * sub) % p)) % p);
+}
+
+private fn multiply_checked(secret: String, coordinate: String) -> Int effects {}
+  decreases 613;
+  requires text.length(secret) == 32 && text.length(coordinate) == 32;
+{
+  let low = read_word(secret) % 28948022309329048855892746252171976963317496166410141009864396001978282409984;
+  let scalar = 28948022309329048855892746252171976963317496166410141009864396001978282409984 + low - low % 8;
+  // Clear the unused high bit and accept noncanonical u-coordinates.
+  let u = (read_word(coordinate) % 57896044618658097711785492504343953926634992332820282019728792003956564819968) % prime();
+  return ladder(u, scalar, 255, 0, 1, 0, u, 1);
+}
+
+// RFC 7748 scalar multiplication, including all-zero outputs.
+fn multiply(secret: String, coordinate: String) -> Option<String> effects {}
+  decreases 614;
+  ensures match (result) { Some(encoded) => text.length(encoded) == 32, None => true, };
+{
+  return if (text.length(secret) != 32 || text.length(coordinate) != 32) { Option::<String>.None }
+  else { Option::<String>.Some(write_word(multiply_checked(secret, coordinate))) };
+}
+
+fn public_key(secret: String) -> Option<String> effects {}
+  decreases 615;
+  ensures match (result) { Some(encoded) => text.length(encoded) == 32, None => true, };
+{
+  let base = "\x09\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  + "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+  return multiply(secret, base);
+}
+
+private fn nonzero_secret(value: Int) -> Option<String> effects {}
+  decreases 3;
+  ensures match (result) { Some(encoded) => text.length(encoded) == 32, None => true, };
+{
+  return if (value == 0) { Option::<String>.None } else { Option::<String>.Some(write_word(value)) };
+}
+
+// TLS 1.3 requires rejecting the all-zero shared secret.
+fn shared_secret(secret: String, peer: String) -> Option<String> effects {}
+  decreases 614;
+  ensures match (result) { Some(encoded) => text.length(encoded) == 32, None => true, };
+{
+  return if (text.length(secret) != 32 || text.length(peer) != 32) { Option::<String>.None }
+  else { nonzero_secret(multiply_checked(secret, peer)) };
+}

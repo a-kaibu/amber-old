@@ -1,0 +1,74 @@
+module tls13_kex layer stdlib;
+
+enum HandshakeTraffic { Secrets(String, String) }
+
+fn public_share(secret: String) -> Option<String> effects {}
+  decreases 616;
+  ensures match (result) { Some(entry) => text.length(entry) == 36, None => true, };
+{
+  return match (x25519.public_key(secret)) {
+    Some(key) => Option::<String>.Some("\x00\x1d\x00\x20" + key),
+    None => Option::<String>.None,
+  };
+}
+
+fn read_share(entry: String) -> Option<String> effects {}
+  decreases 0;
+  ensures match (result) { Some(key) => text.length(key) == 32, None => true, };
+{
+  return if (text.length(entry) != 36 || text.slice(entry, 0, 4) != "\x00\x1d\x00\x20") {
+    Option::<String>.None
+  } else { Option::<String>.Some(text.slice(entry, 4, 36)) };
+}
+
+fn shared_secret(secret: String, peer_entry: String) -> Option<String> effects {}
+  decreases 615;
+  ensures match (result) { Some(key) => text.length(key) == 32, None => true, };
+{
+  return match (read_share(peer_entry)) {
+    Some(peer) => x25519.shared_secret(secret, peer),
+    None => Option::<String>.None,
+  };
+}
+
+private fn extract_handshake(shared: String) -> Option<String> effects {}
+  decreases 16002;
+  requires text.length(shared) == 32;
+  ensures match (result) { Some(key) => text.length(key) == 32, None => true, };
+{
+  let zero = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  + "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+  let early = hkdf_sha256.extract("", zero);
+  return match (tls13_kdf.derive_secret(early, "derived", sha256.digest(""))) {
+    Some(salt) => Option::<String>.Some(hkdf_sha256.extract(salt, shared)),
+    None => Option::<String>.None,
+  };
+}
+
+// The SHA-256 key schedule without a pre-shared key.
+fn handshake_secret_no_psk(secret: String, peer_entry: String) -> Option<String> effects {}
+  decreases 16003;
+  ensures match (result) { Some(key) => text.length(key) == 32, None => true, };
+{
+  return match (shared_secret(secret, peer_entry)) {
+    Some(shared) => extract_handshake(shared),
+    None => Option::<String>.None,
+  };
+}
+
+// Use the transcript hash through ServerHello. The result is client then server.
+fn handshake_traffic(secret: String, transcript_hash: String) -> Option<HandshakeTraffic> effects {}
+  decreases 16002;
+  ensures match (result) {
+  Some(traffic) => match (traffic) { Secrets(client, server) => text.length(client) == 32 && text.length(server) == 32, },
+  None => true,
+};
+{
+  return match (tls13_kdf.derive_secret(secret, "c hs traffic", transcript_hash)) {
+    Some(client) => match (tls13_kdf.derive_secret(secret, "s hs traffic", transcript_hash)) {
+      Some(server) => Option::<HandshakeTraffic>.Some(HandshakeTraffic.Secrets(client, server)),
+      None => Option::<HandshakeTraffic>.None,
+    },
+    None => Option::<HandshakeTraffic>.None,
+  };
+}

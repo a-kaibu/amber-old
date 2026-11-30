@@ -370,6 +370,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `tls13_kdf.expand_label(secret, label, context, length)` は、渡したラベルに TLS 1.3 の接頭辞を付けて鍵素材を導出します。`derive_secret(secret, label, transcript_hash)` は32バイトのトランスクリプトハッシュを使って秘密値を導出し、`finished_data(secret, transcript_hash)` は Finished メッセージに入れる32バイトの値を計算します。`stdlib` で `tls13_kdf` を選ぶと、HKDF・HMAC・SHA-256 も組み込まれます。 [RFC 8446 §4.4.4](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.4) · [RFC 8446 §7.1](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.1)
 
+`x25519.public_key(secret)` は32バイトの秘密入力から公開鍵を計算します。`shared_secret(secret, peer)` は32バイトの共有秘密を返し、入力長が違う場合と共有秘密が全ゼロの場合は `None` を返します。スカラー乗算 `multiply(secret, coordinate)` は RFC 7748 の出力をそのまま返します。演算の手順はスカラーの値によらず固定で、多倍長整数の実行時のタイミング耐性は別途検証が必要です。 [RFC 7748 §5–§6](https://www.rfc-editor.org/rfc/rfc7748.html#section-5)
+
+`stdlib` で `tls13_kex` を選ぶと、X25519 の `KeyShareEntry` と TLS 1.3 の SHA-256 鍵スケジュールを利用できます。`public_share(secret)` は公開鍵を含むエントリーを生成し、`handshake_secret_no_psk(secret, peer_entry)` は事前共有鍵を使わないハンドシェイク秘密を導出します。`handshake_traffic(secret, transcript_hash)` にはそのハンドシェイク秘密と ServerHello までのハッシュを渡すと、クライアント側とサーバー側のトラフィック秘密を順に返します。 [RFC 8446 §4.2.8](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.8) · [RFC 8446 §7.1](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.1)
+
 `chacha20_poly1305.seal(key, nonce, aad, plaintext)` は暗号文に16バイトの認証タグを付けます。`open(key, nonce, aad, sealed)` はタグの照合に成功した場合だけ平文を返します。鍵は32バイト、ノンスは12バイトです。同じ鍵でノンスを再利用しないでください。`poly1305.tag` の32バイトの鍵も一度だけ使用します。タイミング耐性は対象の実行環境で別途検証が必要です。 [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439.html)
 
 `stdlib` で `tls13_record` を選ぶと、`TLS_CHACHA20_POLY1305_SHA256` の暗号化レコードを扱えます。`seal(key, iv, sequence, kind, content, padding)` はヘッダーを含む1件を生成し、`open(key, iv, sequence, frame)` は認証済みの種別と内容を返します。種別は 21 がアラート、22 がハンドシェイク、23 がアプリケーションデータです。`ciphertext_size(header)` は5バイトのヘッダーから暗号文の長さを取得します。接続側が送受信別に鍵・IV・連番を管理し、鍵の切り替え時は連番をゼロに戻します。 [RFC 8446 §5](https://www.rfc-editor.org/rfc/rfc8446.html#section-5)
