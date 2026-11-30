@@ -69,6 +69,22 @@ wasmtime run build/truth.component.wasm
 
 `build PROJECT` は実行中のプラットフォーム向けにビルドします。`wasm32-wasip3` は `wasm32-wasi` と同じ出力を生成します。直接コード生成の対象外では、検証済みの実行計画とスタンドアロン実行器を成果物に組み込みます。`--aot` を指定すると直接コード生成が可能な場合だけビルドします。
 
+x86-64 Linux の `--aot` は、唯一の公開入口が純粋な `main(Int) -> Int` のコマンドにも対応します。引数の篩型と事前条件が符号付き 64 ビット内の一つの連続区間を表し、計算が同じ幅で安全に収まることを検査します。生成物は標準入力で `function` と整数1個の `args` を受け付け、任意の `seed` と `trace` も使えます。ディレクトリのプロジェクトでは `function` にモジュール修飾名を指定します。
+
+```amber
+module command layer app;
+fn main(input: Int) -> Int effects {}
+    requires input >= -1000 && input <= 1000;
+{ return input * 2; }
+```
+
+```sh
+"$amber" build command.amber --aot --target x86_64-linux -o build/command
+printf '%s\n' '{"function":"main","args":[21]}' | build/command
+```
+
+この入口の入出力コードを変更した場合は、Linux 上で `sh standalone/src/ir/aot/integer_command/rebuild.sh` を実行して同梱の機械語を更新します。
+
 `init [DIRECTORY]` は最小の `policy.json` と `main.amber` を作成します。`run PROJECT` は成果物を作らずに、`build PROJECT` で生成する実行ファイルと同じ入口を実行します。`run PROJECT FUNCTION` で関数名、引数、シードを指定できます。
 
 Wasm の任意精度演算を変更したら、同梱するバイトコードも更新します。

@@ -73,6 +73,33 @@ pub(in crate::ir) fn check(program: &Program, module: &ssa::Module, width: Width
 }
 
 pub(in crate::ir) fn measure(program: &Program, module: &ssa::Module, width: u64) -> Answer<u64> {
+    measure_entry(program, module, width, Vec::new())
+}
+
+pub(in crate::ir) fn check_input(
+    program: &Program,
+    module: &ssa::Module,
+    min: i64,
+    max: i64,
+) -> Answer<()> {
+    measure_entry(
+        program,
+        module,
+        64,
+        vec![Range {
+            low: min.into(),
+            high: max.into(),
+        }],
+    )
+    .map(|_| ())
+}
+
+fn measure_entry(
+    program: &Program,
+    module: &ssa::Module,
+    width: u64,
+    inputs: Vec<Range>,
+) -> Answer<u64> {
     let mut required = 2;
     for (&index, function) in &module.functions {
         check_constants(function, &function.body, width, &mut required).map_err(|error| {
@@ -91,7 +118,7 @@ pub(in crate::ir) fn measure(program: &Program, module: &ssa::Module, width: u64
         computed: BTreeMap::new(),
         fuel: 1_000_000,
     };
-    bounds.call(module.entry, Vec::new(), 0)?;
+    bounds.call(module.entry, inputs, 0)?;
     Ok(bounds.required)
 }
 

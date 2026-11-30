@@ -221,11 +221,17 @@ impl Codegen<'_> {
     fn generate(&self, target: &str, compiler: &Program, image: &Image) -> Answer<Vec<u8>> {
         let artifacts = self
             .artifact_cache
-            .map(|directory| Cache::new(directory, target, self.program))
+            .map(|directory| Cache::new(directory, target, self.program, self.aot_only))
             .transpose()?;
         let direct = || match image {
             Image::Basic(executable) => executable.emit_aot(target, compiler, artifacts.as_ref()),
             Image::Verified(executable) => {
+                if self.aot_only
+                    && let Some(artifact) =
+                        executable.integer_command(target, compiler, artifacts.as_ref())?
+                {
+                    return Ok(artifact);
+                }
                 executable
                     .direct_program()?
                     .emit_aot(target, compiler, artifacts.as_ref())

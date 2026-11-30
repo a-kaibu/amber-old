@@ -1,5 +1,7 @@
 use super::{Constructor, Executable, Function, Json, Layout, Module};
+use crate::artifact_cache::Cache;
 use crate::ir::{Answer, Program};
+use num_bigint::BigInt;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +15,43 @@ type Bindings = Vec<Json>;
 type Scope = BTreeMap<String, Typed>;
 
 impl Executable {
+    pub fn integer_command(
+        &self,
+        target: &str,
+        compiler: &Program,
+        cache: Option<&Cache<'_>>,
+    ) -> Answer<Option<Vec<u8>>> {
+        let Some((entry, main)) = self.main_function()? else {
+            return Ok(None);
+        };
+        let [parameter] = main.parameters.as_slice() else {
+            return Ok(None);
+        };
+        if parameter.layout != int_layout() || main.layout != int_layout() {
+            return Ok(None);
+        }
+        let name = main
+            .label
+            .as_deref()
+            .ok_or("missing integer command name")?;
+        if self
+            .0
+            .functions
+            .values()
+            .flatten()
+            .any(|function| function.label.as_ref().is_some_and(|label| label != name))
+        {
+            return Err("E_AOT_ENTRY: an integer command needs a single public entry point".into());
+        }
+        let requirement = integer_condition(&main.requires, &parameter.name)?;
+        let predicate = format!("(and {} {requirement})", main.domain);
+        let range = super::super::single_integer_interval(&parameter.name, &predicate)?;
+        Lower::new(&self.0, entry)
+            .program()?
+            .emit_integer_command(target, name, range, compiler, cache)
+            .map(Some)
+    }
+
     pub fn direct_program(&self) -> Answer<Program> {
         let (entry, main) = self
             .main_function()?
@@ -21,6 +60,41 @@ impl Executable {
             return Err("a verified AOT project needs a public main() -> Bool".into());
         }
         Lower::new(&self.0, entry).program()
+    }
+}
+
+fn integer_condition(value: &Json, name: &str) -> Answer<String> {
+    if let Some(value) = value.as_bool() {
+        return Ok(value.to_string());
+    }
+    match array(value)? {
+        [tag, operand] if tag == "var" && string(operand)? == name => Ok(name.to_owned()),
+        [tag, operand] if tag == "int" => {
+            let number: BigInt = string(operand)?
+                .parse()
+                .map_err(|_| "invalid AOT contract integer")?;
+            Ok(number.to_string())
+        }
+        [tag, operand] if tag == "!" || tag == "-" => {
+            let op = if tag == "!" { "not" } else { "-" };
+            Ok(format!("({op} {})", integer_condition(operand, name)?))
+        }
+        [tag, left, right] => {
+            let op = match string(tag)? {
+                "&&" => "and",
+                "||" => "or",
+                "==" => "=",
+                "!=" => "distinct",
+                op @ ("+" | "-" | "*" | "<" | ">" | "<=" | ">=") => op,
+                _ => return Err("E_AOT_ENTRY: unsupported integer command precondition".into()),
+            };
+            Ok(format!(
+                "({op} {} {})",
+                integer_condition(left, name)?,
+                integer_condition(right, name)?
+            ))
+        }
+        _ => Err("E_AOT_ENTRY: unsupported integer command precondition".into()),
     }
 }
 

@@ -8,6 +8,16 @@ pub(super) fn emit(
     width: Width,
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
+    emit_entry(module, Vec::new(), startup, width, encoder)
+}
+
+pub(super) fn emit_entry(
+    module: &ssa::Module,
+    prefix: Vec<u8>,
+    startup: &[u8],
+    width: Width,
+    encoder: &Encoder<'_, '_>,
+) -> Answer<Vec<u8>> {
     let mut code = Encoding::default();
     let mut calls = vec![(code.push(Operation::Call), module.entry)];
     let mut jumps = Vec::new();
@@ -38,7 +48,7 @@ pub(super) fn emit(
     let (mut bytes, regions) = code.finish(
         encoder,
         "a_encode_x86_operations",
-        Vec::new(),
+        prefix,
         startup,
         labels.values().copied(),
     )?;

@@ -391,6 +391,26 @@ impl Program {
             _ => Err(format!("unsupported AOT target {target}")),
         }
     }
+
+    pub fn emit_integer_command(
+        &self,
+        target: &str,
+        name: &str,
+        range: (i64, i64),
+        compiler: &Program,
+        cache: Option<&crate::artifact_cache::Cache<'_>>,
+    ) -> Answer<Vec<u8>> {
+        if target != "x86_64-linux" {
+            return Err("E_AOT_ENTRY: integer commands currently require x86_64-linux".into());
+        }
+        let entry = self.symbols.lookup_function("a_main")?;
+        if !self.symbols.signatures[entry].accepts(1, Kind::Int) {
+            return Err("E_AOT_ENTRY: expected main(Int) -> Int".into());
+        }
+        let module = ssa::Module::lower(self, entry)?;
+        aot::bounds::check_input(self, &module, range.0, range.1)?;
+        aot::integer_command(&module, name, range, &aot::Encoder { compiler, cache })
+    }
 }
 
 fn pop(stack: &mut Vec<Value>) -> Value {

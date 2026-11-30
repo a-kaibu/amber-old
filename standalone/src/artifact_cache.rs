@@ -12,6 +12,7 @@ pub struct Cache<'a> {
     directory: &'a Path,
     target: &'a str,
     program: &'a [u8],
+    explicit_aot: bool,
     compiler: [u8; 32],
 }
 
@@ -21,11 +22,17 @@ pub enum Build {
 }
 
 impl<'a> Cache<'a> {
-    pub fn new(directory: &'a Path, target: &'a str, program: &'a [u8]) -> Answer<Self> {
+    pub fn new(
+        directory: &'a Path,
+        target: &'a str,
+        program: &'a [u8],
+        explicit_aot: bool,
+    ) -> Answer<Self> {
         Ok(Self {
             directory,
             target,
             program,
+            explicit_aot,
             compiler: Sha256::digest(seed::embedded()?).into(),
         })
     }
@@ -46,6 +53,7 @@ impl<'a> Cache<'a> {
             key.update(template);
         } else {
             key.update(b"direct");
+            key.update([u8::from(self.explicit_aot)]);
         }
         self.directory
             .join(format!("{:x}.artifact", key.finalize()))

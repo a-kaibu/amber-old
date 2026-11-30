@@ -924,6 +924,11 @@ jobs:
           python3 standalone/tests/review-regressions.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Generate and run a static integer command without an embedded plan
+        run: |
+          python3 standalone/tests/integer-command.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Fold identical functions in all direct target formats
         run: |
           set -eu
