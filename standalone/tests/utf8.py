@@ -164,4 +164,17 @@ fn next(value: String, offset: Int) -> utf8.Decoded effects {}
     point = diagnostic["counterexample"]["a_point"]
     assert 0 <= point < 128 and chr(point) != "A", diagnostic
 
+    lead = "bytes.from_byte(240 + (high / 64) % 8)"
+    assert lead in source
+    wrong.write_text(
+        source.replace(lead, "bytes.from_byte(241 + (high / 64) % 8)"), encoding="utf-8",
+    )
+    for compiler in (native, wasi):
+        rejected = invoke(compiler, "check", altered, "--json", fails=True)
+        diagnostic, = json.loads(rejected.stdout)["diagnostics"]
+        assert "obligation failed for utf8.encode" in diagnostic["message"], diagnostic
+        point = diagnostic["counterexample"]["a_point"]
+        assert 0x10000 <= point <= 0x10FFFF, diagnostic
+        assert chr(point).encode("utf-8")[0] != 241 + (point // 262144) % 8, diagnostic
+
 print("Verified UTF-8 encoding and decoding agree with the reference, IR and AOT")

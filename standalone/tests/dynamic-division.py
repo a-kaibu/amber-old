@@ -10,13 +10,17 @@ import tempfile
 amber, wasmtime, module = (str(Path(path).resolve()) for path in sys.argv[1:4])
 native = [amber]
 wasi = [wasmtime, "run", "--dir", ".", module]
+windows = sys.platform == "win32"
+target = "x86_64-windows" if windows else "x86_64-linux"
+suffix = ".exe" if windows else ".elf"
 environment = {**os.environ, "PATH": ""}
 source = Path("standalone/tests/dynamic-division.amber")
 
 
 def invoke(host, *args, data=None, fails=False):
+    command = [*host, *(arg.as_posix() if isinstance(arg, Path) else arg for arg in args)]
     result = subprocess.run(
-        [*host, *map(str, args)], input=data, env=environment, capture_output=True, timeout=90,
+        command, input=data, env=environment, capture_output=True, timeout=90,
     )
     assert (result.returncode != 0) == fails, (result.args, result.stdout, result.stderr)
     return result
@@ -33,9 +37,7 @@ def send(host, function, arguments, fails=False):
 
 
 with tempfile.TemporaryDirectory(prefix="dynamic-division-", dir="build") as directory:
-    work = Path(directory)
-    if work.is_absolute():
-        work = work.relative_to(Path.cwd())
+    work = Path(directory).resolve().relative_to(Path.cwd())
 
     proof = work / "proof.json"
     cache = work / "cache"
@@ -47,14 +49,14 @@ with tempfile.TemporaryDirectory(prefix="dynamic-division-", dir="build") as dir
     assert repeated.read_bytes() == proof.read_bytes()
     invoke(wasi, "audit", source, proof)
 
-    binary = work / "commands"
+    binary = work / f"commands{suffix}"
     component = work / "commands.wasm"
-    cross = work / "from-preview3"
-    invoke(native, "build", source, "--aot", "-o", binary)
-    invoke(wasi, "build", source, "--aot", "-o", component)
-    invoke(wasi, "build", source, "--aot", "--target", "x86_64-linux", "-o", cross)
+    cross = work / f"from-preview3{suffix}"
+    invoke(native, "build", source, "--aot", "--target", target, "-o", binary)
+    invoke(wasi, "build", source, "--aot", "--target", "wasm32-wasip3", "-o", component)
+    invoke(wasi, "build", source, "--aot", "--target", target, "-o", cross)
     assert binary.read_bytes() == cross.read_bytes()
-    commands = ([str(binary)], [wasmtime, "run", str(component)])
+    commands = ([str(binary.resolve())], [wasmtime, "run", str(component.resolve())])
 
     for value, divisor in [(17, 5), (-17, 5), (17, -5), (-17, -5), (0, -5), (2**140, -(2**64 + 1)), (-2**140, 2**64 + 1)]:
         wanted = calculate(value, divisor)

@@ -1,7 +1,70 @@
-use super::{BRANCH_LIMIT, Branch, Choices, ROW_LIMIT, Row};
+use super::{
+    BRANCH_LIMIT, Branch, Choices, Expr, Pieces, ROW_LIMIT, Row, Sort, integer, parse_term,
+    polynomial,
+};
 use num_bigint::BigInt;
+use num_integer::Integer;
 use num_traits::{One, Zero};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) struct FixedCell {
+    pub dividend: String,
+    pub modulus: BigInt,
+    pub quotient: String,
+    pub remainder: String,
+}
+
+pub(in crate::proof) struct DivisionRecovery<'a> {
+    terms: Vec<(&'a FixedCell, Pieces)>,
+    results: BTreeSet<&'a str>,
+}
+
+impl<'a> DivisionRecovery<'a> {
+    pub(super) fn new(cells: &'a [FixedCell], variables: &BTreeMap<String, Sort>) -> Option<Self> {
+        let terms = cells
+            .iter()
+            .filter_map(|cell| {
+                let term = parse_term(&cell.dividend).ok()?;
+                let pieces = integer::<true>(&term, variables)
+                    .or_else(|_| {
+                        polynomial::difference(&term, &Expr::Atom("0"), variables)
+                            .map(|term| vec![(vec![], term)])
+                    })
+                    .ok()?;
+                Some((cell, pieces))
+            })
+            .collect::<Vec<_>>();
+        let results = terms
+            .iter()
+            .flat_map(|(cell, _)| [cell.quotient.as_str(), cell.remainder.as_str()])
+            .collect::<BTreeSet<_>>();
+        (!results.is_empty()).then_some(Self { terms, results })
+    }
+
+    pub(in crate::proof) fn is_result(&self, name: &str) -> bool {
+        self.results.contains(name)
+    }
+
+    pub(in crate::proof) fn fill_ready(&self, witness: &mut BTreeMap<String, BigInt>) {
+        // Lowering records nested divisions before the divisions using them.
+        for (cell, pieces) in &self.terms {
+            let Some(value) = pieces.iter().find_map(|(guard, term)| {
+                if guard
+                    .iter()
+                    .any(|row| row.evaluate(witness).is_none_or(|value| value > row.bound))
+                {
+                    return None;
+                }
+                term.evaluate(witness).map(|value| value + &term.bound)
+            }) else {
+                continue;
+            };
+            let (quotient, remainder) = value.div_mod_floor(&cell.modulus);
+            witness.insert(cell.quotient.clone(), quotient);
+            witness.insert(cell.remainder.clone(), remainder);
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) enum Operand {

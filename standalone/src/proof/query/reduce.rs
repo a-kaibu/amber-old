@@ -159,6 +159,7 @@ struct Lowering<'a> {
     text: text::Model,
     cells: BTreeMap<Group, BTreeMap<Vec<Key>, Value>>,
     divisions: BTreeMap<(String, String), (Scalar, Scalar)>,
+    fixed_divisions: Vec<division::FixedCell>,
     dynamic_divisions: Vec<division::Cell>,
     assertions: Vec<Scalar>,
     fuel: usize,
@@ -173,6 +174,7 @@ pub(super) struct Lowered {
     pub(super) compact: bool,
     pub(super) text: text::Model,
     pub(super) structured: Model,
+    pub(super) fixed_divisions: Vec<division::FixedCell>,
     pub(super) divisions: Vec<division::Cell>,
 }
 
@@ -204,6 +206,7 @@ pub(super) fn lower(input: &[u8], names: &[&str], alias_byte_reads: bool) -> Ans
         text: text::Model::default(),
         cells: BTreeMap::new(),
         divisions: BTreeMap::new(),
+        fixed_divisions: Vec::new(),
         dynamic_divisions: Vec::new(),
         assertions: Vec::new(),
         fuel: MAX_TERMS,
@@ -1021,7 +1024,8 @@ impl<'a> Lowering<'a> {
             };
             return Ok(Scalar::new(output, Sort::Int));
         }
-        let magnitude = divisor.abs().to_string();
+        let modulus = divisor.abs();
+        let magnitude = modulus.to_string();
         let (quotient, remainder) = self
             .divisions
             .entry((value.code, magnitude))
@@ -1042,6 +1046,12 @@ impl<'a> Lowering<'a> {
                 ];
                 self.assertions
                     .extend(terms.map(|term| Scalar::new(term, Sort::Bool)));
+                self.fixed_divisions.push(division::FixedCell {
+                    dividend: value.clone(),
+                    modulus,
+                    quotient: quotient.code.clone(),
+                    remainder: remainder.code.clone(),
+                });
                 (quotient, remainder)
             });
         match operator {
@@ -1205,6 +1215,7 @@ impl<'a> Lowering<'a> {
             compact: self.compact,
             text: self.text,
             structured,
+            fixed_divisions: self.fixed_divisions,
             divisions: self.dynamic_divisions,
         })
     }

@@ -1,3 +1,4 @@
+use super::query::DivisionRecovery;
 use super::{Evidence, Query, Row};
 use crate::ir::Answer;
 use num_bigint::BigInt;
@@ -8,6 +9,8 @@ use std::collections::{BTreeMap, VecDeque};
 const PAIR_LIMIT: usize = 8192;
 const DIVISION_PAIR_LIMIT: usize = 32_768;
 const ELIMINATION_LIMIT: &str = "proof search exceeded the linear elimination limit";
+const INTEGER_WITNESS: &str =
+    "proof search could not find an integer witness or a linear contradiction";
 type Weights = BTreeMap<usize, BigInt>;
 
 enum Outcome {
@@ -15,23 +18,40 @@ enum Outcome {
     Witness(BTreeMap<String, BigInt>),
 }
 
+enum Order<'a> {
+    Declared,
+    Sparse,
+    Division(DivisionRecovery<'a>),
+}
+
 pub fn prove(query: &Query) -> Answer<Evidence> {
-    if query.has_dynamic_divisions() {
-        return prove_with_order(query, DIVISION_PAIR_LIMIT, true);
-    }
-    // Byte indexing can introduce many auxiliary variables. Retry with the
-    // sparsest elimination order if the default order exhausts the budget.
-    match prove_with_order(query, PAIR_LIMIT, false) {
-        Err(error) if error == ELIMINATION_LIMIT => prove_with_order(query, PAIR_LIMIT, true),
+    let (budget, initial) = if query.has_dynamic_divisions() {
+        (DIVISION_PAIR_LIMIT, Order::Sparse)
+    } else {
+        (PAIR_LIMIT, Order::Declared)
+    };
+    let first = match prove_with_order(query, budget, &initial) {
+        Err(error) if error == ELIMINATION_LIMIT && matches!(initial, Order::Declared) => {
+            prove_with_order(query, budget, &Order::Sparse)
+        }
+        result => result,
+    };
+    match first {
+        Err(error) if error == INTEGER_WITNESS || error == ELIMINATION_LIMIT => {
+            let Some(recovery) = query.division_recovery() else {
+                return Err(error);
+            };
+            prove_with_order(query, budget, &Order::Division(recovery)).or(Err(error))
+        }
         result => result,
     }
 }
 
-fn prove_with_order(query: &Query, mut budget: usize, minimize_pairs: bool) -> Answer<Evidence> {
+fn prove_with_order(query: &Query, mut budget: usize, order: &Order<'_>) -> Answer<Evidence> {
     let mut contradictions = Vec::new();
     let mut limitation = None;
     for branch in &query.branches {
-        match eliminate(branch, query.variables.keys(), &mut budget, minimize_pairs) {
+        match eliminate(branch, query.variables.keys(), &mut budget, order) {
             Ok(Outcome::Contradiction(weights)) => {
                 contradictions.push(
                     weights
@@ -41,7 +61,9 @@ fn prove_with_order(query: &Query, mut budget: usize, minimize_pairs: bool) -> A
                 );
             }
             Ok(Outcome::Witness(mut model)) => {
-                if !query.complete(&mut model) {
+                if !query.complete(&mut model)
+                    || (matches!(order, Order::Division(_)) && !query.admits(&model))
+                {
                     limitation = Some(
                         "linear search did not find a concrete Euclidean division witness".into(),
                     );
@@ -67,7 +89,7 @@ fn eliminate<'a>(
     branch: &[Row],
     variables: impl Iterator<Item = &'a String>,
     budget: &mut usize,
-    minimize_pairs: bool,
+    order: &Order<'_>,
 ) -> Answer<Outcome> {
     let mut rows: BTreeMap<_, _> = branch
         .iter()
@@ -77,7 +99,7 @@ fn eliminate<'a>(
         .collect();
     let mut trace = Vec::new();
     let mut remaining = variables.collect::<VecDeque<_>>();
-    while let Some(name) = next_variable(&mut remaining, &rows, minimize_pairs) {
+    while let Some(name) = next_variable(&mut remaining, &rows, order) {
         if let Some(proof) = contradiction(&rows) {
             return Ok(Outcome::Contradiction(proof));
         }
@@ -119,15 +141,15 @@ fn eliminate<'a>(
     if let Some(proof) = contradiction(&rows) {
         return Ok(Outcome::Contradiction(proof));
     }
-    model(trace).map(Outcome::Witness)
+    model(trace, order).map(Outcome::Witness)
 }
 
 fn next_variable<'a>(
     variables: &mut VecDeque<&'a String>,
     rows: &BTreeMap<Row, Weights>,
-    minimize_pairs: bool,
+    order: &Order<'_>,
 ) -> Option<&'a String> {
-    if !minimize_pairs {
+    if matches!(order, Order::Declared) {
         return variables.pop_front();
     }
     let mut counts = BTreeMap::<&str, (usize, usize)>::new();
@@ -142,9 +164,15 @@ fn next_variable<'a>(
         }
     }
     let (index, _) = variables.iter().enumerate().min_by_key(|(_, name)| {
-        counts
-            .get(name.as_str())
-            .map_or(0, |(upper, lower)| upper * lower)
+        // Eliminating quotient and remainder variables first leaves their
+        // inputs available earlier when constructing a model in reverse.
+        let other = matches!(order, Order::Division(recovery) if !recovery.is_result(name));
+        (
+            other,
+            counts
+                .get(name.as_str())
+                .map_or(0, |(upper, lower)| upper * lower),
+        )
     })?;
     variables.remove(index)
 }
@@ -166,9 +194,12 @@ fn combine(left: &Weights, right: &Weights, left_scale: &BigInt, right_scale: &B
     result
 }
 
-fn model(trace: Vec<(&String, Vec<Row>)>) -> Answer<BTreeMap<String, BigInt>> {
+fn model(trace: Vec<(&String, Vec<Row>)>, order: &Order<'_>) -> Answer<BTreeMap<String, BigInt>> {
     let mut values = BTreeMap::new();
     for (symbol, rows) in trace.into_iter().rev() {
+        if values.contains_key(symbol) {
+            continue;
+        }
         let mut minimum: Option<BigInt> = None;
         let mut maximum: Option<BigInt> = None;
         for row in rows {
@@ -200,15 +231,16 @@ fn model(trace: Vec<(&String, Vec<Row>)>) -> Answer<BTreeMap<String, BigInt>> {
             .zip(maximum.as_ref())
             .is_some_and(|(bottom, top)| bottom > top)
         {
-            return Err(
-                "proof search could not find an integer witness or a linear contradiction".into(),
-            );
+            return Err(INTEGER_WITNESS.into());
         }
         let value = minimum
             .filter(BigInt::is_positive)
             .or_else(|| maximum.filter(BigInt::is_negative))
             .unwrap_or_else(BigInt::zero);
         values.insert(symbol.clone(), value);
+        if let Order::Division(recovery) = order {
+            recovery.fill_ready(&mut values);
+        }
     }
     Ok(values)
 }
