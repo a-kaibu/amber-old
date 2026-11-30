@@ -328,15 +328,12 @@ impl<'a> Lower<'a> {
 
     fn declare(&mut self, name: &str, function: &Function) -> Answer<Json> {
         if function.scenario.is_some()
-            || function.effects.iter().any(|effect| {
-                !matches!(
-                    (self.target, effect.as_str()),
-                    (Some(_), "Clock" | "Random" | "Storage")
-                        | (
-                            Some("wasm32-wasip3" | "x86_64-linux" | "aarch64-linux"),
-                            "Network" | "Process" | "Schedule" | "Foreign"
-                        )
-                )
+            || function.effects.iter().any(|effect| match effect.as_str() {
+                "Clock" | "Random" | "Storage" => self.target.is_none(),
+                "Network" | "Process" | "Schedule" | "Foreign" => {
+                    !self.target.is_some_and(crate::ir::supports_managed_command)
+                }
+                _ => true,
             })
         {
             return Err("unsupported effects in a direct verified build".into());

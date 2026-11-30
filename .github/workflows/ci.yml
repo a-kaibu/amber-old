@@ -1638,8 +1638,8 @@ jobs:
         run: |
           set -eu
           CARGO_TARGET_DIR=build/arm-template sh standalone/build-compiler-template.sh aarch64-linux build/compiler-template
-          python3 standalone/tests/compiler-arm64.py \
-            standalone/target/aarch64-unknown-linux-musl/release/amber-standalone build/compiler-template
+          python3 standalone/tests/compiler-native.py \
+            standalone/target/aarch64-unknown-linux-musl/release/amber-standalone build/compiler-template aarch64-linux
       - uses: actions/upload-artifact@v4
         with:
           name: amber-application-runtime-linux-arm
@@ -1747,15 +1747,15 @@ jobs:
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             platform: x86_64-windows
+            aot_target: x86_64-windows
             suffix: .exe
             application: x86_64-windows.exe
-            rustflags: '-C target-feature=+crt-static'
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             platform: aarch64-windows
+            aot_target: aarch64-windows
             suffix: .exe
             application: aarch64-windows.exe
-            rustflags: '-C target-feature=+crt-static'
           - runner: ubuntu-24.04
             target: wasm32-wasip3
             platform: wasip3
@@ -1777,9 +1777,8 @@ jobs:
         if: ${{ !matrix.aot_target }}
         env:
           AMBER_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/runtime-inputs
-          RUSTFLAGS: ${{ matrix.rustflags }}
       - name: Build the bundled AOT compiler template
-        if: ${{ matrix.aot_target }}
+        if: ${{ matrix.aot_target && runner.os != 'Windows' }}
         shell: bash
         env:
           RUSTUP_TOOLCHAIN: '1.100.0'
@@ -1788,6 +1787,19 @@ jobs:
           set -eu
           mkdir -p build
           sh standalone/build-compiler-template.sh '${{ matrix.aot_target }}' 'build/compiler-template${{ matrix.suffix }}'
+      - name: Build the bundled PE compiler template
+        if: ${{ matrix.aot_target && runner.os == 'Windows' }}
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.0'
+          AMBER_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/runtime-inputs
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          ./standalone/build-windows-template.ps1 '${{ matrix.aot_target }}' build/compiler-template.exe
+      - name: Exercise AOT proof checking, commands and replay on Windows
+        if: ${{ matrix.aot_target && runner.os == 'Windows' }}
+        shell: pwsh
+        run: python standalone/tests/compiler-native.py build/compiler-template.exe build/compiler-template.exe '${{ matrix.aot_target }}'
       - name: Self-compile with bundled runtimes and build all seven targets
         shell: pwsh
         run: |

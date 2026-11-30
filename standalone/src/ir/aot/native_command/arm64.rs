@@ -1,4 +1,4 @@
-use super::{Answer, Elf, Encoder, FAILURE_IMPORT, Width, ssa};
+use super::{Answer, Encoder, FAILURE_IMPORT, Image, Width, ssa};
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use std::collections::BTreeMap;
 
@@ -7,7 +7,7 @@ const FRAME_LEAVE: u32 = 0xa8c17bfd; // ldp x29,x30,[sp],#16
 const RETURN: u32 = 0xd65f03c0;
 
 pub(super) fn link(
-    runner: Elf,
+    runner: Image,
     module: &ssa::Module,
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
@@ -16,7 +16,7 @@ pub(super) fn link(
     let invoke = runner.slot(b"amber-command-invoke-v1", 4, 4)?;
     let metadata = runner.slot(b"amber-command-metadata-v1", 8, 48)?;
     let dispatch = runner.slot(b"amber-command-dispatch-v1", 4, 0)?;
-    let base = runner.address;
+    let base = runner.address();
     let mut code = vec![0]; // branch over runtime trampolines
     let mut imports = BTreeMap::new();
     for (index, operation, arguments, optional) in

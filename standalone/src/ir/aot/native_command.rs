@@ -3,6 +3,7 @@ use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use std::collections::BTreeMap;
 
 mod arm64;
+mod pe;
 
 #[cfg(not(feature = "command-runtime"))]
 const RUNNER: &[u8] = include_bytes!("native_command/runner.elf");
@@ -12,8 +13,71 @@ const RUNNER: &[u8] = b"";
 const ARM_RUNNER: &[u8] = include_bytes!("native_command/runner-aarch64.elf");
 #[cfg(feature = "command-runtime")]
 const ARM_RUNNER: &[u8] = b"";
+#[cfg(not(feature = "command-runtime"))]
+const WINDOWS_RUNNER: &[u8] = include_bytes!("native_command/runner-x86_64.exe");
+#[cfg(feature = "command-runtime")]
+const WINDOWS_RUNNER: &[u8] = b"";
+#[cfg(not(feature = "command-runtime"))]
+const ARM_WINDOWS_RUNNER: &[u8] = include_bytes!("native_command/runner-aarch64.exe");
+#[cfg(feature = "command-runtime")]
+const ARM_WINDOWS_RUNNER: &[u8] = b"";
 const PAGE: usize = 4096;
 const TEMPLATE_TRAILER: &[u8] = b"\0amber-elf-template-v1\n";
+
+const PE_TRAILER: &[u8] = b"\0amber-pe-template-v1\n";
+
+enum Image {
+    Elf(Elf),
+    Pe(pe::Pe),
+}
+
+impl Image {
+    fn read(template: &[u8]) -> Answer<Self> {
+        if template.starts_with(b"MZ") {
+            pe::Pe::read(template).map(Self::Pe)
+        } else {
+            Elf::read(template).map(Self::Elf)
+        }
+    }
+
+    fn windows(&self) -> bool {
+        matches!(self, Self::Pe(_))
+    }
+
+    fn arm64(&self) -> bool {
+        match self {
+            Self::Elf(file) => file.arm64,
+            Self::Pe(file) => file.arm64,
+        }
+    }
+
+    fn address(&self) -> usize {
+        match self {
+            Self::Elf(file) => file.address,
+            Self::Pe(file) => file.address,
+        }
+    }
+
+    fn slot(&self, marker: &[u8], before: usize, size: usize) -> Answer<Slot> {
+        match self {
+            Self::Elf(file) => file.slot(marker, before, size),
+            Self::Pe(file) => file.slot(marker, before, size),
+        }
+    }
+
+    fn finish(
+        self,
+        code: &[u8],
+        invoke: (usize, &[u8]),
+        metadata: (usize, &[u8]),
+        preserve: bool,
+    ) -> Answer<Vec<u8>> {
+        match self {
+            Self::Elf(file) => file.finish(code, invoke, metadata, preserve),
+            Self::Pe(file) => file.finish(code, invoke, metadata, preserve),
+        }
+    }
+}
 
 pub(in crate::ir) fn emit(
     target: &str,
@@ -21,10 +85,12 @@ pub(in crate::ir) fn emit(
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    let runner = if target == "aarch64-linux" {
-        ARM_RUNNER
-    } else {
-        RUNNER
+    let runner = match target {
+        "x86_64-linux" => RUNNER,
+        "aarch64-linux" => ARM_RUNNER,
+        "x86_64-windows" => WINDOWS_RUNNER,
+        "aarch64-windows" => ARM_WINDOWS_RUNNER,
+        _ => return Err(format!("unsupported native command target {target}")),
     };
     link_template(runner, module, descriptor, encoder, false)
 }
@@ -36,14 +102,19 @@ pub(in crate::ir) fn link_template(
     encoder: &Encoder<'_, '_>,
     preserve_template: bool,
 ) -> Answer<Vec<u8>> {
-    let runner = Elf::read(template)?;
-    if runner.arm64 {
+    let runner = Image::read(template)?;
+    if runner.arm64() {
         return arm64::link(runner, module, descriptor, encoder, preserve_template);
     }
+    let windows = runner.windows();
     let invoke = runner.slot(b"amber-command-invoke-v1", 1, 5)?;
-    let metadata = runner.slot(b"amber-command-metadata-v1", 3, 32)?;
+    let metadata = runner.slot(
+        b"amber-command-metadata-v1",
+        3,
+        if windows { 48 } else { 32 },
+    )?;
     let dispatch = runner.slot(b"amber-command-dispatch-v1", 2, 0)?;
-    let address = runner.address;
+    let address = runner.address();
     let mut code = vec![0xe9, 0, 0, 0, 0]; // jump over effect trampolines
     let mut imports = BTreeMap::new();
     for (index, operation, arguments, optional) in module.command_operations() {
@@ -55,6 +126,7 @@ pub(in crate::ir) fn link_template(
             operation,
             arguments,
             optional,
+            windows,
         )?;
     }
     imports.insert(FAILURE_IMPORT, code.len());
@@ -65,12 +137,25 @@ pub(in crate::ir) fn link_template(
         COMMAND_FAILED,
         0,
         false,
+        windows,
     )?;
     let entry = code.len();
     relative(&mut code, 1, address + 5, address + entry)?;
     let function = &module.functions[&module.entry];
     let words = function.returns.len();
-    let startup = entry_abi(&mut code, function.parameters, words);
+    if windows {
+        code.extend([
+            0x57, 0x56, // push rdi; push rsi (Win64 nonvolatile)
+            0x48, 0x89, 0xcf, // mov rdi,rcx (arguments)
+            0x48, 0x89, 0xd6, // mov rsi,rdx (results)
+            0x4c, 0x89, 0xc2, // mov rdx,r8 (runtime context)
+        ]);
+    }
+    let mut startup = entry_abi(&mut code, function.parameters, words);
+    if windows {
+        startup.pop(); // restore the host registers before returning
+        startup.extend([0x5e, 0x5f, 0xc3]);
+    }
     let mut code = x86_code::emit_entry(module, code, &startup, &imports, Width::Word, encoder)?;
     let data = address + code.len();
     code.extend(descriptor);
@@ -81,11 +166,20 @@ pub(in crate::ir) fn link_template(
         u32::try_from(descriptor.len()).map_err(|_| "native command descriptor is too large")?;
     let mut copy = vec![0xb8]; // mov eax, size
     copy.extend(size.to_le_bytes());
-    copy.extend([0x48, 0x85, 0xff, 0x74, 11]); // test rdi,rdi; je ret
-    copy.extend([0x48, 0x8d, 0x35, 0, 0, 0, 0]); // lea rsi, [rip + descriptor]
+    copy.extend([0x48, 0x85, if windows { 0xc9 } else { 0xff }, 0x74, 0]); // test output; jz ret
+    let skip = copy.len() - 1;
+    if windows {
+        copy.extend([0x57, 0x56, 0x48, 0x89, 0xcf]); // save rdi,rsi; mov rdi,rcx
+    }
+    copy.extend([0x48, 0x8d, 0x35, 0, 0, 0, 0]); // lea rsi,[rip + descriptor]
     let next = copy.len();
     relative(&mut copy, next - 4, metadata.address + next, data)?;
-    copy.extend([0x89, 0xc1, 0xf3, 0xa4, 0xc3]); // mov ecx,eax; rep movsb; ret
+    copy.extend([0x89, 0xc1, 0xf3, 0xa4]); // mov ecx,eax; rep movsb
+    if windows {
+        copy.extend([0x5e, 0x5f]); // restore rsi,rdi
+    }
+    copy[skip] = (copy.len() - skip - 1) as u8;
+    copy.push(0xc3);
     runner.finish(
         &code,
         (invoke.offset, &jump),
@@ -101,14 +195,18 @@ fn trampoline(
     operation: i32,
     arguments: usize,
     optional: bool,
+    windows: bool,
 ) -> Answer<()> {
-    // Align the internal Amber stack for the System V call.
+    // The Amber ABI uses eight-byte slots. Realign for the host callback.
     code.extend([0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0]); // push rbp; mov rbp,rsp; and rsp,-16
-    dispatch_call(code, base, dispatch, operation, arguments)?;
+    if windows {
+        code.extend([0x48, 0x83, 0xec, 0x30]); // shadow space and fifth argument
+    }
+    dispatch_call(code, base, dispatch, operation, arguments, windows)?;
     if optional {
         let offset = (16 + arguments * 8) as u8;
         code.extend([0x48, 0x89, 0x45, offset]); // [rbp + offset] = option tag
-        dispatch_call(code, base, dispatch, COMMAND_PAYLOAD, 0)?;
+        dispatch_call(code, base, dispatch, COMMAND_PAYLOAD, 0, windows)?;
         code.extend([0x48, 0x89, 0x45, offset + 8]); // payload
     }
     code.extend([0xc9, 0xc3]); // leave; ret
@@ -121,23 +219,41 @@ fn dispatch_call(
     dispatch: usize,
     operation: i32,
     arguments: usize,
+    windows: bool,
 ) -> Answer<()> {
-    code.extend([0x4c, 0x89, 0xe7, 0xbe]); // mov rdi,r12; mov esi, operation
+    let (first, moves) = if windows {
+        (
+            [0x4c, 0x89, 0xe1, 0xba],
+            [
+                // mov rcx,r12; mov edx, operation
+                ([0x4c, 0x8b, 0x45], &[0x45, 0x31, 0xc0][..]),
+                ([0x4c, 0x8b, 0x4d], &[0x45, 0x31, 0xc9][..]),
+                ([0x48, 0x8b, 0x45], &[0x31, 0xc0][..]),
+            ],
+        )
+    } else {
+        (
+            [0x4c, 0x89, 0xe7, 0xbe],
+            [
+                // mov rdi,r12; mov esi, operation
+                ([0x48, 0x8b, 0x55], &[0x31, 0xd2][..]),
+                ([0x48, 0x8b, 0x4d], &[0x31, 0xc9][..]),
+                ([0x4c, 0x8b, 0x45], &[0x45, 0x31, 0xc0][..]),
+            ],
+        )
+    };
+    code.extend(first);
     code.extend(operation.to_le_bytes());
-    for (index, (load, clear)) in [
-        ([0x48, 0x8b, 0x55], &[0x31, 0xd2][..]),
-        ([0x48, 0x8b, 0x4d], &[0x31, 0xc9][..]),
-        ([0x4c, 0x8b, 0x45], &[0x45, 0x31, 0xc0][..]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, (load, clear)) in moves.into_iter().enumerate() {
         if index < arguments {
             code.extend(load);
             code.push((8 + (arguments - index) * 8) as u8);
         } else {
             code.extend(clear);
         }
+    }
+    if windows {
+        code.extend([0x48, 0x89, 0x44, 0x24, 0x20]); // mov [rsp+32],rax
     }
     code.extend([0xe8, 0, 0, 0, 0]); // call runtime dispatch
     let next = code.len();
@@ -169,7 +285,12 @@ struct Undo {
 }
 
 pub(in crate::ir) fn recover_template(mut image: Vec<u8>) -> Answer<Vec<u8>> {
-    let Some(prefix) = image.strip_suffix(TEMPLATE_TRAILER) else {
+    let trailer = if image.starts_with(b"MZ") {
+        PE_TRAILER
+    } else {
+        TEMPLATE_TRAILER
+    };
+    let Some(prefix) = image.strip_suffix(trailer) else {
         return Ok(image);
     };
     let (payload, size) = prefix
@@ -278,34 +399,14 @@ impl Elf {
         })
     }
 
-    fn slot(&self, marker: &[u8], before: usize, bytes: usize) -> Answer<Slot> {
-        let segment = &self.executable;
-        let end = segment
-            .offset
-            .checked_add(segment.size)
-            .ok_or("invalid native runtime text size")?;
-        let text = self
-            .bytes
-            .get(segment.offset..end)
-            .ok_or("truncated native runtime text")?;
-        let mut matches = text
-            .windows(marker.len())
-            .enumerate()
-            .filter(|(_, bytes)| *bytes == marker);
-        let (index, _) = matches
-            .next()
-            .ok_or("native runtime link slot is missing")?;
-        if matches.next().is_some() {
-            return Err("duplicate native runtime link slot".into());
-        }
-        let index = index
-            .checked_sub(before)
-            .filter(|index| index + bytes <= text.len())
-            .ok_or("native runtime link slot is outside text")?;
-        Ok(Slot {
-            offset: segment.offset + index,
-            address: segment.address + index,
-        })
+    fn slot(&self, marker: &[u8], before: usize, size: usize) -> Answer<Slot> {
+        slot(
+            &self.bytes,
+            std::slice::from_ref(&self.executable),
+            marker,
+            before,
+            size,
+        )
     }
 
     fn undo(
@@ -315,34 +416,20 @@ impl Elf {
         metadata: usize,
         copy_size: usize,
     ) -> Answer<Undo> {
-        let patches = [
-            (40, 8),
-            (58, 6),
-            (self.note, 56),
-            (invoke, jump_size),
-            (metadata, copy_size),
-        ]
-        .into_iter()
-        .map(|(offset, size)| {
-            let bytes = self
-                .bytes
-                .get(offset..offset + size)
-                .ok_or("invalid native template patch")?;
-            Ok((offset, bytes.to_vec()))
-        })
-        .collect::<Answer<_>>()?;
-        Ok(Undo {
-            length: self.bytes.len(),
-            patches,
-        })
+        snapshot(
+            &self.bytes,
+            &[
+                (40, 8),
+                (58, 6),
+                (self.note, 56),
+                (invoke, jump_size),
+                (metadata, copy_size),
+            ],
+        )
     }
 
-    fn patch(&mut self, at: usize, patch: &[u8]) -> Answer<()> {
-        self.bytes
-            .get_mut(at..at + patch.len())
-            .ok_or("native runtime patch is outside ELF")?
-            .copy_from_slice(patch);
-        Ok(())
+    fn patch(&mut self, at: usize, bytes: &[u8]) -> Answer<()> {
+        patch(&mut self.bytes, at, bytes)
     }
 
     fn finish(
@@ -357,16 +444,7 @@ impl Elf {
             .transpose()?;
         self.patch(invoke_offset, jump)?;
         self.patch(metadata_offset, copy)?;
-        let mut image = self.append(code)?;
-        if let Some(undo) = undo {
-            let start = image.len();
-            serde_json::to_writer(&mut image, &undo).map_err(|error| error.to_string())?;
-            let length = u32::try_from(image.len() - start)
-                .map_err(|_| "native template journal too large")?;
-            image.extend(length.to_le_bytes());
-            image.extend(TEMPLATE_TRAILER);
-        }
-        Ok(image)
+        finish_image(self.append(code)?, undo, TEMPLATE_TRAILER)
     }
 
     fn append(mut self, code: &[u8]) -> Answer<Vec<u8>> {
@@ -398,4 +476,77 @@ fn align(value: usize, page: usize) -> Answer<usize> {
         .checked_add(page - 1)
         .map(|value| value & !(page - 1))
         .ok_or("native command exceeds ELF address space".into())
+}
+
+fn finish_image(mut image: Vec<u8>, undo: Option<Undo>, trailer: &[u8]) -> Answer<Vec<u8>> {
+    if let Some(undo) = undo {
+        let start = image.len();
+        serde_json::to_writer(&mut image, &undo).map_err(|error| error.to_string())?;
+        let length =
+            u32::try_from(image.len() - start).map_err(|_| "native template journal too large")?;
+        image.extend(length.to_le_bytes());
+        image.extend(trailer);
+    }
+    Ok(image)
+}
+
+fn snapshot(image: &[u8], ranges: &[(usize, usize)]) -> Answer<Undo> {
+    let patches = ranges
+        .iter()
+        .map(|&(offset, size)| {
+            let bytes = image
+                .get(offset..)
+                .and_then(|tail| tail.get(..size))
+                .ok_or("invalid native template patch")?;
+            Ok((offset, bytes.to_vec()))
+        })
+        .collect::<Answer<_>>()?;
+    Ok(Undo {
+        length: image.len(),
+        patches,
+    })
+}
+
+fn patch(image: &mut [u8], at: usize, bytes: &[u8]) -> Answer<()> {
+    image
+        .get_mut(at..)
+        .and_then(|tail| tail.get_mut(..bytes.len()))
+        .ok_or("native runtime patch is outside the image")?
+        .copy_from_slice(bytes);
+    Ok(())
+}
+
+fn slot(
+    image: &[u8],
+    segments: &[Segment],
+    marker: &[u8],
+    before: usize,
+    size: usize,
+) -> Answer<Slot> {
+    let mut found = None;
+    for segment in segments {
+        let text = image
+            .get(segment.offset..)
+            .and_then(|tail| tail.get(..segment.size))
+            .ok_or("truncated native runtime text")?;
+        for (index, entry) in text.windows(marker.len()).enumerate() {
+            if entry != marker {
+                continue;
+            }
+            let start = index
+                .checked_sub(before)
+                .filter(|start| size <= text.len() - start)
+                .ok_or("native runtime link slot is outside text")?;
+            if found
+                .replace(Slot {
+                    offset: segment.offset + start,
+                    address: segment.address + start,
+                })
+                .is_some()
+            {
+                return Err("duplicate native runtime link slot".into());
+            }
+        }
+    }
+    found.ok_or("native runtime link slot is missing".into())
 }

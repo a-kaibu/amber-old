@@ -23,6 +23,12 @@ mod text;
 mod validate_go;
 mod value;
 mod wasm_format;
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "command-runtime", feature = "compiler-runtime")
+))]
+#[path = "ir/aot/native_command/windows_stub.rs"]
+mod windows_stub;
 
 use crate::ir::{Answer, Program};
 use std::env;

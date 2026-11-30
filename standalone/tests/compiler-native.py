@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 
-amber, template, *emulator = sys.argv[1:]
+amber, template, target, *emulator = sys.argv[1:]
 
 
 def run(command, *arguments, data=None, error=None):
@@ -21,15 +21,21 @@ def run(command, *arguments, data=None, error=None):
     return process.stdout
 
 
-with tempfile.TemporaryDirectory(prefix="compiler-arm64-", dir="build") as directory:
+with tempfile.TemporaryDirectory(prefix="compiler-native-", dir="build") as directory:
     work = Path(directory)
     if work.is_absolute():
         work = work.relative_to(Path.cwd())
-    compiler, source, next_compiler = work / "amber", work / "compiler.amber", work / "next"
+    suffix = ".exe" if target.endswith("-windows") else ""
+    compiler, source, next_compiler = work / f"amber{suffix}", work / "compiler.amber", work / f"next{suffix}"
     run([amber], "assemble", "compiler", source)
     run([amber], "link-compiler", source, template, compiler, "--aot")
     binary = compiler.read_bytes()
-    assert binary[:4] == b"\x7fELF" and binary[18:20] == b"\xb7\0"
+    if suffix:
+        pe = int.from_bytes(binary[0x3c:0x40], "little")
+        machine = {"x86_64-windows": b"\x64\x86", "aarch64-windows": b"\x64\xaa"}[target]
+        assert binary[:2] == b"MZ" and binary[pe:pe+6] == b"PE\0\0" + machine
+    else:
+        assert binary[:4] == b"\x7fELF" and binary[18:20] == b"\xb7\0"
     assert Path("standalone/seed/compiler.ir").read_bytes() not in binary
     linked = [*emulator, compiler]
 
@@ -46,11 +52,11 @@ with tempfile.TemporaryDirectory(prefix="compiler-arm64-", dir="build") as direc
     assert run([amber], "audit", billing, proof) == run(linked, "audit", billing, proof)
 
     def build(source, entry=None):
-        application = work / "app"
+        application = work / f"app{suffix}"
         select = [] if entry is None else ["--entry", entry]
-        flags = ["--aot", "--target", "aarch64-linux", *select]
+        flags = ["--aot", "--target", target, *select]
         run(linked, "build", source, *flags, "-o", application)
-        cross = work / "cross"
+        cross = work / f"cross{suffix}"
         run([amber], "build", source, *flags, "-o", cross)
         assert application.read_bytes() == cross.read_bytes()
         return [*emulator, application]
@@ -98,4 +104,4 @@ fn main(balance: Amount, amount: Amount) -> Payment effects {Random} {
     record.write_bytes(trace)
     assert run(command, "--replay", record, data=data) == trace
 
-print("ARM64 Linux compiler self-linked and matched checked allocation, replay and application code generation")
+print(f"{target} compiler self-linked and matched proof checking, replay and application code generation")

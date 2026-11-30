@@ -4,7 +4,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 pub(crate) fn link(image: &[u8], template: Vec<u8>, compiler: &Program) -> Answer<Vec<u8>> {
-    let native = template.starts_with(b"\x7fELF");
+    let native = template.starts_with(b"\x7fELF") || template.starts_with(b"MZ");
     let template = if native {
         aot::native_command::recover_template(template)?
     } else {
@@ -78,7 +78,7 @@ pub(crate) fn link(image: &[u8], template: Vec<u8>, compiler: &Program) -> Answe
         compiler,
         cache: None,
     };
-    if template.starts_with(b"\x7fELF") {
+    if native {
         aot::native_command::link_template(&template, &module, &bytes, &encoder, true)
     } else {
         aot::wasi_command::link_template(&template, &module, &bytes, &encoder, true)
