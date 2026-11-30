@@ -1,5 +1,5 @@
 use super::{Answer, Builtin, Value, Width, ssa};
-use crate::ir::Program;
+use crate::ir::{CommandImport, Program};
 use crate::value::Kind;
 use num_bigint::{BigInt, Sign};
 use num_traits::{One, Signed, Zero};
@@ -165,6 +165,18 @@ fn check_constants(
 
 impl Bounds<'_> {
     fn call(&mut self, index: usize, arguments: Vec<Range>, depth: usize) -> Answer<Vec<Range>> {
+        if let Some(import) = self.module.imports.get(&index) {
+            let (low, high) = match import {
+                CommandImport::Clock => (1_700_000_000, i64::MAX),
+                CommandImport::Random => (0, 99),
+            };
+            let range = Range {
+                low: low.into(),
+                high: high.into(),
+            };
+            self.required = self.required.max(range.bits());
+            return Ok(vec![range]);
+        }
         let name = &self.program.symbols.signatures[index].name;
         let function = &self.module.functions[&index];
         let invocation = (index, arguments);

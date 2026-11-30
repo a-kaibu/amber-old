@@ -13,6 +13,7 @@ pub struct Cache<'a> {
     target: &'a str,
     program: &'a [u8],
     explicit_aot: bool,
+    entry: Option<&'a str>,
     compiler: [u8; 32],
 }
 
@@ -27,12 +28,14 @@ impl<'a> Cache<'a> {
         target: &'a str,
         program: &'a [u8],
         explicit_aot: bool,
+        entry: Option<&'a str>,
     ) -> Answer<Self> {
         Ok(Self {
             directory,
             target,
             program,
             explicit_aot,
+            entry,
             compiler: Sha256::digest(seed::embedded()?).into(),
         })
     }
@@ -54,6 +57,7 @@ impl<'a> Cache<'a> {
         } else {
             key.update(b"direct");
             key.update([u8::from(self.explicit_aot)]);
+            field(&mut key, self.entry.unwrap_or("").as_bytes());
         }
         self.directory
             .join(format!("{:x}.artifact", key.finalize()))

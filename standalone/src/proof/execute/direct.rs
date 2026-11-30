@@ -1,6 +1,7 @@
 use super::{Constructor, Executable, Function, Json, Layout, Module};
 use crate::artifact_cache::Cache;
-use crate::ir::{Answer, Program};
+use crate::ir::{Answer, CommandImport, Program};
+use crate::proof::integer_guard::IntegerGuard;
 use num_bigint::BigInt;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,38 +15,60 @@ struct Typed {
 type Bindings = Vec<Json>;
 type Scope = BTreeMap<String, Typed>;
 
+mod output;
+
+pub(crate) struct VerifiedCommand<'a> {
+    pub name: &'a str,
+    pub guard: IntegerGuard,
+    pub imports: BTreeSet<CommandImport>,
+    pub output: Vec<u8>,
+}
+
 impl Executable {
-    pub fn integer_command(
+    pub(crate) fn verified_command(
         &self,
         target: &str,
+        selected: Option<&str>,
         compiler: &Program,
         cache: Option<&Cache<'_>>,
     ) -> Answer<Option<Vec<u8>>> {
-        let Some((entry, main)) = self.main_function()? else {
+        let choice = if let Some(selected) = selected {
+            Some(
+                self.0
+                    .functions
+                    .iter()
+                    .filter_map(|(name, function)| Some((name.as_str(), function.as_ref()?)))
+                    .find(|(_, function)| function.label.as_deref() == Some(selected))
+                    .ok_or_else(|| format!("E_AOT_ENTRY: no public function {selected}"))?,
+            )
+        } else {
+            self.main_function()?
+        };
+        let Some((entry, main)) = choice else {
             return Ok(None);
         };
-        if main.parameters.is_empty()
-            || main.layout != int_layout()
-            || main
-                .parameters
-                .iter()
-                .any(|parameter| parameter.layout != int_layout())
-        {
+        if selected.is_none() && main.parameters.is_empty() && main.layout == bool_layout() {
             return Ok(None);
         }
-        let name = main
-            .label
-            .as_deref()
-            .ok_or("missing integer command name")?;
-        if self
-            .0
-            .functions
-            .values()
-            .flatten()
-            .any(|function| function.label.as_ref().is_some_and(|label| label != name))
+        let name = main.label.as_deref().ok_or("missing command name")?;
+        if selected.is_none()
+            && self
+                .0
+                .functions
+                .values()
+                .flatten()
+                .any(|function| function.label.as_deref().is_some_and(|label| label != name))
         {
-            return Err("E_AOT_ENTRY: an integer command needs a single public entry point".into());
+            return Err("E_AOT_ENTRY: use --entry to select a public JSON command".into());
         }
+        if main
+            .parameters
+            .iter()
+            .any(|parameter| parameter.layout != int_layout())
+        {
+            return Err("E_AOT_ENTRY: JSON command parameters must be Int".into());
+        }
+        let output = output::describe(&main.layout)?;
         let names = main
             .parameters
             .iter()
@@ -53,10 +76,16 @@ impl Executable {
             .collect::<Vec<_>>();
         let requirement = integer_condition(&main.requires, &names)?;
         let predicate = format!("(and {} {requirement})", main.domain);
-        let guard = super::super::IntegerGuard::compile(&names, &predicate)?;
-        Lower::new(&self.0, entry)
-            .program()?
-            .emit_integer_command(target, name, &guard, compiler, cache)
+        let guard = IntegerGuard::compile(&names, &predicate)?;
+        let (program, imports) = Lower::new(&self.0, entry, true).program()?;
+        let command = VerifiedCommand {
+            name,
+            guard,
+            imports,
+            output,
+        };
+        program
+            .emit_verified_command(target, &command, compiler, cache)
             .map(Some)
     }
 
@@ -67,7 +96,9 @@ impl Executable {
         if !main.parameters.is_empty() || main.layout != bool_layout() {
             return Err("a verified AOT project needs a public main() -> Bool".into());
         }
-        Lower::new(&self.0, entry).program()
+        Lower::new(&self.0, entry, false)
+            .program()
+            .map(|(program, _)| program)
     }
 }
 
@@ -111,6 +142,8 @@ fn integer_condition(value: &Json, names: &[&str]) -> Answer<String> {
 struct Lower<'a> {
     module: &'a Module,
     entry: &'a str,
+    simulated: bool,
+    imports: BTreeSet<CommandImport>,
     pending: BTreeSet<String>,
     records: BTreeMap<Layout, String>,
     literals: BTreeMap<Vec<u8>, usize>,
@@ -119,10 +152,12 @@ struct Lower<'a> {
 }
 
 impl<'a> Lower<'a> {
-    fn new(module: &'a Module, entry: &'a str) -> Self {
+    fn new(module: &'a Module, entry: &'a str, simulated: bool) -> Self {
         Self {
             module,
             entry,
+            simulated,
+            imports: BTreeSet::new(),
             pending: BTreeSet::from([entry.to_owned()]),
             records: BTreeMap::new(),
             literals: BTreeMap::new(),
@@ -131,7 +166,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn program(mut self) -> Answer<Program> {
+    fn program(mut self) -> Answer<(Program, BTreeSet<CommandImport>)> {
         let mut visited = BTreeSet::new();
         while let Some(name) = self.pending.pop_first() {
             if !visited.insert(name.clone()) {
@@ -143,9 +178,20 @@ impl<'a> Lower<'a> {
                 .map_err(|error| format!("E_AOT_LOWER: {name}: {error}"))?;
             self.declarations.push(declaration);
         }
+        for import in &self.imports {
+            // Program's typed call representation gives each import a signature.
+            // The command backend keeps these calls opaque and binds native code.
+            self.declarations.push(json!([
+                "fn",
+                import.symbol(),
+                [],
+                "Int",
+                [["return", ["int", "0"]]]
+            ]));
+        }
         let module = json!(["amber-ir-v1", "verified", "application", self.declarations]);
         let bytes = serde_json::to_vec(&module).map_err(|error| error.to_string())?;
-        Program::read(&bytes)
+        Ok((Program::read(&bytes)?, self.imports))
     }
 
     fn function(&self, name: &str) -> Answer<&'a Function> {
@@ -161,9 +207,14 @@ impl<'a> Lower<'a> {
     }
 
     fn declare(&mut self, name: &str, function: &Function) -> Answer<Json> {
-        if function.foreign.is_some() || function.scenario.is_some() || !function.effects.is_empty()
+        if function.foreign.is_some()
+            || function.scenario.is_some()
+            || function
+                .effects
+                .iter()
+                .any(|effect| !self.simulated || !matches!(effect.as_str(), "Clock" | "Random"))
         {
-            return Err("direct verified builds require pure functions".into());
+            return Err("unsupported effects in a direct verified build".into());
         }
         let mut scope = Scope::new();
         let mut parameters = Vec::new();
@@ -286,8 +337,8 @@ impl<'a> Lower<'a> {
             ("text" | "text-concat", _) => {
                 let mut bytes = Vec::new();
                 append_literal_text(value, &mut bytes, 0)?;
-                // Pure code reached from main() -> Bool can only obtain text
-                // from literals. Preserve byte equality with an identity per
+                // Direct programs can only obtain text from literals.
+                // Preserve byte equality with an identity per
                 // distinct byte sequence. Zero remains reserved for padding.
                 let next = self.literals.len() + 1;
                 let identity = *self.literals.entry(bytes).or_insert(next);
@@ -297,6 +348,18 @@ impl<'a> Lower<'a> {
                 })
             }
             ("call", [name, args @ ..]) => self.call(string(name)?, args, scope),
+            ("effect", [effect]) if self.simulated => {
+                let import = match string(effect)? {
+                    "sim.now" => CommandImport::Clock,
+                    "sim.roll" => CommandImport::Random,
+                    _ => return Err("unsupported direct verified effect".into()),
+                };
+                self.imports.insert(import);
+                Ok(typed(
+                    &int_layout(),
+                    json!(["call", ["get", import.symbol()]]),
+                ))
+            }
             ("inline", [names, args, body]) => {
                 self.inline(array(names)?, array(args)?, array(body)?, scope, expected)
             }

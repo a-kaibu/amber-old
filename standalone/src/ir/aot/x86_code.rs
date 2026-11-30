@@ -8,13 +8,21 @@ pub(super) fn emit(
     width: Width,
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    emit_entry(module, Vec::new(), startup, width, encoder)
+    emit_entry(
+        module,
+        Vec::new(),
+        startup,
+        &BTreeMap::new(),
+        width,
+        encoder,
+    )
 }
 
 pub(super) fn emit_entry(
     module: &ssa::Module,
     prefix: Vec<u8>,
     startup: &[u8],
+    imports: &BTreeMap<usize, usize>,
     width: Width,
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
@@ -52,18 +60,30 @@ pub(super) fn emit_entry(
         startup,
         labels.values().copied(),
     )?;
-    let sites = calls
+    let mut sites = calls
         .into_iter()
-        .map(|(site, target)| (site, labels[&target]))
-        .chain(jumps)
-        .map(|(site, target)| relocations::Relocation {
+        .map(|(site, callee)| {
+            let target = if let Some(label) = labels.get(&callee) {
+                regions[*label].start
+            } else {
+                *imports.get(&callee).ok_or("missing x86 runtime import")?
+            };
+            Ok(relocations::Relocation {
+                offset: regions[site].end - 4,
+                target,
+                conditional: false,
+            })
+        })
+        .collect::<Answer<Vec<_>>>()?;
+    sites.extend(jumps.into_iter().map(|(site, target)| {
+        relocations::Relocation {
             offset: regions[site].end - 4,
             target: regions
                 .get(target)
                 .map_or(bytes.len(), |region| region.start),
             conditional: false,
-        })
-        .collect();
+        }
+    }));
     relocations::apply(&mut bytes, sites, relocate)?;
     Ok(bytes)
 }

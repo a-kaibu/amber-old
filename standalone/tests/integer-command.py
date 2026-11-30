@@ -1,9 +1,11 @@
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 amber, wasmtime, component = sys.argv[1:4]
@@ -177,4 +179,91 @@ fn main({parameters}) -> Int effects {{}} {{ return {values}; }}
     expected = sum(index * bit for index, bit in enumerate(bits, 1))
     assert invoke([machine], request=for_arguments(*bits)).stdout == f"{expected}\n".encode()
 
-print("Amber linked and executed verified integer commands without embedded IR")
+    billing = work / "billing"
+    shutil.copytree("examples/billing", billing)
+    (billing / "command.amber").write_text("""module command layer application;
+fn attempt(balance: ledger.Balance, amount: ledger.Amount) -> checkout.Payment effects {Clock, Random}
+    requires balance <= 9223372036854775807 && amount <= 9223372036854775807;
+{ return checkout.attempt(balance, amount); }
+
+fn accept(balance: ledger.Balance, amount: ledger.Amount) -> Bool effects {}
+    requires balance <= 9223372036854775807 && amount <= 9223372036854775807;
+{ return balance >= amount; }
+""")
+    entry = ("--entry", "command.attempt")
+    invoke(native, "build", billing, "--aot", *entry, *options, "-o", machine)
+    invoke(wasi, "build", billing, "--aot", *entry, "--target", "x86_64-linux", "-o", cross)
+    assert machine.read_bytes() == cross.read_bytes()
+    assert b"amber-application-v1" not in machine.read_bytes()
+    invoke(native, "build", billing, *options, "-o", fallback)
+    for args, seed in [([100, 25], 1), ([100, 25], 0), ([10, 11], 9),
+                       ([30, 30], 4294967295), ([high, 1], 16)]:
+        for trace in [False, True]:
+            request = json.dumps(dict(function="command.attempt", args=args, seed=seed, trace=trace)).encode()
+            expected = invoke([fallback], request=request).stdout
+            assert invoke([machine], request=request).stdout == expected
+            if trace:
+                value = json.loads(expected)
+                if args[0] >= args[1]:
+                    assert [event["call"] for event in value["trace"]] == ["sim.now", "sim.roll"]
+                    assert value["result"]["values"][0]["values"][0] == args[0] - args[1]
+                else:
+                    assert value["trace"] == []
+                    assert value["result"] == {"tag": "Declined", "values": [args[0]]}
+    request = b'{"function":"command.attempt","args":[100,0],"trace":true}'
+    denied = invoke([machine], request=request, success=False)
+    assert b"E_PRECONDITION" in denied.stderr and not denied.stdout
+    request = b'{"function":"command.attempt","args":[100,25],"seed":7,"trace":true}'
+    start = max(1700000000, int(time.time()))
+    live = invoke([machine], "--wall-clock", "--system-random", request=request).stdout
+    end = max(1700000000, int(time.time()))
+    recorded = json.loads(live)
+    assert recorded["clock"] == "wall" and recorded["random"] == "system"
+    reading, draw = recorded["trace"]
+    assert reading["call"] == "sim.now" and start <= reading["value"] <= end
+    assert draw["call"] == "sim.roll" and 0 <= draw["value"] < 100
+    assert recorded["result"]["values"][0]["values"] == [75, reading["value"], draw["value"]]
+    recording = work / "recording.json"
+    recording.write_bytes(live)
+    assert invoke([fallback], "--replay", recording, request=request).stdout == live
+    invoke(native, "build", billing, "--aot", "--entry", "command.accept", *options, "-o", cross)
+    assert invoke([cross], request=b'{"function":"command.accept","args":[100,25]}').stdout == b"true\n"
+    invoke(native, "build", billing, "--aot", *entry, *options, "-o", cross)
+    assert machine.read_bytes() == cross.read_bytes()
+    denied = invoke(native, "build", billing, "--aot", "--entry", "command.missing", *options, "-o", cross, success=False)
+    assert b"no public function command.missing" in denied.stderr
+    denied = invoke(native, "build", billing, "--aot", "--entry", "concurrency.safe_receipts",
+                    *options, "-o", cross, success=False)
+    assert b"unsupported effects" in denied.stderr
+
+    source.write_text("""module aggregate layer app;
+enum Flag { Enabled(Bool), Disabled }
+fn main() -> Vector<Flag, 2> effects {} {
+    return Vector::<Flag, 2>.Items(Flag.Disabled, Flag.Enabled(true));
+}
+""")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    invoke(native, "build", source, *options, "-o", fallback)
+    request = b'{"function":"main","args":[]}'
+    assert invoke([machine], request=request).stdout == invoke([fallback], request=request).stdout
+    source.write_text("""module emptyvec layer app;
+fn main() -> Vector<Int, 0> effects {} { return Vector::<Int, 0>.Items(); }
+""")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    assert invoke([machine], request=request).stdout == b'"Items"\n'
+
+    effects = "\n".join(f"let seen{index} = sim.now();" for index in range(251))
+    source.write_text(f"""module many layer app;
+fn main() -> Int effects {{Clock, Random}} {{
+{effects}
+    return sim.roll();
+}}
+""")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    invoke(native, "build", source, *options, "-o", fallback)
+    request = b'{"function":"main","args":[],"trace":true}'
+    expected = invoke([fallback], request=request).stdout
+    assert len(json.loads(expected)["trace"]) == 252
+    assert invoke([machine], request=request).stdout == expected
+
+print("Amber linked and executed verified JSON commands without embedded IR")

@@ -4,6 +4,7 @@ mod project_build;
 mod query;
 mod search;
 
+pub(crate) use execute::VerifiedCommand;
 pub use execute::{
     Clock, EffectSources, Executable, FaultPlan, Random, Recording, Run, Storage, TestRecording,
     TestReport,
@@ -23,8 +24,7 @@ use std::path::Path;
 const FORMAT: &str = "amber-proof-ir-v1";
 const CACHE_FORMAT: &str = "amber-proof-normalized-v1";
 
-mod integer_guard;
-pub(crate) use integer_guard::IntegerGuard;
+pub(crate) mod integer_guard;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

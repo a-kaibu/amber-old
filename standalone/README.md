@@ -69,7 +69,9 @@ wasmtime run build/truth.component.wasm
 
 `build PROJECT` は実行中のプラットフォーム向けにビルドします。`wasm32-wasip3` は `wasm32-wasi` と同じ出力を生成します。直接コード生成の対象外では、検証済みの実行計画とスタンドアロン実行器を成果物に組み込みます。`--aot` を指定すると直接コード生成が可能な場合だけビルドします。
 
-x86-64 Linux の `--aot` は、唯一の公開入口が整数の引数と戻り値を持つ純粋な `main` のコマンドにも対応します。引数の篩型と線形の事前条件を組み合わせ、許容される引数と本体の計算が符号付き 64 ビットに収まることを検査します。引数同士を比較する条件や論理和も入口の機械語に組み込みます。生成物は標準入力で `function` と整数の配列 `args` を受け付けます。`seed` と `trace` は省略できます。ディレクトリのプロジェクトでは `function` にモジュール修飾名を指定します。
+x86-64 Linux の `--aot` は、整数を引数に取り、整数・真偽値・列挙型・ベクターを JSON で返すコマンドにも対応します。公開入口を一つ持つプログラムでは `main` を使い、複数の公開関数を持つプロジェクトでは `--entry <公開関数名>` で対象を選びます。許容される入力と本体の各整数演算が符号付き 64 ビットに収まることを検査し、引数の篩型と線形の事前条件を入口の機械語に組み込みます。生成物は標準入力で `function` と整数の配列 `args` を受け付けます。`seed` と `trace` は省略できます。ディレクトリのプロジェクトでは `function` にモジュール修飾名を指定します。
+
+この経路では `Clock` と `Random` を使用できます。既定ではシードで再現できる値を返し、`--wall-clock` と `--system-random` を指定すると Linux から値を取得します。`"trace":true` で出力した記録は、同じソースを通常ビルドした実行ファイルの `--replay` に渡せます。
 
 ```amber
 module command layer app;
@@ -84,7 +86,7 @@ fn main(balance: Balance, amount: Int) -> Int effects {}
 printf '%s\n' '{"function":"main","args":[100,25]}' | build/command
 ```
 
-この入口の入出力コードを変更した場合は、Linux 上で `sh standalone/src/ir/aot/integer_command/rebuild.sh` を実行して同梱の機械語を更新します。
+この入口の入出力コードを変更した場合は、Linux 上で `sh standalone/src/ir/aot/verified_command/rebuild.sh` を実行して同梱の機械語を更新します。
 
 `init [DIRECTORY]` は最小の `policy.json` と `main.amber` を作成します。`run PROJECT` は成果物を作らずに、`build PROJECT` で生成する実行ファイルと同じ入口を実行します。`run PROJECT FUNCTION` で関数名、引数、シードを指定できます。
 

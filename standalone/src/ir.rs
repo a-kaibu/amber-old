@@ -1,7 +1,7 @@
 use crate::value::{Builtin, Kind, Solver, Value};
 use serde_json::Value as Json;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod aot;
 mod frontend_cache;
@@ -12,6 +12,21 @@ pub type Answer<T> = Result<T, String>;
 pub enum ApplicationEntry {
     Status,
     Text,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CommandImport {
+    Clock,
+    Random,
+}
+
+impl CommandImport {
+    pub(crate) fn symbol(self) -> &'static str {
+        match self {
+            Self::Clock => "__amber_aot_clock",
+            Self::Random => "__amber_aot_random",
+        }
+    }
 }
 
 struct Binding {
@@ -392,28 +407,39 @@ impl Program {
         }
     }
 
-    pub fn emit_integer_command(
+    pub(crate) fn emit_verified_command(
         &self,
         target: &str,
-        name: &str,
-        guard: &crate::proof::IntegerGuard,
+        command: &crate::proof::VerifiedCommand,
         compiler: &Program,
         cache: Option<&crate::artifact_cache::Cache<'_>>,
     ) -> Answer<Vec<u8>> {
         if target != "x86_64-linux" {
-            return Err("E_AOT_ENTRY: integer commands currently require x86_64-linux".into());
+            return Err("E_AOT_ENTRY: JSON commands currently require x86_64-linux".into());
         }
         let entry = self.symbols.lookup_function("a_main")?;
-        if !self.symbols.signatures[entry].accepts(guard.arity, Kind::Int) {
+        let signature = &self.symbols.signatures[entry];
+        if signature.inputs.len() != command.guard.arity
+            || signature.inputs.iter().any(|input| input.kind != Kind::Int)
+        {
             return Err("E_AOT_ENTRY: expected an integer command entry".into());
         }
-        let module = ssa::Module::lower(self, entry)?;
+        let imports = command
+            .imports
+            .iter()
+            .map(|&import| Ok((self.symbols.lookup_function(import.symbol())?, import)))
+            .collect::<Answer<BTreeMap<_, _>>>()?;
+        let module = ssa::Module::lower_with_imports(self, entry, imports)?;
         aot::bounds::check_inputs(
             self,
             &module,
-            guard.branches.iter().map(|branch| branch.ranges.as_slice()),
+            command
+                .guard
+                .branches
+                .iter()
+                .map(|branch| branch.ranges.as_slice()),
         )?;
-        aot::integer_command::emit(&module, name, guard, &aot::Encoder { compiler, cache })
+        aot::verified_command::emit(&module, command, &aot::Encoder { compiler, cache })
     }
 }
 

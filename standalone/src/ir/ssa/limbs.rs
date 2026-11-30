@@ -21,6 +21,7 @@ pub(in crate::ir) fn expand(module: &Module, required_bits: u64) -> Answer<Modul
     Ok(Module {
         entry: module.entry,
         functions,
+        imports: module.imports.clone(),
     })
 }
 

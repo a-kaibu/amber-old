@@ -1,4 +1,4 @@
-use super::{Answer, Builtin, Kind, Op, Program, Value};
+use super::{Answer, Builtin, CommandImport, Kind, Op, Program, Value};
 use num_bigint::BigInt;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -15,23 +15,36 @@ const INLINE_FUNCTION_BUDGET: usize = 64;
 pub(super) struct Module {
     pub(super) entry: usize,
     pub(super) functions: BTreeMap<usize, Function>,
+    pub(super) imports: BTreeMap<usize, CommandImport>,
 }
 
 impl Module {
     pub(super) fn lower(program: &Program, entry: usize) -> Answer<Self> {
+        Self::lower_with_imports(program, entry, BTreeMap::new())
+    }
+
+    pub(super) fn lower_with_imports(
+        program: &Program,
+        entry: usize,
+        imports: BTreeMap<usize, CommandImport>,
+    ) -> Answer<Self> {
         let mut functions = BTreeMap::new();
         let mut pending = BTreeSet::from([entry]);
         let mut records = Records::default();
         while let Some(index) = pending.pop_first() {
-            if functions.contains_key(&index) {
+            if functions.contains_key(&index) || imports.contains_key(&index) {
                 continue;
             }
-            let function = Function::lower(program, index, &mut records)
+            let function = Function::lower(program, index, &mut records, &imports)
                 .map_err(|error| format!("{}: {error}", program.symbols.signatures[index].name))?;
             function.body.callees(&mut pending);
             functions.insert(index, function);
         }
-        let mut module = Self { entry, functions };
+        let mut module = Self {
+            entry,
+            functions,
+            imports,
+        };
         module.fold_identical();
         Ok(module)
     }
@@ -184,7 +197,12 @@ pub(super) enum Exit {
 }
 
 impl Function {
-    fn lower(program: &Program, index: usize, records: &mut Records) -> Answer<Self> {
+    fn lower(
+        program: &Program,
+        index: usize,
+        records: &mut Records,
+        imports: &BTreeMap<usize, CommandImport>,
+    ) -> Answer<Self> {
         let function = &program.functions[index];
         let signature = &program.symbols.signatures[index];
         let mut lower = Lower {
@@ -193,6 +211,7 @@ impl Function {
             locals: vec![None; function.locals.len()],
             values: Vec::new(),
             records,
+            imports,
             constants: BTreeMap::new(),
             primitives: vec![BTreeMap::new()],
             inline_remaining: INLINE_FUNCTION_BUDGET,
@@ -332,6 +351,7 @@ struct Lower<'a> {
     locals: Vec<Option<Operand>>,
     values: Vec<Definition>,
     records: &'a mut Records,
+    imports: &'a BTreeMap<usize, CommandImport>,
     constants: BTreeMap<ScalarConstant, Id>,
     primitives: Vec<BTreeMap<(Builtin, Vec<Id>), Id>>,
     inline_remaining: usize,
@@ -532,7 +552,10 @@ impl<'a> Lower<'a> {
     ) -> Answer<Operand> {
         let function = &self.program.functions[callee];
         let ops = &function.code;
-        if ops.len() <= INLINE_LEAF_LIMIT && ops.len() <= self.inline_remaining && inline_leaf(ops)
+        if !self.imports.contains_key(&callee)
+            && ops.len() <= INLINE_LEAF_LIMIT
+            && ops.len() <= self.inline_remaining
+            && inline_leaf(ops)
         {
             self.inline_remaining -= ops.len();
             let mut locals = vec![None; function.locals.len()];

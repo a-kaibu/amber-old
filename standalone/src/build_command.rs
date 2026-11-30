@@ -9,7 +9,7 @@ use std::env::consts::{ARCH, OS};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: amber-standalone build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIRECTORY] [--artifact-cache DIRECTORY] [--aot] [--runtime-template FILE | --runtime-dir DIR]";
+const USAGE: &str = "usage: amber-standalone build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIRECTORY] [--artifact-cache DIRECTORY] [--aot [--entry FUNCTION]] [--runtime-template FILE | --runtime-dir DIR]";
 
 pub fn run(options: &[PathBuf]) -> Answer<()> {
     let mut source = None;
@@ -21,6 +21,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     let mut cache = None;
     let mut artifact_cache = None;
     let mut aot_only = false;
+    let mut entry = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         if option == Path::new("--target") {
@@ -71,6 +72,14 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
             );
         } else if option == Path::new("--aot") {
             aot_only = true;
+        } else if option == Path::new("--entry") && entry.is_none() {
+            entry = Some(
+                options
+                    .next()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.is_empty() && !name.starts_with('-'))
+                    .ok_or("missing entry function")?,
+            );
         } else if !option.to_string_lossy().starts_with('-') && source.is_none() {
             source = Some(option.as_path());
         } else {
@@ -98,6 +107,9 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     if aot_only && template.is_some() {
         return Err("--aot and --runtime-template are mutually exclusive".into());
     }
+    if entry.is_some() && !aot_only {
+        return Err("--entry requires --aot".into());
+    }
     if template.is_some() && runtime_dir.is_some() {
         return Err("--runtime-template and --runtime-dir are mutually exclusive".into());
     }
@@ -124,6 +136,9 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     let compiler = seed::compiler()?;
     let source = project::verification_source(source)?;
     let verified = project::is_verified(&compiler, &source)?;
+    if entry.is_some() && !verified {
+        return Err("--entry requires a verified project".into());
+    }
     let program = if verified {
         Executable::emit_project(&compiler, &source, cache)?
     } else {
@@ -137,6 +152,7 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
         runtime_dir,
         artifact_cache,
         aot_only,
+        entry,
     };
     let artifacts = codegen.all(&compiler, &jobs)?;
     for (job, artifact) in jobs.into_iter().zip(artifacts) {
@@ -163,6 +179,7 @@ struct Codegen<'a> {
     runtime_dir: Option<&'a Path>,
     artifact_cache: Option<&'a Path>,
     aot_only: bool,
+    entry: Option<&'a str>,
 }
 
 impl Codegen<'_> {
@@ -221,14 +238,18 @@ impl Codegen<'_> {
     fn generate(&self, target: &str, compiler: &Program, image: &Image) -> Answer<Vec<u8>> {
         let artifacts = self
             .artifact_cache
-            .map(|directory| Cache::new(directory, target, self.program, self.aot_only))
+            .map(|directory| Cache::new(directory, target, self.program, self.aot_only, self.entry))
             .transpose()?;
         let direct = || match image {
             Image::Basic(executable) => executable.emit_aot(target, compiler, artifacts.as_ref()),
             Image::Verified(executable) => {
                 if self.aot_only
-                    && let Some(artifact) =
-                        executable.integer_command(target, compiler, artifacts.as_ref())?
+                    && let Some(artifact) = executable.verified_command(
+                        target,
+                        self.entry,
+                        compiler,
+                        artifacts.as_ref(),
+                    )?
                 {
                     return Ok(artifact);
                 }

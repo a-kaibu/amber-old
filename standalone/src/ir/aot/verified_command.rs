@@ -1,38 +1,90 @@
 use super::{Answer, Encoder, Width, link_elf, ssa, x86_code};
-use crate::proof::IntegerGuard;
+use crate::ir::CommandImport;
+use crate::proof::VerifiedCommand;
+use crate::proof::integer_guard::IntegerGuard;
 
 pub(in crate::ir) fn emit(
     module: &ssa::Module,
-    name: &str,
-    guard: &IntegerGuard,
+    command: &VerifiedCommand<'_>,
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    let arity = guard.arity;
+    let arity = command.guard.arity;
+    let words = module.functions[&module.entry].returns.len();
     let mut prefix = Vec::new();
     let entry = reference(&mut prefix, &[0x48, 0x8d, 0x3d]); // lea rdi, [rip + checked]
     let name_reference = reference(&mut prefix, &[0x48, 0x8d, 0x35]); // lea rsi, [rip + name]
     prefix.push(0xba); // mov edx, arity
     prefix.extend((arity as u32).to_le_bytes());
-    prefix.extend([0x48, 0x8b, 0x0c, 0x24]); // mov rcx, [rsp] (argc)
+    prefix.extend([0x48, 0x89, 0xe1]); // mov rcx, rsp (Linux process arguments)
+    let output_reference = reference(&mut prefix, &[0x4c, 0x8d, 0x05]); // lea r8, [rip + layout]
+    prefix.extend([0x41, 0xb9]); // mov r9d, result words
+    prefix.extend((words as u32).to_le_bytes());
     prefix.extend([0xe8, 2, 0, 0, 0, 0x0f, 0x0b]); // call runner; ud2
-    prefix.extend(include_bytes!("integer_command/entry.bin"));
+    prefix.extend(include_bytes!("verified_command/entry.bin"));
     let label = prefix.len();
-    prefix.extend(name.as_bytes());
+    prefix.extend(command.name.as_bytes());
     prefix.push(0);
+    let output = prefix.len();
+    prefix.extend(&command.output);
+    let imports = module
+        .imports
+        .iter()
+        .map(|(&index, &import)| {
+            let address = prefix.len();
+            append_import(&mut prefix, import);
+            (index, address)
+        })
+        .collect();
     let checked = prefix.len();
     relocate(&mut prefix, name_reference, label)?;
+    relocate(&mut prefix, output_reference, output)?;
     relocate(&mut prefix, entry, checked)?;
-    conditions(&mut prefix, guard)?;
+    prefix.extend([0x49, 0x89, 0xd2]); // mov r10, rdx (guards also use rdx)
+    conditions(&mut prefix, &command.guard)?;
+    prefix.extend([0x41, 0x54, 0x4d, 0x89, 0xd4]); // save r12; mov r12, r10 (runtime context)
     prefix.push(0x56); // save the result pointer in rsi across the Amber call
+    if words > 1 {
+        adjust_stack(&mut prefix, 0xec, words); // sub rsp, result bytes
+    }
     for index in 0..arity {
         prefix.extend([0xff, 0xb7]); // push qword [rdi + index * 8]
         prefix.extend(((index * 8) as i32).to_le_bytes());
     }
-    let mut result = vec![0x48, 0x81, 0xc4]; // add rsp, arity * 8
-    result.extend(((arity * 8) as i32).to_le_bytes());
-    result.extend([0x5e, 0x48, 0x89, 0x06, 0xb8, 1, 0, 0, 0, 0xc3]); // pop rsi; store result; return true
-    let code = x86_code::emit_entry(module, prefix, &result, Width::Word, encoder)?;
+    let mut result = Vec::new();
+    adjust_stack(&mut result, 0xc4, arity); // discard Amber arguments
+    if words > 1 {
+        result.extend([0x48, 0x8b, 0xbc, 0x24]); // mov rdi, [rsp + result bytes]
+        result.extend(((words * 8) as i32).to_le_bytes());
+        result.extend([0x48, 0x89, 0xe6, 0xb9]); // mov rsi, rsp; mov ecx, result words
+        result.extend((words as u32).to_le_bytes());
+        result.extend([0xf3, 0x48, 0xa5]); // rep movsq
+        adjust_stack(&mut result, 0xc4, words);
+    }
+    result.push(0x5e); // pop the saved result pointer into rsi
+    if words == 1 {
+        result.extend([0x48, 0x89, 0x06]); // mov [rsi], rax
+    }
+    result.extend([0x41, 0x5c, 0xb8, 1, 0, 0, 0, 0xc3]); // pop r12; return true
+    let code = x86_code::emit_entry(module, prefix, &result, &imports, Width::Word, encoder)?;
     link_elf(encoder.compiler, &code, b"x86_64")
+}
+
+fn adjust_stack(code: &mut Vec<u8>, operation: u8, words: usize) {
+    if words != 0 {
+        code.extend([0x48, 0x81, operation]);
+        code.extend(((words * 8) as i32).to_le_bytes());
+    }
+}
+
+fn append_import(prefix: &mut Vec<u8>, import: CommandImport) {
+    // Amber uses its own stack ABI. Align it before calling the runner's C ABI.
+    prefix.extend([0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0]); // push rbp; mov rbp,rsp; and rsp,-16
+    prefix.extend([0x4c, 0x89, 0xe7]); // mov rdi, r12 (runtime context)
+    let offset = match import {
+        CommandImport::Clock => 0,
+        CommandImport::Random => 8,
+    };
+    prefix.extend([0x41, 0xff, 0x54, 0x24, offset, 0xc9, 0xc3]); // call [r12 + offset]; leave; ret
 }
 
 fn conditions(code: &mut Vec<u8>, guard: &IntegerGuard) -> Answer<()> {

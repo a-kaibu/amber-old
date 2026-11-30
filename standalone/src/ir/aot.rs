@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 
 pub(in crate::ir) mod aarch64;
 pub(super) mod bounds;
-pub(super) mod integer_command;
 pub(in crate::ir) mod macho;
 mod operations;
 pub(in crate::ir) mod pe;
 mod relocations;
+pub(super) mod verified_command;
 mod wasm_code;
 mod wide;
 mod x86_code;

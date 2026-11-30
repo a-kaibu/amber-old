@@ -11,6 +11,7 @@ mod direct;
 mod plan;
 mod simulation;
 mod tests;
+pub(crate) use direct::VerifiedCommand;
 pub use simulation::{Clock, EffectSources, FaultPlan, Random, Recording, Storage};
 pub use tests::{TestRecording, TestReport};
 

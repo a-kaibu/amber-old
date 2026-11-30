@@ -46,7 +46,7 @@ impl IntegerGuard {
             })
             .collect::<Vec<_>>()
             .join(" ");
-        let overflow = input(&format!("(and {predicate} (or {outside}))"))?;
+        let overflow = input(&format!("(and {predicate} (or false {outside}))"))?;
         if check(&overflow, &search::prove(&overflow)?)? != b"unsat\n" {
             return Err(
                 "E_AOT_ENTRY: integer command inputs must fit signed 64-bit integers".into(),
