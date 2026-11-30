@@ -95,6 +95,28 @@ with tempfile.TemporaryDirectory(prefix="integer-splitting-", dir="build") as di
         assert diagnostic["counterexample"] == {f"a_x{i}": value for i, value in enumerate(args)}
         invoke(host, "certify", source, invalid, fails=True)
 
+    # The extra disjunction gives two paths with the same arithmetic conflict.
+    reusable = (program
+                .replace("x4: Int) -> Bool", "x4: Int, left: Bool, right: Bool) -> Bool")
+                .replace("2*x2 - x3 - x4 <= 0));", "2*x2 - x3 - x4 <= 0) && (left || right));"))
+    assert reusable != program
+    source.write_text(reusable, encoding="utf-8")
+    invoke(native, "certify", source, certificate)
+    invoke(wasi, "certify", source, guest_certificate)
+    assert certificate.read_bytes() == guest_certificate.read_bytes()
+    invoke(native, "audit", source, guest_certificate)
+    invoke(wasi, "audit", source, certificate)
+    document = json.loads(certificate.read_bytes())
+    cases = next(item["evidence"]["contradictions"] for item in document["obligations"]
+                 if item["evidence"]["answer"] == "split_unsat")
+    index, case = next((index, case) for index, case in enumerate(cases)
+                       if case["kind"] == "reuse")
+    assert case["source"] != index and cases[case["source"]]["kind"] != "reuse"
+    case["source"] = index
+    invalid.write_text(json.dumps(document), encoding="utf-8")
+    for host in (native, wasi):
+        assert b"E_CERTIFICATE" in invoke(host, "audit", source, invalid, fails=True).stderr
+
     codec = work / "codec"
     codec.mkdir()
     (codec / "policy.json").write_text(json.dumps({

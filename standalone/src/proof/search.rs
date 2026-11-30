@@ -186,19 +186,57 @@ fn prove_split(query: &Query, branch_budget: usize) -> Answer<Evidence> {
         nodes: splits::MAX_NODES,
         steps: cuts::MAX_STEPS,
     };
-    let mut contradictions = Vec::with_capacity(query.branches.len());
-    let mut limitation = None;
-    for branch in &query.branches {
+    let mut contradictions = vec![None; query.branches.len()];
+    let mut proven = Vec::<(usize, splits::Premises<'_>)>::new();
+    let mut limitation = INTEGER_WITNESS.to_owned();
+    for (index, branch) in query.branches.iter().enumerate() {
+        if let Some(case) = reuse(branch, &proven) {
+            contradictions[index] = Some(case);
+            continue;
+        }
+        let available_steps = search.steps;
         match search.case(&mut branch.clone(), 0) {
-            Ok(Outcome::Contradiction(case)) => contradictions.push(case),
+            Ok(Outcome::Contradiction(case)) => {
+                let premises = splits::Premises::collect(branch, &case).ok_or(INTEGER_WITNESS)?;
+                proven.push((index, premises));
+                contradictions[index] = Some(case);
+            }
             Ok(Outcome::Witness(model)) => return Ok(witness(model)),
-            Err(error) => limitation = Some(error),
+            Err(error) => {
+                // Work stays charged. A discarded fragment does not
+                // take space in the certificate.
+                search.steps = available_steps;
+                limitation = error;
+            }
         }
     }
-    if let Some(error) = limitation {
-        return Err(error);
+    for (branch, proof) in query.branches.iter().zip(&mut contradictions) {
+        if proof.is_none() {
+            *proof = reuse(branch, &proven);
+        }
+    }
+    let contradictions = contradictions
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or(limitation)?;
+    if contradictions
+        .iter()
+        .map(splits::Case::nodes)
+        .sum::<usize>()
+        > splits::MAX_NODES
+    {
+        return Err(ELIMINATION_LIMIT.into());
     }
     Ok(Evidence::SplitUnsat { contradictions })
+}
+
+fn reuse(branch: &[Row], proven: &[(usize, splits::Premises<'_>)]) -> Option<splits::Case> {
+    if proven.is_empty() {
+        return None;
+    }
+    let limits = splits::branch_limits(branch);
+    let (source, _) = proven.iter().find(|(_, proof)| proof.implied_by(&limits))?;
+    Some(splits::Case::Reuse { source: *source })
 }
 
 struct SplitSearch<'a> {
