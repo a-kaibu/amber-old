@@ -44,6 +44,7 @@ pub(crate) enum CommandImport {
     ForeignBoolCommit,
     FileRead,
     FileWrite,
+    FileReadAt,
 }
 
 pub(crate) const COMMAND_FAILED: i32 = -1;
@@ -82,6 +83,7 @@ impl CommandImport {
         Self::ForeignBoolCommit,
         Self::FileRead,
         Self::FileWrite,
+        Self::FileReadAt,
     ];
 
     pub(crate) fn symbol(self) -> &'static str {
@@ -109,6 +111,7 @@ impl CommandImport {
             Self::ForeignBoolCommit => "__amber_aot_foreign_bool_commit",
             Self::FileRead => "__amber_aot_file_read",
             Self::FileWrite => "__amber_aot_file_write",
+            Self::FileReadAt => "__amber_aot_file_read_at",
         }
     }
 
@@ -125,6 +128,7 @@ impl CommandImport {
             Self::PutLocal => "sim.put_local",
             Self::FileRead => "sim.file_read",
             Self::FileWrite => "sim.file_write",
+            Self::FileReadAt => "sim.file_read_at",
             _ => return None,
         })
     }
@@ -148,6 +152,7 @@ impl CommandImport {
         match self {
             Self::FileRead => &["String"],
             Self::FileWrite => &["String", "String"],
+            Self::FileReadAt => &["String", "Int", "Int"],
             Self::Clock
             | Self::Random
             | Self::StartGroup
@@ -182,7 +187,7 @@ impl CommandImport {
             | Self::Schedule
             | Self::ForeignIntRead => CommandResult::Int,
             Self::Receive | Self::GetLocal => CommandResult::OptionInt,
-            Self::FileRead => CommandResult::OptionText,
+            Self::FileRead | Self::FileReadAt => CommandResult::OptionText,
             _ => CommandResult::Bool,
         }
     }
@@ -200,6 +205,7 @@ impl CommandImport {
                     | Self::Schedule
                     | Self::FileRead
                     | Self::FileWrite
+                    | Self::FileReadAt
             )
     }
 
@@ -780,19 +786,19 @@ impl Program {
         target: &str,
         encoder: &aot::Encoder<'_, '_>,
     ) -> Answer<Vec<u8>> {
-        if module
-            .imports
-            .values()
-            .any(|import| matches!(import, CommandImport::FileRead | CommandImport::FileWrite))
-            && !matches!(
-                target,
-                "x86_64-windows"
-                    | "aarch64-windows"
-                    | "wasm32-wasip3"
-                    | "wasm32-wasi"
-                    | "wasm32-browser"
+        if module.imports.values().any(|import| {
+            matches!(
+                import,
+                CommandImport::FileRead | CommandImport::FileWrite | CommandImport::FileReadAt
             )
-        {
+        }) && !matches!(
+            target,
+            "x86_64-windows"
+                | "aarch64-windows"
+                | "wasm32-wasip3"
+                | "wasm32-wasi"
+                | "wasm32-browser"
+        ) {
             return Err(format!(
                 "E_AOT_ENTRY: {target} has no AOT file effect runtime"
             ));

@@ -37,6 +37,17 @@ fn file_write(ctx: Core, member: Token, open: Token) -> Term effects {} {
     smt_unary("amber_file_write", site), "Bool", args.safe, args.next, args.state_after, args.moves);
 }
 
+fn file_read_at(ctx: Core, member: Token, open: Token) -> Term effects {} {
+  let allowed = require_effect(ctx, member, "FileSystem");
+  let args = enum_arguments(ctx, "String Int Int ", take(ctx.source, open, "("));
+  let site = text.quote(effect_site(ctx, member));
+  let legacy = three("amber.FileReadAt(", text.slice(args.go_code, 2, text.length(args.go_code)), ")");
+  let value = smt_unary("amber_file_read", site);
+  let smt = three(pair("(amber_file_read_at ", value), args.smt, ")");
+  return new Term(effect_code(ctx, "sim.file_read_at", args.go_code, legacy),
+    smt, option_type("String"), args.safe, args.next, args.state_after, args.moves);
+}
+
 fn function_effects(source: String, token: Token) -> Parsed effects {} {
     return effect_list(source, take(source, take(source, token, "effects"), "{"), "");
 }
@@ -112,8 +123,10 @@ fn simulation_smt(names: String) -> String effects {} {
     let nodes = "(declare-fun amber_node_bool (String) Bool)\n(declare-fun amber_node_option (String) (AmberOption Int))\n";
     let shared = three("(declare-fun amber_clock (String) Int)\n(declare-fun amber_roll (String) Int)\n", scheduling, nodes);
     if (has_word(names, "FileSystem")) {
-      return three(shared, "(declare-fun amber_file_read (String) (AmberOption String))\n",
-        "(declare-fun amber_file_write (String) Bool)\n");
+      let files = "(declare-fun amber_file_read (String) (AmberOption String))\n(declare-fun amber_file_write (String) Bool)\n";
+      let bounded = "(define-fun amber_file_read_at ((value (AmberOption String)) (key String) (offset Int) (limit Int)) (AmberOption String) ";
+      let model = "(ite (and (<= 0 offset) (<= 0 limit) (<= (div (str.len (amber_option_value value)) 2) limit)) value (as amber_none (AmberOption String))))\n";
+      return three(shared, files, pair(bounded, model));
     }
     return shared;
 }

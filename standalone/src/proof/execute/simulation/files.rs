@@ -2,8 +2,8 @@ use crate::filesystem::{atomic_write, containing_directory};
 use crate::ir::Answer;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
@@ -56,17 +56,18 @@ impl Files {
         Ok(Self(entries))
     }
 
-    pub(super) fn read(&self, name: &[u8]) -> Answer<Option<Vec<u8>>> {
+    pub(super) fn read_at(&self, name: &[u8], offset: u64, limit: u64) -> Answer<Option<Vec<u8>>> {
         match self.entry(name) {
-            Some(Entry::Inline(value)) => Ok(Some(value.clone())),
+            Some(Entry::Inline(value)) => {
+                let start = usize::try_from(offset)
+                    .unwrap_or(usize::MAX)
+                    .min(value.len());
+                let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+                let count = (value.len() - start).min(limit);
+                Ok(Some(value[start..start + count].to_vec()))
+            }
             Some(Entry::File(path) | Entry::Update(path)) => {
-                let read = || {
-                    if !fs::metadata(path)?.is_file() {
-                        return Err(std::io::Error::other("expected a regular file"));
-                    }
-                    fs::read(path)
-                };
-                match read() {
+                match read_range(path, offset, limit) {
                     Ok(data) => Ok(Some(data)),
                     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
                     Err(error) => Err(format!("E_FILES: {}: {error}", path.display())),
@@ -98,4 +99,24 @@ impl Files {
     fn entry(&self, name: &[u8]) -> Option<&Entry> {
         self.0.get(str::from_utf8(name).ok()?)
     }
+}
+
+fn read_range(path: &Path, offset: u64, limit: u64) -> std::io::Result<Vec<u8>> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("expected a regular file"));
+    }
+    let mut file = File::open(path)?;
+    let mut data = Vec::new();
+    // Windows seeks use a signed 64-bit position. Such offsets are past EOF.
+    if limit == 0 || offset > i64::MAX as u64 {
+        return Ok(data);
+    }
+    if offset != 0 {
+        if offset >= file.metadata()?.len() {
+            return Ok(data);
+        }
+        file.seek(SeekFrom::Start(offset))?;
+    }
+    file.take(limit).read_to_end(&mut data)?;
+    Ok(data)
 }

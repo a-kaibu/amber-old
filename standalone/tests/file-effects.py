@@ -39,6 +39,17 @@ source = """module inputs layer app;
 fn read_file(key: String) -> Option<String> effects { FileSystem } {
   return fs.read(key);
 }
+fn read_range(key: String, offset: Int, limit: Int) -> Option<String> effects { FileSystem } {
+  return fs.read_at(key, offset, limit);
+}
+fn bounded_read(key: String, offset: Int, limit: Int) -> Bool effects { FileSystem }
+  ensures result == true;
+{
+  return match (fs.read_at(key, offset, limit)) {
+    Some(bytes) => offset >= 0 && text.length(bytes) <= limit,
+    None => true,
+  };
+}
 fn write_file(key: String, data: String) -> Bool effects { FileSystem } {
   return fs.write(key, data);
 }
@@ -64,11 +75,15 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
     module = project / "read.amber"
     module.write_text(source, encoding="utf-8")
     (work / "asset.bin").write_bytes(b"\xffA\x00")
+    with (work / "large.bin").open("wb") as large:
+        large.seek(1 << 20)
+        large.write(b"\xfftail")
     output = work / ".AMBER-WRITE-0.TMP"
     updated = work / "updated.bin"
     fixture = work / "grants.json"
     fixture.write_text(json.dumps({
         "asset": {"file": "asset.bin"},
+        "large": {"file": "large.bin"},
         "missing": {"file": "absent.bin"},
         "empty": {"text": ""},
         "unicode": {"text": "雪🌄"},
@@ -121,6 +136,41 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
     assert invoke(browser_command, request=request("asset"))["result"] == "None"
     assert invoke(browser_command, request=request("output", "inputs.write_file", "text"))["result"] is False
 
+    ranges = (
+        ("asset", 0, 1, some({"bytes": "ff"})),
+        ("asset", 1, 1, some("A")),
+        ("asset", 2, 128, some("\0")),
+        ("asset", 3, 1, some("")),
+        ("asset", 0, 0, some("")),
+        ("asset", 2**60, 1, some("")),
+        ("asset", 2**129, 1, some("")),
+        ("asset", 1, 2**129, some("A\0")),
+        ("asset", -1, 1, "None"),
+        ("asset", 1, -1, "None"),
+        ("large", 1 << 20, 2, some({"bytes": "ff74"})),
+        ("unicode", 1, 2, some({"bytes": "9baa"})),
+        ("bytes", 1, 1, some("\0")),
+        ("empty", 0, 5, some("")),
+        ("missing", 0, 0, "None"),
+        ("output", 0, 0, "None"),
+    )
+    range_request = request("asset", "inputs.read_range", 0, 1)
+    ranged = {
+        "result": some({"bytes": "ff"}),
+        "seed": 1,
+        "trace": [{"call": "sim.file_read_at", "arguments": ["asset", 0, 1], "value": some({"bytes": "ff"})}],
+    }
+    for host in hosts:
+        for name, offset, limit, value in ranges:
+            assert invoke(host, "--files", fixture,
+                          request=request(name, "inputs.read_range", offset, limit))["result"] == value
+        assert invoke(host, "--files", fixture, request=range_request) == ranged
+        assert invoke(host, "--files", fixture,
+                      request=request("asset", "inputs.bounded_read", 0, 1))["result"] is True
+
+    range_trace = work / "range-trace.json"
+    range_trace.write_text(json.dumps(ranged), encoding="utf-8")
+
     update_request = request("update", "inputs.write_read", {"bytes": "0001ff"})
     write_event = {"call": "sim.file_write", "arguments": ["update", {"bytes": "0001ff"}], "value": True}
     read_event = {"call": "sim.file_read", "arguments": ["update"], "value": some({"bytes": "0001ff"})}
@@ -161,6 +211,17 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
         invoke(host, "--replay", trace, request=request("unicode"), error="E_REPLAY_FILES")
         invoke(host, "--files", fixture, "--replay", trace, request=request("asset"), error="E_FILES")
     assert invoke(browser_command, "--replay", trace, request=request("asset")) == first
+    for host in (*hosts, browser_command):
+        assert invoke(host, "--replay", range_trace, request=range_request) == ranged
+        invoke(host, "--replay", range_trace, request=request("asset", "inputs.read_range", 0, 2),
+               error="E_REPLAY_FILES")
+    ranged["trace"][0]["value"] = some("oversized")
+    range_trace.write_text(json.dumps(ranged), encoding="utf-8")
+    invoke(browser_command, "--replay", range_trace, request=range_request, error="E_REPLAY_FILES")
+    ranged["trace"][0].update(arguments=["asset", -1, 1], value=some(""))
+    range_trace.write_text(json.dumps(ranged), encoding="utf-8")
+    invoke(browser_command, "--replay", range_trace,
+           request=request("asset", "inputs.read_range", -1, 1), error="E_REPLAY_FILES")
     first["trace"][0]["value"] = some({"bytes": "xyz1"})
     trace.write_text(json.dumps(first), encoding="utf-8")
     invoke(browser_command, "--replay", trace, request=request("asset"), error="E_REPLAY_FILES")
@@ -183,4 +244,4 @@ fn implicit_write(key: String) -> Bool effects {} {
 """, encoding="utf-8")
     invoke(native, "check", project, error="operation requires the FileSystem effect")
 
-print("File read/write grants, certificate audit and replay agree on native, Preview 3 and browser AOT")
+print("File read/write grants, bounded ranges, certificate audit and replay agree on native, Preview 3 and browser AOT")

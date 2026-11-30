@@ -1,6 +1,6 @@
 use super::{Json, Value};
 use crate::ir::Answer;
-use num_bigint::BigInt;
+use num_bigint::{BigInt, Sign};
 use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -440,6 +440,12 @@ impl<'a> Simulation<'a> {
             };
             return self.file_read(key);
         }
+        if name == "sim.file_read_at" {
+            let [Value::Text(key), Value::Int(offset), Value::Int(limit)] = args.as_slice() else {
+                return Err("invalid file range arguments".into());
+            };
+            return self.file_read_at(key, offset, limit);
+        }
         if name == "sim.file_write" {
             let [Value::Text(key), Value::Text(data)] = args.as_slice() else {
                 return Err("invalid file write arguments".into());
@@ -521,11 +527,41 @@ impl<'a> Simulation<'a> {
     }
 
     pub(super) fn file_read(&mut self, key: &[u8]) -> Answer<Value> {
-        const EFFECT: &str = "sim.file_read";
-        const INVALID: &str = "E_REPLAY_FILES: missing or invalid fs.read";
-        let arguments = vec![crate::text::to_json(key)];
+        self.read_file(
+            "sim.file_read",
+            vec![crate::text::to_json(key)],
+            key,
+            Some((0, u64::MAX)),
+        )
+    }
+
+    pub(super) fn file_read_at(
+        &mut self,
+        key: &[u8],
+        offset: &BigInt,
+        limit: &BigInt,
+    ) -> Answer<Value> {
+        let arguments = vec![
+            crate::text::to_json(key),
+            scalar_json(&Value::Int(offset.clone()))?,
+            scalar_json(&Value::Int(limit.clone()))?,
+        ];
+        let bounds = nonnegative_u64(offset).zip(nonnegative_u64(limit));
+        self.read_file("sim.file_read_at", arguments, key, bounds)
+    }
+
+    fn read_file(
+        &mut self,
+        effect: &str,
+        arguments: Vec<Json>,
+        key: &[u8],
+        bounds: Option<(u64, u64)>,
+    ) -> Answer<Value> {
+        let invalid = || format!("E_REPLAY_FILES: missing or invalid {effect}");
         let value = if self.expected.is_some() {
-            let recorded = self.recorded_value(EFFECT, &arguments).ok_or(INVALID)?;
+            let recorded = self
+                .recorded_value(effect, &arguments)
+                .ok_or_else(invalid)?;
             if recorded.as_str() == Some("None") {
                 None
             } else {
@@ -538,20 +574,28 @@ impl<'a> Simulation<'a> {
                     .and_then(|fields| fields.get("values"))
                     .and_then(Json::as_array)
                     .map(Vec::as_slice)
-                    .ok_or(INVALID)?
+                    .ok_or_else(invalid)?
                 else {
-                    return Err(INVALID.into());
+                    return Err(invalid());
                 };
-                Some(crate::text::from_json(value.clone()).map_err(|_| INVALID)?)
+                let bytes = crate::text::from_json(value.clone()).map_err(|_| invalid())?;
+                if bounds.is_none_or(|(offset, limit)| {
+                    bytes.len() as u64 > limit || (offset > i64::MAX as u64 && !bytes.is_empty())
+                }) {
+                    return Err(invalid());
+                }
+                Some(bytes)
             }
+        } else if let Some((offset, limit)) = bounds {
+            self.files.read_at(key, offset, limit)?
         } else {
-            self.files.read(key)?
+            None
         };
         let result = match value {
             Some(value) => Value::Variant("amber_some".into(), vec![Value::Text(value.into())]),
             None => Value::Variant("amber_none".into(), Vec::new()),
         };
-        self.record(EFFECT, arguments, event_json(&result)?);
+        self.record(effect, arguments, event_json(&result)?);
         Ok(result)
     }
 
@@ -649,6 +693,10 @@ impl<'a> Simulation<'a> {
         })?;
         Some(self.nodes.messages.remove(index).value)
     }
+}
+
+fn nonnegative_u64(value: &BigInt) -> Option<u64> {
+    (value.sign() != Sign::Minus).then(|| u64::try_from(value).unwrap_or(u64::MAX))
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]

@@ -407,6 +407,11 @@ impl Context<'_, '_, '_> {
             )),
             Some(Import::StartGroup) => Ok(Value::Int(self.simulation.start_group().into())),
             Some(Import::FileRead) => self.simulation.file_read(self.text.get(words[0])?.as_ref()),
+            Some(Import::FileReadAt) => self.simulation.file_read_at(
+                self.text.get(words[0])?.as_ref(),
+                &self.decode_word(words[1])?,
+                &self.decode_word(words[2])?,
+            ),
             Some(Import::FileWrite) => self.simulation.file_write(
                 self.text.get(words[0])?.as_ref(),
                 self.text.get(words[1])?.as_ref(),
