@@ -150,7 +150,7 @@ jobs:
         run: python3 standalone/tests/stdlib-bytes.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Verify Base64 blocks, multi-block inputs and canonical padding
         run: python3 standalone/tests/stdlib-base64.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
-      - name: Verify preferred CBOR heads, integers and byte strings
+      - name: Verify CBOR scalars and nested definite items
         run: python3 standalone/tests/stdlib-cbor.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify specification locals and contract safety
         run: python3 standalone/tests/contract-let.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm

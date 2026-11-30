@@ -340,6 +340,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `cbor.encode_head` と `cbor.decode_head` は、主型 0〜6 の確定長ヘッダーを扱います。読み取った `Head.Argument` には主型、符号なし引数、ヘッダーのバイト数が入ります。契約は成功時の読み取り範囲、形式の最短性、元のバイトから復元した引数を検証します。ヘッダーに続くバイトは呼び出し元が処理します。`stdlib` で `cbor` を選ぶと `bytes` も読み込みます。 [RFC 8949 §3.1](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.1)
 
+`cbor.decode_head_at(value, offset)` は、元のバイト列の指定位置からヘッダーを読みます。`cbor.item_end(value, offset)` は確定長のデータ項目を一つ読み進め、成功時はその直後の位置を `Some` で返します。入れ子の配列・マップ・タグ、単純値、浮動小数点のバイト幅を処理し、途切れた入力や不正なヘッダーは `None` で拒否します。`is_well_formed_item` は入力全体が一つの項目かを確認します。検証する契約には、成功時に位置が進むことと、位置が入力の範囲内に収まることが含まれます。 [RFC 8949 §3](https://www.rfc-editor.org/rfc/rfc8949.html#section-3)
+
+`cbor.wrap_array(count, items)`、`cbor.wrap_map(count, items)`、`cbor.wrap_tag(tag, item)` は、既に符号化した項目列にヘッダーを付けます。配列では `count` が要素数になり、マップではキーと値の組数になります。個数が合わない場合や途中で切れた項目を含む場合は `None` を返します。項目の構文とバイト数を検査し、キーの重複や並び順、タグ固有の意味、テキストの UTF-8 妥当性は対応するデータモデルの検査に委ねます。 [RFC 8949 §5.3](https://www.rfc-editor.org/rfc/rfc8949.html#section-5.3)
+
 `decimal.Fixed2` は、100 分の 1 単位までの数を任意精度整数で表します。`from_parts(whole, fraction)` は `whole * 100 + fraction` を保存し、`fraction` の範囲を `Index<100>` で検証します。たとえば `-1.25` は整数部 `-2` と小数部 `75` に分解されます。`add` は同じ単位で正確に加算します。
 
 `byteorder` は、2 または 4 要素の `Vector<Byte, N>` と符号なし 16 または 32 ビット整数を相互に変換します。`read_u16_be`、`write_u16_be` などの末尾 `be` はビッグエンディアン、`le` はリトルエンディアンです。バイトが 0 から 255 に収まることと、変換前後で表す整数が等しいことを契約で検証します。

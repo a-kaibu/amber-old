@@ -97,6 +97,7 @@ fn encode_example() -> String effects {}
             assert call(host, "encode_head", major, argument) == wire(head)
             expected = some({"tag": "Argument", "values": [major, argument, len(head)]})
             assert call(host, "decode_head", wire(head + b"remainder")) == expected
+            assert call(host, "decode_head_at", wire(b"\xff\xff" + head + b"remainder"), 2) == expected
         for data in (b"", b"\x00\xff", "雪".encode(), bytes(range(256))):
             encoded = wire(reference_head(2, len(data)) + data)
             assert call(host, "encode_bytes", wire(data)) == encoded
@@ -114,4 +115,65 @@ fn encode_example() -> String effects {}
         for too_large in (-uint64_limit - 1, uint64_limit):
             assert b"E_PRECONDITION" in call(host, "encode_int", too_large, fails=True).stderr
 
-print("Preferred CBOR heads, integers and byte strings agree on Windows or Linux, Preview 3 and browser AOT")
+        for item in (bytes.fromhex(raw) for raw in (
+            "8301820203820405", "a26161016162820203", "c11a514b67b0",
+            "82f4f5", "f6", "f7", "f820", "f90000", "fa3f800000",
+            "fb3ff0000000000000", "80", "a0", "40", "60",
+        )):
+            assert call(host, "is_well_formed_item", wire(item)) is True, item
+            assert call(host, "item_end", wire(item), 0) == some(len(item)), item
+            assert call(host, "item_end", wire(b"\xff\xff" + item + b"\xf6"), 2) == some(len(item) + 2)
+            assert call(host, "is_well_formed_item", wire(item + b"\xf6")) is False, item
+        for malformed in (bytes.fromhex(raw) for raw in (
+            "", "82", "83018202038204", "a2010203", "c1", "c18201",
+            "9bffffffffffffffff", "bbffffffffffffffff", "9f01ff", "5f4100ff",
+            "f81f", "f901", "fa3f8000", "fc", "ff", "811800", "6261", "4341",
+        )):
+            assert call(host, "item_end", wire(malformed), 0) == "None", malformed
+            assert call(host, "is_well_formed_item", wire(malformed)) is False, malformed
+        for offset in (-1, 1, 2**80):
+            assert call(host, "item_end", "\x00", offset) == "None"
+            assert call(host, "decode_head_at", "\x00", offset) == "None"
+
+        array_items = bytes.fromhex("01820203")
+        map_items = bytes.fromhex("6161016162820203")
+        tagged_item = bytes.fromhex("1a514b67b0")
+        for constructor, argument, payload, prefix in (
+            ("wrap_array", 2, array_items, b"\x82"),
+            ("wrap_map", 2, map_items, b"\xa2"),
+            ("wrap_tag", 1, tagged_item, b"\xc1"),
+            ("wrap_array", 0, b"", b"\x80"),
+            ("wrap_map", 0, b"", b"\xa0"),
+        ):
+            assert call(host, constructor, argument, wire(payload)) == some(wire(prefix + payload))
+            assert call(host, "is_well_formed_item", wire(prefix + payload)) is True
+            assert call(host, constructor, argument, wire(payload + b"\x00")) == "None"
+        for constructor, argument, payload in (
+            ("wrap_array", 3, array_items), ("wrap_map", 1, map_items),
+            ("wrap_tag", 1, b""), ("wrap_tag", 1, b"\x81"),
+        ):
+            assert call(host, constructor, argument, wire(payload)) == "None"
+
+        depth = 4096
+        for large in (b"\x81" * depth + b"\x00", reference_head(4, depth) + b"\xf6" * depth):
+            assert call(host, "item_end", wire(large), 0) == some(len(large))
+            assert call(host, "item_end", wire(large[:-1]), 0) == "None"
+
+    invalid_cursor = work / "invalid-cursor"
+    invalid_cursor.mkdir()
+    (invalid_cursor / "policy.json").write_text(json.dumps({
+        "stdlib": ["bytes"],
+        "layers": {"stdlib": {"depends_on": [], "effects": []}},
+    }), encoding="utf-8")
+    source = Path("stdlib/cbor.amber").read_text(encoding="utf-8").split("private fn walk(", 1)[0]
+    guard = "if width > 0 && end <= text.length(value)"
+    assert source.count(guard) == 1
+    (invalid_cursor / "cbor.amber").write_text(
+        source.replace(guard, "if end <= text.length(value)"), encoding="utf-8",
+    )
+    checked = invoke(native, "check", invalid_cursor, "--json", fails=True)
+    diagnostic, = json.loads(checked.stdout)["diagnostics"]
+    assert diagnostic["code"] == "E_MEASURE" and "cbor.step_item" in diagnostic["message"], diagnostic
+    assert "a_value" in diagnostic["counterexample"], diagnostic
+
+print("CBOR scalars and nested definite items agree on native, Preview 3 and browser AOT")

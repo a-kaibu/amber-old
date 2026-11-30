@@ -3,6 +3,7 @@ module cbor layer stdlib;
 type HeadWidth = Int where self == 1 || self == 2 || self == 3 || self == 5 || self == 9;
 
 enum Head { Argument(Index<7>, Index<18446744073709551616>, HeadWidth) }
+enum Cursor { Position(Bool, Int, Int) }
 
 fn encode_head(major: Index<7>, argument: Index<18446744073709551616>) -> String effects {}
     ensures text.length(result) == if argument < 24 { 1 } else {
@@ -58,18 +59,24 @@ fn decode_head(value: String) -> Option<Head> effects {}
         None => true,
     };
 {
-    let code = text.byte(value, 0);
+    return read_head_at(value, 0);
+}
+
+private fn read_head_at(value: String, offset: Int) -> Option<Head> effects {}
+    requires 0 <= offset && offset <= text.length(value);
+{
+    let code = text.byte(value, offset);
     let major = code / 32;
     let extra = code % 32;
-    let length = text.length(value);
+    let length = text.length(value) - offset;
     let width = if extra < 24 { 1 } else { if extra == 24 { 2 }
         else { if extra == 25 { 3 } else { if extra == 26 { 5 } else { 9 } } } };
     let minimum = if extra < 24 { 0 } else { if extra == 24 { 24 }
         else { if extra == 25 { 256 } else { if extra == 26 { 65536 } else { 4294967296 } } } };
-    let argument = if extra < 24 { extra } else { if extra == 24 { text.byte(value, 1) }
-        else { if extra == 25 { read_two(value, 1) }
-        else { if extra == 26 { read_four(value, 1) }
-        else { read_four(value, 1) * 4294967296 + read_four(value, 5) } } } };
+    let argument = if extra < 24 { extra } else { if extra == 24 { text.byte(value, offset + 1) }
+        else { if extra == 25 { read_two(value, offset + 1) }
+        else { if extra == 26 { read_four(value, offset + 1) }
+        else { read_four(value, offset + 1) * 4294967296 + read_four(value, offset + 5) } } } };
     return if code < 0 || code >= 224 || extra > 27 || length < width || argument < minimum
         || argument >= 18446744073709551616 { Option::<Head>.None }
         else { Option::<Head>.Some(Head.Argument(major, argument, width)) };
@@ -108,4 +115,150 @@ fn decode_bytes(value: String) -> Option<String> effects {} {
         },
         None => Option::<String>.None,
     };
+}
+
+private fn bounded_head(value: String, offset: Int) -> Option<Head> effects {}
+    decreases 0;
+    requires 0 <= offset && offset <= text.length(value);
+    ensures match result {
+        Some(head) => match head {
+            Argument(major, argument, width) => offset + width <= text.length(value),
+        },
+        None => true,
+    };
+{
+    return read_head_at(value, offset);
+}
+
+fn decode_head_at(value: String, offset: Int) -> Option<Head> effects {}
+    ensures match result {
+        Some(head) => match head {
+            Argument(major, argument, width) => 0 <= offset && offset + width <= text.length(value),
+        },
+        None => true,
+    };
+{
+    return if offset < 0 || offset > text.length(value) { Option::<Head>.None }
+        else { bounded_head(value, offset) };
+}
+
+private fn simple_width(value: String, offset: Int, extra: Int) -> Int effects {} {
+    return if extra < 24 { 1 }
+        else { if extra == 24 { if text.byte(value, offset + 1) >= 32 { 2 } else { 0 } }
+        else { if extra == 25 { 3 } else { if extra == 26 { 5 }
+        else { if extra == 27 { 9 } else { 0 } } } } };
+}
+
+private fn step_item(value: String, offset: Int, pending: Int) -> Cursor effects {}
+    decreases 1;
+    requires 0 <= offset && offset <= text.length(value);
+    requires pending > 0;
+    ensures match result {
+        Position(ok, end, next) => !ok || (offset < end && end <= text.length(value) && next >= 0),
+    };
+{
+    let code = text.byte(value, offset);
+    let length = text.length(value);
+    return if code >= 224 {
+        step_simple(value, offset, pending, code % 32)
+    } else { match bounded_head(value, offset) {
+        Some(head) => match head {
+            Argument(major, argument, width) => step_argument(length, offset + width, pending, major, argument),
+        },
+        None => Cursor.Position(false, offset, pending),
+    } };
+}
+
+private fn step_simple(value: String, offset: Int, pending: Int, extra: Int) -> Cursor effects {} {
+    let width = simple_width(value, offset, extra);
+    let end = offset + width;
+    return if width > 0 && end <= text.length(value) { Cursor.Position(true, end, pending - 1) }
+        else { Cursor.Position(false, offset, pending) };
+}
+
+private fn step_argument(length: Int, start: Int, pending: Int, major: Int, argument: Int) -> Cursor effects {} {
+    let end = if major == 2 || major == 3 { start + argument } else { start };
+    let children = if major == 4 { argument }
+        else { if major == 5 { 2 * argument } else { if major == 6 { 1 } else { 0 } } };
+    return if end <= length { Cursor.Position(true, end, pending - 1 + children) }
+        else { Cursor.Position(false, start, pending) };
+}
+
+private fn walk(value: String, offset: Int, pending: Int, budget: Int) -> Cursor effects {}
+    decreases budget + 1;
+    requires 0 <= offset && offset <= text.length(value);
+    requires pending >= 0 && budget >= 0;
+    ensures match result {
+        Position(ok, end, next) => !ok || (offset <= end && end <= text.length(value) && next >= 0
+            && (pending == 0 || budget == 0 || offset < end)
+            && (next == 0 || offset + budget <= end)),
+    };
+{
+    // Pending counts the roots still to visit in preorder, including
+    // children announced by already visited container headers.
+    let first = budget / 2;
+    return if pending == 0 || budget == 0 { Cursor.Position(true, offset, pending) }
+        else { if pending > text.length(value) - offset { Cursor.Position(false, offset, pending) }
+        else { if budget == 1 { step_item(value, offset, pending) }
+        else { match walk(value, offset, pending, first) {
+            Position(ok, end, next) => if ok && next > 0 { walk(value, end, next, budget - first) }
+                else { Cursor.Position(ok, end, next) },
+        } } } };
+}
+
+fn item_end(value: String, offset: Int) -> Option<Int> effects {}
+    decreases text.length(value) + 2;
+    ensures match result {
+        Some(end) => 0 <= offset && offset < end && end <= text.length(value),
+        None => true,
+    };
+{
+    let length = text.length(value);
+    return if offset < 0 || offset >= length { Option::<Int>.None }
+        else { match walk(value, offset, 1, length - offset) {
+            Position(ok, end, next) => if ok && next == 0 { Option::<Int>.Some(end) }
+                else { Option::<Int>.None },
+        } };
+}
+
+fn is_well_formed_item(value: String) -> Bool effects {} {
+    return match item_end(value, 0) {
+        Some(end) => end == text.length(value),
+        None => false,
+    };
+}
+
+private fn prepend_head(major: Index<7>, argument: Index<18446744073709551616>, value: String) -> String effects {}
+    decreases 0;
+    ensures text.length(value) < text.length(result) && text.length(result) <= text.length(value) + 9;
+{
+    return encode_head(major, argument) + value;
+}
+
+private fn wrap_items(major: Index<7>, argument: Index<18446744073709551616>, value: String, count: Int) -> Option<String> effects {}
+    decreases text.length(value) + 2;
+    requires count >= 0;
+    ensures match result {
+        Some(packet) => text.length(value) < text.length(packet) && text.length(packet) <= text.length(value) + 9,
+        None => true,
+    };
+{
+    let size = text.length(value);
+    return match walk(value, 0, count, size) {
+        Position(ok, end, next) => if ok && end == size && next == 0 {
+            Option::<String>.Some(prepend_head(major, argument, value))
+        } else { Option::<String>.None },
+    };
+}
+
+fn wrap_array(count: Index<18446744073709551616>, items: String) -> Option<String> effects {} {
+    return wrap_items(4, count, items, count);
+}
+
+fn wrap_map(count: Index<18446744073709551616>, items: String) -> Option<String> effects {} {
+    return wrap_items(5, count, items, 2 * count);
+}
+
+fn wrap_tag(tag: Index<18446744073709551616>, item: String) -> Option<String> effects {} {
+    return wrap_items(6, tag, item, 1);
 }
