@@ -260,7 +260,7 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt [PATH] [--check] | build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint [PROJECT] [--cache DIRECTORY] [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE | --replay FILE] [--network FILE] [--tcp MANIFEST] [--files MANIFEST] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--network FILE] [--tcp MANIFEST] [--files MANIFEST] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--cache DIR] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | emit-core PROJECT OUTPUT [--cache DIR] | run-ir IMAGE [OPTIONS] | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT [--require-aot | --aot --target TARGET] | link-compiler SOURCE TEMPLATE OUTPUT [--aot] | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt [PATH] [--check] | build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint [PROJECT] [--cache DIRECTORY] [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE | --replay FILE] [--network FILE] [--tcp MANIFEST] [--files MANIFEST] [--wall-clock] [--system-random [--record-entropy]] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--network FILE] [--tcp MANIFEST] [--files MANIFEST] [--wall-clock] [--system-random [--record-entropy]] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--cache DIR] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | emit-core PROJECT OUTPUT [--cache DIR] | run-ir IMAGE [OPTIONS] | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT [--require-aot | --aot --target TARGET] | link-compiler SOURCE TEMPLATE OUTPUT [--aot] | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 
@@ -286,6 +286,10 @@ fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
         }
         if option == "--system-random" {
             sources.random = proof::Random::System;
+            continue;
+        }
+        if option == "--record-entropy" {
+            sources.record_entropy = true;
             continue;
         }
         let value = options
@@ -324,6 +328,9 @@ fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
             "--faults" => faults = Some(simulate::parse_faults(value)?),
             _ => return Err(format!("unknown run option {option}")),
         }
+    }
+    if sources.record_entropy && sources.random != proof::Random::System {
+        return Err("--record-entropy requires --system-random".into());
     }
     let seed = seed
         .or_else(|| replay.as_ref().map(|input| input.seed))

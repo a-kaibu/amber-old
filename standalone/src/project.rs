@@ -543,6 +543,7 @@ fn policy_header(policy: &Policy) -> Answer<String> {
                 value,
                 "Clock"
                     | "Random"
+                    | "Entropy"
                     | "Schedule"
                     | "Storage"
                     | "Network"

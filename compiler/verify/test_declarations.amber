@@ -5,7 +5,7 @@ struct VerifiedTest {
 
 fn test_capabilities(ctx: Core, at: Token) -> Parsed effects {} {
     if same(at.spelling, "effects") { return function_effects(ctx.source, at); }
-    if !source_is_project(ctx.source) { return new Parsed("Clock Random Storage Network Process Schedule Foreign ", at); }
+    if !source_is_project(ctx.source) { return new Parsed("Clock Random Storage Network Process Schedule Foreign Entropy ", at); }
     let owner = source_owner(ctx.source, at.start);
     let policy = layer_rule(ctx.source, 1, owner.layer_token.spelling);
     return new Parsed(policy.allowed_effects, at);

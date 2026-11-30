@@ -50,6 +50,7 @@ impl Random {
 pub struct EffectSources<'a> {
     pub clock: Clock,
     pub random: Random,
+    pub record_entropy: bool,
     pub udp: Option<&'a Path>,
     pub tcp: Option<&'a Path>,
     pub files: Option<&'a Path>,
@@ -212,6 +213,7 @@ pub(super) enum FileOutput<'a> {
 pub(super) struct Simulation<'a> {
     clock: Clock,
     random_source: Random,
+    record_entropy: bool,
     network: Network,
     udp: Option<Udp>,
     tcp: tcp::Session,
@@ -282,6 +284,7 @@ impl<'a> Simulation<'a> {
         Ok(Self {
             clock: expected.map_or(sources.clock, |recording| recording.clock),
             random_source: expected.map_or(sources.random, |recording| recording.random),
+            record_entropy: sources.record_entropy,
             network,
             // Replay uses the recorded mode and events without opening sockets.
             udp: sources.udp.map(Udp::open).transpose()?,
@@ -423,6 +426,47 @@ impl<'a> Simulation<'a> {
         system_roll().map(BigInt::from)
     }
 
+    fn random_bytes(&mut self, size: &BigInt) -> Answer<Value> {
+        const CALL: &str = "sim.random_bytes";
+        let arguments = vec![scalar_json(&Value::Int(size.clone()))?];
+        let size = usize::try_from(size).ok().filter(|size| *size <= 65536);
+        let (data, private) = match size {
+            None => (None, false),
+            Some(0) => (Some(Vec::new()), false),
+            Some(_) if self.random_source == Random::Simulated => (None, false),
+            Some(size) if self.expected.is_some() => {
+                (Some(self.recorded_entropy(CALL, &arguments, size)?), false)
+            }
+            Some(size) => (Some(system_entropy(size)?), !self.record_entropy),
+        };
+        let result = match data {
+            Some(data) => Value::Variant("amber_some".into(), vec![Value::Text(data.into())]),
+            None => Value::Variant("amber_none".into(), Vec::new()),
+        };
+        let value = if private { json!("redacted") } else { event_json(&result)? };
+        self.record(CALL, arguments, value);
+        Ok(result)
+    }
+
+    fn recorded_entropy(&self, call: &str, arguments: &[Json], size: usize) -> Answer<Vec<u8>> {
+        const INVALID: &str = "E_REPLAY_ENTROPY: missing or invalid recorded random bytes";
+        let entry = self.recorded_value(call, arguments).ok_or(INVALID)?;
+        if entry.as_str() == Some("redacted") {
+            return Err("E_REPLAY_ENTROPY: the trace contains redacted random bytes".into());
+        }
+        let value = entry
+            .get("values")
+            .and_then(Json::as_array)
+            .filter(|fields| fields.len() == 1)
+            .filter(|_| entry.get("tag").and_then(Json::as_str) == Some("Some"))
+            .ok_or(INVALID)?;
+        let bytes = crate::text::from_json(value[0].clone()).map_err(|_| INVALID)?;
+        if bytes.len() != size {
+            return Err(INVALID.into());
+        }
+        Ok(bytes)
+    }
+
     fn recorded_value(&self, call: &str, arguments: &[Json]) -> Option<&Json> {
         self.expected?
             .trace
@@ -472,6 +516,7 @@ impl<'a> Simulation<'a> {
             return self.file_write(key, data);
         }
         match (name, args.as_slice()) {
+            ("sim.random_bytes", [Value::Int(size)]) => return self.random_bytes(size),
             ("sim.tcp_connect", [Value::Int(endpoint)]) => return self.tcp_connect(endpoint),
             ("sim.tcp_read", [Value::Int(endpoint), Value::Int(limit)]) => {
                 return self.tcp_read(endpoint, limit);
@@ -812,6 +857,18 @@ fn system_roll() -> Answer<u32> {
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn system_roll() -> Answer<u32> {
     Err("E_RANDOM: browser runtime has no system random adapter".into())
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn system_entropy(size: usize) -> Answer<Vec<u8>> {
+    let mut bytes = vec![0; size];
+    getrandom::fill(&mut bytes).map_err(|error| format!("E_ENTROPY: {error}"))?;
+    Ok(bytes)
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn system_entropy(_: usize) -> Answer<Vec<u8>> {
+    Err("E_ENTROPY: browser runtime has no system random adapter".into())
 }
 
 impl Nodes {

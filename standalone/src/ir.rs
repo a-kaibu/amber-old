@@ -52,6 +52,7 @@ pub(crate) enum CommandImport {
     TcpRead,
     TcpWrite,
     TcpClose,
+    RandomBytes,
 }
 
 pub(crate) const COMMAND_FAILED: i32 = -1;
@@ -98,6 +99,7 @@ impl CommandImport {
         Self::TcpRead,
         Self::TcpWrite,
         Self::TcpClose,
+        Self::RandomBytes,
     ];
 
     pub(crate) fn symbol(self) -> &'static str {
@@ -133,6 +135,7 @@ impl CommandImport {
             Self::TcpRead => "__amber_aot_tcp_read",
             Self::TcpWrite => "__amber_aot_tcp_write",
             Self::TcpClose => "__amber_aot_tcp_close",
+            Self::RandomBytes => "__amber_aot_random_bytes",
         }
     }
 
@@ -157,6 +160,7 @@ impl CommandImport {
             Self::TcpRead => "sim.tcp_read",
             Self::TcpWrite => "sim.tcp_write",
             Self::TcpClose => "sim.tcp_close",
+            Self::RandomBytes => "sim.random_bytes",
             _ => return None,
         })
     }
@@ -195,6 +199,7 @@ impl CommandImport {
             | Self::Receive
             | Self::TcpConnect
             | Self::TcpClose
+            | Self::RandomBytes
             | Self::Alive
             | Self::ForeignBegin
             | Self::ForeignIntArg => &["Int"],
@@ -219,7 +224,9 @@ impl CommandImport {
             | Self::Schedule
             | Self::ForeignIntRead => CommandResult::Int,
             Self::Receive | Self::GetLocal | Self::TcpWrite => CommandResult::OptionInt,
-            Self::FileRead | Self::FileReadAt | Self::TcpRead => CommandResult::OptionText,
+            Self::FileRead | Self::FileReadAt | Self::TcpRead | Self::RandomBytes => {
+                CommandResult::OptionText
+            }
             _ => CommandResult::Bool,
         }
     }
@@ -230,6 +237,7 @@ impl CommandImport {
             || matches!(
                 self,
                 Self::Alive
+                    | Self::RandomBytes
                     | Self::GetLocal
                     | Self::PutLocal
                     | Self::StartGroup

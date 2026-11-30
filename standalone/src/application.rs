@@ -55,12 +55,17 @@ impl<'a> Options<'a> {
                 && options.sources.random == Random::Simulated
             {
                 options.sources.random = Random::System;
+            } else if argument == Path::new("--record-entropy") && !options.sources.record_entropy {
+                options.sources.record_entropy = true;
             } else {
                 return Err(format!(
                     "unexpected application option {}",
                     argument.display()
                 ));
             }
+        }
+        if options.sources.record_entropy && options.sources.random != Random::System {
+            return Err("--record-entropy requires --system-random".into());
         }
         Ok(options)
     }

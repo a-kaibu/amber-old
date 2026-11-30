@@ -274,6 +274,10 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 `--system-random` を指定すると、ネイティブ実行器と Preview 3 の `sim.roll()` はホストの乱数源から 0〜99 を一様に選びます。ほかのエフェクトと同じ順序で記録し、`--replay` で再現できます。
 
+`Entropy` を宣言した関数は `random.bytes(size)` で暗号用乱数を取得できます。プロジェクトではレイヤーの `effects` にも `Entropy` を追加します。ネイティブと Preview 3 では、`--system-random` を指定すると OS または WASI の暗号用乱数源から指定バイト数を取得します。サイズ 0 は `Some("")`、範囲外（0〜65,536 バイト）は `None` です。既定のシミュレーションとブラウザーでは、正のサイズに対して `None` が返ります。
+
+実際の乱数は既定でトレース上の `"redacted"` に置き換えられます。そのトレースを再生して乱数取得に到達すると `E_REPLAY_ENTROPY` が返ります。再現用の環境で乱数値まで記録するときは `--system-random --record-entropy` を指定します。生成済みの JSON コマンドではリクエストに `"trace":true` も含めます。その記録には鍵の生成に使ったバイトも含まれます。
+
 検証済み実行器を組み込んだアプリは、記録を `APPLICATION --replay FILE` で直接再生できます。標準入力で元の関数名と引数を渡します。シードと障害計画を省略すると記録の値を使います。`run-ir IMAGE --replay FILE` も同じ形式で再生できます。
 
 `run PROJECT FUNCTION --network FILE` と `APPLICATION --network FILE` は `sim.send` と `sim.receive` に UDP を使います。設定の `id` は 32 ビット符号なし整数です。`bind` を有効にしたノードだけがその実行プロセスでソケットを開きます。別プロセスのノードも同じアドレスで記載します。
