@@ -112,6 +112,9 @@ fn size(value: String) -> Int effects {}
         ("read", ["\x00", 0], 0),
         ("joined", ["雪", "😀", 3], 240),
         ("middle_byte", ["雪😀"], 155),
+        ("from_octet", [0], "\0"),
+        ("from_octet", [128], {"bytes": "80"}),
+        ("from_octet", [255], {"bytes": "ff"}),
         ("take", ["雪😀", 3, 7], "😀"),
         ("take", ["雪😀", 7, 7], ""),
         ("rejoin", ["雪😀", 1], "雪😀"),
@@ -126,6 +129,9 @@ fn size(value: String) -> Int effects {}
             request = json.dumps({"function": function, "args": args}).encode()
             assert json.loads(execute(host, data=request).stdout) == expected
         invalid_inputs = [
+            ("from_octet", [-1]),
+            ("from_octet", [256]),
+            ("from_octet", [2**70]),
             ("take", ["雪", 0, 4]),
             ("take", ["AB", 2, 1]),
             ("limited", [65]),
@@ -149,8 +155,14 @@ fn slice(value: String) -> Bool effects {}
     return true;
 }
 """
+    invalid_octet = """module invalid layer app;
+fn octet(value: Int) -> String effects {} {
+  return text.octet(value);
+}
+"""
     certificate = json.loads(proof.read_bytes())
-    for program, diagnostic in [(invalid_body, b"obligation failed"), (invalid_contract, b"E_CONTRACT_SAFETY")]:
+    for program, diagnostic in [(invalid_body, b"obligation failed"), (invalid_contract, b"E_CONTRACT_SAFETY"),
+                                (invalid_octet, b"obligation failed")]:
         invalid.write_text(program)
         certificate["subject"] = hashlib.sha256(invalid.read_bytes()).hexdigest()
         proof.write_text(json.dumps(certificate))

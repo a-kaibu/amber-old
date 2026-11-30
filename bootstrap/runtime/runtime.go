@@ -62,6 +62,13 @@ func Byte(s String, at Int) Int {
 	return big.NewInt(int64(s[at.Int64()]))
 }
 
+func Octet(value Int) String {
+	if !value.IsUint64() || value.Uint64() > 255 {
+		panic(amberError("byte value must be in 0 through 255"))
+	}
+	return string([]byte{byte(value.Uint64())})
+}
+
 func Quote(s String) String { return strconv.Quote(s) }
 
 func Literal(s String, at Int) String {

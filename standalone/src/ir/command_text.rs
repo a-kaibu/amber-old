@@ -48,12 +48,14 @@ pub(crate) enum Operation {
     RetainInteger,
     RetainText,
     Restart,
+    Octet,
 }
 
 impl Operation {
     pub(super) fn from_builtin(builtin: Builtin, first: Kind) -> Option<Self> {
         Some(match builtin {
             Builtin::Byte => Self::Byte,
+            Builtin::Octet => Self::Octet,
             Builtin::Concat => Self::Concat,
             Builtin::TextEqual => Self::Equal,
             Builtin::Equal if first == Kind::Text => Self::Equal,
@@ -99,6 +101,7 @@ impl Operation {
             Self::RetainInteger,
             Self::RetainText,
             Self::Restart,
+            Self::Octet,
         ]
         .into_iter()
         .find(|operation| *operation as i32 == opcode)
@@ -108,6 +111,7 @@ impl Operation {
     pub(crate) fn builtin(self) -> Option<Builtin> {
         Some(match self {
             Self::Byte => Builtin::Byte,
+            Self::Octet => Builtin::Octet,
             Self::Concat => Builtin::Concat,
             Self::Equal => Builtin::TextEqual,
             Self::Different => Builtin::Different,
@@ -126,7 +130,7 @@ impl Operation {
     pub(crate) fn kinds(self) -> &'static [Kind] {
         use Kind::{Int, Text};
         match self {
-            Self::Format => &[Int],
+            Self::Format | Self::Octet => &[Int],
             Self::Byte | Self::Literal => &[Text, Int],
             Self::Concat | Self::Equal | Self::Different => &[Text, Text],
             Self::Slice => &[Text, Int, Int],

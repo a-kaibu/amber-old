@@ -186,6 +186,13 @@ impl Context<'_, '_, '_> {
                 let length = self.text.get(words[0])?.len();
                 return self.encode_small(length as i64);
             }
+            Operation::Octet => {
+                let byte = self
+                    .word_index(words[0])?
+                    .and_then(|value| u8::try_from(value).ok())
+                    .ok_or("E_OCTET_RANGE: byte value must be in 0 through 255")?;
+                return self.text.insert(Rc::from([byte]));
+            }
             Operation::Slice => {
                 let begin = self.word_index(words[1])?;
                 let end = self.word_index(words[2])?;

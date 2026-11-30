@@ -242,6 +242,10 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                 let index = self.expression(index, scope, next)?.integer()?;
                 Value::Int(value.byte_at(index)?)
             }
+            ("text-octet", [value]) => {
+                let value = self.expression(value, scope, next)?.integer()?;
+                Value::Text([crate::value::checked_octet(&value)?].into())
+            }
             ("text-slice", [value, first, last]) => {
                 let value = self.expression(value, scope, next)?;
                 let first = self.expression(first, scope, next)?.integer()?;

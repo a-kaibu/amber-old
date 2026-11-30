@@ -364,7 +364,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `word32.bit_xor(left, right)` と `word32.bit_and(left, right)` は、各整数の下位32ビットの排他的論理和と論理積を符号なしの値で返します。両演算は固定回数の算術演算で実装されており、SHA-256 の圧縮処理に使われます。
 
-`hmac_sha256.digest(key, value)` は32バイトの MAC を計算します。分割入力は `hmac_sha256.init(key)`、`update(context, chunk)`、`finish(context)` を使います。鍵とコンテキストは秘密データとして扱ってください。`bytes.from_byte` で結果をバイト列に詰める処理には、値に応じたテーブル参照が残っています。 [RFC 2104](https://www.rfc-editor.org/rfc/rfc2104.html#section-2)
+`hmac_sha256.digest(key, value)` は32バイトの MAC を計算します。分割入力は `hmac_sha256.init(key)`、`update(context, chunk)`、`finish(context)` を使います。鍵とコンテキストは秘密データとして扱ってください。SHA-256 と HMAC のバイト出力には `text.octet` を使います。タイミング耐性は対象の実行環境で別途検証が必要です。 [RFC 2104](https://www.rfc-editor.org/rfc/rfc2104.html#section-2)
 
 `hkdf_sha256.extract(salt, key_material)` は32バイトの PRK を返します。ソルトを省略する場合は空の `String` を渡します。`hkdf_sha256.expand(prk, info, length)` は32バイト以上の PRK と0〜8,160バイトの出力長を受け付け、有効な入力には `Some`、範囲外の入力には `None` を返します。 [RFC 5869 §2](https://www.rfc-editor.org/rfc/rfc5869.html#section-2)
 

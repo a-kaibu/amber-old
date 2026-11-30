@@ -17,6 +17,14 @@ fn literal(index: Int) -> Int effects {}
     return text.byte("雪", index);
 }
 
+fn from_octet(value: Int) -> String effects {}
+  requires 0 <= value && value < 256;
+  ensures text.length(result) == 1;
+  ensures text.byte(result, 0) == value;
+{
+  return text.octet(value);
+}
+
 fn joined(left: String, right: String, index: Int) -> Int effects {}
     requires index >= 0;
     ensures result == if index < text.length(left) { text.byte(left, index) }

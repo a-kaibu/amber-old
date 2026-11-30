@@ -32,6 +32,7 @@ fn if_primitive(namespace: String, op: String) -> String effects {} {
         if same(op, "equal") { return "TextEqual"; }
         if same(op, "fail") { return "Fail"; }
         if same(op, "length") { return "Length"; }
+        if (same(op, "octet")) { return "Octet"; }
         if same(op, "literal") { return "Literal"; }
         if same(op, "quote") { return "Quote"; }
         if same(op, "slice") { return "Slice"; }

@@ -144,6 +144,7 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
                 ("text-concat", 2) => "Concat",
                 ("text-length", 1) => "Length",
                 ("text-byte", 2) => "Byte",
+                ("text-octet", 1) => "Octet",
                 ("text-slice", 3) => "Slice",
                 ("+", 2) => "Add",
                 ("-", 2) => "Sub",

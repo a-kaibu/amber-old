@@ -174,6 +174,27 @@ fn verified_text_byte_code(ctx: Core, value: String, index: String) -> String ef
     return three("amber.Byte(", three(value, ", ", index), ")");
 }
 
+fn verified_text_octet(ctx: Core, after: Token) -> Term effects {} {
+  let value = core_expression_as(ctx, take(ctx.source, after, "("), 1, "Int");
+  let checked = coerce(ctx, value, "Int");
+  let code = unary_code(ctx, "text-octet", value.go_code, three("amber.Octet(", value.go_code, ")"));
+  let range = both(smt_binary("<=", "0", value.smt), smt_binary("<", value.smt, "256"));
+  return new Term(code, verified_octet_smt(value.smt), "String", both(value.safe, range),
+    take(ctx.source, value.next, ")"), state_after(ctx, value), value.moves);
+}
+
+fn verified_octet_smt(value: String) -> String effects {} {
+  // Encode bytes 0 through 255 in the proof's two-letter spelling.
+  let lower = three("AAABACADAEAFAGAHAIAJAKALAMANAOAPBABBBCBDBEBFBGBHBIBJBKBLBMBNBOBP", "CACBCCCDCECFCGCHCICJCKCLCMCNCOCPDADBDCDDDEDFDGDHDIDJDKDLDMDNDODP",
+    pair("EAEBECEDEEEFEGEHEIEJEKELEMENEOEPFAFBFCFDFEFFFGFHFIFJFKFLFMFNFOFP", "GAGBGCGDGEGFGGGHGIGJGKGLGMGNGOGPHAHBHCHDHEHFHGHHHIHJHKHLHMHNHOHP"));
+  let upper = three("IAIBICIDIEIFIGIHIIIJIKILIMINIOIPJAJBJCJDJEJFJGJHJIJJJKJLJMJNJOJP", "KAKBKCKDKEKFKGKHKIKJKKKLKMKNKOKPLALBLCLDLELFLGLHLILJLKLLLMLNLOLP",
+    pair("MAMBMCMDMEMFMGMHMIMJMKMLMMMNMOMPNANBNCNDNENFNGNHNINJNKNLNMNNNONP", "OAOBOCODOEOFOGOHOIOJOKOLOMONOOOPPAPBPCPDPEPFPGPHPIPJPKPLPMPNPOPP"));
+  let alphabet = pair(lower, upper);
+  let offset = smt_binary("*", "2", value);
+  let count = smt_binary("*", "2", smt_binary("-", smt_binary("+", value, "1"), value));
+  return three(three("(str.substr \"", alphabet, "\" "), offset, three(" ", count, ")"));
+}
+
 fn verified_text_slice(ctx: Core, after: Token) -> Term effects {} {
     let value = core_expression_as(ctx, take(ctx.source, after, "("), 1, "String");
     let checked = require_kind(value, "String");

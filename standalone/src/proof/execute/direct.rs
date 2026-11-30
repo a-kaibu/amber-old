@@ -780,6 +780,14 @@ impl<'a> Lower<'a> {
                     json!(["call", ["builtin", "Byte"], value.code, index.code]),
                 ))
             }
+            ("text-octet", [value]) if self.target.is_some() => {
+                self.uses_text = true;
+                let value = self.expression(value, scope, Some(&int_layout()))?;
+                Ok(typed(
+                    &text_layout(),
+                    json!(["call", ["builtin", "Octet"], value.code]),
+                ))
+            }
             ("text-slice", [value, first, last]) if self.target.is_some() => {
                 self.uses_text = true;
                 let value = self.expression(value, scope, Some(&text_layout()))?;
@@ -1193,7 +1201,7 @@ fn uses_text(value: &Json) -> bool {
     value.as_array().is_some_and(|node| {
         matches!(
             node.first().and_then(Json::as_str),
-            Some("text" | "text-concat")
+            Some("text" | "text-concat" | "text-octet")
         ) || node.iter().any(uses_text)
     })
 }

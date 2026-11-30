@@ -25,6 +25,10 @@ pub(crate) fn euclidean_division(
     Ok((quotient, remainder))
 }
 
+pub(crate) fn checked_octet(value: &BigInt) -> crate::ir::Answer<u8> {
+    u8::try_from(value).map_err(|_| "E_OCTET_RANGE: byte value must be in 0 through 255".into())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Kind {
     Bool,
@@ -84,6 +88,7 @@ impl Value {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Builtin {
     Byte,
+    Octet,
     Concat,
     TextEqual,
     Fail,
@@ -118,6 +123,7 @@ impl Builtin {
         use Builtin::*;
         Some(match name {
             "Byte" => Byte,
+            "Octet" => Octet,
             "Concat" => Concat,
             "TextEqual" => TextEqual,
             "Fail" => Fail,
@@ -161,6 +167,7 @@ impl Builtin {
         use Kind::{Bool, Int, Text};
         let (expected, output): (&[Kind], Kind) = match self {
             Byte => (&[Text, Int], Int),
+            Octet => (&[Int], Text),
             Concat => (&[Text, Text], Text),
             TextEqual => (&[Text, Text], Bool),
             Fail | Quote | Solve => (&[Text], Text),
@@ -193,6 +200,7 @@ impl Builtin {
                     .and_then(|offset| args[0].bytes().get(offset))
                     .map_or(-1, |&byte| i32::from(byte)),
             ),
+            Octet => Value::Text([checked_octet(args[0].int())?].into()),
             Concat => {
                 let left = args[0].bytes();
                 let right = args[1].bytes();

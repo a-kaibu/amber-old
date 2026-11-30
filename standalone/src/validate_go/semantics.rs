@@ -528,6 +528,7 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
         "Concat" => ("str.++", 2, Sort::String),
         "Length" => ("str.len", 1, Sort::Int),
         "Byte" => ("", 2, Sort::Int),
+        "Octet" => ("", 1, Sort::String),
         "Slice" => ("", 3, Sort::String),
         "Sub" => ("-", 2, Sort::Int),
         "Mul" => ("*", 2, Sort::Int),
@@ -571,6 +572,14 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
     }
     if name == "Byte" {
         return Value::bounded(crate::proof::byte_term(&terms[0], &terms[1]), output, safe);
+    }
+    if name == "Octet" {
+        let value = &terms[0];
+        let alphabet = (0..=u8::MAX).collect::<Vec<_>>();
+        let alphabet = crate::proof::text_literal(&alphabet);
+        let bounds = format!("(and (<= 0 {value}) (< {value} 256))");
+        let term = format!("(str.substr {alphabet} (* 2 {value}) (* 2 (- (+ {value} 1) {value})))");
+        return Value::bounded(term, output, and(safe, bounds));
     }
     if name == "Slice" {
         let [value, first, last] = terms.as_slice() else {
