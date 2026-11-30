@@ -288,7 +288,7 @@ impl<T> Arena<T> {
         Ok(word)
     }
 
-    fn enter(&mut self) {
+    pub(super) fn enter(&mut self) {
         self.scopes.push(Vec::new());
     }
 

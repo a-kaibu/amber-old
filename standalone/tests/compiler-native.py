@@ -91,15 +91,15 @@ with tempfile.TemporaryDirectory(prefix="compiler-native-", dir="build") as dire
     aggregate = work / "checkout.amber"
     aggregate.write_text("""module checkout layer app;
 type Amount = Int where self >= 0 && self <= 1000;
-enum Payment { Paid(Int, Bool), Declined(Int) }
-fn main(balance: Amount, amount: Amount) -> Payment effects {Random} {
+enum Payment { Paid(Int, Bool, String), Declined(Int) }
+fn main(balance: Amount, amount: Amount, label: String) -> Payment effects {Random} {
     let sample = sim.roll();
-    return if balance >= amount { Payment.Paid(balance - amount, sample < 50) }
+    return if balance >= amount { Payment.Paid(balance - amount, sample < 50, label + "!") }
            else { Payment.Declined(balance) };
 }
 """)
     command = build(aggregate)
-    for args in ([100, 25], [3, 4]):
+    for args in ([100, 25, "\u6771\u4eac"], [3, 4, ""]):
         trace = run([amber], "run", aggregate, "main", "--args", json.dumps(args))
         data = json.dumps({"function": "main", "args": args, "trace": True}).encode()
         assert run(command, data=data) == trace

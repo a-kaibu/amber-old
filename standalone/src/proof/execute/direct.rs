@@ -29,7 +29,14 @@ pub(crate) struct VerifiedCommand<'a> {
     pub fault_safe: bool,
     layout: &'a Layout,
     precise_inputs: Option<Vec<Layout>>,
+    input_domain: Option<InputDomain>,
     foreign: Vec<ForeignCall>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct InputDomain {
+    pub names: Vec<String>,
+    pub formula: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -41,7 +48,11 @@ pub(super) struct CommandDescriptor {
     pub output: Layout,
     pub fault_safe: bool,
     pub integer_constants: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_constants: Vec<Vec<u8>>,
     pub precise_inputs: Option<Vec<Layout>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_domain: Option<InputDomain>,
     pub foreign: Vec<ForeignCall>,
 }
 
@@ -50,6 +61,7 @@ impl VerifiedCommand<'_> {
         &self,
         words: usize,
         integer_constants: Option<&[String]>,
+        text_constants: &[Vec<u8>],
     ) -> Answer<Vec<u8>> {
         serde_json::to_vec(&CommandDescriptor {
             name: self.name.to_owned(),
@@ -65,7 +77,9 @@ impl VerifiedCommand<'_> {
             }),
             fault_safe: self.fault_safe,
             integer_constants: integer_constants.map(<[String]>::to_vec),
+            text_constants: text_constants.to_vec(),
             precise_inputs: self.precise_inputs.clone(),
+            input_domain: self.input_domain.clone(),
             foreign: self.foreign.clone(),
         })
         .map_err(|error| error.to_string())
@@ -95,9 +109,9 @@ impl Executable {
         let Some((entry, main)) = choice else {
             return Ok(None);
         };
-        let precise =
+        let has_foreign =
             main.foreign.is_some() || main.effects.iter().any(|effect| effect == "Foreign");
-        if !precise
+        if !has_foreign
             && selected.is_none()
             && main.parameters.is_empty()
             && main.layout == bool_layout()
@@ -120,21 +134,23 @@ impl Executable {
             .iter()
             .map(|parameter| parameter.layout.clone())
             .collect::<Vec<_>>();
-        if inputs
-            .iter()
-            .any(|layout| *layout != int_layout() && !(precise && *layout == bool_layout()))
-        {
-            return Err("E_AOT_ENTRY: unsupported JSON command parameter type".into());
+        let mut precise = has_foreign
+            || inputs.iter().any(|layout| *layout != int_layout())
+            || uses_text(&main.requires);
+        let mut lowered = Lower::new(&self.0, entry, Some(target), precise).program()?;
+        if !precise && lowered.uses_text {
+            precise = true;
+            lowered = Lower::new(&self.0, entry, Some(target), precise).program()?;
         }
         let output = output::describe(&main.layout)?;
+        let names = main
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .collect::<Vec<_>>();
         let guard = if precise {
             None
         } else {
-            let names = main
-                .parameters
-                .iter()
-                .map(|parameter| parameter.name.as_str())
-                .collect::<Vec<_>>();
             let requirement = if reads_storage(&main.requires) {
                 argument_guard(&main.requires, &names)
             } else {
@@ -147,7 +163,8 @@ impl Executable {
             program,
             imports,
             foreign,
-        } = Lower::new(&self.0, entry, Some(target), precise).program()?;
+            ..
+        } = lowered;
         let command = VerifiedCommand {
             name,
             guard,
@@ -157,6 +174,10 @@ impl Executable {
             layout: &main.layout,
             arity: inputs.len(),
             precise_inputs: precise.then_some(inputs),
+            input_domain: precise.then(|| InputDomain {
+                names: names.into_iter().map(str::to_owned).collect(),
+                formula: main.domain.clone(),
+            }),
             foreign,
         };
         program
@@ -237,6 +258,7 @@ struct Lowered {
     program: Program,
     imports: BTreeSet<CommandImport>,
     foreign: Vec<ForeignCall>,
+    uses_text: bool,
 }
 
 struct Lower<'a> {
@@ -250,6 +272,7 @@ struct Lower<'a> {
     pending: BTreeSet<String>,
     records: BTreeMap<Layout, String>,
     literals: BTreeMap<Vec<u8>, usize>,
+    uses_text: bool,
     declarations: Vec<Json>,
     counter: usize,
 }
@@ -267,6 +290,7 @@ impl<'a> Lower<'a> {
             pending: BTreeSet::from([entry.to_owned()]),
             records: BTreeMap::new(),
             literals: BTreeMap::new(),
+            uses_text: false,
             declarations: Vec::new(),
             counter: 0,
         }
@@ -311,6 +335,7 @@ impl<'a> Lower<'a> {
             program: Program::read(&bytes)?,
             imports,
             foreign: self.foreign,
+            uses_text: self.uses_text,
         })
     }
 
@@ -349,7 +374,15 @@ impl<'a> Lower<'a> {
             parameters.push(json!([parameter.name, kind]));
         }
         let mut body = Vec::new();
-        if function.foreign.is_some() || (name == self.entry && self.precise) {
+        if name == self.entry && self.precise {
+            // The runner checks the input domain before it invokes the entry.
+            let condition = self.expression(&function.requires, &scope, Some(&bool_layout()))?;
+            body.push(json!([
+                "let",
+                "$aot.requires",
+                self.command_call(CommandImport::Require, [condition.code])
+            ]));
+        } else if function.foreign.is_some() {
             let condition = self.contract(&function.domain, &function.requires, &scope)?;
             body.push(json!([
                 "let",
@@ -395,7 +428,13 @@ impl<'a> Lower<'a> {
             Layout::Scalar(kind) if matches!(kind.as_str(), "Int" | "Bool") => {
                 return Ok(kind.clone());
             }
-            Layout::Scalar(kind) if kind == "String" => return Ok("Int".into()),
+            Layout::Scalar(kind) if kind == "String" => {
+                if self.target.is_some() {
+                    self.uses_text = true;
+                    return Ok(kind.clone());
+                }
+                return Ok("Int".into());
+            }
             Layout::Vector { length, item } => {
                 let item = self.kind(item)?;
                 (0..*length)
@@ -480,6 +519,20 @@ impl<'a> Lower<'a> {
                 .cloned()
                 .ok_or_else(|| "unknown verified variable".into()),
             ("int", [_]) => Ok(typed(&int_layout(), value.clone())),
+            ("text", [spelling]) if self.target.is_some() => {
+                self.uses_text = true;
+                Ok(typed(&text_layout(), json!(["str", spelling])))
+            }
+            ("text-concat", [left, right]) if self.target.is_some() => {
+                self.uses_text = true;
+                let layout = text_layout();
+                let left = self.expression(left, scope, Some(&layout))?;
+                let right = self.expression(right, scope, Some(&layout))?;
+                Ok(typed(
+                    &layout,
+                    json!(["call", ["builtin", "Concat"], left.code, right.code]),
+                ))
+            }
             ("text" | "text-concat", _) => {
                 let mut bytes = Vec::new();
                 append_literal_text(value, &mut bytes, 0)?;
@@ -489,7 +542,7 @@ impl<'a> Lower<'a> {
                 let next = self.literals.len() + 1;
                 let identity = *self.literals.entry(bytes).or_insert(next);
                 Ok(Typed {
-                    layout: Layout::Scalar("String".into()),
+                    layout: text_layout(),
                     code: integer(identity),
                 })
             }
@@ -694,6 +747,10 @@ impl<'a> Lower<'a> {
     fn zero(&mut self, layout: &Layout) -> Answer<Json> {
         match layout {
             Layout::Scalar(kind) if kind == "Bool" => Ok(Json::Bool(false)),
+            Layout::Scalar(kind) if kind == "String" && self.target.is_some() => {
+                self.uses_text = true;
+                Ok(json!(["str", "\"\""]))
+            }
             Layout::Scalar(kind) if matches!(kind.as_str(), "Int" | "String") => Ok(integer(0)),
             Layout::Vector { length, item } => {
                 let fields = (0..*length)
@@ -864,6 +921,15 @@ fn reads_storage(value: &Json) -> bool {
     })
 }
 
+fn uses_text(value: &Json) -> bool {
+    value.as_array().is_some_and(|node| {
+        matches!(
+            node.first().and_then(Json::as_str),
+            Some("text" | "text-concat")
+        ) || node.iter().any(uses_text)
+    })
+}
+
 fn with(bindings: Bindings, value: Typed) -> Typed {
     if bindings.is_empty() {
         return value;
@@ -1009,6 +1075,10 @@ fn bool_layout() -> Layout {
 
 fn int_layout() -> Layout {
     Layout::Scalar("Int".into())
+}
+
+fn text_layout() -> Layout {
+    Layout::Scalar("String".into())
 }
 
 fn command_layout(result: CommandResult) -> Layout {

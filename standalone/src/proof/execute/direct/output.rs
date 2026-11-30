@@ -15,6 +15,7 @@ fn append(layout: &Layout, descriptor: &mut Vec<u8>, depth: usize) -> Answer<()>
     match layout {
         Layout::Scalar(kind) if kind == "Int" => descriptor.push(0),
         Layout::Scalar(kind) if kind == "Bool" => descriptor.push(1),
+        Layout::Scalar(kind) if kind == "String" => descriptor.push(4),
         Layout::Vector { length, item } => {
             descriptor.push(2);
             count(*length, descriptor)?;

@@ -623,22 +623,18 @@ impl Program {
         }
         let entry = self.symbols.lookup_function("a_main")?;
         let signature = &self.symbols.signatures[entry];
-        if signature.inputs.len() != command.arity
-            || signature
-                .inputs
-                .iter()
-                .any(|input| !matches!(input.kind, Kind::Bool | Kind::Int))
-        {
-            return Err("E_AOT_ENTRY: expected a scalar command entry".into());
+        if signature.inputs.len() != command.arity {
+            return Err("E_AOT_ENTRY: incorrect command arity".into());
         }
         let imports = command
             .imports
             .iter()
             .map(|&import| Ok((self.symbols.lookup_function(import.symbol())?, import)))
             .collect::<Answer<BTreeMap<_, _>>>()?;
-        let mut module = ssa::Module::lower_with_imports(self, entry, imports, false)?;
-        if command.guard.is_none() || command.imports.contains(&CommandImport::Schedule) {
-            aot::integer_words::lower(&mut module, false)?;
+        let managed = command.guard.is_none();
+        let mut module = ssa::Module::lower_with_imports(self, entry, imports, managed)?;
+        if managed || command.imports.contains(&CommandImport::Schedule) {
+            aot::integer_words::lower(&mut module, managed)?;
         } else {
             aot::bounds::check_inputs(
                 self,
@@ -664,7 +660,14 @@ impl Program {
             return aot::verified_command::emit(&module, command, &encoder);
         }
         let words = module.functions[&module.entry].returns.len();
-        let descriptor = command.runtime_descriptor(words, module.integer_constants())?;
+        let descriptor = command.runtime_descriptor(
+            words,
+            module.integer_constants(),
+            module
+                .integer_words
+                .as_ref()
+                .map_or(&[], |words| words.text.as_slice()),
+        )?;
         Self::emit_managed(&module, &descriptor, target, &encoder)
     }
 

@@ -401,7 +401,7 @@ pub(super) fn pack_vector(mut items: Vec<Value>) -> Value {
     tail
 }
 
-fn unpack_vector(mut value: Value) -> Answer<Vec<Value>> {
+pub(super) fn unpack_vector(mut value: Value) -> Answer<Vec<Value>> {
     let mut items = Vec::new();
     while value != Value::Bool(false) {
         let Value::Variant(tag, fields) = value else {

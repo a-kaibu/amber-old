@@ -6,12 +6,14 @@ mod bytes;
 #[cfg(feature = "compiler-runtime")]
 pub(crate) use bytes::{LinkedCompiler, call_linked_compiler, linked_compiler};
 mod foreign;
+#[cfg(feature = "command-runtime")]
+mod layout;
 use super::Value;
 #[cfg(feature = "command-runtime")]
 use super::simulation::Recording;
 use super::simulation::{EffectSources, FaultPlan, Simulation, Storage};
 #[cfg(feature = "command-runtime")]
-use super::{Json, Layout, decode, encode, plan};
+use super::{Json, decode, encode, evaluate, parse_term};
 #[cfg(feature = "command-runtime")]
 use crate::application::{Options, Request};
 use crate::ir::command_arithmetic::Arithmetic;
@@ -73,6 +75,9 @@ pub(crate) fn run() -> Answer<()> {
         return Err(format!("E_INPUT: expected {} arguments", descriptor.arity));
     }
     let arguments = if let Some(inputs) = &descriptor.precise_inputs {
+        if inputs.len() != arguments.len() {
+            return Err("invalid native command argument layouts".into());
+        }
         arguments
             .into_iter()
             .zip(inputs)
@@ -168,6 +173,17 @@ fn invoke(
     sources: EffectSources<'_>,
     storage: Storage,
 ) -> Answer<(Recording, Storage)> {
+    if let Some(domain) = &descriptor.input_domain {
+        let bindings = domain
+            .names
+            .iter()
+            .cloned()
+            .zip(arguments.iter().cloned())
+            .collect();
+        if !evaluate(&parse_term(&domain.formula)?, &bindings)?.boolean()? {
+            return Err("E_PRECONDITION: argument violates refinement or precondition".into());
+        }
+    }
     let mut simulation = Simulation::new(seed, faults, replay, None, storage, sources)?;
     let integers = descriptor
         .integer_constants
@@ -204,18 +220,34 @@ fn invoke(
         failure: None,
         payload: 0,
         integers,
-        text: Arena::new([]),
+        text: Arena::new(
+            descriptor
+                .text_constants
+                .iter()
+                .map(|bytes| Rc::from(bytes.as_slice())),
+        ),
         foreign: &descriptor.foreign,
         pending: None,
     };
-    let arguments = arguments
-        .iter()
-        .cloned()
-        .map(|argument| context.encode_result(argument))
-        .collect::<Answer<Vec<_>>>()?;
+    let mut inputs = Vec::new();
+    if let Some(layouts) = &descriptor.precise_inputs {
+        for (argument, layout) in arguments.iter().cloned().zip(layouts) {
+            context.flatten(argument, layout, &mut inputs)?;
+        }
+        context
+            .integers
+            .as_mut()
+            .ok_or("missing native command integer arena")?
+            .enter();
+        context.text.enter();
+    } else {
+        for argument in arguments.iter().cloned() {
+            inputs.push(context.encode_result(argument)?);
+        }
+    }
     unsafe {
         amber_invoke(
-            arguments.as_ptr(),
+            inputs.as_ptr(),
             output.as_mut_ptr(),
             std::ptr::from_mut(&mut context).cast(),
         );
@@ -225,7 +257,7 @@ fn invoke(
     }
     let mut words = output.as_slice();
     let json: Json = encode(
-        unflatten(&descriptor.output, &mut words, context.integers.as_ref())?,
+        context.unflatten(&descriptor.output, &mut words)?,
         &descriptor.output,
     )?;
     if !words.is_empty() {
@@ -388,57 +420,9 @@ unsafe extern "C" fn amber_command_effect(
     })
 }
 
-#[cfg(feature = "command-runtime")]
-fn word(words: &mut &[i64]) -> Answer<i64> {
-    let (value, remaining) = words
-        .split_first()
-        .ok_or("missing native command result field")?;
-    *words = remaining;
-    Ok(*value)
-}
-
 fn decode_word(word: i64, integers: Option<&Arena<BigInt>>) -> Answer<BigInt> {
     match integers {
         Some(integers) => integers.get(word).cloned(),
         None => Ok(word.into()),
-    }
-}
-
-#[cfg(feature = "command-runtime")]
-fn unflatten(
-    layout: &Layout,
-    words: &mut &[i64],
-    integers: Option<&Arena<BigInt>>,
-) -> Answer<Value> {
-    match layout {
-        Layout::Scalar(kind) if kind == "Int" => {
-            Ok(Value::Int(decode_word(word(words)?, integers)?))
-        }
-        Layout::Scalar(kind) if kind == "Bool" => match word(words)? {
-            0 => Ok(Value::Bool(false)),
-            1 => Ok(Value::Bool(true)),
-            _ => Err("invalid native command Bool".into()),
-        },
-        Layout::Vector { length, item } => (0..*length)
-            .map(|_| unflatten(item, words, integers))
-            .collect::<Answer<Vec<_>>>()
-            .map(plan::pack_vector),
-        Layout::Enum { variants } => {
-            let tag = usize::try_from(decode_word(word(words)?, integers)?)
-                .map_err(|_| "invalid native command tag")?;
-            let mut result = None;
-            for (index, constructor) in variants.values().enumerate() {
-                let fields = constructor
-                    .fields
-                    .iter()
-                    .map(|layout| unflatten(layout, words, integers))
-                    .collect::<Answer<Vec<_>>>()?;
-                if index == tag {
-                    result = Some(Value::Variant(constructor.symbol.clone(), fields));
-                }
-            }
-            result.ok_or("invalid native command tag".into())
-        }
-        _ => Err("unsupported native command result layout".into()),
     }
 }
