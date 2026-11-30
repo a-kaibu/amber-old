@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod aot;
+pub(crate) mod command_arithmetic;
 mod frontend_cache;
 mod ssa;
 
@@ -28,10 +29,13 @@ pub(crate) enum CommandImport {
     Alive,
     GetLocal,
     PutLocal,
+    StartGroup,
+    Schedule,
 }
 
 pub(crate) const COMMAND_FAILED: i32 = -1;
 pub(crate) const COMMAND_PAYLOAD: i32 = -2;
+pub(crate) const COMMAND_INTEGER_BASE: i32 = 64;
 
 pub(crate) enum CommandResult {
     Int,
@@ -40,7 +44,7 @@ pub(crate) enum CommandResult {
 }
 
 impl CommandImport {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::Clock,
         Self::Random,
         Self::Load,
@@ -52,6 +56,8 @@ impl CommandImport {
         Self::Alive,
         Self::GetLocal,
         Self::PutLocal,
+        Self::StartGroup,
+        Self::Schedule,
     ];
 
     pub(crate) fn symbol(self) -> &'static str {
@@ -67,6 +73,8 @@ impl CommandImport {
             Self::Alive => "__amber_aot_alive",
             Self::GetLocal => "__amber_aot_get_local",
             Self::PutLocal => "__amber_aot_put_local",
+            Self::StartGroup => "__amber_aot_start_group",
+            Self::Schedule => "__amber_aot_schedule",
         }
     }
 
@@ -81,7 +89,7 @@ impl CommandImport {
             Self::Alive => "sim.alive",
             Self::GetLocal => "sim.get_local",
             Self::PutLocal => "sim.put_local",
-            Self::State | Self::Require => return None,
+            Self::State | Self::Require | Self::StartGroup | Self::Schedule => return None,
         })
     }
 
@@ -98,16 +106,21 @@ impl CommandImport {
 
     pub(crate) fn arguments(self) -> usize {
         match self {
-            Self::Clock | Self::Random => 0,
+            Self::Clock | Self::Random | Self::StartGroup => 0,
             Self::Load | Self::State | Self::Require | Self::Receive | Self::Alive => 1,
             Self::Save | Self::GetLocal => 2,
-            Self::Send | Self::PutLocal => 3,
+            Self::Send | Self::PutLocal | Self::Schedule => 3,
         }
     }
 
     pub(crate) fn result(self) -> CommandResult {
         match self {
-            Self::Clock | Self::Random | Self::Load | Self::State => CommandResult::Int,
+            Self::Clock
+            | Self::Random
+            | Self::Load
+            | Self::State
+            | Self::StartGroup
+            | Self::Schedule => CommandResult::Int,
             Self::Save | Self::Require | Self::Send | Self::Alive | Self::PutLocal => {
                 CommandResult::Bool
             }
@@ -115,10 +128,16 @@ impl CommandImport {
         }
     }
 
-    pub(crate) fn uses_nodes(self) -> bool {
+    pub(crate) fn needs_shared_runner(self) -> bool {
         matches!(
             self,
-            Self::Send | Self::Receive | Self::Alive | Self::GetLocal | Self::PutLocal
+            Self::Send
+                | Self::Receive
+                | Self::Alive
+                | Self::GetLocal
+                | Self::PutLocal
+                | Self::StartGroup
+                | Self::Schedule
         )
     }
 }
@@ -523,16 +542,20 @@ impl Program {
             .iter()
             .map(|&import| Ok((self.symbols.lookup_function(import.symbol())?, import)))
             .collect::<Answer<BTreeMap<_, _>>>()?;
-        let module = ssa::Module::lower_with_imports(self, entry, imports)?;
-        aot::bounds::check_inputs(
-            self,
-            &module,
-            command
-                .guard
-                .branches
-                .iter()
-                .map(|branch| branch.ranges.as_slice()),
-        )?;
+        let mut module = ssa::Module::lower_with_imports(self, entry, imports)?;
+        if command.imports.contains(&CommandImport::Schedule) {
+            aot::integer_words::lower(&mut module)?;
+        } else {
+            aot::bounds::check_inputs(
+                self,
+                &module,
+                command
+                    .guard
+                    .branches
+                    .iter()
+                    .map(|branch| branch.ranges.as_slice()),
+            )?;
+        }
         let encoder = aot::Encoder { compiler, cache };
         if target == "wasm32-wasip3" {
             aot::wasi_command::emit(&module, command, &encoder)
@@ -540,7 +563,7 @@ impl Program {
             .imports
             .values()
             .copied()
-            .any(CommandImport::uses_nodes)
+            .any(CommandImport::needs_shared_runner)
         {
             aot::native_command::emit(&module, command, &encoder)
         } else {

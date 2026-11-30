@@ -1,5 +1,5 @@
 use super::{Answer, Encoder, sleb, ssa, uleb, wasm_code};
-use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport, CommandResult};
+use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
 use crate::proof::VerifiedCommand;
 use crate::wasm_format::{section, unsigned};
 use std::collections::BTreeMap;
@@ -75,20 +75,19 @@ fn link(
     let effect = *exports
         .get(b"amber_command_effect".as_slice())
         .ok_or("missing WASI effect adapter")?;
-    for (&index, &import) in &module.imports {
+    for (index, operation, arguments, optional) in module.command_operations() {
         indexes.insert(index, function_base + added.len());
-        let optional = matches!(import.result(), CommandResult::OptionInt);
-        function_type(&mut types, import.arguments(), 1 + usize::from(optional));
+        function_type(&mut types, arguments, 1 + usize::from(optional));
         uleb(&mut functions, type_count + added.len());
         added.push(effect_body(
             global_count,
             effect,
-            import as i32,
-            import.arguments(),
+            operation,
+            arguments,
             optional,
         ));
     }
-    let failure = (!module.imports.is_empty()).then(|| {
+    let failure = (!added.is_empty()).then(|| {
         let index = function_base + added.len();
         function_type(&mut types, 0, 1);
         uleb(&mut functions, type_count + added.len());
@@ -108,7 +107,7 @@ fn link(
     }
 
     let entry = &module.functions[&module.entry];
-    let descriptor = command.runtime_descriptor(entry.returns.len())?;
+    let descriptor = command.runtime_descriptor(entry.returns.len(), module.integer_constants())?;
     let metadata = *exports
         .get(b"amber_metadata".as_slice())
         .ok_or("missing WASI metadata slot")?;

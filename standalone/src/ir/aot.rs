@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 pub(in crate::ir) mod aarch64;
 pub(super) mod bounds;
+pub(super) mod integer_words;
 pub(in crate::ir) mod macho;
 pub(super) mod native_command;
 mod operations;

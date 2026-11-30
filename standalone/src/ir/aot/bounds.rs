@@ -179,6 +179,8 @@ impl Bounds<'_> {
                 | CommandImport::PutLocal => &[(0, 1)],
                 CommandImport::Receive | CommandImport::GetLocal => &[(0, 1), (i64::MIN, i64::MAX)],
                 CommandImport::Require => &[(1, 1)],
+                CommandImport::StartGroup => &[(0, i64::MAX)],
+                CommandImport::Schedule => &[(0, 1)],
             };
             return Ok(intervals
                 .iter()

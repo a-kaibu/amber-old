@@ -22,6 +22,7 @@ pub(in crate::ir) fn expand(module: &Module, required_bits: u64) -> Answer<Modul
         entry: module.entry,
         functions,
         imports: module.imports.clone(),
+        integer_words: None,
     })
 }
 

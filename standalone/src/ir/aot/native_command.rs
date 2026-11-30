@@ -1,5 +1,5 @@
 use super::{Answer, Encoder, Width, ssa, verified_command::entry_abi, x86_code};
-use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD, CommandResult};
+use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use crate::proof::VerifiedCommand;
 use std::collections::BTreeMap;
 
@@ -21,15 +21,15 @@ pub(in crate::ir) fn emit(
     let address = runner.address;
     let mut code = vec![0xe9, 0, 0, 0, 0]; // jump over effect trampolines
     let mut imports = BTreeMap::new();
-    for (&index, &operation) in &module.imports {
+    for (index, operation, arguments, optional) in module.command_operations() {
         imports.insert(index, code.len());
         trampoline(
             &mut code,
             address,
             dispatch.address,
-            operation as i32,
-            operation.arguments(),
-            matches!(operation.result(), CommandResult::OptionInt),
+            operation,
+            arguments,
+            optional,
         )?;
     }
     imports.insert(x86_code::FAILURE_IMPORT, code.len());
@@ -48,7 +48,7 @@ pub(in crate::ir) fn emit(
     let startup = entry_abi(&mut code, function.parameters, words);
     let mut code = x86_code::emit_entry(module, code, &startup, &imports, Width::Word, encoder)?;
     let data = address + code.len();
-    let descriptor = command.runtime_descriptor(words)?;
+    let descriptor = command.runtime_descriptor(words, module.integer_constants())?;
     code.extend(&descriptor);
 
     let mut jump = [0xe9, 0, 0, 0, 0];

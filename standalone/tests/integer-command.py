@@ -290,7 +290,10 @@ fn accept(balance: ledger.Balance, amount: ledger.Amount) -> Bool effects {}
     assert machine.read_bytes() == cross.read_bytes()
     denied = invoke(native, "build", billing, "--aot", "--entry", "command.missing", *options, "-o", cross, success=False)
     assert b"no public function command.missing" in denied.stderr
-    denied = invoke(native, "build", billing, "--aot", "--entry", "concurrency.safe_receipts",
+    adapter = billing / "adapter.amber"
+    with adapter.open("a") as adapter_source:
+        adapter_source.write("\nfn foreign_flag() -> Bool effects {Foreign} { return enabled_flags(42); }\n")
+    denied = invoke(native, "build", billing, "--aot", "--entry", "adapter.foreign_flag",
                     *options, "-o", cross, success=False)
     assert b"unsupported effects" in denied.stderr
 

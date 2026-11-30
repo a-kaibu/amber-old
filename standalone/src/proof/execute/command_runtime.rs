@@ -2,7 +2,10 @@ use super::direct::CommandDescriptor;
 use super::simulation::{EffectSources, FaultPlan, Recording, Simulation, Storage};
 use super::{Json, Layout, Value, encode, plan};
 use crate::application::{Options, Request};
+use crate::ir::command_arithmetic::Arithmetic;
 use crate::ir::{Answer, COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
+use crate::value::euclidean_division;
+use num_bigint::BigInt;
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -104,7 +107,22 @@ fn invoke(
     storage: Storage,
 ) -> Answer<(Recording, Storage)> {
     let mut simulation = Simulation::new(seed, faults, replay, None, storage, sources)?;
-    simulation.check_word_storage()?;
+    let integers = descriptor
+        .integer_constants
+        .as_ref()
+        .map(|constants| {
+            constants
+                .iter()
+                .map(|text| {
+                    text.parse()
+                        .map_err(|_| "invalid command integer constant".into())
+                })
+                .collect::<Answer<Vec<BigInt>>>()
+        })
+        .transpose()?;
+    if integers.is_none() {
+        simulation.check_word_storage()?;
+    }
     let admitted = descriptor.guard.iter().any(|branch| {
         branch.iter().all(|row| {
             let sum = row
@@ -124,7 +142,12 @@ fn invoke(
         simulation: &mut simulation,
         failure: None,
         payload: 0,
+        integers,
     };
+    let arguments = arguments
+        .iter()
+        .map(|&word| context.encode_word(word.into()))
+        .collect::<Answer<Vec<_>>>()?;
     unsafe {
         amber_invoke(
             arguments.as_ptr(),
@@ -137,7 +160,7 @@ fn invoke(
     }
     let mut words = output.as_slice();
     let json: Json = encode(
-        unflatten(&descriptor.output, &mut words)?,
+        unflatten(&descriptor.output, &mut words, context.integers.as_deref())?,
         &descriptor.output,
     )?;
     if !words.is_empty() {
@@ -150,6 +173,123 @@ struct Context<'a, 'replay> {
     simulation: &'a mut Simulation<'replay>,
     failure: Option<String>,
     payload: i64,
+    integers: Option<Vec<BigInt>>,
+}
+
+impl Context<'_, '_> {
+    fn decode_word(&self, word: i64) -> Answer<BigInt> {
+        decode_word(word, self.integers.as_deref())
+    }
+
+    fn encode_word(&mut self, value: BigInt) -> Answer<i64> {
+        match &mut self.integers {
+            Some(integers) => {
+                let handle =
+                    i64::try_from(integers.len()).map_err(|_| "command integer table exhausted")?;
+                integers.push(value);
+                Ok(handle)
+            }
+            None => i64::try_from(value)
+                .map_err(|_| "E_EFFECT_RANGE: effect result exceeds signed 64 bits".into()),
+        }
+    }
+
+    fn invoke(&mut self, operation: i32, words: [i64; 3]) -> Answer<Value> {
+        use CommandImport as Import;
+        if let Some(operation) = Arithmetic::from_opcode(operation) {
+            return self.integer_operation(operation, words);
+        }
+        match Import::from_operation(operation) {
+            Some(Import::Require) if words[0] == 1 => Ok(Value::Bool(true)),
+            Some(Import::Require) => {
+                Err("E_PRECONDITION: argument violates refinement or precondition".into())
+            }
+            Some(Import::State) => Ok(Value::Int(
+                self.simulation.stored(&self.decode_word(words[0])?),
+            )),
+            Some(Import::StartGroup) => Ok(Value::Int(self.simulation.start_group().into())),
+            Some(Import::Schedule) => {
+                let group = u64::try_from(self.decode_word(words[0])?)
+                    .map_err(|_| "invalid scheduler group")?;
+                let mut steps = [0; 2];
+                let mut ready = [0; 2];
+                let mut count = 0;
+                for (lane, word) in words[1..].iter().enumerate() {
+                    let step = i64::try_from(self.decode_word(*word)?)
+                        .map_err(|_| "invalid scheduler step")?;
+                    if step != -1 {
+                        steps[lane] =
+                            usize::try_from(step).map_err(|_| "invalid scheduler step")?;
+                        ready[count] = lane;
+                        count += 1;
+                    }
+                }
+                if count == 0 {
+                    return Err("no ready scheduler lane".into());
+                }
+                Ok(Value::Int(
+                    self.simulation
+                        .schedule(group, &ready[..count], &steps)
+                        .into(),
+                ))
+            }
+            Some(import) => {
+                let arguments = words
+                    .into_iter()
+                    .take(import.arguments())
+                    .map(|word| self.decode_word(word).map(Value::Int))
+                    .collect::<Answer<Vec<_>>>()?;
+                self.simulation
+                    .effect(import.effect().expect("simulation effect"), arguments)
+            }
+            None => Err("invalid native command effect".into()),
+        }
+    }
+
+    fn integer_operation(&self, operation: Arithmetic, words: [i64; 3]) -> Answer<Value> {
+        use Arithmetic::*;
+        let left = self.decode_word(words[0])?;
+        if operation == Neg {
+            return Ok(Value::Int(-left));
+        }
+        let right = self.decode_word(words[1])?;
+        Ok(match operation {
+            Add => Value::Int(left + right),
+            Sub => Value::Int(left - right),
+            Mul => Value::Int(left * right),
+            Equal => Value::Bool(left == right),
+            Different => Value::Bool(left != right),
+            Less => Value::Bool(left < right),
+            LessEqual => Value::Bool(left <= right),
+            Greater => Value::Bool(left > right),
+            GreaterEqual => Value::Bool(left >= right),
+            Div | Mod => {
+                let (quotient, remainder) = euclidean_division(&left, &right)?;
+                Value::Int(if operation == Div {
+                    quotient
+                } else {
+                    remainder
+                })
+            }
+            Neg => unreachable!(),
+        })
+    }
+
+    fn encode_result(&mut self, value: Value) -> Answer<i64> {
+        match value {
+            Value::Int(value) => self.encode_word(value),
+            Value::Bool(value) => Ok(i64::from(value)),
+            Value::Variant(symbol, fields) => match (symbol.as_str(), fields.as_slice()) {
+                ("amber_none", []) => Ok(0),
+                ("amber_some", [Value::Int(value)]) => {
+                    self.payload = self.encode_word(value.clone())?;
+                    self.encode_word(1.into())
+                }
+                _ => Err("invalid native command option result".into()),
+            },
+            _ => Err("invalid native command effect result".into()),
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -169,37 +309,9 @@ unsafe extern "C" fn amber_command_effect(
         _ => {}
     }
     context.payload = 0;
-    let result = match CommandImport::from_operation(operation) {
-        Some(CommandImport::State) => Ok(Value::Int(context.simulation.stored(&key.into()))),
-        Some(CommandImport::Require) if key == 1 => Ok(Value::Bool(true)),
-        Some(CommandImport::Require) => {
-            Err("E_PRECONDITION: argument violates refinement or precondition".into())
-        }
-        Some(import) => context.simulation.effect(
-            import.effect().expect("simulation effect"),
-            [key, argument, third]
-                .into_iter()
-                .take(import.arguments())
-                .map(|word| Value::Int(word.into()))
-                .collect(),
-        ),
-        None => Err("invalid native command effect".into()),
-    }
-    .and_then(|value| match value {
-        Value::Int(value) => i64::try_from(value)
-            .map_err(|_| "E_EFFECT_RANGE: effect result exceeds signed 64 bits".into()),
-        Value::Bool(value) => Ok(i64::from(value)),
-        Value::Variant(symbol, fields) => match (symbol.as_str(), fields.as_slice()) {
-            ("amber_none", []) => Ok(0),
-            ("amber_some", [Value::Int(value)]) => {
-                context.payload = i64::try_from(value)
-                    .map_err(|_| "E_EFFECT_RANGE: effect payload exceeds signed 64 bits")?;
-                Ok(1)
-            }
-            _ => Err("invalid native command option result".into()),
-        },
-        _ => Err("invalid native command effect result".into()),
-    });
+    let result = context
+        .invoke(operation, [key, argument, third])
+        .and_then(|value| context.encode_result(value));
     result.unwrap_or_else(|error| {
         context.failure.get_or_insert(error);
         0
@@ -214,26 +326,40 @@ fn word(words: &mut &[i64]) -> Answer<i64> {
     Ok(*value)
 }
 
-fn unflatten(layout: &Layout, words: &mut &[i64]) -> Answer<Value> {
+fn decode_word(word: i64, integers: Option<&[BigInt]>) -> Answer<BigInt> {
+    match integers {
+        Some(integers) => usize::try_from(word)
+            .ok()
+            .and_then(|index| integers.get(index))
+            .cloned()
+            .ok_or("invalid command integer handle".into()),
+        None => Ok(word.into()),
+    }
+}
+
+fn unflatten(layout: &Layout, words: &mut &[i64], integers: Option<&[BigInt]>) -> Answer<Value> {
     match layout {
-        Layout::Scalar(kind) if kind == "Int" => Ok(Value::Int(word(words)?.into())),
+        Layout::Scalar(kind) if kind == "Int" => {
+            Ok(Value::Int(decode_word(word(words)?, integers)?))
+        }
         Layout::Scalar(kind) if kind == "Bool" => match word(words)? {
             0 => Ok(Value::Bool(false)),
             1 => Ok(Value::Bool(true)),
             _ => Err("invalid native command Bool".into()),
         },
         Layout::Vector { length, item } => (0..*length)
-            .map(|_| unflatten(item, words))
+            .map(|_| unflatten(item, words, integers))
             .collect::<Answer<Vec<_>>>()
             .map(plan::pack_vector),
         Layout::Enum { variants } => {
-            let tag = usize::try_from(word(words)?).map_err(|_| "invalid native command tag")?;
+            let tag = usize::try_from(decode_word(word(words)?, integers)?)
+                .map_err(|_| "invalid native command tag")?;
             let mut result = None;
             for (index, constructor) in variants.values().enumerate() {
                 let fields = constructor
                     .fields
                     .iter()
-                    .map(|layout| unflatten(layout, words))
+                    .map(|layout| unflatten(layout, words, integers))
                     .collect::<Answer<Vec<_>>>()?;
                 if index == tag {
                     result = Some(Value::Variant(constructor.symbol.clone(), fields));

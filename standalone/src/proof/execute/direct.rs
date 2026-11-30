@@ -16,6 +16,7 @@ type Bindings = Vec<Json>;
 type Scope = BTreeMap<String, Typed>;
 
 mod output;
+mod parallel;
 
 pub(crate) struct VerifiedCommand<'a> {
     pub name: &'a str,
@@ -34,10 +35,15 @@ pub(super) struct CommandDescriptor {
     pub words: usize,
     pub output: Layout,
     pub fault_safe: bool,
+    pub integer_constants: Option<Vec<String>>,
 }
 
 impl VerifiedCommand<'_> {
-    pub(crate) fn runtime_descriptor(&self, words: usize) -> Answer<Vec<u8>> {
+    pub(crate) fn runtime_descriptor(
+        &self,
+        words: usize,
+        integer_constants: Option<&[String]>,
+    ) -> Answer<Vec<u8>> {
         serde_json::to_vec(&CommandDescriptor {
             name: self.name.to_owned(),
             arity: self.guard.arity,
@@ -50,6 +56,7 @@ impl VerifiedCommand<'_> {
                 .map(|branch| branch.rows.clone())
                 .collect(),
             fault_safe: self.fault_safe,
+            integer_constants: integer_constants.map(<[String]>::to_vec),
         })
         .map_err(|error| error.to_string())
     }
@@ -283,7 +290,7 @@ impl<'a> Lower<'a> {
                     (Some(_), "Clock" | "Random" | "Storage")
                         | (
                             Some("wasm32-wasip3" | "x86_64-linux"),
-                            "Network" | "Process"
+                            "Network" | "Process" | "Schedule"
                         )
                 )
             })
@@ -437,6 +444,9 @@ impl<'a> Lower<'a> {
                 })
             }
             ("call", [name, args @ ..]) => self.call(string(name)?, args, scope),
+            ("parallel", [left, right]) if self.target.is_some() => {
+                self.parallel([array(left)?, array(right)?], scope, expected)
+            }
             ("state" | "old_state", [key]) if self.target.is_some() => {
                 let key = self.expression(key, scope, Some(&int_layout()))?;
                 let state = CommandImport::State;

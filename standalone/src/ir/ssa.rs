@@ -16,6 +16,7 @@ pub(super) struct Module {
     pub(super) entry: usize,
     pub(super) functions: BTreeMap<usize, Function>,
     pub(super) imports: BTreeMap<usize, CommandImport>,
+    pub(super) integer_words: Option<super::aot::integer_words::IntegerWords>,
 }
 
 impl Module {
@@ -44,9 +45,37 @@ impl Module {
             entry,
             functions,
             imports,
+            integer_words: None,
         };
         module.fold_identical();
         Ok(module)
+    }
+
+    pub(super) fn command_operations(
+        &self,
+    ) -> impl Iterator<Item = (usize, i32, usize, bool)> + '_ {
+        self.imports
+            .iter()
+            .map(|(&index, &import)| {
+                (
+                    index,
+                    import as i32,
+                    import.arguments(),
+                    matches!(import.result(), super::CommandResult::OptionInt),
+                )
+            })
+            .chain(self.integer_words.iter().flat_map(|words| {
+                words
+                    .operations
+                    .iter()
+                    .map(|(&index, &op)| (index, op.opcode(), op.arity(), false))
+            }))
+    }
+
+    pub(super) fn integer_constants(&self) -> Option<&[String]> {
+        self.integer_words
+            .as_ref()
+            .map(|words| words.constants.as_slice())
     }
 
     fn fold_identical(&mut self) {
