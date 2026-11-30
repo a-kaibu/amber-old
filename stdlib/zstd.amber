@@ -370,12 +370,6 @@ fn decompress_basic(value: String, limit: Int) -> Result<String, DecodeError> ef
   return decode_frame(value, limit, false);
 }
 
-fn decompress(value: String, limit: Int) -> Result<String, DecodeError> effects {}
-  requires limit >= 0;
-{
-  return decode_frame(value, limit, true);
-}
-
 private fn decode_frame(value: String, limit: Int, advanced: Bool) -> Result<String, DecodeError> effects {}
   requires limit >= 0;
 {
@@ -391,6 +385,7 @@ private fn decode_frame(value: String, limit: Int, advanced: Bool) -> Result<Str
 }
 
 private fn verify_footer(value: String, offset: Int, payload: String) -> Result<String, DecodeError> effects {}
+  decreases text.length(payload) + 107;
   requires 0 <= offset && offset + 4 <= text.length(value);
 {
   let expected = unsigned_le(value, offset, 4);
@@ -411,4 +406,98 @@ private fn read_checksummed(value: String, first: Int, window: Int, size: Int, l
 private fn read_frame(value: String, first: Int, window: Int, size: Int, limit: Int, checksum: Bool, advanced: Bool) -> Result<String, DecodeError> effects {} {
   return if (checksum) { read_checksummed(value, first, window, size, limit, advanced) }
   else { decompress_frame(value, first, window, size, limit, advanced) };
+}
+
+enum StreamProgress { Segment(Int, String) }
+
+private fn segment(value: String, next: Int, payload: String, checksum: Bool) -> Result<StreamProgress, DecodeError> effects {}
+  decreases text.length(payload) + 108;
+{
+  return if (next < 0 || next > text.length(value)) { Result::<StreamProgress, DecodeError>.Err(DecodeError.Malformed) }
+  else { if (!checksum) { Result::<StreamProgress, DecodeError>.Ok(StreamProgress.Segment(next, payload)) }
+    else { if (next + 4 > text.length(value)) { Result::<StreamProgress, DecodeError>.Err(DecodeError.Malformed) }
+      else { match (verify_footer(value, next, payload)) {
+          Ok(data) => Result::<StreamProgress, DecodeError>.Ok(StreamProgress.Segment(next + 4, data)),
+          Err(error) => Result::<StreamProgress, DecodeError>.Err(error),
+  } } } };
+}
+
+private fn finish_segment(value: String, last: Bool, start: Int, next: Int, payload: String, expected: Int, limit: Int,
+  checksum: Bool) -> Result<StreamProgress, DecodeError> effects {}
+  decreases limit + 109;
+  requires limit >= 0;
+{
+  return if (next == -2 || text.length(payload) > limit) { Result::<StreamProgress, DecodeError>.Err(DecodeError.OutputLimit) }
+  else { if (next == -3) { Result::<StreamProgress, DecodeError>.Err(DecodeError.Unsupported) }
+    else { if (!last || next <= start || next > text.length(value) || (expected >= 0 && text.length(payload) != expected)) {
+        Result::<StreamProgress, DecodeError>.Err(DecodeError.Malformed)
+      } else { segment(value, next, payload, checksum) } } };
+}
+
+private fn standard_segment(value: String, first: Int, window: Int, expected: Int, limit: Int, checksum: Bool) -> Result<StreamProgress, DecodeError> effects {}
+  decreases 2 * (text.length(value) / 3) + limit + 263005;
+  requires limit >= 0;
+{
+  return match (walk(value, first, window, limit, text.length(value) / 3, true, "", "", "", "", "", 1, 4, 8)) {
+    BlockRead(last, next, payload, huf, ll, of, ml, a, b, c) => finish_segment(value, last, first, next, payload, expected, limit, checksum),
+  };
+}
+
+private fn read_segment(value: String, offset: Int, limit: Int) -> Result<StreamProgress, DecodeError> effects {}
+  decreases 2 * (text.length(value) / 3) + limit + 263006;
+  requires limit >= 0;
+{
+  return match (frame_header(value, offset)) {
+    Some(parsed) => match (parsed) {
+      Standard(first, window, expected, id, checksum) => if (id != 0) {
+        Result::<StreamProgress, DecodeError>.Err(DecodeError.Unsupported)
+      } else { standard_segment(value, first, window, expected_length(expected), limit, checksum) },
+      Skippable(next) => if (offset < next && next <= text.length(value)) {
+        Result::<StreamProgress, DecodeError>.Ok(StreamProgress.Segment(next, ""))
+      } else { Result::<StreamProgress, DecodeError>.Err(DecodeError.Malformed) },
+    },
+    None => Result::<StreamProgress, DecodeError>.Err(DecodeError.Malformed),
+  };
+}
+
+private fn read_stream_group(value: String, offset: Int, limit: Int, budget: Int) -> Result<StreamProgress, DecodeError> effects {}
+  decreases 2 * (text.length(value) / 3) + limit + 2 * budget + 263006;
+  requires limit >= 0 && budget >= 0;
+{
+  let half = budget / 2;
+  return if (budget == 0 || offset == text.length(value)) {
+    Result::<StreamProgress, DecodeError>.Ok(StreamProgress.Segment(offset, ""))
+  } else { if (budget == 1) { read_segment(value, offset, limit) }
+    else { match (read_stream_group(value, offset, limit, half)) {
+        Ok(decoded) => match (decoded) {
+          Segment(next, payload) => if (text.length(payload) > limit) { Result::<StreamProgress, DecodeError>.Err(DecodeError.OutputLimit) }
+          else { read_stream_tail(value, next, limit - text.length(payload), budget - half, payload) },
+        },
+        Err(error) => Result::<StreamProgress, DecodeError>.Err(error),
+  } } };
+}
+
+private fn read_stream_tail(value: String, offset: Int, limit: Int, budget: Int, prefix: String) -> Result<StreamProgress, DecodeError> effects {}
+  decreases 2 * (text.length(value) / 3) + limit + 2 * budget + 263007;
+  requires limit >= 0 && budget >= 0;
+{
+  return match (read_stream_group(value, offset, limit, budget)) {
+    Ok(decoded) => match (decoded) {
+      Segment(next, suffix) => Result::<StreamProgress, DecodeError>.Ok(StreamProgress.Segment(next, prefix + suffix)),
+    },
+    Err(error) => Result::<StreamProgress, DecodeError>.Err(error),
+  };
+}
+
+fn decompress(value: String, limit: Int) -> Result<String, DecodeError> effects {}
+  requires limit >= 0;
+{
+  return if (text.length(value) < 8) { Result::<String, DecodeError>.Err(DecodeError.Malformed) }
+  else { match (read_stream_group(value, 0, limit, text.length(value) / 8)) {
+      Ok(decoded) => match (decoded) {
+        Segment(next, payload) => if (next == text.length(value)) { Result::<String, DecodeError>.Ok(payload) }
+        else { Result::<String, DecodeError>.Err(DecodeError.Malformed) },
+      },
+      Err(error) => Result::<String, DecodeError>.Err(error),
+  } };
 }

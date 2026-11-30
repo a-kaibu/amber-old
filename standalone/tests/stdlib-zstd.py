@@ -62,6 +62,10 @@ def single(size, blocks, flags=0):
     return magic + bytes((0x20 | flags, size)) + blocks
 
 
+def skippable(code, payload):
+    return bytes((code, 0x2A, 0x4D, 0x18)) + len(payload).to_bytes(4, "little") + payload
+
+
 def compressed_frames():
     rng = random.Random(25878)
     tokens = [rng.randbytes(rng.randrange(4, 27)) for _ in range(37)]
@@ -143,6 +147,14 @@ fn pack(value: String) -> String effects {}
     many_blocks = single(1, block(0, 0, last=False) * 4096 + block(1, 1, b"z"))
     mixed_blocks = single(5, block(0, 3, b"abc", last=False) + block(1, 2, b"z"))
     advanced_frames = compressed_frames()
+    first_frame, first_data = advanced_frames[1]
+    second_frame, second_data = advanced_frames[2]
+    first_skip = skippable(0x50, b"before")
+    middle_skip = skippable(0x5F, magic)
+    empty_skip = skippable(0x56, b"")
+    stream = first_skip + first_frame + middle_skip + empty_skip + second_frame + empty_skip
+    stream_data = first_data + second_data
+    unit = reference("zstdCompressSync", b"g", checksum=True)
     invalid_compressed = [magic + b"\0\0" + block(2, len(contents), contents) for contents in (
         b"\0\x02\xfc\x1a",  # Repeat mode without previous tables.
         b"\x18abc\0\0",  # Zero sequences with trailing data.
@@ -174,6 +186,16 @@ fn pack(value: String) -> String effects {}
                 assert call(host, "decompress", tampered, len(value)) == tag("Err", "ChecksumMismatch")
         for frame in invalid_compressed:
             assert call(host, "decompress", frame, 4096) == tag("Err", "Malformed")
+        assert call(host, "decompress", stream, len(stream_data)) == tag("Ok", wire(stream_data))
+        assert call(host, "decompress", stream, len(stream_data) - 1) == tag("Err", "OutputLimit")
+        assert call(host, "decompress", first_skip + middle_skip + empty_skip, 0) == tag("Ok", "")
+        assert call(host, "decompress", (empty_skip + unit) * 128, 128) == tag("Ok", "g" * 128)
+        assert call(host, "decompress", stream + b"\0", len(stream_data)) == tag("Err", "Malformed")
+        assert call(host, "decompress", first_frame + second_frame[:-1], len(stream_data)) == tag("Err", "Malformed")
+        assert call(host, "decompress", first_frame + first_skip[:-1], len(stream_data)) == tag("Err", "Malformed")
+        bad_checksum = second_frame[:-1] + bytes([second_frame[-1] ^ 1])
+        for damaged in (bad_checksum + first_frame, first_frame + bad_checksum + empty_skip):
+            assert call(host, "decompress", damaged, len(stream_data)) == tag("Err", "ChecksumMismatch")
         assert call(host, "decompress_basic", checked_binary, 3) == tag("Ok", wire(binary))
         assert call(host, "decompress_basic", checked_repeat, 4) == tag("Ok", wire(b"\xff" * 4))
         assert call(host, "decompress_basic", checked_repeat, 3) == tag("Err", "OutputLimit")
