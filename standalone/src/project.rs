@@ -270,6 +270,18 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("deflate_huffman") {
         names.insert("zstd_bits");
     }
+    if names.contains("tls13_auth") {
+        names.insert("byteorder");
+        names.insert("x509_rsa");
+    }
+    if names.contains("x509_rsa") {
+        names.insert("x509");
+        names.insert("rsa");
+    }
+    if names.contains("rsa") {
+        names.insert("big");
+        names.insert("sha256");
+    }
     if names.contains("tls13_hello") {
         names.insert("tls13_extensions");
         names.insert("tls13_handshake");
@@ -386,8 +398,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
             "poly1305" => Ok(include_bytes!("../../stdlib/poly1305.amber").as_slice()),
+            "rsa" => Ok(include_bytes!("../../stdlib/rsa.amber").as_slice()),
             "sha256" => Ok(include_bytes!("../../stdlib/sha256.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
+            "tls13_auth" => Ok(include_bytes!("../../stdlib/tls13_auth.amber").as_slice()),
             "tls13_extensions" => {
                 Ok(include_bytes!("../../stdlib/tls13_extensions.amber").as_slice())
             }
@@ -401,6 +415,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "word32" => Ok(include_bytes!("../../stdlib/word32.amber").as_slice()),
             "x25519" => Ok(include_bytes!("../../stdlib/x25519.amber").as_slice()),
             "x509" => Ok(include_bytes!("../../stdlib/x509.amber").as_slice()),
+            "x509_rsa" => Ok(include_bytes!("../../stdlib/x509_rsa.amber").as_slice()),
             "xxhash" => Ok(include_bytes!("../../stdlib/xxhash.amber").as_slice()),
             "zstd" => Ok(include_bytes!("../../stdlib/zstd.amber").as_slice()),
             "zstd_bits" => Ok(include_bytes!("../../stdlib/zstd_bits.amber").as_slice()),

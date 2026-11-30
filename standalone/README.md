@@ -392,6 +392,12 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` で `x509` を選ぶと `der` も組み込まれます。`x509.read_envelope(value)` は証明書の外側を読み取り、署名対象の `TBSCertificate` と署名アルゴリズムの元の DER、および署名の未使用ビット数とバイト列を返します。証明書の信頼性を判断するには、この読み取りに加えて署名・チェーン・有効期間の検証が必要です。 [RFC 5280 §4.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.1)
 
+`rsa.verify_pkcs1_sha256` と `rsa.verify_pss_sha256` は、公開鍵とメッセージから RSA 署名を検証します。法は2048〜8192ビットで、公開指数は32ビットに収まる3以上の奇数です。`verify_pss_sha256` では SHA-256、MGF1 SHA-256、32バイトのソルトを使います。 [RFC 8017 §8–9](https://www.rfc-editor.org/rfc/rfc8017.html#section-8)
+
+`x509_rsa.read_certificate_key(certificate)` は証明書から `rsaEncryption` 公開鍵を取り出します。`verify_certificate_signature(certificate, issuer)` は明示した発行者証明書の公開鍵で SHA-256 の PKCS #1 v1.5 署名を検証します。チェーン・有効期間・用途・ホスト名の判定は接続側で行います。 [RFC 5280 §4.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.1) · [RFC 4055 §5](https://www.rfc-editor.org/rfc/rfc4055.html#section-5)
+
+`stdlib` で `tls13_auth` を選ぶと、`verify_rsae_sha256(certificate, transcript_hash, body, server)` で TLS 1.3 の `rsa_pss_rsae_sha256` を検証できます。接続側が承認した相手証明書、CertificateVerify 直前までの SHA-256 トランスクリプトハッシュ、CertificateVerify の本体を渡します。最後の引数は署名者がサーバーの場合に `true` です。 [RFC 8446 §4.4.3](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.3)
+
 `xxhash.xxh64(value)` と `xxhash.xxh64_seed(value, seed)` はバイト列の XXH64 を返します。seed を省略する場合は 0 です。`Word` は 0 以上 2⁶⁴ 未満の整数です。 [xxHash の XXH64 仕様](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md#xxh64-algorithm-description)
 
 `stdlib` で `gzip` を選ぶと、`gzip.compress(value)` でバイナリを含む `String` を単一の gzip メンバーに符号化できます。LZ77 の一致を固定 Huffman ブロックとして符号化し、出力が小さくなる場合に採用します。ほかの入力には非圧縮 DEFLATE ブロックを使います。`gzip.decompress(input, limit)` は非圧縮ブロック、固定および動的 Huffman ブロックを展開し、同じメンバー内ではブロックをまたぐ最大32 KiB の履歴参照を処理します。連結メンバーは順に展開し、出力全体に上限を適用します。gzip ヘッダーの補助フィールドとヘッダー CRC、各メンバーの CRC-32 と ISIZE も検査します。 [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html) [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952.html)

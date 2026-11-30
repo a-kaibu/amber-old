@@ -1,0 +1,266 @@
+module x509_rsa layer stdlib;
+
+enum Key { Public(String, Int) }
+enum Span { Contents(Int, Int) }
+enum Tbs { Parts(String, String) }
+
+private fn part(value: String, first: Int, limit: Int, tag: Int, nested: Bool) -> Option<Span> effects {}
+  decreases 17;
+  ensures match (result) {
+  Some(span) => match (span) { Contents(begin, end) => 0 <= first && first < begin && begin <= end && end <= limit && limit <= text.length(value), },
+  None => true,
+};
+{
+  return match (der.read_at(value, first, limit)) {
+    Some(item) => match (item) {
+      Value(class, number, constructed, begin, end) => if (class == 0 && number == tag && nested == constructed) {
+        Option::<Span>.Some(Span.Contents(begin, end))
+      } else { Option::<Span>.None },
+    },
+    None => Option::<Span>.None,
+  };
+}
+
+private fn positive_contents(value: String, first: Int, end: Int) -> Option<String> effects {}
+  decreases 0;
+  requires 0 <= first && first <= end && end <= text.length(value);
+  ensures match (result) { Some(octets) => 0 < text.length(octets) && text.length(octets) <= end - first, None => true, };
+{
+  let lead = text.byte(value, first);
+  return if (end <= first || lead < 0 || lead >= 128 || (lead == 0 && (end == first + 1 || text.byte(value, first + 1) < 128))) {
+    Option::<String>.None
+  } else { if (lead == 0) { Option::<String>.Some(text.slice(value, first + 1, end)) }
+    else { Option::<String>.Some(text.slice(value, first, end)) } };
+}
+
+private fn read_exponent(value: String, offset: Int, limit: Int, modulus: String) -> Option<Key> effects {}
+  decreases text.length(value) + 20;
+{
+  return match (part(value, offset, limit, 2, false)) {
+    Some(span) => match (span) {
+      Contents(begin, end) => if (end == limit && end - begin <= 5) {
+        match (positive_contents(value, begin, end)) {
+          Some(octets) => assemble_key(modulus, rsa.decode_unsigned(octets)),
+          None => Option::<Key>.None,
+        }
+      } else { Option::<Key>.None },
+    },
+    None => Option::<Key>.None,
+  };
+}
+
+private fn assemble_key(modulus: String, exponent: Int) -> Option<Key> effects {}
+  decreases 1;
+{
+  return if (rsa.valid_key(modulus, exponent)) { Option::<Key>.Some(Key.Public(modulus, exponent)) }
+  else { Option::<Key>.None };
+}
+
+private fn read_modulus(value: String, offset: Int, limit: Int) -> Option<Key> effects {}
+  decreases text.length(value) + 21;
+{
+  return match (part(value, offset, limit, 2, false)) {
+    Some(span) => match (span) {
+      Contents(begin, end) => match (positive_contents(value, begin, end)) {
+        Some(modulus) => read_exponent(value, end, limit, modulus),
+        None => Option::<Key>.None,
+      },
+    },
+    None => Option::<Key>.None,
+  };
+}
+
+fn read_pkcs1(value: String) -> Option<Key> effects {}
+  decreases text.length(value) + 22;
+{
+  let limit = text.length(value);
+  return if (limit > 1040) { Option::<Key>.None }
+  else { match (part(value, 0, limit, 16, true)) {
+      Some(span) => match (span) {
+        Contents(begin, end) => if (end == limit) { read_modulus(value, begin, end) } else { Option::<Key>.None },
+      },
+      None => Option::<Key>.None,
+  } };
+}
+
+private fn read_key_bits(value: String, offset: Int, limit: Int) -> Option<Key> effects {}
+  decreases text.length(value) + 23;
+{
+  return match (part(value, offset, limit, 3, false)) {
+    Some(span) => match (span) {
+      Contents(begin, end) => if (end == limit && begin < end && text.byte(value, begin) == 0) {
+        read_pkcs1(text.slice(value, begin + 1, end))
+      } else { Option::<Key>.None },
+    },
+    None => Option::<Key>.None,
+  };
+}
+
+private fn rsa_algorithm(value: String, first: Int, end: Int) -> Bool effects {}
+  decreases 0;
+  requires 0 <= first && first <= end && end <= text.length(value);
+{
+  return text.slice(value, first, end) == "\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00";
+}
+
+private fn rsa_spki_body(value: String, first: Int, limit: Int) -> Option<Key> effects {}
+  decreases text.length(value) + 24;
+{
+  return match (part(value, first, limit, 16, true)) {
+    Some(span) => match (span) {
+      Contents(begin, end) => if (rsa_algorithm(value, first, end)) { read_key_bits(value, end, limit) }
+      else { Option::<Key>.None },
+    },
+    None => Option::<Key>.None,
+  };
+}
+
+fn read_spki(value: String) -> Option<Key> effects {}
+  decreases text.length(value) + 25;
+{
+  let limit = text.length(value);
+  return if (limit > 1064) { Option::<Key>.None }
+  else { match (part(value, 0, limit, 16, true)) {
+      Some(span) => match (span) {
+        Contents(begin, end) => if (end == limit) { rsa_spki_body(value, begin, end) } else { Option::<Key>.None },
+      },
+      None => Option::<Key>.None,
+  } };
+}
+
+private fn skip_sequences(value: String, first: Int, limit: Int, count: Int) -> Int effects {}
+  decreases count + 17;
+  requires count >= 0 && 0 <= first && first <= limit && limit <= text.length(value);
+  ensures result == -1 || (first <= result && result <= limit);
+{
+  return if (count == 0) { first }
+  else { match (part(value, first, limit, 16, true)) {
+      Some(span) => match (span) { Contents(begin, end) => skip_sequences(value, end, limit, count - 1), },
+      None => -1,
+  } };
+}
+
+private fn tbs_info(value: String, algorithm: Int, next: Int, limit: Int) -> Option<Tbs> effects {}
+  decreases 24;
+  requires 0 <= algorithm && algorithm <= next && next <= limit && limit <= text.length(value);
+  ensures match (result) {
+  Some(info) => match (info) { Parts(inner, spki) => text.length(inner) <= text.length(value) && text.length(spki) <= text.length(value), },
+  None => true,
+};
+{
+  // issuer, validity, subject
+  let start = skip_sequences(value, next, limit, 3);
+  return match (part(value, start, limit, 16, true)) {
+    Some(span) => match (span) {
+      Contents(begin, end) => Option::<Tbs>.Some(Tbs.Parts(text.slice(value, algorithm, next), text.slice(value, start, end))),
+    },
+    None => Option::<Tbs>.None,
+  };
+}
+
+private fn tbs_algorithm(value: String, first: Int, limit: Int) -> Option<Tbs> effects {}
+  decreases 25;
+  ensures match (result) {
+  Some(info) => match (info) { Parts(inner, spki) => text.length(inner) <= text.length(value) && text.length(spki) <= text.length(value), },
+  None => true,
+};
+{
+  return match (part(value, first, limit, 16, true)) {
+    Some(span) => match (span) { Contents(begin, end) => tbs_info(value, first, end, limit), },
+    None => Option::<Tbs>.None,
+  };
+}
+
+private fn after_version(value: String, first: Int, limit: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= first && first <= limit && limit <= text.length(value);
+{
+  return if (text.byte(value, first) != 160) { first }
+  else { if (first + 5 <= limit && text.byte(value, first + 1) == 3 && text.byte(value, first + 2) == 2
+      && text.byte(value, first + 3) == 1 && (text.byte(value, first + 4) == 1 || text.byte(value, first + 4) == 2)) {
+      first + 5
+    } else { -1 } };
+}
+
+private fn tbs_body(value: String, first: Int, limit: Int) -> Option<Tbs> effects {}
+  decreases 26;
+  requires 0 <= first && first <= limit && limit <= text.length(value);
+  ensures match (result) {
+  Some(info) => match (info) { Parts(inner, spki) => text.length(inner) <= text.length(value) && text.length(spki) <= text.length(value), },
+  None => true,
+};
+{
+  let serial = after_version(value, first, limit);
+  return match (part(value, serial, limit, 2, false)) {
+    Some(span) => match (span) { Contents(begin, end) => tbs_algorithm(value, end, limit), },
+    None => Option::<Tbs>.None,
+  };
+}
+
+private fn read_tbs(value: String) -> Option<Tbs> effects {}
+  decreases 27;
+  ensures match (result) {
+  Some(info) => match (info) { Parts(inner, spki) => text.length(inner) <= text.length(value) && text.length(spki) <= text.length(value), },
+  None => true,
+};
+{
+  let limit = text.length(value);
+  return match (part(value, 0, limit, 16, true)) {
+    Some(span) => match (span) {
+      Contents(begin, end) => if (end == limit) { tbs_body(value, begin, end) } else { Option::<Tbs>.None },
+    },
+    None => Option::<Tbs>.None,
+  };
+}
+
+private fn key_from_tbs(value: String) -> Option<Key> effects {}
+  decreases text.length(value) + 28;
+{
+  return match (read_tbs(value)) {
+    Some(parsed) => match (parsed) { Parts(algorithm, key) => read_spki(key), },
+    None => Option::<Key>.None,
+  };
+}
+
+fn read_certificate_key(certificate: String) -> Option<Key> effects {} {
+  return match (x509.read_envelope(certificate)) {
+    Some(parsed) => match (parsed) { Signed(tbs, algorithm, unused, signature) => key_from_tbs(tbs), },
+    None => Option::<Key>.None,
+  };
+}
+
+private fn verify_tbs(tbs: String, algorithm: String, modulus: String, exponent: Int, signature: String) -> Bool effects {}
+  decreases 2 * text.length(tbs) + text.length(modulus) + text.length(signature) + 4294967302;
+{
+  return match (read_tbs(tbs)) {
+    Some(parsed) => match (parsed) {
+      Parts(inner, key) => inner == algorithm && rsa.verify_pkcs1_sha256(modulus, exponent, tbs, signature),
+    },
+    None => false,
+  };
+}
+
+private fn verify_certificate(certificate: String, modulus: String, exponent: Int) -> Bool effects {} {
+  return match (x509.read_envelope(certificate)) {
+    Some(parsed) => match (parsed) {
+      Signed(tbs, algorithm, unused, signature) => unused == 0 && sha256_rsa_algorithm(algorithm)
+      && verify_tbs(tbs, algorithm, modulus, exponent, signature),
+    },
+    None => false,
+  };
+}
+
+private fn sha256_rsa_algorithm(algorithm: String) -> Bool effects {}
+  decreases 0;
+{
+  let oid = "\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b";
+  return algorithm == "\x30\x0d" + oid + "\x05\x00" || algorithm == "\x30\x0b" + oid;
+}
+
+// Verify the certificate's signature with an explicitly supplied issuer key.
+fn verify_certificate_signature(certificate: String, issuer: String) -> Bool effects {} {
+  return match (read_certificate_key(issuer)) {
+    Some(parsed) => match (parsed) { Public(modulus, exponent) => verify_certificate(certificate, modulus, exponent), },
+    None => false,
+  };
+}

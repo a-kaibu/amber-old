@@ -51,6 +51,7 @@ private fn mod_power_step(base: Int, exponent: Int, modulus: Int) -> Int effects
 }
 
 fn mod_pow(base: Int, exponent: Int, modulus: Int) -> Int effects {}
+  decreases exponent + 1;
   requires exponent >= 0 && modulus > 0;
   ensures 0 <= result && result < modulus;
   ensures exponent != 0 || result == 1 % modulus;

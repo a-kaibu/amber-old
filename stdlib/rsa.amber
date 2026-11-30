@@ -1,0 +1,171 @@
+module rsa layer stdlib;
+
+private fn read_octets(value: String, first: Int, count: Int, acc: Int) -> Int effects {}
+  decreases count;
+  requires 0 <= first && 0 <= count && first + count <= text.length(value);
+{
+  let half = count / 2;
+  return if (count == 0) { acc }
+  else { if (count == 1) { 256 * acc + text.byte(value, first) }
+    else { read_octets(value, first + half, count - half, read_octets(value, first, half, acc)) } };
+}
+
+fn decode_unsigned(value: String) -> Int effects {}
+  decreases text.length(value) + 1;
+{
+  return read_octets(value, 0, text.length(value), 0);
+}
+
+private fn write_octets(value: Int, count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+  ensures text.length(result) == count;
+{
+  return if (count == 0) { "" }
+  else { if (count >= 4) {
+      write_octets(value / 4294967296, count - 4) + bytes.encode_u32_be(value % 4294967296)
+    } else { write_octets(value / 256, count - 1) + bytes.from_byte(value % 256) } };
+}
+
+private fn fill_doubled(half: String, octet: String, odd: Index<2>) -> String effects {}
+  decreases 0;
+  requires text.length(octet) == 1;
+  ensures text.length(result) == 2 * text.length(half) + odd;
+{
+  return half + half + (if (odd == 0) { "" } else { octet });
+}
+
+private fn filled(octet: String, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0 && text.length(octet) == 1;
+  ensures text.length(result) == count;
+{
+  return if (count == 0) { "" }
+  else { fill_doubled(filled(octet, count / 2), octet, count % 2) };
+}
+
+fn valid_key(modulus: String, exponent: Int) -> Bool effects {}
+  decreases 0;
+{
+  let size = text.length(modulus);
+  let first = text.byte(modulus, 0);
+  return size >= 256 && size <= 1024 && first > 0 && (size > 256 || first >= 128)
+  && text.byte(modulus, size - 1) % 2 == 1 && exponent >= 3
+  && exponent < 4294967296 && exponent % 2 == 1;
+}
+
+private fn recover(modulus: String, exponent: Int, signature: String, n: Int) -> Option<String> effects {}
+  decreases text.length(modulus) + text.length(signature) + exponent + 4;
+  requires n > 0 && exponent >= 0;
+  ensures match (result) { Some(encoded) => text.length(encoded) == text.length(modulus), None => true, };
+{
+  let representative = decode_unsigned(signature);
+  return if (representative < 0 || representative >= n) { Option::<String>.None }
+  else { Option::<String>.Some(write_octets(big.mod_pow(representative, exponent, n), text.length(modulus))) };
+}
+
+private fn public_operation(modulus: String, exponent: Int, signature: String) -> Option<String> effects {}
+  decreases text.length(modulus) + text.length(signature) + 4294967300;
+  ensures match (result) { Some(encoded) => text.length(encoded) == text.length(modulus), None => true, };
+{
+  let n = decode_unsigned(modulus);
+  return if (text.length(signature) != text.length(modulus) || exponent < 0 || exponent >= 4294967296 || n <= 0) {
+    Option::<String>.None
+  } else { recover(modulus, exponent, signature, n) };
+}
+
+private fn pkcs1_digest(encoded: String, digest: String) -> Bool effects {}
+  decreases text.length(encoded) + 1;
+  requires text.length(encoded) >= 62 && text.length(digest) == 32;
+{
+  let prefix = "\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20";
+  let pad = text.length(encoded) - 54;
+  return encoded == "\x00\x01" + filled("\xff", pad) + "\x00" + prefix + digest;
+}
+
+fn verify_pkcs1_sha256(modulus: String, exponent: Int, message: String, signature: String) -> Bool effects {}
+  decreases text.length(modulus) + text.length(signature) + 2 * text.length(message) + 4294967301;
+{
+  return valid_key(modulus, exponent) && text.length(modulus) >= 256
+  && match (public_operation(modulus, exponent, signature)) {
+    Some(encoded) => pkcs1_digest(encoded, sha256.digest(message)),
+    None => false,
+  };
+}
+
+private fn mask_blocks(hash: String, counter: Int, count: Int) -> String effects {}
+  decreases count + 239;
+  requires text.length(hash) == 32 && 0 <= counter && 0 <= count && counter + count <= 32;
+  ensures text.length(result) == 32 * count;
+{
+  return if (count == 0) { "" }
+  else { sha256.digest(hash + bytes.encode_u32_be(counter)) + mask_blocks(hash, counter + 1, count - 1) };
+}
+
+private fn xor_octet(left: String, right: String, index: Int, limit: Int) -> String effects {}
+  decreases 10;
+  requires limit > 0 && limit <= 256;
+  requires 0 <= index && index < text.length(left) && index < text.length(right);
+  ensures text.length(result) == 1;
+{
+  return bytes.from_byte(word32.bit_xor(text.byte(left, index), text.byte(right, index)) % limit);
+}
+
+private fn unmask(left: String, right: String, first: Int, count: Int, limit: Int) -> String effects {}
+  decreases count + 10;
+  requires count >= 0 && 0 < limit && limit <= 256;
+  requires 0 <= first && first + count <= text.length(left) && first + count <= text.length(right);
+  ensures text.length(result) == count;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { xor_octet(left, right, first, if (first == 0) { limit } else { 256 }) }
+    else { unmask(left, right, first, half, limit) + unmask(left, right, first + half, count - half, limit) } };
+}
+
+private fn check_db(db: String, expected: String, digest: String) -> Bool effects {}
+  decreases text.length(db) + 313;
+  requires text.length(db) >= 33 && text.length(digest) == 32;
+{
+  let pad = text.length(db) - 33;
+  let salt = text.slice(db, pad + 1, text.length(db));
+  let zero_prefix = filled("\x00", pad) + "\x01";
+  let computed = sha256.digest("\x00\x00\x00\x00\x00\x00\x00\x00" + digest + salt);
+  return text.slice(db, 0, pad + 1) == zero_prefix && computed == expected;
+}
+
+private fn check_pss(encoded: String, digest: String, limit: Int) -> Bool effects {}
+  decreases text.length(encoded) + 350;
+  requires 66 <= text.length(encoded) && text.length(encoded) <= 1024 && text.length(digest) == 32;
+  requires 0 < limit && limit <= 256;
+{
+  let size = text.length(encoded);
+  let db_size = size - 33;
+  let hash = text.slice(encoded, db_size, size - 1);
+  return text.byte(encoded, size - 1) == 188 && text.byte(encoded, 0) < limit
+  && check_db(unmask(encoded, mask_blocks(hash, 0, (db_size + 31) / 32), 0, db_size, limit), hash, digest);
+}
+
+private fn pss_digest(encoded: String, digest: String, first: Int) -> Bool effects {}
+  decreases text.length(encoded) + 351;
+  requires 256 <= text.length(encoded) && text.length(encoded) <= 1024 && text.length(digest) == 32;
+{
+  // emBits is one less than the modulus bit length.
+  let limit = if (first >= 128) { 128 } else { if (first >= 64) { 64 } else { if (first >= 32) { 32 }
+      else { if (first >= 16) { 16 } else { if (first >= 8) { 8 } else { if (first >= 4) { 4 } else { 2 } } } } } };
+  return if (first == 1) {
+    text.byte(encoded, 0) == 0 && check_pss(text.slice(encoded, 1, text.length(encoded)), digest, 256)
+  } else { check_pss(encoded, digest, limit) };
+}
+
+// PSS with SHA-256, MGF1 SHA-256 and a 32-byte salt, as used by TLS 1.3.
+fn verify_pss_sha256(modulus: String, exponent: Int, message: String, signature: String) -> Bool effects {}
+  decreases text.length(modulus) + text.length(signature) + 2 * text.length(message) + 4294967301;
+{
+  let size = text.length(modulus);
+  return valid_key(modulus, exponent) && size >= 256 && size <= 1024
+  && match (public_operation(modulus, exponent, signature)) {
+    Some(encoded) => pss_digest(encoded, sha256.digest(message), text.byte(modulus, 0)),
+    None => false,
+  };
+}
