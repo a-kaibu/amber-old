@@ -1,4 +1,5 @@
 use super::{Answer, Encoder, sleb, ssa, uleb, wasm_code};
+use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport, CommandResult};
 use crate::proof::VerifiedCommand;
 use crate::wasm_format::{section, unsigned};
 use std::collections::BTreeMap;
@@ -7,8 +8,12 @@ const CORE: &[u8] = b"\0asm\x01\0\0\0";
 const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
 #[cfg(not(feature = "wasi-command-runtime"))]
 const RUNNER: &[u8] = include_bytes!("wasi_command/runner.wasm");
+#[cfg(not(feature = "wasi-command-runtime"))]
+const NETWORK_RUNNER: &[u8] = include_bytes!("wasi_command/network.wasm");
 #[cfg(feature = "wasi-command-runtime")]
 const RUNNER: &[u8] = b"";
+#[cfg(feature = "wasi-command-runtime")]
+const NETWORK_RUNNER: &[u8] = b"";
 
 pub(in crate::ir) fn emit(
     module: &ssa::Module,
@@ -17,7 +22,16 @@ pub(in crate::ir) fn emit(
 ) -> Answer<Vec<u8>> {
     let mut component = COMPONENT.to_vec();
     let mut linked = false;
-    for (id, bytes) in sections(RUNNER, COMPONENT)? {
+    let runner = if module
+        .imports
+        .values()
+        .any(|import| matches!(import, CommandImport::Send | CommandImport::Receive))
+    {
+        NETWORK_RUNNER
+    } else {
+        RUNNER
+    };
+    for (id, bytes) in sections(runner, COMPONENT)? {
         if id == 1 && !linked {
             let core = sections(bytes, CORE)?;
             let exports = exports(contents(&core, 7))?;
@@ -63,20 +77,22 @@ fn link(
         .ok_or("missing WASI effect adapter")?;
     for (&index, &import) in &module.imports {
         indexes.insert(index, function_base + added.len());
-        function_type(&mut types, import.arguments(), 1);
+        let optional = matches!(import.result(), CommandResult::OptionInt);
+        function_type(&mut types, import.arguments(), 1 + usize::from(optional));
         uleb(&mut functions, type_count + added.len());
         added.push(effect_body(
             global_count,
             effect,
             import as i32,
             import.arguments(),
+            optional,
         ));
     }
     let failure = (!module.imports.is_empty()).then(|| {
         let index = function_base + added.len();
         function_type(&mut types, 0, 1);
         uleb(&mut functions, type_count + added.len());
-        added.push(effect_body(global_count, effect, -1, 0));
+        added.push(effect_body(global_count, effect, COMMAND_FAILED, 0, false));
         index
     });
     let app_base = added.len();
@@ -186,12 +202,30 @@ fn metadata_body(data: usize, length: usize) -> Answer<Vec<u8>> {
     Ok(body)
 }
 
-fn effect_body(global: usize, effect: usize, tag: i32, parameters: usize) -> Vec<u8> {
-    let mut body = vec![0, 0x23]; // no locals; global.get context
-    uleb(&mut body, global);
+fn effect_body(
+    global: usize,
+    effect: usize,
+    tag: i32,
+    parameters: usize,
+    optional: bool,
+) -> Vec<u8> {
+    let mut body = vec![0]; // no locals
+    effect_call(&mut body, global, effect, tag, parameters);
+    if optional {
+        // The first call leaves the option tag on the stack. Read its payload
+        // from the same context without dispatching another effect.
+        effect_call(&mut body, global, effect, COMMAND_PAYLOAD, 0);
+    }
+    body.push(0x0b);
+    body
+}
+
+fn effect_call(body: &mut Vec<u8>, global: usize, effect: usize, tag: i32, parameters: usize) {
+    body.push(0x23); // global.get context
+    uleb(body, global);
     body.push(0x41);
-    sleb(&mut body, i64::from(tag));
-    for index in 0..2 {
+    sleb(body, i64::from(tag));
+    for index in 0..3 {
         if index < parameters {
             body.extend([0x20, index as u8]); // local.get argument
         } else {
@@ -199,9 +233,7 @@ fn effect_body(global: usize, effect: usize, tag: i32, parameters: usize) -> Vec
         }
     }
     body.push(0x10);
-    uleb(&mut body, effect);
-    body.push(0x0b);
-    body
+    uleb(body, effect);
 }
 
 fn invoke_body(global: usize, function: usize, arity: usize, words: usize) -> Vec<u8> {

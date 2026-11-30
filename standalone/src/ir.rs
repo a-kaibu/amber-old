@@ -23,9 +23,37 @@ pub(crate) enum CommandImport {
     Save,
     State,
     Require,
+    Send,
+    Receive,
+    Alive,
+    GetLocal,
+    PutLocal,
+}
+
+pub(crate) const COMMAND_FAILED: i32 = -1;
+pub(crate) const COMMAND_PAYLOAD: i32 = -2;
+
+pub(crate) enum CommandResult {
+    Int,
+    Bool,
+    OptionInt,
 }
 
 impl CommandImport {
+    const ALL: [Self; 11] = [
+        Self::Clock,
+        Self::Random,
+        Self::Load,
+        Self::Save,
+        Self::State,
+        Self::Require,
+        Self::Send,
+        Self::Receive,
+        Self::Alive,
+        Self::GetLocal,
+        Self::PutLocal,
+    ];
+
     pub(crate) fn symbol(self) -> &'static str {
         match self {
             Self::Clock => "__amber_aot_clock",
@@ -34,14 +62,56 @@ impl CommandImport {
             Self::Save => "__amber_aot_save",
             Self::State => "__amber_aot_state",
             Self::Require => "__amber_aot_require",
+            Self::Send => "__amber_aot_send",
+            Self::Receive => "__amber_aot_receive",
+            Self::Alive => "__amber_aot_alive",
+            Self::GetLocal => "__amber_aot_get_local",
+            Self::PutLocal => "__amber_aot_put_local",
         }
+    }
+
+    pub(crate) fn effect(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Clock => "sim.now",
+            Self::Random => "sim.roll",
+            Self::Load => "sim.load",
+            Self::Save => "sim.save",
+            Self::Send => "sim.send",
+            Self::Receive => "sim.receive",
+            Self::Alive => "sim.alive",
+            Self::GetLocal => "sim.get_local",
+            Self::PutLocal => "sim.put_local",
+            Self::State | Self::Require => return None,
+        })
+    }
+
+    pub(crate) fn from_effect(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|import| import.effect() == Some(name))
+    }
+
+    #[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
+    pub(crate) fn from_operation(tag: i32) -> Option<Self> {
+        Self::ALL.into_iter().find(|&import| import as i32 == tag)
     }
 
     pub(crate) fn arguments(self) -> usize {
         match self {
             Self::Clock | Self::Random => 0,
-            Self::Load | Self::State | Self::Require => 1,
-            Self::Save => 2,
+            Self::Load | Self::State | Self::Require | Self::Receive | Self::Alive => 1,
+            Self::Save | Self::GetLocal => 2,
+            Self::Send | Self::PutLocal => 3,
+        }
+    }
+
+    pub(crate) fn result(self) -> CommandResult {
+        match self {
+            Self::Clock | Self::Random | Self::Load | Self::State => CommandResult::Int,
+            Self::Save | Self::Require | Self::Send | Self::Alive | Self::PutLocal => {
+                CommandResult::Bool
+            }
+            Self::Receive | Self::GetLocal => CommandResult::OptionInt,
         }
     }
 }

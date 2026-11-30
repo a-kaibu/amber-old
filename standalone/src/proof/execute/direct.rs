@@ -1,6 +1,6 @@
 use super::{Constructor, Executable, Function, Json, Layout, Module};
 use crate::artifact_cache::Cache;
-use crate::ir::{Answer, CommandImport, Program};
+use crate::ir::{Answer, CommandImport, CommandResult, Program};
 use crate::proof::integer_guard::IntegerGuard;
 use num_bigint::BigInt;
 use serde_json::json;
@@ -112,7 +112,7 @@ impl Executable {
         };
         let predicate = format!("(and {} {requirement})", main.domain);
         let guard = IntegerGuard::compile(&names, &predicate)?;
-        let (program, imports) = Lower::new(&self.0, entry, true).program()?;
+        let (program, imports) = Lower::new(&self.0, entry, Some(target)).program()?;
         let command = VerifiedCommand {
             name,
             guard,
@@ -133,7 +133,7 @@ impl Executable {
         if !main.parameters.is_empty() || main.layout != bool_layout() {
             return Err("a verified AOT project needs a public main() -> Bool".into());
         }
-        Lower::new(&self.0, entry, false)
+        Lower::new(&self.0, entry, None)
             .program()
             .map(|(program, _)| program)
     }
@@ -198,7 +198,7 @@ fn integer_condition(value: &Json, names: &[&str]) -> Answer<String> {
 struct Lower<'a> {
     module: &'a Module,
     entry: &'a str,
-    simulated: bool,
+    target: Option<&'a str>,
     imports: BTreeSet<CommandImport>,
     pending: BTreeSet<String>,
     records: BTreeMap<Layout, String>,
@@ -208,11 +208,11 @@ struct Lower<'a> {
 }
 
 impl<'a> Lower<'a> {
-    fn new(module: &'a Module, entry: &'a str, simulated: bool) -> Self {
+    fn new(module: &'a Module, entry: &'a str, target: Option<&'a str>) -> Self {
         Self {
             module,
             entry,
-            simulated,
+            target,
             imports: BTreeSet::new(),
             pending: BTreeSet::from([entry.to_owned()]),
             records: BTreeMap::new(),
@@ -234,10 +234,11 @@ impl<'a> Lower<'a> {
                 .map_err(|error| format!("E_AOT_LOWER: {name}: {error}"))?;
             self.declarations.push(declaration);
         }
-        for import in &self.imports {
+        let imports = std::mem::take(&mut self.imports);
+        for &import in &imports {
             // Program's typed call representation gives each import a signature.
             // The command backend keeps these calls opaque and binds native code.
-            let argument_kind = if *import == CommandImport::Require {
+            let argument_kind = if import == CommandImport::Require {
                 "Bool"
             } else {
                 "Int"
@@ -245,10 +246,9 @@ impl<'a> Lower<'a> {
             let parameters = (0..import.arguments())
                 .map(|index| json!([format!("argument{index}"), argument_kind]))
                 .collect::<Vec<_>>();
-            let (output, stub) = match import {
-                CommandImport::Save | CommandImport::Require => ("Bool", json!(false)),
-                _ => ("Int", integer(0)),
-            };
+            let layout = command_layout(import.result());
+            let output = self.kind(&layout)?;
+            let stub = self.zero(&layout)?;
             self.declarations.push(json!([
                 "fn",
                 import.symbol(),
@@ -259,7 +259,7 @@ impl<'a> Lower<'a> {
         }
         let module = json!(["amber-ir-v1", "verified", "application", self.declarations]);
         let bytes = serde_json::to_vec(&module).map_err(|error| error.to_string())?;
-        Ok((Program::read(&bytes)?, self.imports))
+        Ok((Program::read(&bytes)?, imports))
     }
 
     fn function(&self, name: &str) -> Answer<&'a Function> {
@@ -278,7 +278,11 @@ impl<'a> Lower<'a> {
         if function.foreign.is_some()
             || function.scenario.is_some()
             || function.effects.iter().any(|effect| {
-                !self.simulated || !matches!(effect.as_str(), "Clock" | "Random" | "Storage")
+                !matches!(
+                    (self.target, effect.as_str()),
+                    (Some(_), "Clock" | "Random" | "Storage")
+                        | (Some("wasm32-wasip3"), "Network" | "Process")
+                )
             })
         {
             return Err("unsupported effects in a direct verified build".into());
@@ -295,7 +299,7 @@ impl<'a> Lower<'a> {
         }
         let mut body = Vec::new();
         if reads_storage(&function.requires) {
-            if !self.simulated {
+            if self.target.is_none() {
                 return Err("storage-dependent preconditions require a JSON command".into());
             }
             let condition = self.expression(&function.requires, &scope, Some(&bool_layout()))?;
@@ -430,7 +434,7 @@ impl<'a> Lower<'a> {
                 })
             }
             ("call", [name, args @ ..]) => self.call(string(name)?, args, scope),
-            ("state" | "old_state", [key]) if self.simulated => {
+            ("state" | "old_state", [key]) if self.target.is_some() => {
                 let key = self.expression(key, scope, Some(&int_layout()))?;
                 let state = CommandImport::State;
                 self.imports.insert(state);
@@ -439,14 +443,9 @@ impl<'a> Lower<'a> {
                     json!(["call", ["get", state.symbol()], key.code]),
                 ))
             }
-            ("effect", [effect, arguments @ ..]) if self.simulated => {
-                let import = match string(effect)? {
-                    "sim.now" => CommandImport::Clock,
-                    "sim.roll" => CommandImport::Random,
-                    "sim.load" => CommandImport::Load,
-                    "sim.save" => CommandImport::Save,
-                    _ => return Err("unsupported direct verified effect".into()),
-                };
+            ("effect", [effect, arguments @ ..]) if self.target.is_some() => {
+                let import = CommandImport::from_effect(string(effect)?)
+                    .ok_or("unsupported direct verified effect")?;
                 if arguments.len() != import.arguments() {
                     return Err("incorrect direct effect arity".into());
                 }
@@ -455,11 +454,7 @@ impl<'a> Lower<'a> {
                     call.push(self.expression(argument, scope, Some(&int_layout()))?.code);
                 }
                 self.imports.insert(import);
-                let layout = if import == CommandImport::Save {
-                    bool_layout()
-                } else {
-                    int_layout()
-                };
+                let layout = command_layout(import.result());
                 Ok(typed(&layout, Json::Array(call)))
             }
             ("inline", [names, args, body]) => {
@@ -951,6 +946,31 @@ fn bool_layout() -> Layout {
 
 fn int_layout() -> Layout {
     Layout::Scalar("Int".into())
+}
+
+fn command_layout(result: CommandResult) -> Layout {
+    match result {
+        CommandResult::Int => int_layout(),
+        CommandResult::Bool => bool_layout(),
+        CommandResult::OptionInt => Layout::Enum {
+            variants: BTreeMap::from([
+                (
+                    "None".into(),
+                    Constructor {
+                        symbol: "amber_none".into(),
+                        fields: vec![],
+                    },
+                ),
+                (
+                    "Some".into(),
+                    Constructor {
+                        symbol: "amber_some".into(),
+                        fields: vec![int_layout()],
+                    },
+                ),
+            ]),
+        },
+    }
 }
 
 fn array(value: &Json) -> Answer<&[Json]> {

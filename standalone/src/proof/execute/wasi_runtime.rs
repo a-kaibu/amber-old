@@ -2,7 +2,7 @@ use super::direct::WasiDescriptor;
 use super::simulation::{EffectSources, FaultPlan, Recording, Simulation, Storage};
 use super::{Json, Layout, Value, encode, plan};
 use crate::application::{Options, Request};
-use crate::ir::{Answer, CommandImport};
+use crate::ir::{Answer, COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -24,9 +24,6 @@ pub(crate) fn run() -> Answer<()> {
         .map(PathBuf::from)
         .collect::<Vec<_>>();
     let options = Options::parse(&options)?;
-    if options.sources.udp.is_some() {
-        return Err("E_NETWORK: the AOT command does not support UDP".into());
-    }
     if options.storage.is_some() && options.replay.is_some() {
         return Err("E_STORAGE: --storage and --replay cannot be combined".into());
     }
@@ -126,6 +123,7 @@ fn invoke(
     let mut context = Context {
         simulation: &mut simulation,
         failure: None,
+        payload: 0,
     };
     unsafe {
         amber_invoke(
@@ -151,6 +149,7 @@ fn invoke(
 struct Context<'a, 'replay> {
     simulation: &'a mut Simulation<'replay>,
     failure: Option<String>,
+    payload: i64,
 }
 
 #[unsafe(no_mangle)]
@@ -159,36 +158,46 @@ unsafe extern "C" fn amber_command_effect(
     operation: i32,
     key: i64,
     argument: i64,
+    third: i64,
 ) -> i64 {
     // The generated call runs synchronously with exclusive access for the
     // duration of amber_invoke. It never returns this pointer to the host.
     let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
-    if operation == -1 {
-        return i64::from(context.failure.is_some());
+    match operation {
+        COMMAND_FAILED => return i64::from(context.failure.is_some()),
+        COMMAND_PAYLOAD => return context.payload,
+        _ => {}
     }
-    let result = match operation {
-        tag if tag == CommandImport::Clock as i32 => context.simulation.effect("sim.now", vec![]),
-        tag if tag == CommandImport::Random as i32 => context.simulation.effect("sim.roll", vec![]),
-        tag if tag == CommandImport::Load as i32 => context
-            .simulation
-            .effect("sim.load", vec![Value::Int(key.into())]),
-        tag if tag == CommandImport::Save as i32 => context.simulation.effect(
-            "sim.save",
-            vec![Value::Int(key.into()), Value::Int(argument.into())],
-        ),
-        tag if tag == CommandImport::State as i32 => {
-            Ok(Value::Int(context.simulation.stored(&key.into())))
-        }
-        tag if tag == CommandImport::Require as i32 && key == 1 => Ok(Value::Bool(true)),
-        tag if tag == CommandImport::Require as i32 => {
+    context.payload = 0;
+    let result = match CommandImport::from_operation(operation) {
+        Some(CommandImport::State) => Ok(Value::Int(context.simulation.stored(&key.into()))),
+        Some(CommandImport::Require) if key == 1 => Ok(Value::Bool(true)),
+        Some(CommandImport::Require) => {
             Err("E_PRECONDITION: argument violates refinement or precondition".into())
         }
-        _ => Err("invalid native command effect".into()),
+        Some(import) => context.simulation.effect(
+            import.effect().expect("simulation effect"),
+            [key, argument, third]
+                .into_iter()
+                .take(import.arguments())
+                .map(|word| Value::Int(word.into()))
+                .collect(),
+        ),
+        None => Err("invalid native command effect".into()),
     }
     .and_then(|value| match value {
         Value::Int(value) => i64::try_from(value)
             .map_err(|_| "E_EFFECT_RANGE: effect result exceeds signed 64 bits".into()),
         Value::Bool(value) => Ok(i64::from(value)),
+        Value::Variant(symbol, fields) => match (symbol.as_str(), fields.as_slice()) {
+            ("amber_none", []) => Ok(0),
+            ("amber_some", [Value::Int(value)]) => {
+                context.payload = i64::try_from(value)
+                    .map_err(|_| "E_EFFECT_RANGE: effect payload exceeds signed 64 bits")?;
+                Ok(1)
+            }
+            _ => Err("invalid native command option result".into()),
+        },
         _ => Err("invalid native command effect result".into()),
     });
     result.unwrap_or_else(|error| {

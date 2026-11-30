@@ -169,19 +169,28 @@ fn check_constants(
 impl Bounds<'_> {
     fn call(&mut self, index: usize, arguments: Vec<Range>, depth: usize) -> Answer<Vec<Range>> {
         if let Some(import) = self.module.imports.get(&index) {
-            let (low, high) = match import {
-                CommandImport::Clock => (1_700_000_000, i64::MAX),
-                CommandImport::Random => (0, 99),
-                CommandImport::Load | CommandImport::State => (i64::MIN, i64::MAX),
-                CommandImport::Save => (0, 1),
-                CommandImport::Require => (1, 1),
+            let intervals: &[(i64, i64)] = match import {
+                CommandImport::Clock => &[(1_700_000_000, i64::MAX)],
+                CommandImport::Random => &[(0, 99)],
+                CommandImport::Load | CommandImport::State => &[(i64::MIN, i64::MAX)],
+                CommandImport::Save
+                | CommandImport::Send
+                | CommandImport::Alive
+                | CommandImport::PutLocal => &[(0, 1)],
+                CommandImport::Receive | CommandImport::GetLocal => &[(0, 1), (i64::MIN, i64::MAX)],
+                CommandImport::Require => &[(1, 1)],
             };
-            let range = Range {
-                low: low.into(),
-                high: high.into(),
-            };
-            self.required = self.required.max(range.bits());
-            return Ok(vec![range]);
+            return Ok(intervals
+                .iter()
+                .map(|&(low, high)| {
+                    let range = Range {
+                        low: low.into(),
+                        high: high.into(),
+                    };
+                    self.required = self.required.max(range.bits());
+                    range
+                })
+                .collect());
         }
         let name = &self.program.symbols.signatures[index].name;
         let function = &self.module.functions[&index];

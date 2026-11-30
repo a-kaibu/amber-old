@@ -247,8 +247,11 @@ impl<'a> Simulation<'a> {
             },
             |recording| recording.network,
         );
-        if cfg!(all(feature = "wasi-command-runtime", target_os = "wasi"))
-            && network == Network::Udp
+        if cfg!(all(
+            feature = "wasi-command-runtime",
+            not(feature = "wasi-command-network"),
+            target_os = "wasi"
+        )) && network == Network::Udp
         {
             return Err("E_NETWORK: the AOT command does not support UDP".into());
         }

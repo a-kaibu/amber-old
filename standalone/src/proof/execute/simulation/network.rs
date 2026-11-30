@@ -19,7 +19,11 @@ impl Network {
 
 #[cfg(not(any(
     all(target_arch = "wasm32", target_os = "unknown"),
-    all(feature = "wasi-command-runtime", target_os = "wasi")
+    all(
+        feature = "wasi-command-runtime",
+        not(feature = "wasi-command-network"),
+        target_os = "wasi"
+    )
 )))]
 mod host {
     use super::*;
@@ -157,7 +161,11 @@ pub(super) use host::Udp;
 
 #[cfg(any(
     all(target_arch = "wasm32", target_os = "unknown"),
-    all(feature = "wasi-command-runtime", target_os = "wasi")
+    all(
+        feature = "wasi-command-runtime",
+        not(feature = "wasi-command-network"),
+        target_os = "wasi"
+    )
 ))]
 mod host {
     use super::*;

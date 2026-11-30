@@ -32,10 +32,10 @@ pub(in crate::ir) fn emit(
         .iter()
         .map(|(&index, &import)| {
             let address = prefix.len();
-            append_import(&mut prefix, import);
-            (index, address)
+            append_import(&mut prefix, import)?;
+            Ok((index, address))
         })
-        .collect();
+        .collect::<Answer<_>>()?;
     let checked = prefix.len();
     relocate(&mut prefix, name_reference, label)?;
     relocate(&mut prefix, output_reference, output)?;
@@ -77,7 +77,7 @@ fn adjust_stack(code: &mut Vec<u8>, operation: u8, words: usize) {
     }
 }
 
-fn append_import(prefix: &mut Vec<u8>, import: CommandImport) {
+fn append_import(prefix: &mut Vec<u8>, import: CommandImport) -> Answer<()> {
     // Amber uses its own stack ABI. Align it before calling the runner's C ABI.
     prefix.extend([0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xe4, 0xf0]); // push rbp; mov rbp,rsp; and rsp,-16
     prefix.extend([0x4c, 0x89, 0xe7]); // mov rdi, r12 (runtime context)
@@ -95,8 +95,14 @@ fn append_import(prefix: &mut Vec<u8>, import: CommandImport) {
         CommandImport::Save => 24,
         CommandImport::State => 32,
         CommandImport::Require => 40,
+        _ => {
+            return Err(
+                "E_AOT_ENTRY: network and process effects currently require WASI Preview 3".into(),
+            );
+        }
     };
     prefix.extend([0x41, 0xff, 0x54, 0x24, offset, 0xc9, 0xc3]); // call [r12 + offset]; leave; ret
+    Ok(())
 }
 
 fn conditions(code: &mut Vec<u8>, guard: &IntegerGuard) -> Answer<()> {

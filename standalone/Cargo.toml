@@ -8,6 +8,7 @@ bundled-z3 = []
 browser = []
 application-runtime = []
 wasi-command-runtime = []
+wasi-command-network = ["wasi-command-runtime"]
 
 [dependencies]
 num-bigint = "0.4"
