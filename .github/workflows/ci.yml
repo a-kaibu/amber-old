@@ -944,6 +944,11 @@ jobs:
           python3 standalone/tests/schedule-command.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Link and replay checked foreign calls in AOT commands
+        run: |
+          python3 standalone/tests/foreign-command.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Fold identical functions in all direct target formats
         run: |
           set -eu

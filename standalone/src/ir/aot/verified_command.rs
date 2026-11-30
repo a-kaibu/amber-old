@@ -8,7 +8,11 @@ pub(in crate::ir) fn emit(
     command: &VerifiedCommand<'_>,
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    let arity = command.guard.arity;
+    let guard = command
+        .guard
+        .as_ref()
+        .ok_or("missing fixed-width command guard")?;
+    let arity = guard.arity;
     let words = module.functions[&module.entry].returns.len();
     let mut prefix = Vec::new();
     let entry = reference(&mut prefix, &[0x48, 0x8d, 0x3d]); // lea rdi, [rip + checked]
@@ -41,7 +45,7 @@ pub(in crate::ir) fn emit(
     relocate(&mut prefix, output_reference, output)?;
     relocate(&mut prefix, entry, checked)?;
     prefix.extend([0x49, 0x89, 0xd2]); // mov r10, rdx (guards also use rdx)
-    conditions(&mut prefix, &command.guard)?;
+    conditions(&mut prefix, guard)?;
     prefix.extend([0x4c, 0x89, 0xd2]); // restore rdx (runtime context)
     let result = entry_abi(&mut prefix, arity, words);
     let code = x86_code::emit_entry(module, prefix, &result, &imports, Width::Word, encoder)?;

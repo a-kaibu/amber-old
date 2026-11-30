@@ -15,27 +15,34 @@ struct Typed {
 type Bindings = Vec<Json>;
 type Scope = BTreeMap<String, Typed>;
 
+mod foreign;
 mod output;
+pub(super) use foreign::ForeignCall;
 mod parallel;
 
 pub(crate) struct VerifiedCommand<'a> {
     pub name: &'a str,
-    pub guard: IntegerGuard,
+    pub guard: Option<IntegerGuard>,
+    pub arity: usize,
     pub imports: BTreeSet<CommandImport>,
     pub output: Vec<u8>,
     pub fault_safe: bool,
     layout: &'a Layout,
+    precise_inputs: Option<Vec<Layout>>,
+    foreign: Vec<ForeignCall>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct CommandDescriptor {
     pub name: String,
-    pub guard: Vec<Vec<crate::proof::integer_guard::Inequality>>,
+    pub guard: Option<Vec<Vec<crate::proof::integer_guard::Inequality>>>,
     pub arity: usize,
     pub words: usize,
     pub output: Layout,
     pub fault_safe: bool,
     pub integer_constants: Option<Vec<String>>,
+    pub precise_inputs: Option<Vec<Layout>>,
+    pub foreign: Vec<ForeignCall>,
 }
 
 impl VerifiedCommand<'_> {
@@ -46,17 +53,20 @@ impl VerifiedCommand<'_> {
     ) -> Answer<Vec<u8>> {
         serde_json::to_vec(&CommandDescriptor {
             name: self.name.to_owned(),
-            arity: self.guard.arity,
+            arity: self.arity,
             words,
             output: self.layout.clone(),
-            guard: self
-                .guard
-                .branches
-                .iter()
-                .map(|branch| branch.rows.clone())
-                .collect(),
+            guard: self.guard.as_ref().map(|guard| {
+                guard
+                    .branches
+                    .iter()
+                    .map(|branch| branch.rows.clone())
+                    .collect()
+            }),
             fault_safe: self.fault_safe,
             integer_constants: integer_constants.map(<[String]>::to_vec),
+            precise_inputs: self.precise_inputs.clone(),
+            foreign: self.foreign.clone(),
         })
         .map_err(|error| error.to_string())
     }
@@ -85,7 +95,13 @@ impl Executable {
         let Some((entry, main)) = choice else {
             return Ok(None);
         };
-        if selected.is_none() && main.parameters.is_empty() && main.layout == bool_layout() {
+        let precise =
+            main.foreign.is_some() || main.effects.iter().any(|effect| effect == "Foreign");
+        if !precise
+            && selected.is_none()
+            && main.parameters.is_empty()
+            && main.layout == bool_layout()
+        {
             return Ok(None);
         }
         let name = main.label.as_deref().ok_or("missing command name")?;
@@ -99,27 +115,39 @@ impl Executable {
         {
             return Err("E_AOT_ENTRY: use --entry to select a public JSON command".into());
         }
-        if main
+        let inputs = main
             .parameters
             .iter()
-            .any(|parameter| parameter.layout != int_layout())
+            .map(|parameter| parameter.layout.clone())
+            .collect::<Vec<_>>();
+        if inputs
+            .iter()
+            .any(|layout| *layout != int_layout() && !(precise && *layout == bool_layout()))
         {
-            return Err("E_AOT_ENTRY: JSON command parameters must be Int".into());
+            return Err("E_AOT_ENTRY: unsupported JSON command parameter type".into());
         }
         let output = output::describe(&main.layout)?;
-        let names = main
-            .parameters
-            .iter()
-            .map(|parameter| parameter.name.as_str())
-            .collect::<Vec<_>>();
-        let requirement = if reads_storage(&main.requires) {
-            argument_guard(&main.requires, &names)
+        let guard = if precise {
+            None
         } else {
-            integer_condition(&main.requires, &names)?
+            let names = main
+                .parameters
+                .iter()
+                .map(|parameter| parameter.name.as_str())
+                .collect::<Vec<_>>();
+            let requirement = if reads_storage(&main.requires) {
+                argument_guard(&main.requires, &names)
+            } else {
+                integer_condition(&main.requires, &names)?
+            };
+            let predicate = format!("(and {} {requirement})", main.domain);
+            Some(IntegerGuard::compile(&names, &predicate)?)
         };
-        let predicate = format!("(and {} {requirement})", main.domain);
-        let guard = IntegerGuard::compile(&names, &predicate)?;
-        let (program, imports) = Lower::new(&self.0, entry, Some(target)).program()?;
+        let Lowered {
+            program,
+            imports,
+            foreign,
+        } = Lower::new(&self.0, entry, Some(target), precise).program()?;
         let command = VerifiedCommand {
             name,
             guard,
@@ -127,6 +155,9 @@ impl Executable {
             output,
             fault_safe: main.fault_safe != Some(false),
             layout: &main.layout,
+            arity: inputs.len(),
+            precise_inputs: precise.then_some(inputs),
+            foreign,
         };
         program
             .emit_verified_command(target, &command, compiler, cache)
@@ -140,9 +171,9 @@ impl Executable {
         if !main.parameters.is_empty() || main.layout != bool_layout() {
             return Err("a verified AOT project needs a public main() -> Bool".into());
         }
-        Lower::new(&self.0, entry, None)
+        Lower::new(&self.0, entry, None, false)
             .program()
-            .map(|(program, _)| program)
+            .map(|lowered| lowered.program)
     }
 }
 
@@ -202,10 +233,19 @@ fn integer_condition(value: &Json, names: &[&str]) -> Answer<String> {
     }
 }
 
+struct Lowered {
+    program: Program,
+    imports: BTreeSet<CommandImport>,
+    foreign: Vec<ForeignCall>,
+}
+
 struct Lower<'a> {
     module: &'a Module,
     entry: &'a str,
     target: Option<&'a str>,
+    precise: bool,
+    foreign: Vec<ForeignCall>,
+    portable_library: bool,
     imports: BTreeSet<CommandImport>,
     pending: BTreeSet<String>,
     records: BTreeMap<Layout, String>,
@@ -215,11 +255,14 @@ struct Lower<'a> {
 }
 
 impl<'a> Lower<'a> {
-    fn new(module: &'a Module, entry: &'a str, target: Option<&'a str>) -> Self {
+    fn new(module: &'a Module, entry: &'a str, target: Option<&'a str>, precise: bool) -> Self {
         Self {
             module,
             entry,
             target,
+            precise,
+            foreign: Vec::new(),
+            portable_library: false,
             imports: BTreeSet::new(),
             pending: BTreeSet::from([entry.to_owned()]),
             records: BTreeMap::new(),
@@ -229,7 +272,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn program(mut self) -> Answer<(Program, BTreeSet<CommandImport>)> {
+    fn program(mut self) -> Answer<Lowered> {
         let mut visited = BTreeSet::new();
         while let Some(name) = self.pending.pop_first() {
             if !visited.insert(name.clone()) {
@@ -245,13 +288,11 @@ impl<'a> Lower<'a> {
         for &import in &imports {
             // Program's typed call representation gives each import a signature.
             // The command backend keeps these calls opaque and binds native code.
-            let argument_kind = if import == CommandImport::Require {
-                "Bool"
-            } else {
-                "Int"
-            };
-            let parameters = (0..import.arguments())
-                .map(|index| json!([format!("argument{index}"), argument_kind]))
+            let parameters = import
+                .argument_kinds()
+                .iter()
+                .enumerate()
+                .map(|(index, kind)| json!([format!("argument{index}"), kind]))
                 .collect::<Vec<_>>();
             let layout = command_layout(import.result());
             let output = self.kind(&layout)?;
@@ -266,7 +307,11 @@ impl<'a> Lower<'a> {
         }
         let module = json!(["amber-ir-v1", "verified", "application", self.declarations]);
         let bytes = serde_json::to_vec(&module).map_err(|error| error.to_string())?;
-        Ok((Program::read(&bytes)?, imports))
+        Ok(Lowered {
+            program: Program::read(&bytes)?,
+            imports,
+            foreign: self.foreign,
+        })
     }
 
     fn function(&self, name: &str) -> Answer<&'a Function> {
@@ -282,15 +327,14 @@ impl<'a> Lower<'a> {
     }
 
     fn declare(&mut self, name: &str, function: &Function) -> Answer<Json> {
-        if function.foreign.is_some()
-            || function.scenario.is_some()
+        if function.scenario.is_some()
             || function.effects.iter().any(|effect| {
                 !matches!(
                     (self.target, effect.as_str()),
                     (Some(_), "Clock" | "Random" | "Storage")
                         | (
                             Some("wasm32-wasip3" | "x86_64-linux"),
-                            "Network" | "Process" | "Schedule"
+                            "Network" | "Process" | "Schedule" | "Foreign"
                         )
                 )
             })
@@ -308,20 +352,29 @@ impl<'a> Lower<'a> {
             parameters.push(json!([parameter.name, kind]));
         }
         let mut body = Vec::new();
-        if reads_storage(&function.requires) {
+        if function.foreign.is_some() || (name == self.entry && self.precise) {
+            let condition = self.contract(&function.domain, &function.requires, &scope)?;
+            body.push(json!([
+                "let",
+                "$aot.requires",
+                self.command_call(CommandImport::Require, [condition])
+            ]));
+        } else if reads_storage(&function.requires) {
             if self.target.is_none() {
                 return Err("storage-dependent preconditions require a JSON command".into());
             }
             let condition = self.expression(&function.requires, &scope, Some(&bool_layout()))?;
-            let require = CommandImport::Require;
-            self.imports.insert(require);
             body.push(json!([
                 "let",
                 "$aot.requires",
-                ["call", ["get", require.symbol()], condition.code]
+                self.command_call(CommandImport::Require, [condition.code])
             ]));
         }
-        let (bindings, result) = self.body(&function.body, &mut scope, Some(&function.layout))?;
+        let (bindings, result) = match &function.foreign {
+            Some(foreign) if self.precise => self.foreign_body(function, foreign, scope)?,
+            Some(_) => return Err("unsupported checked foreign call in this build".into()),
+            None => self.body(&function.body, &mut scope, Some(&function.layout))?,
+        };
         body.extend(
             bindings
                 .iter()

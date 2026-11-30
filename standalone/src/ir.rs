@@ -31,6 +31,14 @@ pub(crate) enum CommandImport {
     PutLocal,
     StartGroup,
     Schedule,
+    ForeignBegin,
+    ForeignIntArg,
+    ForeignBoolArg,
+    ForeignReplay,
+    ForeignIntRead,
+    ForeignBoolRead,
+    ForeignIntCommit,
+    ForeignBoolCommit,
 }
 
 pub(crate) const COMMAND_FAILED: i32 = -1;
@@ -44,7 +52,7 @@ pub(crate) enum CommandResult {
 }
 
 impl CommandImport {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 21] = [
         Self::Clock,
         Self::Random,
         Self::Load,
@@ -58,6 +66,14 @@ impl CommandImport {
         Self::PutLocal,
         Self::StartGroup,
         Self::Schedule,
+        Self::ForeignBegin,
+        Self::ForeignIntArg,
+        Self::ForeignBoolArg,
+        Self::ForeignReplay,
+        Self::ForeignIntRead,
+        Self::ForeignBoolRead,
+        Self::ForeignIntCommit,
+        Self::ForeignBoolCommit,
     ];
 
     pub(crate) fn symbol(self) -> &'static str {
@@ -75,6 +91,14 @@ impl CommandImport {
             Self::PutLocal => "__amber_aot_put_local",
             Self::StartGroup => "__amber_aot_start_group",
             Self::Schedule => "__amber_aot_schedule",
+            Self::ForeignBegin => "__amber_aot_foreign_begin",
+            Self::ForeignIntArg => "__amber_aot_foreign_int_arg",
+            Self::ForeignBoolArg => "__amber_aot_foreign_bool_arg",
+            Self::ForeignReplay => "__amber_aot_foreign_replay",
+            Self::ForeignIntRead => "__amber_aot_foreign_int_read",
+            Self::ForeignBoolRead => "__amber_aot_foreign_bool_read",
+            Self::ForeignIntCommit => "__amber_aot_foreign_int_commit",
+            Self::ForeignBoolCommit => "__amber_aot_foreign_bool_commit",
         }
     }
 
@@ -89,7 +113,7 @@ impl CommandImport {
             Self::Alive => "sim.alive",
             Self::GetLocal => "sim.get_local",
             Self::PutLocal => "sim.put_local",
-            Self::State | Self::Require | Self::StartGroup | Self::Schedule => return None,
+            _ => return None,
         })
     }
 
@@ -104,13 +128,30 @@ impl CommandImport {
         Self::ALL.into_iter().find(|&import| import as i32 == tag)
     }
 
-    pub(crate) fn arguments(self) -> usize {
+    pub(crate) fn argument_kinds(self) -> &'static [&'static str] {
         match self {
-            Self::Clock | Self::Random | Self::StartGroup => 0,
-            Self::Load | Self::State | Self::Require | Self::Receive | Self::Alive => 1,
-            Self::Save | Self::GetLocal => 2,
-            Self::Send | Self::PutLocal | Self::Schedule => 3,
+            Self::Clock
+            | Self::Random
+            | Self::StartGroup
+            | Self::ForeignReplay
+            | Self::ForeignIntRead
+            | Self::ForeignBoolRead => &[],
+            Self::Require | Self::ForeignBoolArg => &["Bool"],
+            Self::Load
+            | Self::State
+            | Self::Receive
+            | Self::Alive
+            | Self::ForeignBegin
+            | Self::ForeignIntArg => &["Int"],
+            Self::Save | Self::GetLocal => &["Int", "Int"],
+            Self::ForeignIntCommit => &["Int", "Bool"],
+            Self::ForeignBoolCommit => &["Bool", "Bool"],
+            Self::Send | Self::PutLocal | Self::Schedule => &["Int", "Int", "Int"],
         }
+    }
+
+    pub(crate) fn arguments(self) -> usize {
+        self.argument_kinds().len()
     }
 
     pub(crate) fn result(self) -> CommandResult {
@@ -120,24 +161,38 @@ impl CommandImport {
             | Self::Load
             | Self::State
             | Self::StartGroup
-            | Self::Schedule => CommandResult::Int,
-            Self::Save | Self::Require | Self::Send | Self::Alive | Self::PutLocal => {
-                CommandResult::Bool
-            }
+            | Self::Schedule
+            | Self::ForeignIntRead => CommandResult::Int,
             Self::Receive | Self::GetLocal => CommandResult::OptionInt,
+            _ => CommandResult::Bool,
         }
     }
 
     pub(crate) fn needs_shared_runner(self) -> bool {
+        self.is_foreign()
+            || matches!(
+                self,
+                Self::Send
+                    | Self::Receive
+                    | Self::Alive
+                    | Self::GetLocal
+                    | Self::PutLocal
+                    | Self::StartGroup
+                    | Self::Schedule
+            )
+    }
+
+    pub(crate) fn is_foreign(self) -> bool {
         matches!(
             self,
-            Self::Send
-                | Self::Receive
-                | Self::Alive
-                | Self::GetLocal
-                | Self::PutLocal
-                | Self::StartGroup
-                | Self::Schedule
+            Self::ForeignBegin
+                | Self::ForeignIntArg
+                | Self::ForeignBoolArg
+                | Self::ForeignReplay
+                | Self::ForeignIntRead
+                | Self::ForeignBoolRead
+                | Self::ForeignIntCommit
+                | Self::ForeignBoolCommit
         )
     }
 }
@@ -532,10 +587,13 @@ impl Program {
         }
         let entry = self.symbols.lookup_function("a_main")?;
         let signature = &self.symbols.signatures[entry];
-        if signature.inputs.len() != command.guard.arity
-            || signature.inputs.iter().any(|input| input.kind != Kind::Int)
+        if signature.inputs.len() != command.arity
+            || signature
+                .inputs
+                .iter()
+                .any(|input| !matches!(input.kind, Kind::Bool | Kind::Int))
         {
-            return Err("E_AOT_ENTRY: expected an integer command entry".into());
+            return Err("E_AOT_ENTRY: expected a scalar command entry".into());
         }
         let imports = command
             .imports
@@ -543,7 +601,7 @@ impl Program {
             .map(|&import| Ok((self.symbols.lookup_function(import.symbol())?, import)))
             .collect::<Answer<BTreeMap<_, _>>>()?;
         let mut module = ssa::Module::lower_with_imports(self, entry, imports)?;
-        if command.imports.contains(&CommandImport::Schedule) {
+        if command.guard.is_none() || command.imports.contains(&CommandImport::Schedule) {
             aot::integer_words::lower(&mut module)?;
         } else {
             aot::bounds::check_inputs(
@@ -551,6 +609,8 @@ impl Program {
                 &module,
                 command
                     .guard
+                    .as_ref()
+                    .expect("fixed-width command guard")
                     .branches
                     .iter()
                     .map(|branch| branch.ranges.as_slice()),
@@ -559,11 +619,12 @@ impl Program {
         let encoder = aot::Encoder { compiler, cache };
         if target == "wasm32-wasip3" {
             aot::wasi_command::emit(&module, command, &encoder)
-        } else if module
-            .imports
-            .values()
-            .copied()
-            .any(CommandImport::needs_shared_runner)
+        } else if command.guard.is_none()
+            || module
+                .imports
+                .values()
+                .copied()
+                .any(CommandImport::needs_shared_runner)
         {
             aot::native_command::emit(&module, command, &encoder)
         } else {

@@ -1,6 +1,8 @@
-use super::direct::CommandDescriptor;
+use super::direct::{CommandDescriptor, ForeignCall};
+use foreign::Pending;
+mod foreign;
 use super::simulation::{EffectSources, FaultPlan, Recording, Simulation, Storage};
-use super::{Json, Layout, Value, encode, plan};
+use super::{Json, Layout, Value, decode, encode, plan};
 use crate::application::{Options, Request};
 use crate::ir::command_arithmetic::Arithmetic;
 use crate::ir::{Answer, COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
@@ -43,15 +45,26 @@ pub(crate) fn run() -> Answer<()> {
     if arguments.len() != descriptor.arity {
         return Err(format!("E_INPUT: expected {} arguments", descriptor.arity));
     }
-    let arguments = arguments
-        .iter()
-        .map(|value| {
-            value
-                .as_number()
-                .and_then(|integer| integer.as_i64())
-                .ok_or("E_INPUT: expected a signed 64-bit JSON integer".into())
-        })
-        .collect::<Answer<Vec<_>>>()?;
+    let arguments = if let Some(inputs) = &descriptor.precise_inputs {
+        arguments
+            .into_iter()
+            .zip(inputs)
+            .map(|(input, layout)| {
+                decode(input, layout).map_err(|error| format!("E_INPUT: {error}"))
+            })
+            .collect::<Answer<Vec<_>>>()?
+    } else {
+        arguments
+            .iter()
+            .map(|value| {
+                value
+                    .as_number()
+                    .and_then(|integer| integer.as_i64())
+                    .map(|word| Value::Int(word.into()))
+                    .ok_or("E_INPUT: expected a signed 64-bit JSON integer".into())
+            })
+            .collect::<Answer<Vec<_>>>()?
+    };
     let replay = options
         .replay
         .map(|path| Recording::parse(&crate::read(path)?))
@@ -99,7 +112,7 @@ pub(crate) fn run() -> Answer<()> {
 
 fn invoke(
     descriptor: &CommandDescriptor,
-    arguments: &[i64],
+    arguments: &[Value],
     seed: u32,
     faults: FaultPlan,
     replay: Option<&Recording>,
@@ -123,19 +136,24 @@ fn invoke(
     if integers.is_none() {
         simulation.check_word_storage()?;
     }
-    let admitted = descriptor.guard.iter().any(|branch| {
-        branch.iter().all(|row| {
-            let sum = row
-                .terms
-                .iter()
-                .try_fold(0i128, |sum, &(index, coefficient)| {
-                    sum.checked_add(i128::from(*arguments.get(index)?) * i128::from(coefficient))
-                });
-            sum.is_some_and(|value| value <= row.bound)
-        })
-    });
-    if !admitted {
-        return Err("E_PRECONDITION: arguments violate the verified input contract".into());
+    if let Some(guard) = &descriptor.guard {
+        let admitted = guard.iter().any(|branch| {
+            branch.iter().all(|row| {
+                let sum = row
+                    .terms
+                    .iter()
+                    .try_fold(0i128, |sum, &(index, coefficient)| {
+                        let Value::Int(value) = arguments.get(index)? else {
+                            return None;
+                        };
+                        sum.checked_add(i128::try_from(value).ok()? * i128::from(coefficient))
+                    });
+                sum.is_some_and(|value| value <= row.bound)
+            })
+        });
+        if !admitted {
+            return Err("E_PRECONDITION: arguments violate the verified input contract".into());
+        }
     }
     let mut output = vec![0; descriptor.words];
     let mut context = Context {
@@ -143,10 +161,13 @@ fn invoke(
         failure: None,
         payload: 0,
         integers,
+        foreign: &descriptor.foreign,
+        pending: None,
     };
     let arguments = arguments
         .iter()
-        .map(|&word| context.encode_word(word.into()))
+        .cloned()
+        .map(|argument| context.encode_result(argument))
         .collect::<Answer<Vec<_>>>()?;
     unsafe {
         amber_invoke(
@@ -174,6 +195,8 @@ struct Context<'a, 'replay> {
     failure: Option<String>,
     payload: i64,
     integers: Option<Vec<BigInt>>,
+    foreign: &'a [ForeignCall],
+    pending: Option<Pending<'a>>,
 }
 
 impl Context<'_, '_> {
@@ -233,6 +256,7 @@ impl Context<'_, '_> {
                         .into(),
                 ))
             }
+            Some(import) if import.is_foreign() => self.foreign_operation(import, words),
             Some(import) => {
                 let arguments = words
                     .into_iter()

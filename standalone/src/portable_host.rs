@@ -26,3 +26,39 @@ pub fn run(entry: &str, arguments: Vec<BigInt>) -> Answer<BigInt> {
         library.integer_entry(entry, arguments)
     })
 }
+
+pub(crate) fn link_symbol(name: &str) -> String {
+    format!("$portable.{name}")
+}
+
+pub(crate) fn link_declarations() -> Answer<Vec<serde_json::Value>> {
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    fn namespace(value: &mut Value, symbols: &BTreeSet<String>) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(|item| namespace(item, symbols)),
+            Value::String(text) if symbols.contains(text) => *text = link_symbol(text),
+            _ => {}
+        }
+    }
+
+    let mut module: Value = serde_json::from_slice(BITS)
+        .map_err(|error| format!("invalid portable math/bits IR: {error}"))?;
+    let declarations = module[3]
+        .as_array_mut()
+        .ok_or("missing portable math/bits declarations")?;
+    let symbols = declarations
+        .iter()
+        .map(|declaration| {
+            declaration[1]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or("missing portable math/bits symbol")
+        })
+        .collect::<Result<_, _>>()?;
+    for declaration in declarations.iter_mut() {
+        namespace(declaration, &symbols);
+    }
+    Ok(std::mem::take(declarations))
+}

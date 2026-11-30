@@ -75,20 +75,8 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
             ));
         }
         let arguments = args.iter().map(scalar_json).collect::<Answer<Vec<_>>>()?;
-        let outcome = self.simulation.replayed_call(name, &arguments)?;
-        let value = match outcome {
-            Some(Json::Bool(value)) => Value::Bool(value),
-            Some(Json::Number(number)) => Value::Int(
-                number
-                    .to_string()
-                    .parse()
-                    .map_err(|_| format!("E_FOREIGN_REPLAY: invalid integer result for {name}"))?,
-            ),
-            Some(_) => {
-                return Err(format!(
-                    "E_FOREIGN_REPLAY: invalid recorded result for {name}"
-                ));
-            }
+        let value = match replayed_foreign(self.simulation, name, &arguments)? {
+            Some(value) => value,
             None => {
                 if let Some(name) = &foreign.provider {
                     let provider = self
@@ -353,7 +341,28 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
     }
 }
 
-fn fits_abi(arg: &Value, abi: &str, input: bool) -> bool {
+pub(super) fn replayed_foreign(
+    simulation: &mut Simulation<'_>,
+    name: &str,
+    arguments: &[Json],
+) -> Answer<Option<Value>> {
+    simulation
+        .replayed_call(name, arguments)?
+        .map(|outcome| match outcome {
+            Json::Bool(value) => Ok(Value::Bool(value)),
+            Json::Number(number) => number
+                .to_string()
+                .parse()
+                .map(Value::Int)
+                .map_err(|_| format!("E_FOREIGN_REPLAY: invalid integer result for {name}")),
+            _ => Err(format!(
+                "E_FOREIGN_REPLAY: invalid recorded result for {name}"
+            )),
+        })
+        .transpose()
+}
+
+pub(super) fn fits_abi(arg: &Value, abi: &str, input: bool) -> bool {
     match (arg, abi) {
         (Value::Bool(_), "bool") => true,
         (Value::Int(value), "int") if input => i32::try_from(value).is_ok(),

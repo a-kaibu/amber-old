@@ -181,6 +181,7 @@ impl Bounds<'_> {
                 CommandImport::Require => &[(1, 1)],
                 CommandImport::StartGroup => &[(0, i64::MAX)],
                 CommandImport::Schedule => &[(0, 1)],
+                _ => return Err("E_AOT_RANGE: Foreign commands require arbitrary precision".into()),
             };
             return Ok(intervals
                 .iter()
