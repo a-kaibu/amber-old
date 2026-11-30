@@ -248,6 +248,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         .into_iter()
         .map(|name| match name {
             "byteorder" => Ok(include_bytes!("../../stdlib/byteorder.amber").as_slice()),
+            "bytes" => Ok(include_bytes!("../../stdlib/bytes.amber").as_slice()),
             "collections" => Ok(include_bytes!("../../stdlib/collections.amber").as_slice()),
             "decimal" => Ok(include_bytes!("../../stdlib/decimal.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),

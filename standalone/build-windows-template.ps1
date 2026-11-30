@@ -4,19 +4,26 @@ param(
     [string] $Target,
     [Parameter(Mandatory)]
     [string] $Output,
+    [ValidateSet('msvc', 'gnullvm')]
+    [string] $RustAbi = 'msvc',
     [switch] $CommandRuntime
 )
 
 $ErrorActionPreference = 'Stop'
 $architecture = $Target.Split('-')[0]
-$rustTarget = "$architecture-pc-windows-msvc"
+$rustTarget = "$architecture-pc-windows-$RustAbi"
 $cargoTargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else {
     Join-Path $PSScriptRoot 'target'
 }
 $features = 'compiler-runtime'
-$rustFlags = @('-C', 'target-feature=+crt-static', '-C', 'link-arg=/INCLUDE:amber_dispatch')
 # Keep space for the additional executable section in the PE headers.
-$rustFlags += @('-C', 'link-arg=/FILEALIGN:4096')
+$rustFlags = @('-C', 'target-feature=+crt-static')
+if ($RustAbi -eq 'gnullvm') {
+    $rustFlags += @('-C', 'linker=rust-lld', '-C', 'link-arg=--undefined=amber_dispatch',
+        '-C', 'link-arg=--file-alignment=4096')
+} else {
+    $rustFlags += @('-C', 'link-arg=/INCLUDE:amber_dispatch', '-C', 'link-arg=/FILEALIGN:4096')
+}
 if ($CommandRuntime) {
     $features = 'command-runtime'
     $rustFlags += @('-A', 'dead_code', '-A', 'unused_imports')

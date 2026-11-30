@@ -58,6 +58,10 @@ cmp build/amber-aot build/amber-next-aot
 
 Windows では PowerShell で `./standalone/build-windows-template.ps1 x86_64-windows build/compiler-template.exe` を実行してテンプレートを作り、`link-compiler` に渡します。ARM64 の場合はターゲットを `aarch64-windows` にします。macOS ではシェルスクリプトに `aarch64-macos` を渡します。Amber はリンク時に Mach-O のアドホック署名を生成します。
 
+Windows で Rust の GNU LLVM ツールチェーンと `rust-mingw` を使う場合は、PowerShell で `$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER = 'rust-lld'` を設定し、テンプレート作成時に `-RustAbi gnullvm` を指定します。 [Rust の Windows GNU LLVM ターゲット](https://doc.rust-lang.org/rustc/platform-support/windows-gnullvm.html)
+
+Windows から Wasm のコンパイラテンプレートを作る場合は、PowerShell で `./standalone/build-wasm-template.ps1 wasm32-wasip3 build/preview3-template.wasm` を実行します。ブラウザ向けには `wasm32-browser` を指定します。
+
 テンプレートをソースから用意する工程では Rust とターゲットのリンカーを使います。GitHub Actions の `amber-portable-*` には、アプリ用の実行器を同梱した AOT 版が入ります。各実行ファイルから同じターゲットの次世代を生成できます。
 
 CI の `standalone-portable-clean-room` は、配布成果物の Linux x86-64 版と Preview 3 版を使います。ツールチェーンとネットワークのない環境で、両版が生成した次世代の一致、請求サンプルの AOT ビルドと実行、証明書、パッチ、失敗入力の再生を検査します。
@@ -280,6 +284,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 `strings` は空文字を判定する `is_empty`、空文字に既定値を使う `or_else`、真偽値を変換する `bool_text` と `parse_bool` を提供します。`parse_bool` が受け付ける表記は `"true"` と `"false"` です。
 
 `strings.first_byte` は `Option<Index<256>>` を返します。空の列なら `None`、それ以外なら先頭のバイト値が `Some` に入ります。`strings.split_at(value, cut)` は 0 からバイト長までの位置で列を分けます。返した二つの列の長さと、連結すると元に戻ることを契約で検証します。
+
+`bytes.from_byte` は `Index<256>` から1バイトの `String` を作ります。`encode_u16_be` と `encode_u32_be` は符号なし整数をビッグエンディアンのバイト列に変換し、`decode_u16_be` と `decode_u32_be` は指定の幅の列から整数を復元します。各バイトの値とバイト数は契約で検証します。
 
 `utf8.decode(value, offset)` は、0 からバイト長までの位置を受け取ります。終端では `End`、壊れた列や途中で切れた文字では `Invalid`、文字を読めた場合は `Scalar(codepoint, width)` を返します。最短形より長い符号化、サロゲート、U+10FFFF を超える値を拒否します。各バイト列を受理する条件、返すコードポイント、1 から 4 のバイト数とその範囲を契約で検証します。
 

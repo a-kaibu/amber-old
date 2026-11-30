@@ -1,4 +1,6 @@
-use super::{Lowering, Scalar, Sort, choose_scalar, constant_integer, equality, fresh, parse_term};
+use super::{
+    Expr, Lowering, Scalar, Sort, choose_scalar, constant_integer, equality, fresh, parse_term,
+};
 use crate::ir::Answer;
 use num_bigint::BigInt;
 use num_traits::Signed;
@@ -33,6 +35,16 @@ impl View {
             first: first.instantiate(&unchanged),
             last: last.instantiate(&unchanged),
         })
+    }
+
+    fn selects_one(&self) -> bool {
+        let Ok(term) = parse_term(&self.last) else {
+            return false;
+        };
+        let Ok(("+", [first, Expr::Atom("1")])) = term.prefix() else {
+            return false;
+        };
+        parse_term(&self.first).is_ok_and(|start| start == *first)
     }
 }
 
@@ -75,6 +87,15 @@ impl Lowering<'_> {
         let length = self.text_length(&view.subject, depth)?;
         let first = &view.first;
         let last = &view.last;
+        if view.selects_one()
+            && let Some(size) = self.large_literal_size(&view.subject)
+        {
+            if self.remainder_within(first, size) {
+                return Ok(number("1"));
+            }
+            let valid = boolean(format!("(and (<= 0 {first}) (< {first} {}))", length.code));
+            return Ok(choose_scalar(&valid, &number("1"), &number("0")));
+        }
         let limit = choose_scalar(
             &boolean(format!("(<= {last} {})", length.code)),
             &number(last),
@@ -163,7 +184,11 @@ impl Lowering<'_> {
                 return Ok(number(value.map_or("(- 1)".into(), u8::to_string)));
             }
             if bytes.len() > 128 {
-                return Err("symbolic byte lookup in a literal exceeds the proof limit".into());
+                self.compact = true;
+                let within = self.remainder_within(&index.code, bytes.len());
+                return affine_literal_byte(bytes, &index, within).ok_or_else(|| {
+                    "symbolic byte lookup in a literal exceeds the proof limit".into()
+                });
             }
             let mut result = number("(- 1)");
             for (position, byte) in bytes.iter().enumerate().rev() {
@@ -173,6 +198,11 @@ impl Lowering<'_> {
             return Ok(result);
         }
         if let Some(view) = View::parse(subject) {
+            if view.selects_one() && self.large_literal_size(&view.subject).is_some() {
+                let byte = self.text_byte(&view.subject, number(view.first), depth + 1)?;
+                let at_start = equality(&index, &number("0"));
+                return Ok(choose_scalar(&at_start, &byte, &number("(- 1)")));
+            }
             let valid_length = self.view_length(&view, depth + 1)?;
             let condition = boolean(format!(
                 "(and (<= 0 {0}) (< {0} {1}))",
@@ -252,6 +282,22 @@ impl Lowering<'_> {
         }
     }
 
+    fn large_literal_size(&self, subject: &str) -> Option<usize> {
+        self.text
+            .literal_bytes(subject)
+            .map(<[u8]>::len)
+            .filter(|&size| size > 128)
+    }
+
+    fn remainder_within(&self, value: &str, size: usize) -> bool {
+        self.divisions.iter().any(|((_, modulus), (_, remainder))| {
+            remainder.code == value
+                && modulus
+                    .parse::<usize>()
+                    .is_ok_and(|bound| (1..=size).contains(&bound))
+        })
+    }
+
     fn add_byte_offsets(&self, start: &str, index: &str) -> Answer<Scalar> {
         let left = constant_integer(&parse_term(start)?);
         let right = constant_integer(&parse_term(index)?);
@@ -263,4 +309,32 @@ impl Lowering<'_> {
         }
         Ok(number(format!("(+ {start} {index})")))
     }
+}
+
+fn affine_literal_byte(bytes: &[u8], index: &Scalar, within: bool) -> Option<Scalar> {
+    let &[first, second, ..] = bytes else {
+        return None;
+    };
+    let step = i16::from(second) - i16::from(first);
+    if bytes
+        .windows(2)
+        .any(|pair| i16::from(pair[1]) - i16::from(pair[0]) != step)
+    {
+        return None;
+    }
+    let position = &index.code;
+    let step = if step < 0 {
+        format!("(- {})", -step)
+    } else {
+        step.to_string()
+    };
+    let value = number(format!("(+ {first} (* {step} {position}))"));
+    if within {
+        return Some(value);
+    }
+    let within = boolean(format!(
+        "(and (<= 0 {position}) (< {position} {}))",
+        bytes.len()
+    ));
+    Some(choose_scalar(&within, &value, &number("(- 1)")))
 }
