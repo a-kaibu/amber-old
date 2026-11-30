@@ -123,7 +123,8 @@ fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> St
     let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, false, trace), "]");
     let condition = three(",\"assumptions\":", text.quote(both(params.domain, pre.pre)), pair(",\"sort\":", translation_sort(ctx, output.code, trace)));
     let formula = pair(",\"result\":", text.quote(body.value.smt));
-    let label = pair(translation_trace_body(trace, effects_decl.code, body.go_code), translation_visibility(ctx, id));
+    let trace_body = translation_trace_body(ctx, scope, params, output.code, effects_decl.next, pre, body);
+    let label = pair(trace_body, translation_visibility(ctx, id));
     return three(key, input, three(condition, formula, label));
 }
 
@@ -139,10 +140,12 @@ fn translation_scope(ctx: Core, bindings: String, capabilities: String, trace: B
     return pure_context(ctx.source, ctx.declarations, bindings, true, "", ctx.schema);
 }
 
-fn translation_trace_body(trace: Bool, names: String, code: String) -> String effects {} {
-    if !trace { return ""; }
-    let capabilities = three(",\"effects\":[", names_json(names), "]");
-    return three(capabilities, ",\"trace_body\":", ir_list(code));
+fn translation_trace_body(ctx: Core, scope: Core, params: Parameters, kind: String, at: Token, pre: Clauses, body: CheckedBody) -> String effects {} {
+    if !ctx.trace { return ""; }
+    let safe = translation_fault_safe(ctx, scope, params, kind, at, pre, body);
+    let capabilities = three(",\"effects\":[", names_json(scope.capabilities), "]");
+    let faults = pair(",\"fault_safe\":", bool_json(safe));
+    return three(pair(capabilities, faults), ",\"trace_body\":", ir_list(body.go_code));
 }
 
 fn translation_trace_external(ctx: Core, decl: ForeignDecl) -> String effects {} {
@@ -185,15 +188,20 @@ fn portable_function(ctx: Core, id: Token, params: Parameters, kind: String, eff
     let pure = contract_context(scope, params.bindings, scope.state);
     let pre = clauses(pure, effects_decl.next, "requires");
     let body = body_expression(scope, take(ctx.source, pre.next, "{"), kind);
-    let value = body.value;
-    let returns = pair_name("result", kind, value.smt, params.bindings);
-    let post = clauses(contract_context(scope, returns, body.final_state), effects_decl.next, "ensures");
-    let invalid = both(both(params.domain, pre.pre), smt_unary("not", both(value.safe, both(domain(ctx, kind, value), both(post.safe, post.post)))));
-    let faults = storage_fault_safe(ctx, effects_decl.code, params.smt_declarations, invalid);
+    let faults = translation_fault_safe(ctx, scope, params, kind, effects_decl.next, pre, body);
     let header_code = portable_signature(ctx, id, params, kind, pre);
     let facts = three(",\"effects\":[", names_json(effects_decl.code), "]");
     let metadata = three(",\"fault_safe\":", bool_json(faults), facts);
     return three(pair(header_code, metadata), pair(",\"body\":", ir_list(body.go_code)), "}");
+}
+
+fn translation_fault_safe(ctx: Core, scope: Core, params: Parameters, kind: String, at: Token, pre: Clauses, body: CheckedBody) -> Bool effects {} {
+    if !has_word(scope.capabilities, "Storage") { return true; }
+    let value = body.value;
+    let returns = pair_name("result", kind, value.smt, params.bindings);
+    let post = clauses(contract_context(scope, returns, body.final_state), at, "ensures");
+    let invalid = both(both(params.domain, pre.pre), smt_unary("not", both(value.safe, both(domain(ctx, kind, value), both(post.safe, post.post)))));
+    return storage_fault_safe(ctx, scope.capabilities, params.smt_declarations, invalid);
 }
 
 fn portable_external(ctx: Core, decl: ForeignDecl) -> String effects {} {

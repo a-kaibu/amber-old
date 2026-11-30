@@ -47,6 +47,8 @@ struct Function {
     effects: Vec<trace::Capability>,
     #[serde(default)]
     trace_body: Json,
+    #[serde(default)]
+    fault_safe: Option<bool>,
     foreign_guarantee: Option<String>,
 }
 
@@ -153,8 +155,8 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
         if unverified.contains_key(name.as_str()) {
             continue;
         }
-        let query = match compare(name, &reference, function, &amber_bodies, &bodies) {
-            Ok(query) => query,
+        let obligations = match compare(name, &reference, function, &amber_bodies, &bodies) {
+            Ok(obligations) => obligations,
             Err(error) if expected.bodies[name.as_str()] == proposed.bodies[name.as_str()] => {
                 unverified.insert(name, error);
                 continue;
@@ -165,26 +167,35 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
                 ));
             }
         };
-        match solver::solve(query.as_bytes()) {
-            Ok(answer) if answer.starts_with(b"unsat\n") => verified.push(name),
-            Ok(answer) if answer.starts_with(b"sat\n") => {
-                let witness = solver::solve(format!("{query}(get-model)\n").as_bytes())?;
-                let mismatch = if function.effects.is_empty() {
-                    "Go behavior differs"
-                } else {
-                    "symbolic effect model distinguishes the Go result, call safety or ordered trace"
-                };
-                return Err(format!(
-                    "E_GO_EQUIVALENCE: {mismatch} for {name}\n{}",
-                    String::from_utf8_lossy(&witness)
-                ));
+        let mut unsupported = None;
+        for query in obligations {
+            match solver::solve(query.as_bytes()) {
+                Ok(answer) if answer.starts_with(b"unsat\n") => {}
+                Ok(answer) if answer.starts_with(b"sat\n") => {
+                    let witness = solver::solve(format!("{query}(get-model)\n").as_bytes())?;
+                    let mismatch = if function.effects.is_empty() {
+                        "Go behavior differs"
+                    } else {
+                        "symbolic effect model distinguishes the Go result, call safety or ordered trace"
+                    };
+                    return Err(format!(
+                        "E_GO_EQUIVALENCE: {mismatch} for {name}\n{}",
+                        String::from_utf8_lossy(&witness)
+                    ));
+                }
+                Ok(answer) => {
+                    unsupported
+                        .get_or_insert_with(|| String::from_utf8_lossy(&answer).trim().to_owned());
+                }
+                Err(error) => {
+                    unsupported.get_or_insert(error);
+                }
             }
-            Ok(answer) => {
-                unverified.insert(name, String::from_utf8_lossy(&answer).trim().to_owned());
-            }
-            Err(error) => {
-                unverified.insert(name, error);
-            }
+        }
+        if let Some(error) = unsupported {
+            unverified.insert(name, error);
+        } else {
+            verified.push(name);
         }
     }
     if strict && !unverified.is_empty() {
@@ -208,54 +219,67 @@ fn compare(
     function: &Function,
     amber: &BTreeMap<&str, syntax::Block<'_>>,
     go: &BTreeMap<&str, syntax::Block<'_>>,
-) -> Answer<String> {
+) -> Answer<Vec<String>> {
     if function.effects.is_empty() {
         let value = semantics::derive(name, reference, go)?;
-        return obligation(&reference.schema, function, &value, &function.result, None);
+        let equality = trace::equal(&value.term, &function.result);
+        return obligations(&reference.schema, function, [value.safe, equality], None);
     }
     let (original, expected) =
         semantics::derive_trace(name, reference, amber, semantics::Dialect::Amber)?;
     let (candidate, proposed) =
         semantics::derive_trace(name, reference, go, semantics::Dialect::Go)?;
-    let trace = expected.equivalent(&proposed)?;
+    let same_trace = expected.equivalent(&proposed)?;
     let assumptions = expected.assumptions();
-    obligation(
+    let equality = trace::equal(&candidate.term, &original.term);
+    obligations(
         &reference.schema,
         function,
-        &candidate,
-        &original.term,
-        Some((&trace, &assumptions)),
+        [same_trace, candidate.safe, equality],
+        Some(&assumptions),
     )
 }
 
-fn obligation(
+fn obligations<const N: usize>(
     schema: &str,
     function: &Function,
-    value: &semantics::Value,
-    expected: &str,
-    trace: Option<(&str, &str)>,
-) -> Answer<String> {
-    let mut query = format!("(set-option :timeout 5000)\n{schema}");
-    if trace.is_some() {
-        query.push_str(trace::DECLARATIONS);
+    conditions: [String; N],
+    environment: Option<&str>,
+) -> Answer<Vec<String>> {
+    let mut header = format!("(set-option :timeout 5000)\n{schema}");
+    if environment.is_some() {
+        header.push_str(trace::DECLARATIONS);
+    }
+    if function.effects.contains(&trace::Capability::Storage) {
+        writeln!(
+            header,
+            "(declare-const {} (Array Int Int))",
+            trace::INITIAL_STORAGE
+        )
+        .map_err(|error| error.to_string())?;
     }
     for parameter in &function.parameters {
         writeln!(
-            query,
+            header,
             "(declare-const {} {})",
             parameter.name,
             parameter.sort.smt()
         )
         .map_err(|error| error.to_string())?;
     }
-    let (effect_equality, environment) = trace.unwrap_or(("true", "true"));
-    writeln!(
-        query,
-        "(assert (and {} {} (not (and {} (= {} {}) {}))))\n(check-sat)",
-        function.assumptions, environment, value.safe, value.term, expected, effect_equality
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(query)
+    let assumptions = &function.assumptions;
+    let environment = environment.unwrap_or("true");
+    // The ordered trace, call safety and return value each have to agree.
+    // Check them separately so one large formula cannot mask a mismatch.
+    Ok(conditions
+        .into_iter()
+        .filter(|term| term != "true")
+        .map(|term| {
+            format!(
+                "{header}(assert (and {assumptions} {environment} (not {term})))\n(check-sat)\n"
+            )
+        })
+        .collect())
 }
 
 struct Layout<'a> {

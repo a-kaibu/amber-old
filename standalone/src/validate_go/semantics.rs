@@ -1,5 +1,5 @@
 use super::syntax::{Block, Expression, Statement};
-use super::trace::{Capability, Trace};
+use super::trace::{Capability, INITIAL_STORAGE, Trace, choose, implies};
 use super::{Function, Oracle, Sort, lex};
 use crate::ir::Answer;
 use crate::proof;
@@ -62,7 +62,7 @@ pub(super) fn derive<'a>(
     oracle: &'a Oracle,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
 ) -> Answer<Value> {
-    interpret(name, oracle, bodies, Dialect::Go, None).map(|(value, _)| value)
+    interpret(name, oracle, bodies, Dialect::Go, false).map(|(value, _)| value)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,7 +77,7 @@ pub(super) fn derive_trace<'a>(
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     dialect: Dialect,
 ) -> Answer<(Value, Trace)> {
-    let (value, trace) = interpret(name, oracle, bodies, dialect, Some(Trace::new()))?;
+    let (value, trace) = interpret(name, oracle, bodies, dialect, true)?;
     Ok((value, trace.expect("trace was enabled")))
 }
 
@@ -86,17 +86,18 @@ fn interpret<'a>(
     oracle: &'a Oracle,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     dialect: Dialect,
-    trace: Option<Trace>,
+    record_trace: bool,
 ) -> Answer<(Value, Option<Trace>)> {
     let mut candidate = Candidate {
         oracle,
         bodies,
         fuel: 100_000,
         dialect,
-        trace,
+        trace: None,
         capabilities: &[],
     };
     let function = candidate.function(name)?;
+    candidate.trace = record_trace.then(|| Trace::new(function.fault_safe.unwrap_or(true)));
     let args = function
         .parameters
         .iter()
@@ -129,11 +130,6 @@ impl<'a> Candidate<'a> {
             return Err("recursive or deeply nested candidate call".into());
         }
         let function = self.function(name)?;
-        if function.assumptions.contains("amber_store_initial") {
-            return Err(format!(
-                "unsupported storage-dependent precondition of {name}"
-            ));
-        }
         if function.parameters.len() != args.len() {
             return Err(format!("incorrect arguments for {name}"));
         }
@@ -150,6 +146,10 @@ impl<'a> Candidate<'a> {
                 &parameter.name,
                 Binding::new(Value::atom(&arg.term, arg.sort), true),
             );
+        }
+        if function.effects.contains(&Capability::Storage) {
+            let trace = self.trace.as_ref().ok_or("storage calls require a trace")?;
+            values.insert(INITIAL_STORAGE.to_owned(), trace.cursor.storage.clone());
         }
         let precondition = proof::instantiate(&function.assumptions, &values)?;
         if let Some(guarantee) = &function.foreign_guarantee {
@@ -244,7 +244,7 @@ impl<'a> Candidate<'a> {
                     if yes.sort != no.sort {
                         return Err("incompatible Go if branches".into());
                     }
-                    let checked = format!("(ite {} {} {})", condition.term, yes.safe, no.safe);
+                    let checked = choose(&condition.term, &yes.safe, &no.safe);
                     let term = format!("(ite {} {} {})", condition.term, yes.term, no.term);
                     Value::bounded(term, yes.sort, and(condition.safe, checked))?
                 }
@@ -311,11 +311,7 @@ impl<'a> Candidate<'a> {
                     return Err(format!("Go {operator} requires Bool operands"));
                 }
                 let term = format!("({smt} {} {})", lhs.term, rhs.term);
-                Value::bounded(
-                    term,
-                    Sort::Bool,
-                    and(lhs.safe, format!("(=> {guard} {})", rhs.safe)),
-                )
+                Value::bounded(term, Sort::Bool, and(lhs.safe, implies(&guard, &rhs.safe)))
             }
             Expression::Compare(operator, lhs, rhs) => {
                 let lhs = self.expression(lhs, scope, depth)?;
@@ -411,7 +407,7 @@ impl<'a> Candidate<'a> {
                 if yes.sort != no.sort {
                     return Err("incompatible Amber conditional branches".into());
                 }
-                let checked = format!("(ite {} {} {})", condition.term, yes.safe, no.safe);
+                let checked = choose(&condition.term, &yes.safe, &no.safe);
                 let term = format!("(ite {} {} {})", condition.term, yes.term, no.term);
                 Value::bounded(term, yes.sort, and(condition.safe, checked))
             }

@@ -1,0 +1,51 @@
+module storage_equivalence layer domain;
+
+private fn require_value(key: Int, expected: Int) -> Bool effects {Storage}
+    requires let current = state(key) in current == expected;
+{
+    return true;
+}
+
+private fn put_key(key: Int, value: Int) -> Int effects {Storage}
+    ensures state(key) == value;
+{
+    let wrote = sim.save(key, value);
+    return key;
+}
+
+fn reads_after_argument(key: Int, value: Int) -> Bool effects {Storage} {
+    return require_value(put_key(key, value), value);
+}
+
+fn read_before_call(key: Int) -> Bool effects {Storage} {
+    let value = sim.load(key);
+    return require_value(key, value);
+}
+
+fn needs_success(key: Int, value: Int) -> Bool effects {Storage} {
+    let wrote = sim.save(key, value);
+    return require_value(key, value);
+}
+
+fn handles_failure(key: Int, before: Int, after: Int) -> Bool effects {Storage}
+    requires old_state(key) == before;
+{
+    let wrote = sim.save(key, after);
+    return if wrote { require_value(key, after) } else { require_value(key, before) };
+}
+
+fn checks_merged_state(key: Int, original: Int, replacement: Int, change: Bool) -> Bool effects {Storage}
+    requires state(key) == original;
+{
+    let wrote = if change { sim.save(key, replacement) } else { false };
+    let target = if wrote { replacement } else { original };
+    return require_value(key, target);
+}
+
+fn preserves_other_key(key: Int, other: Int, value: Int, before: Int) -> Bool effects {Storage}
+    requires key != other;
+    requires state(other) == before;
+{
+    let wrote = sim.save(key, value);
+    return require_value(other, before);
+}

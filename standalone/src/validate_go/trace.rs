@@ -5,11 +5,11 @@ use serde::Deserialize;
 const MAX_EVENTS: usize = 64;
 const MAX_TRACE_BYTES: usize = 1_048_576;
 pub(super) const NONE: &str = "(as amber_none (AmberOption Int))";
+pub(super) const INITIAL_STORAGE: &str = "amber_store_initial";
 
 pub(super) const DECLARATIONS: &str = concat!(
     "(declare-fun amber_trace_time (Int) Int)\n",
     "(declare-fun amber_trace_roll (Int) Int)\n",
-    "(declare-fun amber_trace_load (Int) Int)\n",
     "(declare-fun amber_trace_saved (Int) Bool)\n",
     "(declare-fun amber_trace_sent (Int) Bool)\n",
     "(declare-fun amber_trace_alive (Int) Bool)\n",
@@ -100,16 +100,18 @@ impl Effect {
         }
     }
 
-    fn response(self, position: &str) -> String {
+    fn response(self, cursor: &Cursor, args: &[String], allow_write_faults: bool) -> String {
         // Both programs read from the same abstract transcript. Once their
         // prefixes agree, a deterministic host gives the same next response.
+        let position = &cursor.position;
         match self {
             Self::Now => {
                 let time = format!("(amber_trace_time {position})");
                 format!("(ite (< {time} 1700000000) 1700000000 {time})")
             }
             Self::Roll => format!("(mod (amber_trace_roll {position}) 100)"),
-            Self::Load => format!("(amber_trace_load {position})"),
+            Self::Load => format!("(select {} {})", cursor.storage, args[0]),
+            Self::Save if !allow_write_faults => "true".into(),
             Self::Save => format!("(amber_trace_saved {position})"),
             Self::Send => format!("(amber_trace_sent {position})"),
             Self::Alive => format!("(amber_trace_alive {position})"),
@@ -144,6 +146,7 @@ pub(super) struct Cursor {
     position: String,
     groups: String,
     guard: String,
+    pub(super) storage: String,
 }
 
 impl Cursor {
@@ -153,6 +156,7 @@ impl Cursor {
             position: self.position.clone(),
             groups: self.groups.clone(),
             guard,
+            storage: self.storage.clone(),
         })
     }
 
@@ -161,6 +165,7 @@ impl Cursor {
             position: bounded(choose(condition, &yes.position, &no.position))?,
             groups: bounded(choose(condition, &yes.groups, &no.groups))?,
             guard: self.guard,
+            storage: bounded(choose(condition, &yes.storage, &no.storage))?,
         })
     }
 }
@@ -170,26 +175,34 @@ pub(super) struct Trace {
     events: Vec<Event>,
     guarantees: Vec<String>,
     bytes: usize,
+    allow_write_faults: bool,
 }
 
 impl Trace {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(allow_write_faults: bool) -> Self {
         Self {
             cursor: Cursor {
                 position: "0".into(),
                 groups: "0".into(),
                 guard: "true".into(),
+                storage: INITIAL_STORAGE.into(),
             },
             events: Vec::new(),
             guarantees: Vec::new(),
             bytes: 0,
+            allow_write_faults,
         }
     }
 
     pub(super) fn record(&mut self, effect: Effect, arguments: Vec<String>) -> Answer<String> {
-        let response = effect.response(&self.cursor.position);
+        let response = bounded(effect.response(&self.cursor, &arguments, self.allow_write_faults))?;
+        if effect == Effect::Save && self.cursor.guard != "false" {
+            let before = &self.cursor.storage;
+            let saved = format!("(store {before} {} {})", arguments[0], arguments[1]);
+            self.cursor.storage = bounded(choose(&response, &saved, before))?;
+        }
         self.push(EventKind::Builtin(effect), arguments)?;
-        bounded(response)
+        Ok(response)
     }
 
     pub(super) fn external(
@@ -352,7 +365,7 @@ fn or(left: &str, right: &str) -> String {
     }
 }
 
-fn implies(guard: &str, condition: &str) -> String {
+pub(super) fn implies(guard: &str, condition: &str) -> String {
     match (guard, condition) {
         ("false", _) | (_, "true") => "true".into(),
         ("true", condition) => condition.into(),
@@ -361,7 +374,7 @@ fn implies(guard: &str, condition: &str) -> String {
     }
 }
 
-fn equal(left: &str, right: &str) -> String {
+pub(super) fn equal(left: &str, right: &str) -> String {
     if left == right {
         return "true".into();
     }

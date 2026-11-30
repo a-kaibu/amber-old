@@ -96,14 +96,11 @@ with tempfile.TemporaryDirectory(prefix="contract-let-", dir="build") as directo
         checked = invoke(native, "check", bad_source, "--json", fails=True)
         assert problem.encode() in checked.stdout, checked.stdout
 
-    pure = work / "pure.amber"
-    implemented = source.read_text(encoding="utf-8").split("fn unchanged", 1)[0]
-    pure.write_text(implemented, encoding="utf-8")
-    candidate = work / "pure.go"
-    invoke(native, "emit-go", pure, candidate)
-    verified = invoke(wasi, "validate-go", pure, candidate, "--strict")
+    candidate = work / "sample.go"
+    invoke(native, "emit-go", source, candidate)
+    verified = invoke(wasi, "validate-go", source, candidate, "--strict")
     assert set(json.loads(verified.stdout)["verified"]) == {
-        f"a_{name}" for name, _, _ in positive if name != "unchanged"
+        f"a_{name}" for name, _, _ in positive
     }
 
 print("Specification locals preserve evaluation safety, scope and native / Preview 3 execution")

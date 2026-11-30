@@ -324,6 +324,8 @@ jobs:
             fi
             grep -q E_GO_EQUIVALENCE build/effects-error
           done
+      - name: Verify Go call contracts against symbolic storage
+        run: python3 standalone/tests/storage-equivalence.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Compare parallel schedule traces on native Amber and Preview 3
         run: |
           set -eu
