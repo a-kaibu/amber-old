@@ -1958,3 +1958,41 @@ jobs:
               exit 1
             fi
           done
+
+  standalone-portable-windows-clean-room:
+    needs: standalone-portable-compilers
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x86_64
+          - runner: windows-11-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-portable-${{ matrix.arch }}-windows
+          path: build/distribution/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-portable-wasip3
+          path: build/distribution/preview3
+      - name: Rebuild and test the distributed Windows and Preview 3 compilers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'wasmtime-v51.0.0-${{ matrix.arch }}-windows'
+          Invoke-WebRequest "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/$release.zip" `
+            -MaximumRetryCount 3 -OutFile build/wasmtime.zip
+          Expand-Archive -LiteralPath build/wasmtime.zip -DestinationPath build
+          ./standalone/tests/toolchain-free.ps1 `
+            -WindowsCompiler build/distribution/windows/amber-standalone.exe `
+            -Preview3Compiler build/distribution/preview3/amber-standalone.wasm `
+            -Wasmtime "build/$release/wasmtime.exe" `
+            -WindowsTarget '${{ matrix.arch }}-windows' `
+            -WorkDirectory (Join-Path $env:RUNNER_TEMP 'amber-clean-room')

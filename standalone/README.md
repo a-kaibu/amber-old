@@ -66,6 +66,8 @@ Windows から Wasm のコンパイラテンプレートを作る場合は、Pow
 
 CI の `standalone-portable-clean-room` は、配布成果物の Linux x86-64 版と Preview 3 版を使います。ツールチェーンとネットワークのない環境で、両版が生成した次世代の一致、請求サンプルの AOT ビルドと実行、証明書、パッチ、失敗入力の再生を検査します。
 
+`standalone-portable-windows-clean-room` は、Windows x86-64・ARM64 の配布版と Preview 3 版を Windows 上で検査します。配布版と Wasmtime、検証用のファイルを専用ディレクトリに置き、`PATH` を空にして両版を相互に AOT リンクします。生成した実行ファイルと IR の一致、証明キャッシュの共有、請求サンプルの実行とトレース、パッチの事前検証、記録したテスト入力の再生を確認します。
+
 Preview 3 版で Linux や macOS 向けの実行ファイルを生成した場合は、ホストで `chmod +x OUTPUT` を実行してから起動します。WASI のファイルシステム API は Unix の実行権限をホストに委ねています。 [WASI Filesystem](https://github.com/WebAssembly/WASI/blob/main/proposals/filesystem/imports.md)
 
 実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。`main() -> Bool` の AOT 成果物は標準入力を読みません。ネイティブと WASI Preview 3 は `true` を成功、`false` を失敗の終了状態として返します。ブラウザ用 Wasm の `main()` は `true` を `1`、`false` を `0` で返します。エフェクト付きの入口では事前条件を評価してから本体を実行し、エフェクトや再生には型付き JSON コマンドと同じ実行器を使います。
