@@ -7,12 +7,14 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 mod axiom;
+mod bounds;
 mod data;
 mod text_access;
 mod variant;
 
 const MAX_TERMS: usize = 40_000;
 const MAX_SYMBOLIC_CELLS: usize = 64;
+pub(super) const TERM_BUDGET: &str = "SMT normalization exceeded its term budget";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Type {
@@ -167,6 +169,7 @@ struct Lowering<'a> {
     bound_index: usize,
     compact: bool,
     alias_byte_reads: bool,
+    use_bounds: bool,
 }
 
 pub(super) struct Lowered {
@@ -188,7 +191,13 @@ struct Projection {
     result: Value,
 }
 
-pub(super) fn lower(input: &[u8], names: &[&str], alias_byte_reads: bool) -> Answer<Lowered> {
+pub(super) enum Mode {
+    Plain,
+    AliasByteReads,
+    Bounds,
+}
+
+pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered> {
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let mut parser = Tokens { remainder: text }.peekable();
     let mut forms = Vec::new();
@@ -213,7 +222,8 @@ pub(super) fn lower(input: &[u8], names: &[&str], alias_byte_reads: bool) -> Ans
         bound_depth: 0,
         bound_index: 0,
         compact: false,
-        alias_byte_reads,
+        alias_byte_reads: !matches!(mode, Mode::Plain),
+        use_bounds: matches!(mode, Mode::Bounds),
     };
     let Some((last, forms)) = forms.split_last() else {
         return Err("missing SMT commands".into());
@@ -297,10 +307,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn step(&mut self, depth: usize) -> Answer<()> {
-        self.fuel = self
-            .fuel
-            .checked_sub(1)
-            .ok_or("SMT normalization exceeded its term budget")?;
+        self.fuel = self.fuel.checked_sub(1).ok_or(TERM_BUDGET)?;
         if depth > 192 {
             return Err("SMT normalization exceeded its nesting limit".into());
         }
@@ -384,6 +391,23 @@ impl<'a> Lowering<'a> {
             }
         }
         let (operator, operands) = term.prefix()?;
+        if self.use_bounds {
+            if let Some(value) = bounds::comparison(operator, operands) {
+                return Ok(Value::Scalar(Scalar::new(
+                    if value { "true" } else { "false" },
+                    Sort::Bool,
+                )));
+            }
+            if let ("=>", [path, required]) = (operator, operands) {
+                let required = self.term(required, scope, depth)?;
+                if matches!(&required, Value::Scalar(value) if value.sort == Sort::Bool && value.code == "true")
+                {
+                    return Ok(required);
+                }
+                let path = self.term(path, scope, depth)?;
+                return scalar_operation("=>", vec![path, required], Sort::Bool, Sort::Bool);
+            }
+        }
         if let Some((subject, index)) = text::byte_arguments(term) {
             let Value::Text(subject) = self.term(subject, scope, depth)? else {
                 return Err("expected a String operand for byte extraction".into());

@@ -233,18 +233,35 @@ pub fn read(input: &[u8]) -> Answer<Query> {
 }
 
 pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
-    read_linear::<false>(input).or_else(|_| {
-        let reduced = reduce::lower(input, names, false)?;
-        let has_byte_reads = reduced.text.has_reads();
-        read_reduced(reduced).or_else(|original| {
-            if !has_byte_reads {
+    read_linear::<false>(input)
+        .or_else(|_| {
+            let reduced = reduce::lower(input, names, reduce::Mode::Plain)?;
+            let has_byte_reads = reduced.text.has_reads();
+            read_reduced(reduced).or_else(|original| {
+                if !has_byte_reads {
+                    return Err(original);
+                }
+                // Keep the original rows for existing certificates. If their
+                // expansion fails, share each byte's range check across its uses.
+                read_reduced(reduce::lower(input, names, reduce::Mode::AliasByteReads)?)
+                    .or(Err(original))
+            })
+        })
+        .or_else(|original| {
+            if !matches!(
+                original.as_str(),
+                reduce::TERM_BUDGET
+                    | "too many Boolean proof branches"
+                    | "too many piecewise integer terms"
+            ) {
                 return Err(original);
             }
-            // Keep the original rows for existing certificates. If their
-            // expansion fails, share each byte's range check across its uses.
-            read_reduced(reduce::lower(input, names, true)?).or(Err(original))
+            // Preserve the normalized rows used by existing certificates.
+            // Try bounds only when the original normalization hits a limit.
+            reduce::lower(input, names, reduce::Mode::Bounds)
+                .and_then(read_reduced)
+                .or(Err(original))
         })
-    })
 }
 
 fn read_reduced(reduced: reduce::Lowered) -> Answer<Query> {

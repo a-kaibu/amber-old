@@ -65,6 +65,11 @@ fn encode(value: String) -> String effects {}
 fn decode(value: String) -> Option<String> effects {} {
     return base64.decode_block(value);
 }
+fn roundtrip(value: String) -> Option<String> effects {}
+    requires text.length(value) <= 3;
+{
+    return base64.decode_block(base64.encode_block(value));
+}
 """, encoding="utf-8")
     certificate = work / "codec.proof"
     invoke(native, "certify", project, certificate)
@@ -91,6 +96,7 @@ fn decode(value: String) -> Option<String> effects {} {
         for app in apps:
             assert call(app, "codec.encode", wire(raw)) == group.decode("ascii"), (raw, app)
             assert call(app, "codec.decode", group.decode("ascii")) == decoded(group), (group, app)
+            assert call(app, "codec.roundtrip", wire(raw)) == decoded(group), (raw, app)
 
     for app in apps:
         for group in (b"A", b"Zg", b"AAA", b"AAAAA", b"Zg==Zg==", b"====", b"=AAA", b"A=AA",
@@ -131,5 +137,18 @@ fn decode(value: String) -> Option<String> effects {} {
         diagnostic, = json.loads(rejected.stdout)["diagnostics"]
         assert "obligation failed for base64.unpack" in diagnostic["message"], diagnostic
         assert {"a_a", "a_b"} <= diagnostic["counterexample"].keys(), diagnostic
+
+    # The range of the outer remainder cannot make evaluation of the dividend safe.
+    composition = project / "codec.amber"
+    source = composition.read_text(encoding="utf-8")
+    result = "    return base64.decode_block(base64.encode_block(value));"
+    unsafe = "    let byte = bytes.from_byte((text.byte(value, 0) / 0) % 256);"
+    assert result in source
+    composition.write_text(source.replace(result, unsafe + "\n" + result), encoding="utf-8")
+    for compiler in (native, wasi):
+        rejected = invoke(compiler, "check", project, "--json", fails=True)
+        diagnostic, = json.loads(rejected.stdout)["diagnostics"]
+        assert "obligation failed for codec.roundtrip" in diagnostic["message"], diagnostic
+        assert "a_value" in diagnostic["counterexample"], diagnostic
 
 print("Base64 blocks match the canonical encoding on native, Preview 3 and browser AOT")
