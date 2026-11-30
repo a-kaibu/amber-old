@@ -7,6 +7,9 @@ fn require_go_effects(source: String, token: Token, inside: Bool) -> String effe
   if (inside && token.kind == 1 && same(token.spelling, "FileSystem")) {
     return text.fail("E_GO_EFFECT: FileSystem requires the Amber runtime");
   }
+  if (inside && token.kind == 1 && same(token.spelling, "Tcp")) {
+    return text.fail("E_GO_EFFECT: Tcp requires the Amber runtime");
+  }
   let next = scan(source, token.end);
   if (token.kind == 1 && same(token.spelling, "effects") && same(next.spelling, "{")) {
     return require_go_effects(source, scan(source, next.end), true);
@@ -15,7 +18,7 @@ fn require_go_effects(source: String, token: Token, inside: Bool) -> String effe
 }
 
 fn simulation_effect(name: String) -> Bool effects {} {
-    if (same(name, "FileSystem")) { return true; }
+    if (same(name, "FileSystem") || same(name, "Tcp")) { return true; }
     return same(name, "Clock") || same(name, "Random") || same(name, "Schedule") || same(name, "Network") || same(name, "Process") || same(name, "Foreign");
 }
 
@@ -50,6 +53,31 @@ fn file_read_at(ctx: Core, member: Token, open: Token) -> Term effects {} {
   let smt = three(pair("(amber_file_read_at ", value), args.smt, ")");
   return new Term(effect_code(ctx, "sim.file_read_at", args.go_code, legacy),
     smt, option_type("String"), args.safe, args.next, args.state_after, args.moves);
+}
+
+fn tcp_effect(ctx: Core, member: Token, open: Token) -> Term effects {} {
+  let allowed = require_effect(ctx, member, "Tcp");
+  let name = member.spelling;
+  let site = text.quote(effect_site(ctx, member));
+  let args_at = take(ctx.source, open, "(");
+  if (same(name, "read")) {
+    let args = enum_arguments(ctx, "Int Int ", args_at);
+    let value = smt_unary("amber_tcp_bytes", site);
+    let smt = three(pair("(amber_tcp_read ", value), args.smt, ")");
+    return new Term(effect_code(ctx, "sim.tcp_read", args.go_code, ""), smt, option_type("String"), args.safe, args.next, args.state_after, args.moves);
+  }
+  if (same(name, "write")) {
+    let args = enum_arguments(ctx, "Int String ", args_at);
+    let value = smt_unary("amber_node_option", site);
+    let smt = three(pair("(amber_tcp_write ", value), args.smt, ")");
+    return new Term(effect_code(ctx, "sim.tcp_write", args.go_code, ""), smt, option_type("Int"), args.safe, args.next, args.state_after, args.moves);
+  }
+  if (same(name, "connect") || same(name, "close")) {
+    let args = enum_arguments(ctx, "Int ", args_at);
+    return new Term(effect_code(ctx, pair("sim.tcp_", name), args.go_code, ""), smt_unary("amber_node_bool", site),
+      "Bool", args.safe, args.next, args.state_after, args.moves);
+  }
+  return plain_term(error_at(member.start, pair("unknown TCP operation ", name)), "", "", "", member);
 }
 
 fn function_effects(source: String, token: Token) -> Parsed effects {} {
@@ -126,11 +154,22 @@ fn simulation_smt(names: String) -> String effects {} {
     let scheduling = "(declare-fun amber_schedule_state (String) (Array Int Int))\n";
     let nodes = "(declare-fun amber_node_bool (String) Bool)\n(declare-fun amber_node_option (String) (AmberOption Int))\n";
     let shared = three("(declare-fun amber_clock (String) Int)\n(declare-fun amber_roll (String) Int)\n", scheduling, nodes);
+    let common = pair(shared, tcp_smt(names));
     if (has_word(names, "FileSystem")) {
       let files = "(declare-fun amber_file_read (String) (AmberOption String))\n(declare-fun amber_file_write (String) Bool)\n";
       let bounded = "(define-fun amber_file_read_at ((value (AmberOption String)) (key String) (offset Int) (limit Int)) (AmberOption String) ";
       let model = "(ite (and (<= 0 offset) (<= 0 limit) (<= (div (str.len (amber_option_value value)) 2) limit)) value (as amber_none (AmberOption String))))\n";
-      return three(shared, files, pair(bounded, model));
+      return three(common, files, pair(bounded, model));
     }
-    return shared;
+    return common;
+}
+
+fn tcp_smt(names: String) -> String effects {} {
+  if (!has_word(names, "Tcp")) { return ""; }
+  let bytes = "(declare-fun amber_tcp_bytes (String) (AmberOption String))\n";
+  let read = "(define-fun amber_tcp_read ((value (AmberOption String)) (endpoint Int) (limit Int)) (AmberOption String) ";
+  let bound_read = "(ite (and (<= 0 endpoint) (<= endpoint 4294967295) (< 0 limit) (<= limit 1048576) (<= (div (str.len (amber_option_value value)) 2) limit)) value (as amber_none (AmberOption String))))\n";
+  let write = "(define-fun amber_tcp_write ((value (AmberOption Int)) (endpoint Int) (data String)) (AmberOption Int) ";
+  let bound_write = "(ite (and (<= 0 endpoint) (<= endpoint 4294967295) (<= (div (str.len data) 2) 1048576) (<= 0 (amber_option_value value)) (<= (amber_option_value value) (div (str.len data) 2))) value (as amber_none (AmberOption Int))))\n";
+  return three(bytes, pair(read, bound_read), pair(write, bound_write));
 }

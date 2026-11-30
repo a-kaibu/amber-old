@@ -11,6 +11,7 @@ use std::path::Path;
 mod files;
 mod network;
 mod storage;
+mod tcp;
 use files::Files;
 use network::{Network, Udp};
 pub use storage::Storage;
@@ -50,6 +51,7 @@ pub struct EffectSources<'a> {
     pub clock: Clock,
     pub random: Random,
     pub udp: Option<&'a Path>,
+    pub tcp: Option<&'a Path>,
     pub files: Option<&'a Path>,
 }
 
@@ -134,6 +136,8 @@ pub struct Recording {
     random: Random,
     #[serde(default, skip_serializing_if = "Network::simulated")]
     network: Network,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tcp: bool,
 }
 
 impl Recording {
@@ -210,6 +214,7 @@ pub(super) struct Simulation<'a> {
     random_source: Random,
     network: Network,
     udp: Option<Udp>,
+    tcp: tcp::Session,
     files: Files,
     replayed_stages: BTreeSet<Vec<u8>>,
     time: BigInt,
@@ -249,6 +254,9 @@ impl<'a> Simulation<'a> {
         if expected.is_some() && sources.udp.is_some() {
             return Err("E_NETWORK: --network and --replay cannot be combined".into());
         }
+        if expected.is_some() && sources.tcp.is_some() {
+            return Err("E_TCP: --tcp and --replay cannot be combined".into());
+        }
         if expected.is_some() && sources.files.is_some() {
             return Err("E_FILES: --files and --replay cannot be combined".into());
         }
@@ -277,6 +285,7 @@ impl<'a> Simulation<'a> {
             network,
             // Replay uses the recorded mode and events without opening sockets.
             udp: sources.udp.map(Udp::open).transpose()?,
+            tcp: tcp::Session::new(sources.tcp, expected.is_some_and(|recording| recording.tcp))?,
             files: sources
                 .files
                 .map(Files::open)
@@ -312,6 +321,7 @@ impl<'a> Simulation<'a> {
             clock: self.clock,
             random: self.random_source,
             network: self.network,
+            tcp: self.tcp.live,
         };
         if let Some(replay) = self.replay {
             if replay[self.replay_cursor..].iter().any(Event::foreign) {
@@ -462,6 +472,14 @@ impl<'a> Simulation<'a> {
             return self.file_write(key, data);
         }
         match (name, args.as_slice()) {
+            ("sim.tcp_connect", [Value::Int(endpoint)]) => return self.tcp_connect(endpoint),
+            ("sim.tcp_read", [Value::Int(endpoint), Value::Int(limit)]) => {
+                return self.tcp_read(endpoint, limit);
+            }
+            ("sim.tcp_write", [Value::Int(endpoint), Value::Text(data)]) => {
+                return self.tcp_write(endpoint, data);
+            }
+            ("sim.tcp_close", [Value::Int(endpoint)]) => return self.tcp_close(endpoint),
             ("sim.file_stage", [Value::Text(key), Value::Text(data)]) => {
                 return self.file_output(key, FileOutput::Stage(data));
             }

@@ -412,6 +412,15 @@ impl Context<'_, '_, '_> {
             Some(Import::FileDiscard) => self
                 .simulation
                 .file_output(self.text.get(words[0])?.as_ref(), FileOutput::Discard),
+            Some(Import::TcpConnect) => self.simulation.tcp_connect(&self.decode_word(words[0])?),
+            Some(Import::TcpRead) => self
+                .simulation
+                .tcp_read(&self.decode_word(words[0])?, &self.decode_word(words[1])?),
+            Some(Import::TcpWrite) => self.simulation.tcp_write(
+                &self.decode_word(words[0])?,
+                self.text.get(words[1])?.as_ref(),
+            ),
+            Some(Import::TcpClose) => self.simulation.tcp_close(&self.decode_word(words[0])?),
             Some(Import::Schedule) => {
                 let group = u64::try_from(self.decode_word(words[0])?)
                     .map_err(|_| "invalid scheduler group")?;

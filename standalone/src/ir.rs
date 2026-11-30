@@ -48,6 +48,10 @@ pub(crate) enum CommandImport {
     FileStage,
     FileCommit,
     FileDiscard,
+    TcpConnect,
+    TcpRead,
+    TcpWrite,
+    TcpClose,
 }
 
 pub(crate) const COMMAND_FAILED: i32 = -1;
@@ -90,6 +94,10 @@ impl CommandImport {
         Self::FileStage,
         Self::FileCommit,
         Self::FileDiscard,
+        Self::TcpConnect,
+        Self::TcpRead,
+        Self::TcpWrite,
+        Self::TcpClose,
     ];
 
     pub(crate) fn symbol(self) -> &'static str {
@@ -121,6 +129,10 @@ impl CommandImport {
             Self::FileStage => "__amber_aot_file_stage",
             Self::FileCommit => "__amber_aot_file_commit",
             Self::FileDiscard => "__amber_aot_file_discard",
+            Self::TcpConnect => "__amber_aot_tcp_connect",
+            Self::TcpRead => "__amber_aot_tcp_read",
+            Self::TcpWrite => "__amber_aot_tcp_write",
+            Self::TcpClose => "__amber_aot_tcp_close",
         }
     }
 
@@ -141,6 +153,10 @@ impl CommandImport {
             Self::FileStage => "sim.file_stage",
             Self::FileCommit => "sim.file_commit",
             Self::FileDiscard => "sim.file_discard",
+            Self::TcpConnect => "sim.tcp_connect",
+            Self::TcpRead => "sim.tcp_read",
+            Self::TcpWrite => "sim.tcp_write",
+            Self::TcpClose => "sim.tcp_close",
             _ => return None,
         })
     }
@@ -165,6 +181,8 @@ impl CommandImport {
             Self::FileRead | Self::FileCommit | Self::FileDiscard => &["String"],
             Self::FileWrite | Self::FileStage => &["String", "String"],
             Self::FileReadAt => &["String", "Int", "Int"],
+            Self::TcpRead => &["Int", "Int"],
+            Self::TcpWrite => &["Int", "String"],
             Self::Clock
             | Self::Random
             | Self::StartGroup
@@ -175,6 +193,8 @@ impl CommandImport {
             Self::Load
             | Self::State
             | Self::Receive
+            | Self::TcpConnect
+            | Self::TcpClose
             | Self::Alive
             | Self::ForeignBegin
             | Self::ForeignIntArg => &["Int"],
@@ -198,19 +218,18 @@ impl CommandImport {
             | Self::StartGroup
             | Self::Schedule
             | Self::ForeignIntRead => CommandResult::Int,
-            Self::Receive | Self::GetLocal => CommandResult::OptionInt,
-            Self::FileRead | Self::FileReadAt => CommandResult::OptionText,
+            Self::Receive | Self::GetLocal | Self::TcpWrite => CommandResult::OptionInt,
+            Self::FileRead | Self::FileReadAt | Self::TcpRead => CommandResult::OptionText,
             _ => CommandResult::Bool,
         }
     }
 
     pub(crate) fn needs_shared_runner(self) -> bool {
         self.is_foreign()
+            || self.uses_network()
             || matches!(
                 self,
-                Self::Send
-                    | Self::Receive
-                    | Self::Alive
+                Self::Alive
                     | Self::GetLocal
                     | Self::PutLocal
                     | Self::StartGroup
@@ -222,6 +241,18 @@ impl CommandImport {
                     | Self::FileCommit
                     | Self::FileDiscard
             )
+    }
+
+    pub(crate) fn uses_network(self) -> bool {
+        matches!(
+            self,
+            Self::Send
+                | Self::Receive
+                | Self::TcpConnect
+                | Self::TcpRead
+                | Self::TcpWrite
+                | Self::TcpClose
+        )
     }
 
     pub(crate) fn is_foreign(self) -> bool {

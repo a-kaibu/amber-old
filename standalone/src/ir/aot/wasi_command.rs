@@ -1,5 +1,5 @@
 use super::{Answer, Encoder, sleb, ssa, uleb, wasm_code};
-use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
+use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use crate::proof::STATUS_COMMAND;
 use crate::wasm_format::{section, unsigned};
 use std::collections::BTreeMap;
@@ -70,11 +70,7 @@ pub(in crate::ir) fn emit(
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    let runner = if module
-        .imports
-        .values()
-        .any(|import| matches!(import, CommandImport::Send | CommandImport::Receive))
-    {
+    let runner = if module.imports.values().any(|import| import.uses_network()) {
         NETWORK_RUNNER
     } else {
         RUNNER

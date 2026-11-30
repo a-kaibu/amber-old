@@ -320,8 +320,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "collections" => Ok(include_bytes!("../../stdlib/collections.amber").as_slice()),
             "decimal" => Ok(include_bytes!("../../stdlib/decimal.amber").as_slice()),
             "deflate" => Ok(include_bytes!("../../stdlib/deflate.amber").as_slice()),
-            "deflate_dynamic" => Ok(include_bytes!("../../stdlib/deflate_dynamic.amber").as_slice()),
-            "deflate_huffman" => Ok(include_bytes!("../../stdlib/deflate_huffman.amber").as_slice()),
+            "deflate_dynamic" => {
+                Ok(include_bytes!("../../stdlib/deflate_dynamic.amber").as_slice())
+            }
+            "deflate_huffman" => {
+                Ok(include_bytes!("../../stdlib/deflate_huffman.amber").as_slice())
+            }
             "deflate_symbol" => Ok(include_bytes!("../../stdlib/deflate_symbol.amber").as_slice()),
             "deflate_write" => Ok(include_bytes!("../../stdlib/deflate_write.amber").as_slice()),
             "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
@@ -451,6 +455,7 @@ fn policy_header(policy: &Policy) -> Answer<String> {
                     | "Process"
                     | "Foreign"
                     | "FileSystem"
+                    | "Tcp"
             )
         })?;
         output.push_str(&format!("{name}\t{dependencies}\t{effects}\n"));

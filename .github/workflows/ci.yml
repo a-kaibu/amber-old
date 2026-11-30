@@ -216,6 +216,11 @@ jobs:
           python3 standalone/tests/network.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Verify TCP streams, deadlines and replay across execution targets
+        run: |
+          python3 standalone/tests/tcp.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify approved tests and patches without Go
         run: |
           set -eu

@@ -322,6 +322,9 @@ fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effe
     if (same(prefix_token.spelling, "fs") && same(member.spelling, "discard")) {
       return file_mutation(ctx, member, after, "String ", "sim.file_discard", "amber.FileDiscard(");
     }
+    if (same(prefix_token.spelling, "tcp")) {
+      return tcp_effect(ctx, member, after);
+    }
     let name = three(prefix_token.spelling, ".", member.spelling);
     return plain_term(error_at(prefix_token.start, pair("unknown qualified expression ", name)), "", "", "", member);
 }
