@@ -23,11 +23,21 @@ mkdirSync(output, { recursive: true });
 let browser = process.env.AMBER_BROWSER_WASM;
 if (!browser) {
   const targetDirectory = join(root, 'build', 'browser');
+  const hostDirectory = join(root, 'standalone', 'target');
+  const manifest = join(root, 'standalone', 'Cargo.toml');
+  const host = join(hostDirectory, 'release', process.platform === 'win32' ? 'amber-standalone.exe' : 'amber-standalone');
   execFileSync('cargo', [
-    'build', '--manifest-path', join(root, 'standalone', 'Cargo.toml'), '--release', '--locked',
-    '--target-dir', targetDirectory, '--target', 'wasm32-unknown-unknown', '--features', 'browser',
+    'build', '--manifest-path', manifest, '--release', '--locked', '--target-dir', hostDirectory,
   ], { cwd: root, stdio: 'inherit' });
-  browser = join(targetDirectory, 'wasm32-unknown-unknown', 'release', 'amber-standalone.wasm');
+  execFileSync('cargo', [
+    'build', '--manifest-path', manifest, '--release', '--locked',
+    '--target-dir', targetDirectory, '--target', 'wasm32-unknown-unknown', '--features', 'browser,compiler-runtime',
+  ], { cwd: root, stdio: 'inherit' });
+  const template = join(targetDirectory, 'wasm32-unknown-unknown', 'release', 'amber-standalone.wasm');
+  const source = join(targetDirectory, 'compiler.amber');
+  browser = join(targetDirectory, 'amber.wasm');
+  execFileSync(host, ['assemble', 'compiler', source], { cwd: root, stdio: 'inherit' });
+  execFileSync(host, ['link-compiler', source, template, browser, '--aot'], { cwd: root, stdio: 'inherit' });
 }
 copyAsset(browser, 'amber.wasm');
 copyAsset(join(root, 'standalone', 'browser.mjs'), 'amber-browser.mjs');

@@ -1081,13 +1081,12 @@ jobs:
             const {instance} = await WebAssembly.instantiate(readFileSync("build/word-division-native/wasm32-browser.wasm"));
             if (instance.exports.main() !== 1) process.exit(1);
           '
-          sed 's/remainder(-9223372036854775808, 3) == 1/remainder(-9223372036854775808, -1) == 0/' "$source" > build/word-division-overflow.amber
-          if PATH= "$amber" build --aot build/word-division-overflow.amber -o build/invalid-division 2>build/word-overflow-error; then
-            exit 1
-          fi
-          grep -q 'division requires the Amber runtime' build/word-overflow-error
-          PATH= "$amber" build build/word-division-overflow.amber -o build/word-division-fallback
-          PATH= build/word-division-fallback
+          sed 's/remainder(-9223372036854775808, 3) == 1/quotient(-9223372036854775808, -1) == 9223372036854775808 \&\& remainder(-9223372036854775808, -1) == 0/' "$source" > build/word-division-overflow.amber
+          PATH= "$amber" build --aot build/word-division-overflow.amber -o build/word-division-exact
+          PATH= build/wasmtime run --dir . "$wasm" build --aot --target x86_64-linux build/word-division-overflow.amber -o build/word-division-exact-wasi
+          cmp build/word-division-exact build/word-division-exact-wasi
+          grep -aFq 'amber-status-command-v1' build/word-division-exact
+          PATH= build/word-division-exact
       - name: Generate arbitrary-precision Wasm quotient and remainder
         run: |
           set -eu
@@ -1570,8 +1569,10 @@ jobs:
           mkdir -p build/browser-test
           PATH= "$amber" assemble compiler build/browser-test/compiler.amber
           PATH= "$amber" self-compile build/browser-test/compiler.amber build/browser-test/native.ir
-          PATH= "$amber" link-compiler build/browser-test/compiler.amber "$browser" build/browser-test/linked.wasm
-          PATH= "$host" standalone/tests/browser.mjs build/browser-test/linked.wasm build/browser-test/compiler.amber build/browser-test/native.ir
+          PATH= "$amber" link-compiler build/browser-test/compiler.amber "$browser" build/browser-test/linked.wasm --aot
+          cmp "$browser" build/browser-test/linked.wasm
+          PATH= "$amber" link-compiler standalone/tests/browser-solver.amber "$browser" build/browser-test/solver.wasm --aot
+          PATH= "$host" standalone/tests/browser.mjs build/browser-test/linked.wasm build/browser-test/compiler.amber build/browser-test/native.ir build/browser-test/solver.wasm
           PATH= "$amber" self-compile build/browser-test/compiler.amber build/browser-test/compiler-aot.wasm --aot --target wasm32-browser
           PATH= "$host" standalone/tests/browser-command.mjs build/browser-test/compiler-aot.wasm <build/browser-test/compiler.amber >build/browser-test/direct.ir
           cmp build/browser-test/native.ir build/browser-test/direct.ir

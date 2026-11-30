@@ -43,7 +43,7 @@ GitHub Actions の `amber-portable-<arch>-<os>` 成果物から Linux と Window
 wasmtime run --dir . "$wasm" link-compiler build/compiler.amber "$wasm" build/amber-next.wasm
 ```
 
-`link-compiler SOURCE TEMPLATE OUTPUT --aot` は、ネイティブと WASI Preview 3 の CLI に Amber コンパイラの直接生成コードをリンクします。生成した CLI は `check`、`certify`、`audit`、`build` から Amber のコンパイラコードを呼び出し、証明キャッシュと独立した証明書検査を使えます。配布された AOT 版の実行ファイル自身をテンプレートにして、次世代をリンクできます。
+`link-compiler SOURCE TEMPLATE OUTPUT --aot` は、ネイティブと WASI Preview 3 の CLI やブラウザ用モジュールに Amber コンパイラの直接生成コードをリンクします。生成した CLI は `check`、`certify`、`audit`、`build` から Amber のコンパイラコードを呼び出し、証明キャッシュと独立した証明書検査を使えます。配布された AOT 版そのものをテンプレートにして、次世代をリンクできます。
 
 ```sh
 sh standalone/build-compiler-template.sh x86_64-linux build/linux-template
@@ -308,7 +308,16 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 ## ブラウザ版のコンパイラ
 
-`wasm32-unknown-unknown` 向けの実行器は、ブラウザの WebAssembly API で動作します。Go のランタイムと WASI のホスト機能を必要としません。同じ Amber コンパイラを搭載し、Playground での式の評価、Go ソースの出力、コンパイラ IR の再生成に使えます。内蔵の検証器で扱えない問い合わせは、Playground が同梱する Z3 の Wasm へ引き渡します。
+Playground はコンパイラを直接生成した Wasm を使います。ブラウザの WebAssembly API で、式の評価、互換性検証用の Go ソース出力、コンパイラ IR の再生成を実行できます。内蔵の検証器で扱えない問い合わせは、Playground が同梱する Z3 の Wasm に渡します。外部ソルバーから応答を受け取ると、記録済みの照会と応答を照合しながら同じコンパイルを再開します。
+
+```sh
+rustup target add wasm32-unknown-unknown
+sh standalone/build-compiler-template.sh wasm32-browser build/browser-template.wasm
+"$amber" assemble compiler build/compiler.amber
+"$amber" link-compiler build/compiler.amber build/browser-template.wasm build/browser-compiler.wasm --aot
+"$amber" link-compiler build/compiler.amber build/browser-compiler.wasm build/browser-next.wasm --aot
+cmp build/browser-compiler.wasm build/browser-next.wasm
+```
 
 ブラウザ向けの型付き JSON コマンドは、ホストインポートのない単一の Wasm モジュールです。
 
@@ -325,10 +334,5 @@ const result = await run('application', '{"function":"debit","args":[100,25]}');
 ```
 
 `result` は JSON の文字列です。リクエストに `"trace":true` を指定すると再生用の記録が返ります。記録を再生する場合は、同じリクエストと記録の JSON 文字列を `run('application', request, recording)` に渡します。時計・乱数・ネットワーク・ノードはシミュレーターを使い、ストレージは呼び出しごとにメモリ上に用意します。ブラウザ用ランナーの再生成には `sh standalone/src/ir/aot/wasi_command/rebuild-browser.sh` を使います。
-
-```sh
-rustup target add wasm32-unknown-unknown
-cargo build --manifest-path standalone/Cargo.toml --release --locked --target wasm32-unknown-unknown --features browser
-```
 
 ビルド済み Wasm を Web サイトのビルドで使う場合は、`AMBER_BROWSER_WASM` にそのファイルのパスを指定します。

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 pub(crate) fn link(image: &[u8], template: Vec<u8>, compiler: &Program) -> Answer<Vec<u8>> {
     let native = aot::native_command::identifies(&template);
+    let browser = template.starts_with(aot::wasi_command::CORE);
     let template = if native {
         aot::native_command::recover_template(template)?
     } else {
@@ -80,6 +81,8 @@ pub(crate) fn link(image: &[u8], template: Vec<u8>, compiler: &Program) -> Answe
     };
     if native {
         aot::native_command::link_template(&template, &module, &bytes, &encoder, true)
+    } else if browser {
+        aot::wasi_command::link_browser_template(&template, &module, &bytes, &encoder, true)
     } else {
         aot::wasi_command::link_template(&template, &module, &bytes, &encoder, true)
     }

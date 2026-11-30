@@ -371,6 +371,15 @@ impl Program {
         }
     }
 
+    #[cfg(all(
+        feature = "compiler-runtime",
+        feature = "browser",
+        target_os = "unknown"
+    ))]
+    pub(crate) fn is_linked(&self) -> bool {
+        self.linked.is_some()
+    }
+
     pub fn text_entry(
         &self,
         name: &str,

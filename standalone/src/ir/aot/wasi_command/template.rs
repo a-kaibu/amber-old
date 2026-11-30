@@ -12,20 +12,23 @@ pub(super) struct Undo {
     pub code_count: usize,
     pub bodies: Vec<(usize, Vec<u8>)>,
     pub data_count: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exports: Option<Vec<u8>>,
 }
 
 impl Undo {
-    pub(super) fn append(&self, component: &mut Vec<u8>) -> Answer<()> {
+    pub(super) fn append(&self, image: &mut Vec<u8>) -> Answer<()> {
         let mut data = Vec::new();
         write_entry(&mut data, TEMPLATE);
         serde_json::to_writer(&mut data, self).map_err(|error| error.to_string())?;
-        write_section(component, 0, &data);
+        write_section(image, 0, &data);
         Ok(())
     }
 }
 
 pub(in crate::ir) fn recover(image: Vec<u8>) -> Answer<Vec<u8>> {
-    let parts = sections(&image, COMPONENT)?;
+    let browser = image.starts_with(CORE);
+    let parts = sections(&image, if browser { CORE } else { COMPONENT })?;
     let mut journal = None;
     for (index, &(id, mut body)) in parts.iter().enumerate() {
         if id == 0 && sized(&mut body)? == TEMPLATE {
@@ -39,6 +42,16 @@ pub(in crate::ir) fn recover(image: Vec<u8>) -> Answer<Vec<u8>> {
     };
     let undo: Undo = serde_json::from_slice(body)
         .map_err(|error| format!("invalid WASI compiler template journal: {error}"))?;
+    if browser {
+        return restore(
+            parts
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, section)| (index != journal).then_some(section))
+                .collect(),
+            &undo,
+        );
+    }
     let mut component = COMPONENT.to_vec();
     let mut restored = false;
     for (index, (id, bytes)) in parts.into_iter().enumerate() {
@@ -107,6 +120,7 @@ fn restore(core: Vec<(u8, &[u8])>, undo: &Undo) -> Answer<Vec<u8>> {
                 write_section(&mut out, 10, &body);
             }
             12 => {}
+            7 => write_section(&mut out, id, undo.exports.as_deref().unwrap_or(bytes)),
             _ => write_section(&mut out, id, bytes),
         }
     }

@@ -31,7 +31,36 @@ fn main() {
         hash.update(bytes);
     }
     println!("cargo:rustc-env=AMBER_CODEGEN_ID={:x}", hash.finalize());
-    runtime_bundle(&PathBuf::from(env::var_os("OUT_DIR").unwrap()));
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    runtime_bundle(&output);
+    if env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown")
+        && env::var_os("CARGO_FEATURE_BROWSER").is_some()
+        && env::var_os("CARGO_FEATURE_COMPILER_RUNTIME").is_some()
+    {
+        let object = output.join("browser-compiler-stub.o");
+        // Build the slots separately so LTO does not inline their blank bodies.
+        let status = std::process::Command::new(env::var_os("RUSTC").expect("Cargo's rustc"))
+            .args([
+                "--target",
+                "wasm32-unknown-unknown",
+                "--edition",
+                "2024",
+                "--crate-type",
+                "lib",
+                "--emit=obj",
+                "-O",
+            ])
+            .arg(root.join("src/ir/aot/wasi_command/stub.rs"))
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("build browser compiler stubs");
+        assert!(status.success(), "failed to build browser compiler stubs");
+        println!("cargo:rustc-link-arg={}", object.display());
+        for name in ["amber_metadata", "amber_invoke", "amber_command_effect"] {
+            println!("cargo:rustc-link-arg=--export={name}");
+        }
+    }
     println!("cargo:rerun-if-env-changed=AMBER_Z3_STATIC_DIR");
     if env::var_os("CARGO_FEATURE_BUNDLED_Z3").is_none() {
         return;

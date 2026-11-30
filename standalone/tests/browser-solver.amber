@@ -1,0 +1,8 @@
+module compiler layer bootstrap;
+
+fn main(input: String) -> String effects {} {
+    let first = text.solve("(assert false)\n(check-sat-using smt)\n");
+    let internal = text.solve("(declare-const x Int)\n(assert (= x x))\n(check-sat)\n");
+    let second = text.solve("(check-sat-using smt)\n");
+    return text.concat(first, text.concat(internal, text.concat(second, input)));
+}

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 mod template;
 pub(in crate::ir) use template::recover as recover_template;
 
-const CORE: &[u8] = b"\0asm\x01\0\0\0";
+pub(in crate::ir) const CORE: &[u8] = b"\0asm\x01\0\0\0";
 const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
 #[cfg(not(feature = "command-runtime"))]
 const RUNNER: &[u8] = include_bytes!("wasi_command/runner.wasm");
@@ -27,7 +27,17 @@ pub(in crate::ir) fn emit_browser(
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    let core = sections(BROWSER_RUNNER, CORE)?;
+    link_browser_template(BROWSER_RUNNER, module, descriptor, encoder, false)
+}
+
+pub(in crate::ir) fn link_browser_template(
+    template: &[u8],
+    module: &ssa::Module,
+    descriptor: &[u8],
+    encoder: &Encoder<'_, '_>,
+    preserve_template: bool,
+) -> Answer<Vec<u8>> {
+    let core = sections(template, CORE)?;
     if imported_functions(contents(&core, 2))? != 0 {
         return Err("the standalone browser command runner must have no imports".into());
     }
@@ -40,7 +50,19 @@ pub(in crate::ir) fn emit_browser(
     let invoke = *exports
         .get(b"amber_invoke".as_slice())
         .ok_or("the browser command runner has no Amber link slots")?;
-    link(&core, invoke, &exports, module, descriptor, encoder, false).map(|(bytes, _)| bytes)
+    let (mut output, undo) = link(
+        &core,
+        invoke,
+        &exports,
+        module,
+        descriptor,
+        encoder,
+        preserve_template,
+    )?;
+    if let Some(undo) = undo {
+        undo.append(&mut output)?;
+    }
+    Ok(output)
 }
 
 pub(in crate::ir) fn emit(
@@ -129,6 +151,9 @@ fn link(
         code_count,
         bodies: Vec::new(),
         data_count: contents(core, 12).to_vec(),
+        exports: exports
+            .contains_key(b"amber_browser_start".as_slice())
+            .then(|| contents(core, 7).to_vec()),
     });
     let mut types = types.to_vec();
     let mut functions = functions.to_vec();

@@ -21,9 +21,20 @@ struct Browser {
 }
 
 #[cfg(not(feature = "command-runtime"))]
-struct Pending {
-    invocation: Invocation,
-    query: Vec<u8>,
+enum Pending {
+    Interpreted {
+        invocation: Invocation,
+        query: Vec<u8>,
+    },
+    #[cfg(feature = "compiler-runtime")]
+    Linked { task: LinkedTask, query: Vec<u8> },
+}
+
+#[cfg(all(feature = "compiler-runtime", not(feature = "command-runtime")))]
+struct LinkedTask {
+    entry: &'static str,
+    arguments: Vec<Vec<u8>>,
+    answers: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 #[cfg(not(feature = "command-runtime"))]
@@ -45,7 +56,7 @@ impl Browser {
         let source = checked_source(source)?;
         let expression = checked_source(expression)?;
         let inputs = [source, expression];
-        let (entry, arguments): (&str, &[&[u8]]) = match mode {
+        let (entry, arguments): (&'static str, &[&[u8]]) = match mode {
             0 => ("a_main", &inputs[..1]),
             1 => ("a_playground_evaluate", &inputs),
             2 => ("a_compile_portable", &inputs[..1]),
@@ -54,11 +65,16 @@ impl Browser {
         if self.compiler.is_none() {
             self.compiler = Some(seed::compiler()?);
         }
-        let invocation = self
-            .compiler
-            .as_ref()
-            .expect("loaded compiler")
-            .start_text(entry, arguments)?;
+        let compiler = self.compiler.as_ref().expect("loaded compiler");
+        #[cfg(feature = "compiler-runtime")]
+        if compiler.is_linked() {
+            return self.drive_linked(LinkedTask {
+                entry,
+                arguments: arguments.iter().map(|argument| argument.to_vec()).collect(),
+                answers: Vec::new(),
+            });
+        }
+        let invocation = compiler.start_text(entry, arguments)?;
         self.drive(invocation, None)
     }
 
@@ -67,11 +83,20 @@ impl Browser {
             return Err("no Amber solver query is pending".into());
         }
         std::str::from_utf8(answer).map_err(|_| "SMT response is not UTF-8")?;
-        let Pending { invocation, query } = self
+        match self
             .pending
             .take()
-            .ok_or("no Amber solver query is pending")?;
-        self.drive(invocation, Some((query, answer.to_vec())))
+            .ok_or("no Amber solver query is pending")?
+        {
+            Pending::Interpreted { invocation, query } => {
+                self.drive(invocation, Some((query, answer.to_vec())))
+            }
+            #[cfg(feature = "compiler-runtime")]
+            Pending::Linked { mut task, query } => {
+                task.answers.push((query, answer.to_vec()));
+                self.drive_linked(task)
+            }
+        }
     }
 
     fn drive(
@@ -101,12 +126,57 @@ impl Browser {
             let text =
                 std::str::from_utf8(&query).map_err(|_| "Amber solver query is not UTF-8")?;
             let response = json!({ "query": text });
-            self.pending = Some(Pending { invocation, query });
+            self.pending = Some(Pending::Interpreted { invocation, query });
             return Ok(response);
         }
-        let result = String::from_utf8(result?).map_err(|_| "Amber output is not UTF-8")?;
-        Ok(json!({ "output": result }))
+        compiler_output(result?)
     }
+
+    #[cfg(feature = "compiler-runtime")]
+    fn drive_linked(&mut self, mut task: LinkedTask) -> Answer<Value> {
+        let compiler = self
+            .compiler
+            .as_ref()
+            .ok_or("Amber compiler is unavailable")?;
+        let inputs = task.arguments.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let mut cursor = 0;
+        let mut pending = None;
+        // A compiled call returns when it needs a host answer. Restart the
+        // deterministic call with the previously checked query/answer pairs.
+        let result = compiler.text_entry(task.entry, &inputs, &mut |query| {
+            if let Some((expected, answer)) = task.answers.get(cursor) {
+                if query != expected {
+                    return Err("Amber solver query changed while suspended".into());
+                }
+                cursor += 1;
+                return Ok(answer.clone());
+            }
+            if let Ok(answer) = solver::solve(query) {
+                task.answers.push((query.to_vec(), answer.clone()));
+                cursor += 1;
+                return Ok(answer);
+            }
+            pending = Some(query.to_vec());
+            Err("SMT query needs a host response".into())
+        });
+        if cursor != task.answers.len() {
+            return Err("Amber solver query transcript was not replayed".into());
+        }
+        if let Some(query) = pending {
+            let text =
+                std::str::from_utf8(&query).map_err(|_| "Amber solver query is not UTF-8")?;
+            let response = json!({ "query": text });
+            self.pending = Some(Pending::Linked { task, query });
+            return Ok(response);
+        }
+        compiler_output(result?)
+    }
+}
+
+#[cfg(not(feature = "command-runtime"))]
+fn compiler_output(bytes: Vec<u8>) -> Answer<Value> {
+    let result = String::from_utf8(bytes).map_err(|_| "Amber output is not UTF-8")?;
+    Ok(json!({ "output": result }))
 }
 
 #[unsafe(no_mangle)]

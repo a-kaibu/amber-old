@@ -8,6 +8,7 @@ directory=$(cd "$(dirname "$0")" && pwd)
 temporary=$(mktemp -d)
 trap 'rm -f "$temporary/stub.o"; rmdir "$temporary"' EXIT
 target_dir=${CARGO_TARGET_DIR:-"$directory/target"}
+features=compiler-runtime
 
 case "$1" in
     x86_64-linux)
@@ -36,6 +37,11 @@ case "$1" in
         set -- "$2" amber-standalone.wasm -C link-arg=--export=amber_metadata \
             -C link-arg=--export=amber_invoke -C link-arg=--export=amber_command_effect
         ;;
+    wasm32-browser)
+        target=wasm32-unknown-unknown
+        features=compiler-runtime,browser
+        set -- "$2" amber-standalone.wasm
+        ;;
     *)
         echo "unsupported AOT compiler template target $1" >&2
         exit 1
@@ -44,7 +50,9 @@ esac
 output=$1
 artifact=$2
 shift 2
+if [ -f "$temporary/stub.o" ]; then
+    set -- -C "link-arg=$temporary/stub.o" "$@"
+fi
 cargo rustc --manifest-path "$directory/Cargo.toml" --locked --release --target "$target" \
-    --target-dir "$target_dir" --features compiler-runtime -- \
-    -C "link-arg=$temporary/stub.o" "$@"
+    --target-dir "$target_dir" --features "$features" -- "$@"
 cp "$target_dir/$target/release/$artifact" "$output"
