@@ -1,0 +1,57 @@
+module contract_let_sample layer domain;
+
+type Even = Int where let half = self / 2 in half * 2 == self;
+
+fn add_pair(left: Int, right: Int) -> Even effects {}
+    requires let total = left + right in total % 2 == 0;
+    ensures let difference = result - left in difference == right;
+{
+    return left + right;
+}
+
+fn even_value(value: Even) -> Int effects {}
+    ensures let doubled = value / 2 * 2 in result == doubled;
+{
+    return value;
+}
+
+fn indexed(limit: Int, value: Index<let next = limit + 1 in next>) -> Int effects {}
+    ensures result == value;
+{
+    return value;
+}
+
+fn checked_divide(value: Int, divisor: Int) -> Int effects {}
+    requires divisor >= 0;
+    requires divisor == 0 || (let candidate = value / divisor in candidate >= 0);
+    ensures let change = result - value in
+        if divisor == 0 { change == 0 }
+        else { let quotient = value / divisor in result == quotient };
+{
+    return if divisor == 0 { value } else { value / divisor };
+}
+
+fn checked_label(value: String, prefix: String) -> String effects {}
+    requires let size = text.length(prefix) in size <= text.length(value)
+        && (let clipped = text.slice(value, 0, size) in text.length(clipped) == size);
+    ensures let alias = result in alias == value;
+{
+    return value;
+}
+
+fn count_or_zero(value: Option<Int>) -> Int effects {}
+    ensures let input = value in match input {
+        None => result == 0,
+        Some(number) => let difference = result - number in difference == 0,
+    };
+{
+    return match value { None => 0, Some(number) => number };
+}
+
+fn unchanged(key: Int) -> Int effects {Storage}
+    requires let before = state(key) in before == 0;
+    ensures let final_value = state(key) in
+        let previous = old_state(key) in final_value == previous && result == final_value;
+{
+    return sim.load(key);
+}

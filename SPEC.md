@@ -38,6 +38,7 @@ body       = "{" { "let" ID "=" expr ";" } "return" expr ";" "}" ;
 expr       = prefix { binary-op prefix } ;
 prefix     = ID | INTEGER | STRING | "true" | "false" | "self" | "result"
            | "?" ID
+           | "let" ID "=" expr "in" expr   (* specifications only *)
            | "(" expr ")" | ("!" | "-") prefix
            | "if" expr "{" expr "}" "else" "{" expr "}"
            | "match" expr "{" nonempty(arm) "}"
@@ -71,6 +72,8 @@ nonempty(X) = X { "," X } [ "," ] ;
 `requires` は引数を、`ensures` は引数と `result` を参照できる。各節は真偽値を返す。契約からユーザー定義関数は呼び出せない。本体とプロパティから純粋な関数を呼び出せる。本体で時計や乱数を使う関数を呼び出す場合、呼び出し元にも対応するエフェクトを宣言する。再帰や16段以上の呼び出しは拒否する。
 
 事前条件と事後条件はそれぞれ宣言順に評価し、先行する節が真のときに次の節を評価する。検証器は節の真偽とは別に、短絡評価で到達する演算の安全性を確認する。篩型の `where` 述語はすべての `Int` に対して定義されている必要がある。
+
+仕様式では `let name = value in expression` を使える。最初に `value` を一度評価し、その型と値を `expression` 内の `name` に結び付ける。既に見えている名前と同じ名前は使えない。`name` が使われない場合も、式に到達したときは `value` を評価するため、初期化式の安全性を検証する。たとえば `requires let count = text.length(input) in count >= 1 && count <= 4;` と書ける。
 
 `?implementation` は未記入の式を表す。検証用コアは `E_HOLE` を報告し、分かる範囲で期待型、参照できる名前と型、許可されるエフェクトを表示する。ホールを含む関数は検証やGoコード生成に進めない。
 

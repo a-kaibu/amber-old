@@ -51,6 +51,9 @@ const nestedIndex = await readFile(new URL('../../standalone/tests/nested-index.
 assert.equal((await execute(nestedIndex, 'run(4, 3)')).output?.trim(), '3');
 const dynamicDivision = await readFile(new URL('../../standalone/tests/dynamic-division.amber', import.meta.url), 'utf8');
 assert.equal((await execute(dynamicDivision, 'quotient(-17, -5)')).output?.trim(), '4');
+const contractLocals = await readFile(new URL('../../standalone/tests/contract-let.amber', import.meta.url), 'utf8');
+assert.equal((await execute(contractLocals, 'indexed(2, 2)')).output?.trim(), '2');
+assert.equal((await execute(contractLocals, 'checked_divide(11, 0)')).output?.trim(), '11');
 const utf8 = await readFile(new URL('../../stdlib/utf8.amber', import.meta.url), 'utf8');
 assert.equal((await execute(utf8, 'match decode("雪😀", 3) { End => 0, Invalid => -1, Scalar(point, width) => point }')).output?.trim(), '128512');
 assert.equal((await execute(utf8, 'decode(text.slice("😀", 0, 3), 0) == Decoded.Invalid')).output?.trim(), 'true');

@@ -14,6 +14,7 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
     if same(token.spelling, "true") || same(token.spelling, "false") {
         return plain_term(token.spelling, token.spelling, "Bool", "true", after);
     }
+    if same(token.spelling, "let") { return contract_let(ctx, token, after, minimum, expected); }
     if same(token.spelling, "match") { return enum_match(ctx, token, after, expected); }
     if same(token.spelling, "parallel") { return parallel_expression(ctx, token, expected); }
     if token.kind == 1 && double_colon(source, after) {
@@ -94,6 +95,52 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
     let value = emitted_term(local, local_code(ctx, local.go_code));
     if ctx.calls && linear_type(ctx, local.kind) { return move_term(value, pair(token.spelling, " ")); }
     return value;
+}
+
+fn contract_let(ctx: Core, token: Token, id: Token, minimum: Int, expected: String) -> Term effects {} {
+    if ctx.calls {
+        let issue = error_at(token.start, "let expressions are only allowed in specifications");
+    }
+    let source = ctx.source;
+    let name = check_name(source, id);
+    let duplicate = binding(ctx.bindings, id.spelling, 0, id);
+    if !same(duplicate.kind, "") {
+        let issue = error_at(id.start, "duplicate specification local");
+    }
+    let value = core_expression(ctx, take(source, name.next, "="), 1);
+    // Domain formulas also run in the packaged application's input checker.
+    // Substitute the pure proof term using the same bindings as body locals.
+    let scope = pair_name(id.spelling, value.kind, value.smt, ctx.bindings);
+    let body = core_expression_as(contract_context(ctx, scope, ctx.state), take(source, value.next, "in"), minimum, expected);
+    let code = contract_let_code(ctx, name.code, value, body);
+    return new Term(code, body.smt, body.kind, both(value.safe, body.safe), body.next, ctx.state, "");
+}
+
+struct ContractCaptures {
+    names: String,
+    values: String,
+}
+
+fn contract_captures(ctx: Core, at: Int) -> ContractCaptures effects {} {
+    if at == text.length(ctx.bindings) { return new ContractCaptures("", ""); }
+    let kind = until_byte(ctx.bindings, at, 9);
+    let end = until_byte(ctx.bindings, step(kind), 10);
+    let name = pair("a_", text.slice(ctx.bindings, at, kind));
+    let rest = contract_captures(ctx, step(end));
+    return new ContractCaptures(join_comma(text.quote(name), rest.names), join_comma(local_code(ctx, name), rest.values));
+}
+
+fn contract_let_code(ctx: Core, name: String, value: Term, body: Term) -> String effects {} {
+    if ctx.portable {
+        // Inline blocks use a fresh scope, so pass the visible bindings as values.
+        let captures = contract_captures(ctx, 0);
+        let names = ir_list(join_comma(text.quote(name), captures.names));
+        let args = ir_list(join_comma(value.go_code, captures.values));
+        return ir_node("inline", join_comma(names, join_comma(args, ir_list(return_code(ctx, body.go_code)))));
+    }
+    let parameter = three(name, " amber.", base(ctx, value.kind));
+    let signature = three(three("func(", parameter, ") amber."), base(ctx, body.kind), " {\n");
+    return three(signature, return_code(ctx, body.go_code), three("}(", value.go_code, ")"));
 }
 
 fn verified_text_length(ctx: Core, after: Token) -> Term effects {} {

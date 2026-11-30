@@ -15,63 +15,48 @@ fn decode(value: String, offset: Int) -> Decoded effects {}
         Invalid => true,
         Scalar(codepoint, width) => offset + width <= text.length(value),
     };
-    ensures match result {
-        End => true,
-        Invalid => true,
-        Scalar(codepoint, width) => if width == 1
-            { codepoint == text.byte(value, offset) && codepoint < 128 }
-            else { codepoint >= 128 },
-    };
-    ensures match result {
-        End => true,
-        Invalid => true,
-        Scalar(codepoint, width) => if width == 2
-            { codepoint == (text.byte(value, offset) - 192) * 64 + text.byte(value, offset + 1) - 128 }
-            else { true },
-    };
-    ensures match result {
-        End => true,
-        Invalid => true,
-        Scalar(codepoint, width) => if width == 3 {
-            codepoint >= 2048 && codepoint == (text.byte(value, offset) - 224) * 4096
-                + (text.byte(value, offset + 1) - 128) * 64 + text.byte(value, offset + 2) - 128
-        } else { true },
-    };
-    ensures match result {
-        End => true,
-        Invalid => true,
-        Scalar(codepoint, width) => if width == 4 {
-            codepoint >= 65536 && codepoint == (text.byte(value, offset) - 240) * 262144
-                + (text.byte(value, offset + 1) - 128) * 4096
-                + (text.byte(value, offset + 2) - 128) * 64 + text.byte(value, offset + 3) - 128
-        } else { true },
-    };
-    ensures (match result { End => false, Invalid => false, Scalar(codepoint, width) => width == 1, })
-        == (text.byte(value, offset) >= 0 && text.byte(value, offset) < 128);
-    ensures (match result { End => false, Invalid => false, Scalar(codepoint, width) => width == 2, })
-        == (text.byte(value, offset) >= 194 && text.byte(value, offset) < 224
-            && text.byte(value, offset + 1) >= 128 && text.byte(value, offset + 1) < 192);
-    ensures (match result { End => false, Invalid => false, Scalar(codepoint, width) => width == 3, })
-        == (text.byte(value, offset) >= 224 && text.byte(value, offset) < 240
-            && text.byte(value, offset + 1) >= 128 && text.byte(value, offset + 1) < 192
-            && text.byte(value, offset + 2) >= 128 && text.byte(value, offset + 2) < 192
-            && (text.byte(value, offset) - 224) * 4096
-                + (text.byte(value, offset + 1) - 128) * 64 + text.byte(value, offset + 2) - 128 >= 2048
-            && ((text.byte(value, offset) - 224) * 4096
-                    + (text.byte(value, offset + 1) - 128) * 64 + text.byte(value, offset + 2) - 128 < 55296
-                || (text.byte(value, offset) - 224) * 4096
-                    + (text.byte(value, offset + 1) - 128) * 64 + text.byte(value, offset + 2) - 128 >= 57344));
-    ensures (match result { End => false, Invalid => false, Scalar(codepoint, width) => width == 4, })
-        == (text.byte(value, offset) >= 240 && text.byte(value, offset) < 245
-            && text.byte(value, offset + 1) >= 128 && text.byte(value, offset + 1) < 192
-            && text.byte(value, offset + 2) >= 128 && text.byte(value, offset + 2) < 192
-            && text.byte(value, offset + 3) >= 128 && text.byte(value, offset + 3) < 192
-            && (text.byte(value, offset) - 240) * 262144
-                + (text.byte(value, offset + 1) - 128) * 4096
-                + (text.byte(value, offset + 2) - 128) * 64 + text.byte(value, offset + 3) - 128 >= 65536
-            && (text.byte(value, offset) - 240) * 262144
-                + (text.byte(value, offset + 1) - 128) * 4096
-                + (text.byte(value, offset + 2) - 128) * 64 + text.byte(value, offset + 3) - 128 <= 1114111);
+    ensures let lead = text.byte(value, offset) in
+        let valid = lead >= 0 && lead < 128 in
+        match result {
+            End => !valid,
+            Invalid => !valid,
+            Scalar(codepoint, width) => (width == 1) == valid && (!valid || codepoint == lead),
+        };
+    ensures let lead = text.byte(value, offset) in
+        let second = text.byte(value, offset + 1) in
+        let scalar = (lead - 192) * 64 + second - 128 in
+        let valid = lead >= 194 && lead < 224 && second >= 128 && second < 192 in
+        match result {
+            End => !valid,
+            Invalid => !valid,
+            Scalar(codepoint, width) => (width == 2) == valid && (!valid || codepoint == scalar),
+        };
+    ensures let lead = text.byte(value, offset) in
+        let second = text.byte(value, offset + 1) in
+        let third = text.byte(value, offset + 2) in
+        let scalar = (lead - 224) * 4096 + (second - 128) * 64 + third - 128 in
+        let valid = lead >= 224 && lead < 240 && second >= 128 && second < 192
+            && third >= 128 && third < 192
+            && scalar >= 2048 && (scalar < 55296 || scalar >= 57344) in
+        match result {
+            End => !valid,
+            Invalid => !valid,
+            Scalar(codepoint, width) => (width == 3) == valid && (!valid || codepoint == scalar),
+        };
+    ensures let lead = text.byte(value, offset) in
+        let second = text.byte(value, offset + 1) in
+        let third = text.byte(value, offset + 2) in
+        let fourth = text.byte(value, offset + 3) in
+        let scalar = (lead - 240) * 262144 + (second - 128) * 4096
+            + (third - 128) * 64 + fourth - 128 in
+        let valid = lead >= 240 && lead < 245 && second >= 128 && second < 192
+            && third >= 128 && third < 192 && fourth >= 128 && fourth < 192
+            && scalar >= 65536 && scalar <= 1114111 in
+        match result {
+            End => !valid,
+            Invalid => !valid,
+            Scalar(codepoint, width) => (width == 4) == valid && (!valid || codepoint == scalar),
+        };
 {
     let a = text.byte(value, offset);
     let b = text.byte(value, offset + 1);
