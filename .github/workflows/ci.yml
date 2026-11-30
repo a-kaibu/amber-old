@@ -223,6 +223,9 @@ jobs:
           python3 standalone/tests/test-cache.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Invalidate test results after changing only the embedded runtime
+        run: |
+          python3 standalone/tests/runtime-cache-assets.py standalone/target/release/amber-standalone
       - name: Prove Go translation equivalence without the Go toolchain
         run: |
           set -eu
@@ -901,10 +904,10 @@ jobs:
           PATH= build/wasmtime run --dir . "$wasm" build "$project" --runtime-template "$wasm" -o build/billing-serial.wasm
           cmp build/billing-parallel.wasm build/billing-serial.wasm
           cached="$(PATH= build/wasmtime run --dir . "$wasm" certify "$project" build/billing-module-cert.json --cache build/module-proofs)"
-          test "$cached" = '{"proved":0,"reused":47}'
+          test "$cached" = '{"proved":0,"reused":48}'
           PATH= "$amber" check "$project" --cache build/module-check-proofs
           cached="$(PATH= build/wasmtime run --dir . "$wasm" certify "$project" build/billing-check-cert.json --cache build/module-check-proofs)"
-          test "$cached" = '{"proved":0,"reused":47}'
+          test "$cached" = '{"proved":0,"reused":48}'
           printf '%s\n' 'fn broken() -> Int effects {} ensures result == 5; { return 7; }' >> "$project/empty.amber"
           if PATH= "$amber" build "$project" --target wasm32-wasip3 --runtime-template "$wasm" -o build/missing-module.wasm 2>build/module-error; then
             exit 1
@@ -914,6 +917,11 @@ jobs:
       - name: Verify and build a project larger than 64 KiB on both compiler hosts
         run: |
           python3 standalone/tests/large-project.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Reject unsafe contracts, reconstruct datatype models and recover abandoned locks
+        run: |
+          python3 standalone/tests/review-regressions.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Fold identical functions in all direct target formats

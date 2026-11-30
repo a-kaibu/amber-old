@@ -20,9 +20,10 @@ fn verified_fuzz(ctx: Core, id: Token, selected: Bool, replay: Bool) -> Verified
     let limit = fuzz_limit(source, body_at);
     let test_ctx = new Core(source, ctx.declarations, params.bindings, 0, true, initial, ctx.schema, effects_decl.code, "", initial, "", ctx.portable, ctx.trace);
     let assertions = assertion_list(test_ctx, limit.next);
-    if !selected { return new VerifiedTest("", assertions.next); }
     let label = public_symbol(source, id);
     let scope = three(store_smt(storage), simulation_smt(effects_decl.code), params.smt_declarations);
+    let pre_safety = establish_evaluation(ctx, id, scope, params.domain, pre.safe, pair("unsafe fuzz precondition for ", label));
+    if !selected { return new VerifiedTest("", assertions.next); }
     let admissible = both(params.domain, pre.pre);
     let safe = establish(ctx, id.start, scope, both(admissible, smt_unary("not", assertions.safe)), "unsat", pair("fuzz assertion cannot be evaluated safely for ", label));
     let rows = fuzz_test_rows(ctx, id, formal, effects_decl, storage, amber_number(limit.code), replay);

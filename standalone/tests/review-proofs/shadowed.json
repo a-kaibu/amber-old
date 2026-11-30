@@ -1,0 +1,71 @@
+{
+  "format": "amber-proof-ir-v1",
+  "subject": "acb5ebf7de6236bc17ec0fa00bae067567dd8605cb33bdfa7e6f9d5ea1aeb5af",
+  "obligations": [
+    {
+      "query_hash": "9c90f2ff2e4c29d774ff113a78bff4fc86600dd0b000a3a57353536374c0d93f",
+      "evidence": {
+        "answer": "sat",
+        "witness": {
+          "a_self": "0"
+        }
+      }
+    },
+    {
+      "query_hash": "d5ea18b14d0f26b3e36dd28aedea9d01815cd3d16d7609744739b1e9dc0c175e",
+      "evidence": {
+        "answer": "sat",
+        "witness": {}
+      }
+    },
+    {
+      "query_hash": "ee345b1d0a0bc478164c628f59c6dee3d138267d22b7c40e8c292952e90a9d1b",
+      "evidence": {
+        "answer": "unsat",
+        "contradictions": []
+      }
+    },
+    {
+      "query_hash": "368d86d6f02acf813952ea704710833d8a0881c5c86d590128a86b1701c8f4a5",
+      "evidence": {
+        "answer": "sat",
+        "witness": {}
+      }
+    },
+    {
+      "query_hash": "2fff2f0af43deee6b2e8b634f8063648ddbba07cc303496f9b1c8c695210626c",
+      "evidence": {
+        "answer": "unsat",
+        "contradictions": [
+          [
+            [
+              0,
+              "1"
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "query_hash": "368d86d6f02acf813952ea704710833d8a0881c5c86d590128a86b1701c8f4a5",
+      "evidence": {
+        "answer": "sat",
+        "witness": {}
+      }
+    },
+    {
+      "query_hash": "2fff2f0af43deee6b2e8b634f8063648ddbba07cc303496f9b1c8c695210626c",
+      "evidence": {
+        "answer": "unsat",
+        "contradictions": [
+          [
+            [
+              0,
+              "1"
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -169,7 +169,11 @@ pub(super) struct Lowered {
     pub(super) bytes: Vec<u8>,
     pub(super) compact: bool,
     pub(super) text: text::Model,
+    pub(super) structured: Model,
 }
+
+mod model;
+pub(super) use model::Model;
 
 #[derive(Clone)]
 struct Projection {
@@ -178,7 +182,7 @@ struct Projection {
     result: Value,
 }
 
-pub(super) fn lower(input: &[u8]) -> Answer<Lowered> {
+pub(super) fn lower(input: &[u8], names: &[&str]) -> Answer<Lowered> {
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let mut parser = Tokens { remainder: text }.peekable();
     let mut forms = Vec::new();
@@ -211,7 +215,8 @@ pub(super) fn lower(input: &[u8]) -> Answer<Lowered> {
     for form in forms {
         lowering.form(form)?;
     }
-    lowering.render()
+    let structured = lowering.requested_model(names)?;
+    lowering.render(structured)
 }
 
 impl<'a> Lowering<'a> {
@@ -918,8 +923,10 @@ impl<'a> Lowering<'a> {
         if self.bound_depth != 0 {
             return Err("quantified division requires a wider arithmetic proof theory".into());
         }
-        let divisor = constant_integer(&parse_term(&divisor.code)?)
-            .ok_or("arithmetic proof requires a constant divisor")?;
+        let Some(divisor_value) = constant_integer(&parse_term(&divisor.code)?) else {
+            return self.unit_division(operator, value, divisor);
+        };
+        let divisor = divisor_value;
         if !divisor.is_zero()
             && let Some(dividend) = constant_integer(&parse_term(&value.code)?)
         {
@@ -968,7 +975,52 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn render(self) -> Answer<Lowered> {
+    fn unit_division(&mut self, operator: &str, value: Scalar, divisor: Scalar) -> Answer<Scalar> {
+        let d = &divisor.code;
+        let dividend = constant_integer(&parse_term(&value.code)?);
+        let when_defined = if value == divisor {
+            if operator == "div" { "1" } else { "0" }.to_owned()
+        } else if dividend.as_ref().is_some_and(BigInt::is_zero) {
+            "0".to_owned()
+        } else if dividend.as_ref() == Some(&BigInt::from(1)) {
+            if operator == "div" {
+                format!("(ite (= {d} 1) 1 (ite (= {d} (- 1)) (- 1) 0))")
+            } else {
+                format!("(ite (or (= {d} 1) (= {d} (- 1))) 0 1)")
+            }
+        } else if dividend.as_ref() == Some(&BigInt::from(-1)) {
+            if operator == "div" {
+                format!("(ite (< {d} 0) 1 (- 1))")
+            } else {
+                format!("(- (ite (< {d} 0) (- {d}) {d}) 1)")
+            }
+        } else {
+            return Err("arithmetic proof requires a constant divisor or unit dividend".into());
+        };
+        let (quotient, remainder) = self
+            .divisions
+            .entry((value.code, divisor.code.clone()))
+            .or_insert_with(|| {
+                (
+                    fresh(&mut self.symbols, Sort::Int),
+                    fresh(&mut self.symbols, Sort::Int),
+                )
+            });
+        let undefined = if operator == "div" {
+            quotient
+        } else {
+            remainder
+        };
+        Ok(Scalar::new(
+            format!(
+                "(ite (= {} 0) {} {when_defined})",
+                divisor.code, undefined.code
+            ),
+            Sort::Int,
+        ))
+    }
+
+    fn render(self, structured: Model) -> Answer<Lowered> {
         let mut text = String::new();
         for (symbol, sort) in self.symbols {
             let sort = if sort == Sort::Bool { "Bool" } else { "Int" };
@@ -985,6 +1037,7 @@ impl<'a> Lowering<'a> {
             bytes: text.into_bytes(),
             compact: self.compact,
             text: self.text,
+            structured,
         })
     }
 }

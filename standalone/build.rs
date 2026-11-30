@@ -16,7 +16,9 @@ fn main() {
         PathBuf::from("Cargo.toml"),
         PathBuf::from("build.rs"),
     ];
-    sources(&root, Path::new("src"), &mut inputs);
+    for directory in ["src", "seed", "../stdlib"] {
+        sources(&root, Path::new(directory), &mut inputs);
+    }
     inputs.sort();
     let mut hash = Sha256::new();
     for input in inputs {

@@ -24,6 +24,7 @@ fn verified_refinement(ctx: Core, id: Token) -> Parsed effects {} {
         let issue = error_at(id.start, "built-in type cannot be redefined");
     }
     let pred = refinement_predicate(ctx, id, "a_self");
+    let safety = establish_evaluation(ctx, id, "(declare-const a_self Int)\n", "true", pred.safe, pair("unsafe refinement predicate for ", id.spelling));
     let nonempty = establish(ctx, id.start, "(declare-const a_self Int)\n", pred.smt, "sat", pair("empty refinement ", id.spelling));
     let head = three(pair("func refine_", local_symbol(ctx.source, id)), "(a_self amber.Int) amber.Bool { return ", pred.go_code);
     return new Parsed(pair(head, " }\n"), pred.next);
@@ -57,10 +58,13 @@ fn verified_function_body(ctx: Core, id: Token, formals: TypeParameters) -> Veri
     let post_context = contract_context(body_context, pair_name("result", output.code, value.smt, params.bindings), implementation.final_state);
     let post = clauses(post_context, effects_decl.next, "ensures");
     let assumptions = both(params.domain, pre.pre);
-    let violation = smt_unary("not", both(value.safe, both(domain(ctx, output.code, value), post.post)));
+    let result_domain = domain(ctx, output.code, value);
+    let violation = smt_unary("not", both(value.safe, both(result_domain, both(post.safe, post.post))));
     let scope = three(store_smt(storage), simulation_smt(effects_decl.code), params.smt_declarations);
     let display = public_symbol(source, id);
+    let pre_safety = establish_evaluation(ctx, id, scope, params.domain, pre.safe, pair("unsafe precondition for ", display));
     let possible = establish(ctx, id.start, scope, assumptions, "sat", pair("impossible precondition for ", display));
+    let post_safety = establish_evaluation(ctx, id, scope, both(assumptions, both(value.safe, result_domain)), post.safe, pair("unsafe postcondition for ", display));
     let invalid = both(assumptions, violation);
     let checked = establish(ctx, id.start, scope, invalid, "unsat", pair("contract or call obligation failed for ", display));
     if !same(formals.names, "") { return new VerifiedFunction("", "", "", "", pre.next, value.next); }
@@ -156,6 +160,7 @@ fn verified_property(ctx: Core, id: Token, selected: Bool, action: String) -> Ve
     let ownership = linear_scope(body_context, params.bindings, "", predicate.moves, id);
     let label = public_symbol(source, id);
     let row = property_test_marker(ctx, label);
+    let pre_safety = establish_evaluation(ctx, id, params.smt_declarations, params.domain, pre.safe, pair("unsafe property precondition for ", label));
     if !selected {
         if ctx.portable { return new VerifiedTest("", predicate.next); }
         return new VerifiedTest(row, predicate.next);

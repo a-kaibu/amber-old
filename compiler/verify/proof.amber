@@ -46,3 +46,9 @@ fn establish(ctx: Core, position: Int, declarations_code: String, formula: Strin
     }
     return error_at(position, three(description, "\nsolver: ", answer));
 }
+
+fn establish_evaluation(ctx: Core, id: Token, declarations_code: String, assumptions: String, safe: String, description: String) -> String effects {} {
+    if same(safe, "true") { return ""; }
+    let violation = both(assumptions, smt_unary("not", safe));
+    return establish(ctx, id.start, declarations_code, violation, "unsat", pair("E_CONTRACT_SAFETY: ", description));
+}

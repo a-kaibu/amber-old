@@ -70,6 +70,40 @@ pub struct Query {
     pub variables: BTreeMap<String, Sort>,
     pub branches: Choices,
     pub(super) text: text::Model,
+    structured: reduce::Model,
+}
+
+impl Query {
+    pub(super) fn model_value(
+        &self,
+        name: &str,
+        witness: &BTreeMap<String, String>,
+    ) -> Answer<String> {
+        if let Some(value) = self.structured.value(name, witness, &self.text) {
+            return value;
+        }
+        let value = witness
+            .get(name)
+            .ok_or_else(|| format!("unknown requested model value {name}"))?;
+        if let Some(token) = self.text.value(name, value) {
+            return Ok(token);
+        }
+        model_scalar(value, self.variables[name])
+    }
+}
+
+fn model_scalar(value: &str, sort: Sort) -> Answer<String> {
+    match (sort, value) {
+        (Sort::Bool, "0") => Ok("false".into()),
+        (Sort::Bool, "1") => Ok("true".into()),
+        (Sort::Bool, _) => Err("invalid Boolean in proof model".into()),
+        (Sort::Int, value) => {
+            if let Some(magnitude) = value.strip_prefix('-') {
+                return Ok(format!("(- {magnitude})"));
+            }
+            Ok(value.to_owned())
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -155,14 +189,19 @@ pub(super) fn previous_text_encoding(input: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn read(input: &[u8]) -> Answer<Query> {
+    read_with_values(input, &[])
+}
+
+pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
     read_linear::<false>(input).or_else(|_| {
-        let reduced = reduce::lower(input)?;
+        let reduced = reduce::lower(input, names)?;
         let mut query = if reduced.compact {
             read_linear::<true>(&reduced.bytes)
         } else {
             read_linear::<false>(&reduced.bytes).or_else(|_| read_linear::<true>(&reduced.bytes))
         }?;
         query.text = reduced.text;
+        query.structured = reduced.structured;
         Ok(query)
     })
 }
@@ -224,6 +263,7 @@ fn read_linear<const COMPACT: bool>(input: &[u8]) -> Answer<Query> {
         variables,
         branches,
         text: text::Model::default(),
+        structured: reduce::Model::default(),
     })
 }
 

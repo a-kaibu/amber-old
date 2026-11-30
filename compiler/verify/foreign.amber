@@ -163,7 +163,12 @@ fn foreign_result(ctx: Core, params: Parameters, signature: ForeignSignature, sy
 
 fn foreign_guarantee(ctx: Core, name: Token, signature: ForeignSignature, symbol: String, post: Clauses) -> String effects {} {
     let value = plain_term("a_result", symbol, signature.output, "true", name);
-    return both(foreign_bound(signature.output_abi, symbol, false), both(domain(ctx, signature.output, value), post.post));
+    return both(foreign_bound(signature.output_abi, symbol, false), both(domain(ctx, signature.output, value), both(post.safe, post.post)));
+}
+
+fn foreign_output_domain(ctx: Core, name: Token, signature: ForeignSignature, symbol: String) -> String effects {} {
+    let value = plain_term("a_result", symbol, signature.output, "true", name);
+    return both(foreign_bound(signature.output_abi, symbol, false), domain(ctx, signature.output, value));
 }
 
 fn foreign_pre(ctx: Core, params: Parameters, signature: ForeignSignature) -> Clauses effects {} {
@@ -179,7 +184,7 @@ fn core_foreign_call(ctx: Core, ref: Token, actual: Token, decl: ForeignDecl, ke
     let signature = foreign_signature(ctx, params);
     let allowed = check_call_effects(ctx, ref, signature.capabilities);
     let pre = foreign_pre(ctx, params, signature);
-    let safe = both(params.domain, both(pre.pre, params.abi.constraint));
+    let safe = both(params.domain, both(pre.safe, both(pre.pre, params.abi.constraint)));
     let call = foreign_call_code(ctx, key, params.go_args);
     let value = foreign_smt_application(key, text.quote(effect_site(ctx, ref)), params.abi.smt_arguments);
     return new Term(call, value, signature.output, safe, params.argument_next, params.state_after, params.moves);
@@ -198,7 +203,7 @@ fn foreign_axiom(ctx: Core, decl: ForeignDecl) -> String effects {} {
     let value = foreign_smt_application(key, "amber_foreign_site", params.abi.smt_arguments);
     let post = foreign_result(ctx, params, signature, value);
     let guarantee = foreign_guarantee(ctx, decl.id, signature, value, post);
-    let assumption = both(params.domain, both(pre.pre, params.abi.constraint));
+    let assumption = both(params.domain, both(pre.safe, both(pre.pre, params.abi.constraint)));
     let axiom = guarded(assumption, guarantee);
     let sort_name = smt_sort(ctx, signature.output);
     let declaration = three(three("(declare-fun amber_foreign_", key, " (String"), params.abi.sorts, three(") ", sort_name, ")\n"));
@@ -224,9 +229,13 @@ fn foreign_verify_contract(ctx: Core, decl: ForeignDecl, params: Parameters, sig
     let label = public_symbol(ctx.source, decl.id);
     let valid = both(params.domain, pre.pre);
     let declarations = params.smt_declarations;
+    let pre_safety = establish_evaluation(ctx, decl.id, declarations, params.domain, pre.safe, pair("unsafe Go precondition for ", label));
     let witness = establish(ctx, decl.id.start, declarations, valid, "sat", pair("impossible precondition for ", label));
     let input = both(valid, smt_unary("not", params.abi.constraint));
     let checked = establish(ctx, decl.id.start, declarations, input, "unsat", pair("E_FOREIGN_RANGE: Go ABI may reject arguments of ", label));
+    let result_declaration = declare_value("a_result", smt_sort(ctx, signature.output));
+    let post_domain = both(valid, foreign_output_domain(ctx, decl.id, signature, "a_result"));
+    let post_safety = establish_evaluation(ctx, decl.id, pair(declarations, result_declaration), post_domain, post.safe, pair("unsafe Go postcondition for ", label));
     let guarantee = foreign_guarantee(ctx, decl.id, signature, "a_result", post);
     let binder = three("(exists ((a_result ", smt_sort(ctx, signature.output), ")) ");
     let possible = three(binder, guarantee, ")");

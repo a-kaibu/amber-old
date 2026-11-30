@@ -2,3 +2,7 @@
 __pycache__/
 build/
 /standalone/target/
+.amber-patch.lock.native
+.amber-patch.lock.native.pending
+*.amber-lock.native
+*.amber-lock.native.pending

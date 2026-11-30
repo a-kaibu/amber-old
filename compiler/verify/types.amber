@@ -182,7 +182,8 @@ fn domain(ctx: Core, kind: String, value: Term) -> String effects {} {
     if is_index(kind) { return index_smt_domain(kind, value.smt); }
     if is_enum(ctx, kind) { return enum_domain(ctx, kind, value.smt); }
     let id = declaration(ctx, ctx.declarations, "type", kind);
-    return refinement_predicate(ctx, id, value.smt).smt;
+    let pred = refinement_predicate(ctx, id, value.smt);
+    return both(pred.safe, pred.smt);
 }
 
 fn go_domain(ctx: Core, kind: String, name: String) -> String effects {} {

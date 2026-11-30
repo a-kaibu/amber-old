@@ -93,7 +93,8 @@ fn contract_guarantee(ctx: Core, args: ContractInputs, kind: String, at: Token, 
     let outputs = pair_name("result", kind, output_symbol, args.bindings);
     let old = comparison_scope(ctx, outputs, initial_storage(!same(final_state, "")));
     let scope = state_context(old, final_state);
-    return clauses(scope, at, "ensures").post;
+    let guarantee = clauses(scope, at, "ensures");
+    return both(guarantee.safe, guarantee.post);
 }
 
 fn comparison_final_state(present: Bool) -> String effects {} {

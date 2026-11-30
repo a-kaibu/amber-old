@@ -7,6 +7,7 @@ struct CheckedBody {
 struct Clauses {
     pre: String,
     post: String,
+    safe: String,
     go_pre: String,
     next: Token,
 }
@@ -105,14 +106,15 @@ fn clauses(ctx: Core, token: Token, phase: String) -> Clauses effects {} {
             let term = core_expression_as(ctx, expr_start, 1, "Bool");
             let check = require_kind(term, "Bool");
             let rest = clauses(ctx, take(source, term.next, ";"), phase);
+            let safe = both(term.safe, guarded(term.smt, rest.safe));
             if same(phase, "requires") || same(phase, "property") {
-                return new Clauses(both(term.smt, rest.pre), rest.post, condition_code(ctx, term.go_code, rest.go_pre), rest.next);
+                return new Clauses(both(term.smt, rest.pre), rest.post, safe, condition_code(ctx, term.go_code, rest.go_pre), rest.next);
             }
-            return new Clauses(rest.pre, both(term.smt, rest.post), condition_code(ctx, term.go_code, rest.go_pre), rest.next);
+            return new Clauses(rest.pre, both(term.smt, rest.post), safe, condition_code(ctx, term.go_code, rest.go_pre), rest.next);
         }
         return clauses(ctx, after_semicolon(source, expr_start), phase);
     }
-    return new Clauses("true", "true", "true", token);
+    return new Clauses("true", "true", "true", "true", token);
 }
 
 fn after_semicolon(source: String, token: Token) -> Token effects {} {
@@ -229,7 +231,7 @@ fn core_call_types(ctx: Core, token: Token, actual: Token, key: String, argument
     let ownership = linear_scope(callee, params.bindings, "", value.moves, id);
     let output_ok = coerce(ctx, value, output.code);
     let guarantee = call_postcondition(callee, effects_decl.next, output.code, implementation, storage);
-    let safe = both(params.domain, both(pre.pre, both(value.safe, both(domain(ctx, output.code, value), guarantee))));
+    let safe = both(params.domain, both(pre.safe, both(pre.pre, both(value.safe, both(domain(ctx, output.code, value), guarantee)))));
     let call = go_call(callee, key, formals, params, output.code, implementation);
     let resulting_state = call_state(storage, implementation.final_state, params.state_after);
     return new Term(call, value.smt, output.code, safe, params.argument_next, resulting_state, params.moves);
@@ -280,7 +282,8 @@ fn call_postcondition(ctx: Core, at: Token, kind: String, body: CheckedBody, sto
     if !storage { return "true"; }
     let outputs = pair_name("result", kind, body.value.smt, ctx.bindings);
     let post = contract_context(ctx, outputs, body.final_state);
-    return clauses(post, at, "ensures").post;
+    let guarantee = clauses(post, at, "ensures");
+    return both(guarantee.safe, guarantee.post);
 }
 
 fn contract_context(ctx: Core, bindings: String, state: String) -> Core effects {} {

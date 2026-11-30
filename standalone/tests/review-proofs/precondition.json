@@ -1,0 +1,23 @@
+{
+  "format": "amber-proof-ir-v1",
+  "subject": "29843e975755386e466b35f67d2d6ed4f2586f5805c00b4ef67e8e1957c4e163",
+  "obligations": [
+    {
+      "query_hash": "38673b7e0d90c7df0db674f03b21b341da99df221cfc21ff8127d485c3d014bf",
+      "evidence": {
+        "answer": "sat",
+        "witness": {
+          "amber_cell_0": "0",
+          "amber_cell_1": "0"
+        }
+      }
+    },
+    {
+      "query_hash": "626775e62300f59e1671efd94fd4a97e0d5036de88a23151809972893daaa3d4",
+      "evidence": {
+        "answer": "unsat",
+        "contradictions": []
+      }
+    }
+  ]
+}

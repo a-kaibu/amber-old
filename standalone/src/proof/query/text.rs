@@ -196,6 +196,10 @@ impl Model {
         if !self.names.contains(name) {
             return None;
         }
+        self.identity(identity)
+    }
+
+    pub(super) fn identity(&self, identity: &str) -> Option<String> {
         let number = identity.parse::<BigInt>().ok()?;
         if let Some(bytes) = usize::try_from(&number)
             .ok()

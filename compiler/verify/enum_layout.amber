@@ -108,7 +108,8 @@ fn enum_fields(ctx: Core, token: Token) -> Parsed effects {} {
 fn variant_spec(ctx: Core, tag: Token) -> VariantSpec effects {} {
     let id = check_name(ctx.source, tag);
     if same(id.next.spelling, "(") {
-        let fields = enum_fields(ctx, scan(ctx.source, id.next.end));
+        let declaration_scope = pure_context(ctx.source, ctx.declarations, "", false, "", ctx.schema);
+        let fields = enum_fields(declaration_scope, scan(ctx.source, id.next.end));
         return new VariantSpec(tag, fields.code, fields.next);
     }
     return new VariantSpec(tag, "", id.next);

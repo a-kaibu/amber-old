@@ -171,6 +171,9 @@ pub fn certify(program: &Program, source: &[u8], cache: Option<&Path>) -> Answer
     let mut reused = 0;
     let mut proofs = ProofCache::new(cache);
     verify_source(program, source, &mut |input| {
+        if !input.ends_with(b"(check-sat)\n") {
+            return solve_linear(input);
+        }
         let (obligation, answer, from_cache) = proofs.prove(input)?;
         reused += usize::from(from_cache);
         proved += usize::from(!from_cache);
@@ -232,6 +235,9 @@ pub fn audit(program: &Program, source: &[u8], bytes: &[u8]) -> Answer<usize> {
     }
     let mut remaining = certificate.obligations.iter();
     verify_source(program, source, &mut |input| {
+        if !input.ends_with(b"(check-sat)\n") {
+            return solve_linear(input);
+        }
         let item = remaining
             .next()
             .ok_or("E_CERTIFICATE_BINDING: missing proof obligation")?;
@@ -363,10 +369,10 @@ pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
         return Ok(format!("sat\n{}\n", execute::ground_term(term)?).into_bytes());
     }
     if let Some(marker) = final_form(input, b"\n(get-value ") {
-        let query = query::read(&input[..=marker])?;
         let request =
             std::str::from_utf8(&input[marker + 1..]).map_err(|_| "model request is not UTF-8")?;
         let symbols = query::requested_values(request)?;
+        let query = query::read_with_values(&input[..=marker], &symbols)?;
         let evidence = search::prove(&query)?;
         check(&query, &evidence)?;
         let Evidence::Sat { witness } = evidence else {
@@ -374,18 +380,7 @@ pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
         };
         let mut model = Vec::with_capacity(symbols.len());
         for name in symbols {
-            let value = witness
-                .get(name)
-                .ok_or_else(|| format!("unknown requested model value {name}"))?;
-            let value = if let Some(token) = query.text.value(name, value) {
-                token
-            } else if query.variables[name] == Sort::Bool {
-                (if value == "1" { "true" } else { "false" }).into()
-            } else if let Some(magnitude) = value.strip_prefix('-') {
-                format!("(- {magnitude})")
-            } else {
-                value.clone()
-            };
+            let value = query.model_value(name, &witness)?;
             model.push(format!("({name} {value})"));
         }
         return Ok(format!("sat\n({})\n", model.join("\n ")).into_bytes());
