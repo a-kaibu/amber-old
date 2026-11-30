@@ -1,6 +1,6 @@
 use super::{
-    Expr, Lowering, Mode, Scalar, Sort, choose_scalar, constant_integer, equality, fresh,
-    parse_term,
+    Expr, Lowering, Mode, Scalar, Sort, bounds, choose_scalar, constant_integer, equality, fresh,
+    parse_term, variant,
 };
 use crate::ir::Answer;
 use num_bigint::BigInt;
@@ -118,17 +118,35 @@ impl Lowering<'_> {
     ) -> Answer<Scalar> {
         if let (Some(left), Some(right)) = (View::parse(&left.code), View::parse(&right.code))
             && left.subject == right.subject
-            && left.first == "0"
             && left.last == right.first
-            && right.last == self.text_length(&right.subject, depth + 1)?.code
         {
-            let condition = boolean(format!("(<= 0 {})", right.first));
-            let empty = self.text.intern(Vec::new()).to_string();
-            return Ok(choose_scalar(
-                &condition,
-                &number(right.subject),
-                &number(empty),
-            ));
+            if left.first == "0" && right.last == self.text_length(&right.subject, depth + 1)?.code
+            {
+                let condition = boolean(format!("(<= 0 {})", right.first));
+                let empty = self.text.intern(Vec::new()).to_string();
+                return Ok(choose_scalar(
+                    &condition,
+                    &number(right.subject),
+                    &number(empty),
+                ));
+            }
+            if self.mode == Mode::BoundedText {
+                let start = constant_integer(&parse_term(&left.first)?);
+                let mid = constant_integer(&parse_term(&right.first)?);
+                let end = constant_integer(&parse_term(&right.last)?);
+                if let (Some(start), Some(mid), Some(end)) = (start, mid, end)
+                    && !start.is_negative()
+                    && start <= mid
+                    && mid <= end
+                {
+                    return self.text_slice(
+                        &left.subject,
+                        number(left.first),
+                        number(right.last),
+                        depth + 1,
+                    );
+                }
+            }
         }
         self.text.concat(&left.code, &right.code).map(number)
     }
@@ -139,6 +157,30 @@ impl Lowering<'_> {
         right: &Scalar,
         depth: usize,
     ) -> Answer<Scalar> {
+        if left == right {
+            return Ok(boolean("true"));
+        }
+        if self.mode == Mode::BoundedText
+            && let Some(bound) = self
+                .short_text_bound(&left.code, depth + 1)?
+                .into_iter()
+                .chain(self.short_text_bound(&right.code, depth + 1)?)
+                .min()
+        {
+            // Equal byte counts and equal bytes through either upper bound
+            // determine the entire value, including non-UTF-8 Strings.
+            self.compact = true;
+            let lhs = self.text_length(&left.code, depth + 1)?;
+            let rhs = self.text_length(&right.code, depth + 1)?;
+            let mut equal = vec![equality(&lhs, &rhs)];
+            for position in 0..bound {
+                let position = number(position.to_string());
+                let lhs = self.text_byte(&left.code, position.clone(), depth + 1)?;
+                let rhs = self.text_byte(&right.code, position, depth + 1)?;
+                equal.push(equality(&lhs, &rhs));
+            }
+            return variant::combine("and", equal);
+        }
         for (slice, literal) in [(left, right), (right, left)] {
             if let Some(view) = View::parse(&slice.code)
                 && let Some(bytes) = self
@@ -166,6 +208,44 @@ impl Lowering<'_> {
         Ok(equality(left, right))
     }
 
+    fn short_text_bound(&mut self, value: &str, depth: usize) -> Answer<Option<usize>> {
+        const MAX_BYTES: usize = 16;
+        self.step(depth)?;
+        if let Some(length) = self.text.literal_length(value) {
+            return Ok((length <= MAX_BYTES).then_some(length));
+        }
+        if let Some(view) = View::parse(value) {
+            let bound = bounds::slice_span(&parse_term(&view.first)?, &parse_term(&view.last)?);
+            if let Some(bound) = bound.filter(|bound| *bound <= MAX_BYTES) {
+                return Ok(Some(bound));
+            }
+            return self.short_text_bound(&view.subject, depth + 1);
+        }
+        if let Ok(term) = parse_term(value)
+            && let Ok(("ite", [_, yes, no])) = term.prefix()
+        {
+            let unchanged = BTreeMap::new();
+            let yes = self.short_text_bound(&yes.instantiate(&unchanged), depth + 1)?;
+            let no = self.short_text_bound(&no.instantiate(&unchanged), depth + 1)?;
+            return Ok(yes.zip(no).map(|(yes, no)| yes.max(no)));
+        }
+        let parts = self.text.parts(value);
+        if parts.len() < 2 {
+            return Ok(None);
+        }
+        let mut bound = 0;
+        for part in parts.into_iter().map(str::to_owned).collect::<Vec<_>>() {
+            let Some(length) = self.short_text_bound(&part, depth + 1)? else {
+                return Ok(None);
+            };
+            bound += length;
+            if bound > MAX_BYTES {
+                return Ok(None);
+            }
+        }
+        Ok(Some(bound))
+    }
+
     pub(super) fn text_byte(
         &mut self,
         subject: &str,
@@ -184,7 +264,7 @@ impl Lowering<'_> {
                     .and_then(|index| bytes.get(index));
                 return Ok(number(value.map_or("(- 1)".into(), u8::to_string)));
             }
-            if self.mode == Mode::AffineTables {
+            if self.mode.piecewise_tables() {
                 let within = self.literal_index_in_range(&index.code, bytes.len());
                 if let Some(byte) = piecewise_literal_byte(bytes, &index, within) {
                     self.compact = true;
@@ -206,8 +286,29 @@ impl Lowering<'_> {
             return Ok(result);
         }
         if let Some(view) = View::parse(subject) {
+            if self.mode == Mode::BoundedText {
+                let start = parse_term(&view.first)?;
+                let offset = self.add_byte_offsets(&view.first, &index.code)?;
+                let offset_term = parse_term(&offset.code)?;
+                let end = parse_term(&view.last)?;
+                let lower = bounds::comparison("<=", &[Expr::Atom("0"), start]);
+                let upper = bounds::comparison("<", &[offset_term, end]);
+                if lower == Some(false) || upper == Some(false) {
+                    return Ok(number("(- 1)"));
+                }
+                let byte = self.text_byte(&view.subject, offset.clone(), depth + 1)?;
+                if fixed.is_some() && lower == Some(true) && upper == Some(true) {
+                    return Ok(byte);
+                }
+                // The underlying byte read already checks the subject length.
+                let valid = boolean(format!(
+                    "(and (<= 0 {}) (<= 0 {}) (< {} {}))",
+                    view.first, index.code, offset.code, view.last,
+                ));
+                return Ok(choose_scalar(&valid, &byte, &number("(- 1)")));
+            }
             if view.selects_one() && self.one_byte_literal_size(&view.subject).is_some() {
-                if self.mode == Mode::AffineTables
+                if self.mode.piecewise_tables()
                     && fixed.as_ref().is_some_and(|position| !position.is_zero())
                 {
                     return Ok(number("(- 1)"));
@@ -299,7 +400,7 @@ impl Lowering<'_> {
         self.text
             .literal_bytes(subject)
             .map(<[u8]>::len)
-            .filter(|&size| size > 128 || self.mode == Mode::AffineTables)
+            .filter(|&size| size > 128 || self.mode.piecewise_tables())
     }
 
     fn literal_index_in_range(&self, index: &str, size: usize) -> bool {
@@ -331,6 +432,11 @@ impl Lowering<'_> {
     fn add_byte_offsets(&self, start: &str, index: &str) -> Answer<Scalar> {
         let left = constant_integer(&parse_term(start)?);
         let right = constant_integer(&parse_term(index)?);
+        if self.mode == Mode::BoundedText
+            && let (Some(left), Some(right)) = (&left, &right)
+        {
+            return Ok(number((left + right).to_string()));
+        }
         if left.as_ref().is_some_and(num_traits::Zero::is_zero) {
             return Ok(number(index));
         }

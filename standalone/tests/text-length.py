@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix="text-length-", dir="build") as director
             assert current == example
         example = current
 
-    application = work / "text-length"
+    application = work / ("text-length.exe" if sys.platform == "win32" else "text-length")
     wasm_output = work / "text-length.wasm"
     execute(native, "build", source, "--aot", "-o", application)
     execute(wasi, "build", source, "--aot", "-o", wasm_output)

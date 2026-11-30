@@ -196,6 +196,13 @@ pub(super) enum Mode {
     AliasByteReads,
     Bounds,
     AffineTables,
+    BoundedText,
+}
+
+impl Mode {
+    fn piecewise_tables(&self) -> bool {
+        matches!(self, Self::AffineTables | Self::BoundedText)
+    }
 }
 
 pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered> {
@@ -391,7 +398,7 @@ impl<'a> Lowering<'a> {
             }
         }
         let (operator, operands) = term.prefix()?;
-        if matches!(self.mode, Mode::Bounds | Mode::AffineTables) {
+        if self.mode == Mode::Bounds || self.mode.piecewise_tables() {
             if let Some(value) = bounds::comparison(operator, operands) {
                 return Ok(Value::Scalar(Scalar::new(
                     if value { "true" } else { "false" },
@@ -487,6 +494,8 @@ impl<'a> Lowering<'a> {
             ("=" | "distinct", [lhs, rhs]) => {
                 let equal = if let (Value::Text(left), Value::Text(right)) = (&*lhs, &*rhs) {
                     self.text_equality(left, right, depth)?
+                } else if self.mode == Mode::BoundedText {
+                    self.bounded_equality(lhs, rhs, depth)?
                 } else {
                     equal_values(lhs, rhs)?
                 };
@@ -501,6 +510,22 @@ impl<'a> Lowering<'a> {
                 self.project_field(selector, record, depth)
             }
             _ => self.application(operator, args, depth),
+        }
+    }
+
+    fn bounded_equality(&mut self, left: &Value, right: &Value, depth: usize) -> Answer<Scalar> {
+        self.step(depth)?;
+        match (left, right) {
+            (Value::Text(left), Value::Text(right)) => self.text_equality(left, right, depth),
+            (Value::Data(left), Value::Data(right)) if left.shape == right.shape => {
+                if Rc::ptr_eq(left, right) {
+                    return Ok(variant::boolean("true"));
+                }
+                variant::equality(left, right, &mut |a, b| {
+                    self.bounded_equality(a, b, depth + 1)
+                })
+            }
+            _ => equal_values(left, right),
         }
     }
 
@@ -1279,7 +1304,7 @@ fn equal_values(left: &Value, right: &Value) -> Answer<Scalar> {
             if Rc::ptr_eq(left, right) {
                 Ok(variant::boolean("true"))
             } else {
-                variant::equality(left, right)
+                variant::equality(left, right, &mut equal_values)
             }
         }
         _ => Err("unsupported proof equality operand types".into()),

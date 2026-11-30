@@ -264,6 +264,23 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                         .or(Err(original))
                 })
         })
+        .or_else(|original| {
+            if !normalization_limit(&original)
+                && !matches!(
+                    original.as_str(),
+                    "unsupported integer proof operator amber_slice"
+                        | "unsupported integer proof operator amber_word"
+                )
+            {
+                return Err(original);
+            }
+            if !input.windows(4).any(|word| word == b"str.") {
+                return Err(original);
+            }
+            reduce::lower(input, names, reduce::Mode::BoundedText)
+                .and_then(read_reduced)
+                .or(Err(original))
+        })
 }
 
 fn normalization_limit(error: &str) -> bool {

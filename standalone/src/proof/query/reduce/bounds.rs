@@ -116,6 +116,17 @@ fn integer(term: &Expr<'_>, depth: usize) -> Option<Range> {
     }
 }
 
+pub(super) fn slice_span(first: &Expr<'_>, last: &Expr<'_>) -> Option<usize> {
+    let (first, first_offset) = offset(first);
+    let (last, last_offset) = offset(last);
+    let distance = if first == last {
+        last_offset - first_offset
+    } else {
+        integer(last, MAX_DEPTH)?.high + last_offset - integer(first, MAX_DEPTH)?.low - first_offset
+    };
+    usize::try_from(distance.max(BigInt::ZERO)).ok()
+}
+
 fn byte_length(term: &Expr<'_>, depth: usize) -> Option<Range> {
     let depth = depth.checked_sub(1)?;
     if let Expr::Atom(literal) = term {

@@ -1125,6 +1125,8 @@ jobs:
         run: python3 standalone/tests/dynamic-division.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Verify integer cuts and independent certificate rejection
         run: python3 standalone/tests/integer-cuts.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Verify bounded String equality inside algebraic data
+        run: python3 standalone/tests/bounded-text.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Generate bounded dynamic division on native and WebAssembly targets
         run: |
           set -eu

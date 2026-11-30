@@ -42,6 +42,14 @@ pub(super) fn construct(shape: Rc<Shape>, tag: &str, fields: Vec<Value>) -> Valu
 }
 
 pub(super) fn field_equality(left: &Case, right: &Case) -> Answer<Scalar> {
+    compare_fields(left, right, &mut equal_values)
+}
+
+fn compare_fields(
+    left: &Case,
+    right: &Case,
+    equal: &mut impl FnMut(&Value, &Value) -> Answer<Scalar>,
+) -> Answer<Scalar> {
     if left.tag != right.tag {
         return Ok(boolean("false"));
     }
@@ -49,12 +57,16 @@ pub(super) fn field_equality(left: &Case, right: &Case) -> Answer<Scalar> {
         .fields
         .iter()
         .zip(&right.fields)
-        .map(|(left, right)| equal_values(left, right))
+        .map(|(left, right)| equal(left, right))
         .collect::<Answer<_>>()?;
     combine("and", fields)
 }
 
-pub(super) fn equality(left: &Data, right: &Data) -> Answer<Scalar> {
+pub(super) fn equality(
+    left: &Data,
+    right: &Data,
+    equal: &mut impl FnMut(&Value, &Value) -> Answer<Scalar>,
+) -> Answer<Scalar> {
     let mut alternatives = Vec::new();
     for lhs in &left.cases {
         for rhs in &right.cases {
@@ -64,7 +76,7 @@ pub(super) fn equality(left: &Data, right: &Data) -> Answer<Scalar> {
                     vec![
                         lhs.active.clone(),
                         rhs.active.clone(),
-                        field_equality(lhs, rhs)?,
+                        compare_fields(lhs, rhs, equal)?,
                     ],
                 )?);
             }
