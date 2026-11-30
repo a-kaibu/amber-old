@@ -1133,6 +1133,8 @@ jobs:
         run: python3 standalone/tests/finite-cases.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Check exact integer elimination by unit equalities
         run: python3 standalone/tests/equality-pivots.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Verify integer split evidence and recover concrete models
+        run: python3 standalone/tests/integer-splitting.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Generate bounded dynamic division on native and WebAssembly targets
         run: |
           set -eu

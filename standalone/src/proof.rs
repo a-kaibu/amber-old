@@ -7,6 +7,7 @@ mod project_build;
 mod query;
 pub(crate) use query::text::byte_term;
 mod search;
+mod splits;
 
 #[cfg(feature = "command-runtime")]
 pub(crate) use execute::run_aot_command;
@@ -66,6 +67,10 @@ enum Evidence {
     IntegerUnsat {
         contradictions: Vec<cuts::Proof>,
     },
+    #[serde(rename = "split_unsat")]
+    SplitUnsat {
+        contradictions: Vec<splits::Case>,
+    },
 }
 
 pub struct Result {
@@ -113,7 +118,7 @@ impl SessionProofs {
                     .sum::<usize>()
                     <= 16 * 1024
             }
-            Evidence::IntegerUnsat { .. } => {
+            Evidence::IntegerUnsat { .. } | Evidence::SplitUnsat { .. } => {
                 serde_json::to_vec(&evidence).is_ok_and(|bytes| bytes.len() <= 16 * 1024)
             }
         };
@@ -456,6 +461,9 @@ fn check(query: &Query, evidence: &Evidence) -> Answer<Vec<u8>> {
             Ok(b"unsat\n".to_vec())
         }
         Evidence::IntegerUnsat { contradictions } if cuts::check(query, contradictions) => {
+            Ok(b"unsat\n".to_vec())
+        }
+        Evidence::SplitUnsat { contradictions } if splits::check(query, contradictions) => {
             Ok(b"unsat\n".to_vec())
         }
         _ => Err("E_CERTIFICATE: independent proof checker rejected the evidence".into()),

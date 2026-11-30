@@ -8,6 +8,7 @@ use std::rc::Rc;
 mod division;
 pub(super) use division::DivisionRecovery;
 mod finite;
+pub(super) use finite::split_ranges;
 mod polynomial;
 mod quantifier;
 mod reduce;

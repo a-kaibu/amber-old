@@ -240,6 +240,10 @@ impl Model {
         !self.reads.is_empty()
     }
 
+    pub(in crate::proof) fn byte_symbol(&self, name: &str) -> bool {
+        self.reads.values().any(|read| read.byte == name)
+    }
+
     pub(super) fn record_read(
         &mut self,
         key: (String, String),

@@ -206,16 +206,43 @@ impl Expand<'_> {
 }
 
 fn feasible(rows: &BTreeMap<BTreeMap<String, BigInt>, BigInt>, fuel: &mut usize) -> bool {
+    intervals(rows.iter(), rows.len(), fuel).is_some()
+}
+
+pub(in crate::proof) fn split_ranges<'a>(
+    rows: &'a [Row],
+    fuel: &mut usize,
+) -> Option<Vec<(&'a str, BigInt, BigInt)>> {
+    Some(
+        intervals(
+            rows.iter().map(|row| (&row.coefficients, &row.bound)),
+            rows.len(),
+            fuel,
+        )?
+        .into_iter()
+        .filter_map(|(name, range)| {
+            let (low, high) = range.lower.zip(range.upper)?;
+            (low < high).then_some((name, low, high))
+        })
+        .collect(),
+    )
+}
+
+fn intervals<'a>(
+    rows: impl Iterator<Item = (&'a BTreeMap<String, BigInt>, &'a BigInt)> + Clone,
+    row_count: usize,
+    fuel: &mut usize,
+) -> Option<BTreeMap<&'a str, Range>> {
     // This check only discards a branch when its integer intervals contradict
     // a row. The original rows remain available for certificate checking.
     let mut known = BTreeMap::<&str, Range>::new();
     for _ in 0..8 {
-        let Some(next) = fuel.checked_sub(rows.len()) else {
-            return true;
+        let Some(next) = fuel.checked_sub(row_count) else {
+            break;
         };
         *fuel = next;
         let mut changed = false;
-        for (coefficients, bound) in rows {
+        for (coefficients, bound) in rows.clone() {
             let mut sum = BigInt::ZERO;
             let mut missing = 0;
             let terms = coefficients
@@ -238,7 +265,7 @@ fn feasible(rows: &BTreeMap<BTreeMap<String, BigInt>, BigInt>, fuel: &mut usize)
                 })
                 .collect::<Vec<_>>();
             if missing == 0 && sum > *bound {
-                return false;
+                return None;
             }
             for (name, factor, contribution) in terms {
                 // Isolate this variable using the minimum contribution of
@@ -255,7 +282,7 @@ fn feasible(rows: &BTreeMap<BTreeMap<String, BigInt>, BigInt>, fuel: &mut usize)
                 let range = known.entry(name).or_default();
                 changed |= range.restrict(relation, limit);
                 if range.empty() {
-                    return false;
+                    return None;
                 }
             }
         }
@@ -263,7 +290,7 @@ fn feasible(rows: &BTreeMap<BTreeMap<String, BigInt>, BigInt>, fuel: &mut usize)
             break;
         }
     }
-    true
+    Some(known)
 }
 
 fn collect_bounds<'a>(

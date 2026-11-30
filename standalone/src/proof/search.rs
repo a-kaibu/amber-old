@@ -1,13 +1,18 @@
-use super::query::DivisionRecovery;
-use super::{Evidence, Query, Row, cuts};
+use super::query::{DivisionRecovery, split_ranges};
+use super::{Evidence, Query, Row, cuts, splits};
 use crate::ir::Answer;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod intervals;
+
 const PAIR_LIMIT: usize = 8192;
 const DIVISION_PAIR_LIMIT: usize = 32_768;
+const SPLIT_PAIR_LIMIT: usize = 262_144;
+const SPLIT_INTERVAL_LIMIT: usize = 2_000_000;
+const MAX_SPLIT_WIDTH: u32 = 256;
 const ELIMINATION_LIMIT: &str = "proof search exceeded the linear elimination limit";
 const INTEGER_WITNESS: &str =
     "proof search could not find an integer witness or a linear contradiction";
@@ -164,11 +169,157 @@ pub fn prove(query: &Query) -> Answer<Evidence> {
         if error == INTEGER_WITNESS || error == ELIMINATION_LIMIT {
             prove_integer(query, budget, &Order::Integer)
                 .or_else(|_| prove_integer(query, budget, &Order::EqualityPivots))
+                .or_else(|_| prove_split(query, budget))
                 .or(Err(error))
         } else {
             Err(error)
         }
     })
+}
+
+fn prove_split(query: &Query, branch_budget: usize) -> Answer<Evidence> {
+    let mut search = SplitSearch {
+        query,
+        branch_budget,
+        pairs: SPLIT_PAIR_LIMIT,
+        intervals: SPLIT_INTERVAL_LIMIT,
+        nodes: splits::MAX_NODES,
+        steps: cuts::MAX_STEPS,
+    };
+    let mut contradictions = Vec::with_capacity(query.branches.len());
+    let mut limitation = None;
+    for branch in &query.branches {
+        match search.case(&mut branch.clone(), 0) {
+            Ok(Outcome::Contradiction(case)) => contradictions.push(case),
+            Ok(Outcome::Witness(model)) => return Ok(witness(model)),
+            Err(error) => limitation = Some(error),
+        }
+    }
+    if let Some(error) = limitation {
+        return Err(error);
+    }
+    Ok(Evidence::SplitUnsat { contradictions })
+}
+
+struct SplitSearch<'a> {
+    query: &'a Query,
+    branch_budget: usize,
+    pairs: usize,
+    intervals: usize,
+    nodes: usize,
+    steps: usize,
+}
+
+impl SplitSearch<'_> {
+    fn case(&mut self, rows: &mut Vec<Row>, depth: usize) -> Answer<Outcome<splits::Case>> {
+        if self.nodes == 0 || depth > splits::MAX_DEPTH {
+            return Err(INTEGER_WITNESS.into());
+        }
+        self.nodes -= 1;
+        let mut projection = IntegerProjection {
+            inputs: rows.len(),
+            steps: Vec::new(),
+        };
+        let allocation = self.branch_budget.min(self.pairs);
+        let mut room = allocation;
+        let result = eliminate(
+            rows,
+            self.query.variables.keys(),
+            &mut room,
+            &Order::EqualityPivots,
+            &mut projection,
+        );
+        self.pairs -= allocation - room;
+        match result {
+            Ok(Outcome::Contradiction(index)) => return self.leaf(projection, index),
+            Ok(Outcome::Witness(mut model)) => {
+                if self.query.complete(&mut model) && self.query.admits(&model) {
+                    let encoded = model
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.to_string()))
+                        .collect();
+                    if self.query.text.resolve(&encoded).is_ok() {
+                        return Ok(Outcome::Witness(model));
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+        if depth == splits::MAX_DEPTH || self.pairs == 0 {
+            return Err(INTEGER_WITNESS.into());
+        }
+        let Some(ranges) = split_ranges(rows, &mut self.intervals) else {
+            projection.steps.clear();
+            let allocation = self.branch_budget.min(self.pairs);
+            let mut room = allocation;
+            let contradiction = intervals::contradiction(rows, &mut projection, &mut room);
+            self.pairs -= allocation - room;
+            return self.leaf(projection, contradiction.ok_or(INTEGER_WITNESS)?);
+        };
+        let (variable, midpoint) = self.split(rows, ranges).ok_or(INTEGER_WITNESS)?;
+        let [lower, upper] = splits::bounds(&variable, &midpoint);
+        rows.push(lower);
+        let at_most = self.case(rows, depth + 1);
+        rows.pop();
+        if let Ok(Outcome::Witness(model)) = at_most {
+            return Ok(Outcome::Witness(model));
+        }
+        rows.push(upper);
+        let above = self.case(rows, depth + 1);
+        rows.pop();
+        match (at_most, above) {
+            (Ok(Outcome::Witness(model)), _) | (_, Ok(Outcome::Witness(model))) => {
+                Ok(Outcome::Witness(model))
+            }
+            (Ok(Outcome::Contradiction(at_most)), Ok(Outcome::Contradiction(above))) => {
+                Ok(Outcome::Contradiction(splits::Case::Split {
+                    variable,
+                    midpoint: midpoint.to_string(),
+                    at_most: Box::new(at_most),
+                    above: Box::new(above),
+                }))
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        }
+    }
+
+    fn leaf(
+        &mut self,
+        projection: IntegerProjection,
+        contradiction: usize,
+    ) -> Answer<Outcome<splits::Case>> {
+        let proof = projection.proof(contradiction);
+        self.steps = self
+            .steps
+            .checked_sub(proof.steps.len())
+            .ok_or(ELIMINATION_LIMIT)?;
+        Ok(Outcome::Contradiction(splits::Case::Cut { proof }))
+    }
+
+    fn split(&self, rows: &[Row], ranges: Vec<(&str, BigInt, BigInt)>) -> Option<(String, BigInt)> {
+        let mut connected = BTreeMap::<&str, usize>::new();
+        for row in rows.iter().filter(|row| row.coefficients.len() > 1) {
+            for name in row.coefficients.keys() {
+                *connected.entry(name).or_default() += 1;
+            }
+        }
+        ranges
+            .into_iter()
+            .filter_map(|(name, low, high)| {
+                let related = *connected.get(name)?;
+                let width = u32::try_from(&high - &low).ok()?;
+                (width <= MAX_SPLIT_WIDTH).then(|| {
+                    let score = (
+                        !self.query.text.byte_symbol(name),
+                        width,
+                        std::cmp::Reverse(related),
+                    );
+                    (score, name, (low + high).div_floor(&BigInt::from(2)))
+                })
+            })
+            .min_by_key(|(score, name, _)| (*score, *name))
+            .map(|(_, name, midpoint)| (name.to_owned(), midpoint))
+    }
 }
 
 fn prove_integer(query: &Query, mut budget: usize, order: &Order<'_>) -> Answer<Evidence> {
