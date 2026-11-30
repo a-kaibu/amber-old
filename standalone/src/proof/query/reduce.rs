@@ -378,6 +378,14 @@ impl<'a> Lowering<'a> {
         if let (op @ ("exists" | "forall"), [Expr::List(binders), body]) = (operator, operands) {
             return self.quantifier(op, binders, body, scope, depth);
         }
+        if let ("div", [encoded, Expr::Atom("2")]) = (operator, operands)
+            && let Ok(("str.len", [value])) = encoded.prefix()
+        {
+            let Value::Text(value) = self.term(value, scope, depth)? else {
+                return Err("expected a String operand for byte length".into());
+            };
+            return self.text_length(&value.code, depth).map(Value::Scalar);
+        }
         let mut args = operands
             .iter()
             .map(|operand| self.term(operand, scope, depth))
@@ -408,6 +416,13 @@ impl<'a> Lowering<'a> {
                 self.text.concat(&left.code, &right.code)?,
                 Sort::Int,
             ))),
+            ("str.len", [Value::Text(value)]) => {
+                let length = self.text_length(&value.code, depth)?;
+                Ok(Value::Scalar(Scalar::new(
+                    format!("(* 2 {})", length.code),
+                    Sort::Int,
+                )))
+            }
             ("and" | "or" | "not" | "=>", _) => {
                 scalar_operation(operator, args, Sort::Bool, Sort::Bool)
             }
@@ -436,6 +451,42 @@ impl<'a> Lowering<'a> {
             }
             _ => self.application(operator, args, depth),
         }
+    }
+
+    fn text_length(&mut self, value: &str, depth: usize) -> Answer<Scalar> {
+        self.step(depth)?;
+        if let Some(length) = self.text.literal_length(value) {
+            return Ok(Scalar::new(length.to_string(), Sort::Int));
+        }
+        if let Ok(term) = parse_term(value)
+            && let Ok(("ite", [condition, yes, no])) = term.prefix()
+        {
+            let empty = BTreeMap::new();
+            let yes = self.text_length(&yes.instantiate(&empty), depth + 1)?;
+            let no = self.text_length(&no.instantiate(&empty), depth + 1)?;
+            return Ok(choose_scalar(
+                &Scalar::new(condition.instantiate(&empty), Sort::Bool),
+                &yes,
+                &no,
+            ));
+        }
+        let parts = self.text.parts(value);
+        if parts.len() > 1 {
+            let parts = parts.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            let mut length = self.text_length(&parts[0], depth + 1)?.code;
+            for part in &parts[1..] {
+                let next = self.text_length(part, depth + 1)?.code;
+                length = format!("(+ {length} {next})");
+            }
+            return Ok(Scalar::new(length, Sort::Int));
+        }
+        if self.symbols.get(value) != Some(&Sort::Int) {
+            return Err("unsupported String length operand in proof".into());
+        }
+        let length = self
+            .text
+            .length_symbol(value, || fresh(&mut self.symbols, Sort::Int).code);
+        Ok(Scalar::new(length, Sort::Int))
     }
 
     fn application(&mut self, name: &str, args: Vec<Value>, depth: usize) -> Answer<Value> {
@@ -1020,7 +1071,22 @@ impl<'a> Lowering<'a> {
         ))
     }
 
-    fn render(self, structured: Model) -> Answer<Lowered> {
+    fn render(mut self, structured: Model) -> Answer<Lowered> {
+        if self.text.has_lengths() {
+            let used_symbols = self
+                .assertions
+                .iter()
+                .flat_map(|assertion| Tokens {
+                    remainder: &assertion.code,
+                })
+                .collect();
+            let constraints = self.text.length_constraints(&used_symbols);
+            self.assertions.extend(
+                constraints
+                    .into_iter()
+                    .map(|constraint| Scalar::new(constraint, Sort::Bool)),
+            );
+        }
         let mut text = String::new();
         for (symbol, sort) in self.symbols {
             let sort = if sort == Sort::Bool { "Bool" } else { "Int" };

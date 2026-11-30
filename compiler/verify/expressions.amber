@@ -96,6 +96,16 @@ fn core_primary(ctx: Core, token: Token, minimum: Int, expected: String) -> Term
     return value;
 }
 
+fn verified_text_length(ctx: Core, after: Token) -> Term effects {} {
+    let at = take(ctx.source, after, "(");
+    let value = core_expression_as(ctx, at, 1, "String");
+    let checked = require_kind(value, "String");
+    let code = unary_code(ctx, "text-length", value.go_code, three("amber.Length(", value.go_code, ")"));
+    // The proof encoding uses two ASCII characters per Amber byte.
+    let size = smt_binary("div", smt_unary("str.len", value.smt), "2");
+    return new Term(code, size, "Int", value.safe, take(ctx.source, value.next, ")"), value.state_after, value.moves);
+}
+
 fn storage_read(ctx: Core, at: Token, current: String, history: Bool) -> Term effects {} {
     if same(current, "") {
         let issue = error_at(at.start, "storage operation requires the Storage effect");

@@ -43,6 +43,8 @@ assert.equal((await execute(ledger, 'debit(100, 25)')).output?.trim(), '75');
 assert.match((await execute(ledger, 'debit(5, 10)')).error ?? '', /violates a precondition/);
 assert.match((await execute(ledger.replace('return balance - amount;', 'return balance + amount;'), 'debit(100, 25)')).error ?? '', /contract or call obligation failed/);
 assert.equal((await execute(outcome, 'credited(issue(42))')).output?.trim(), '42');
+const textLength = await readFile(new URL('../../standalone/tests/text-length.amber', import.meta.url), 'utf8');
+assert.equal((await execute(textLength, 'combined("雪", "😀")')).output?.trim(), '7');
 async function core(source) {
   const response = await execute(source, '', 'core');
   assert.equal(response.error, undefined);

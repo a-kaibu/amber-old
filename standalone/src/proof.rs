@@ -391,9 +391,10 @@ pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
         let Evidence::Sat { witness } = evidence else {
             return Err("expected a satisfiable query for requested values".into());
         };
+        let text = query.text.resolve(&witness)?;
         let mut model = Vec::with_capacity(symbols.len());
         for name in symbols {
-            let value = query.model_value(name, &witness)?;
+            let value = query.model_value(name, &witness, &text)?;
             model.push(format!("({name} {value})"));
         }
         return Ok(format!("sat\n({})\n", model.join("\n ")).into_bytes());
@@ -403,9 +404,10 @@ pub(crate) fn solve_linear(input: &[u8]) -> Answer<Vec<u8>> {
         let evidence = search::prove(&query)?;
         check(&query, &evidence)?;
         if let Evidence::Sat { witness } = evidence {
+            let text = query.text.resolve(&witness)?;
             let mut model = String::from("sat\n(\n");
             for (name, value) in witness {
-                let declaration = if let Some(token) = query.text.value(&name, &value) {
+                let declaration = if let Some(token) = text.value(&name, &value) {
                     format!("  (define-fun {name} () String {token})\n")
                 } else if query.variables[&name] == Sort::Bool {
                     format!("  (define-fun {name} () Bool {})\n", value == "1")
@@ -435,7 +437,10 @@ fn digest(bytes: &[u8]) -> String {
 
 fn check(query: &Query, evidence: &Evidence) -> Answer<Vec<u8>> {
     match evidence {
-        Evidence::Sat { witness } if check_witness(query, witness) => Ok(b"sat\n".to_vec()),
+        Evidence::Sat { witness } if check_witness(query, witness) => {
+            query.text.resolve(witness)?;
+            Ok(b"sat\n".to_vec())
+        }
         Evidence::Unsat { contradictions } if check_contradictions(query, contradictions) => {
             Ok(b"unsat\n".to_vec())
         }

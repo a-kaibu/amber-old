@@ -758,6 +758,19 @@ impl<'a> Lower<'a> {
                     json!(["call", ["builtin", "Concat"], left.code, right.code]),
                 ))
             }
+            ("text-length", [value]) if self.target.is_some() => {
+                self.uses_text = true;
+                let value = self.expression(value, scope, Some(&text_layout()))?;
+                Ok(typed(
+                    &int_layout(),
+                    json!(["call", ["builtin", "Length"], value.code]),
+                ))
+            }
+            ("text-length", [value]) => {
+                let mut bytes = Vec::new();
+                append_literal_text(value, &mut bytes, 0)?;
+                Ok(typed(&int_layout(), integer(bytes.len())))
+            }
             ("text" | "text-concat", _) => {
                 let mut bytes = Vec::new();
                 append_literal_text(value, &mut bytes, 0)?;

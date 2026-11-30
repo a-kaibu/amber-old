@@ -50,6 +50,13 @@ impl Value {
         }
     }
 
+    fn byte_length(self) -> Answer<BigInt> {
+        match self {
+            Self::Text(bytes) => Ok(BigInt::from(bytes.len())),
+            _ => Err("expected a String expression".into()),
+        }
+    }
+
     fn concatenate(self, right: Self) -> Answer<Self> {
         let (Self::Text(left), Self::Text(right)) = (self, right) else {
             return Err("String concatenation requires two String values".into());
@@ -665,6 +672,7 @@ fn evaluate(term: &Expr<'_>, bindings: &BTreeMap<String, Value>) -> Answer<Value
         ("str.++", [left, right]) => {
             return evaluate(left, bindings)?.concatenate(evaluate(right, bindings)?);
         }
+        ("str.len", [subject]) => Value::Int(evaluate(subject, bindings)?.byte_length()? * 2),
         (selector, [subject]) => return field(selector, evaluate(subject, bindings)?),
         (_, [left, right]) => {
             let left = evaluate(left, bindings)?.integer()?;

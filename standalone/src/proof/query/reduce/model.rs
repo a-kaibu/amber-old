@@ -10,7 +10,7 @@ impl Model {
         &self,
         name: &str,
         witness: &BTreeMap<String, String>,
-        text: &text::Model,
+        text: &text::Values<'_>,
     ) -> Option<Answer<String>> {
         self.0.get(name).map(|value| render(value, witness, text))
     }
@@ -29,14 +29,18 @@ impl Lowering<'_> {
     }
 }
 
-fn render(value: &Value, witness: &BTreeMap<String, String>, text: &text::Model) -> Answer<String> {
+fn render(
+    value: &Value,
+    witness: &BTreeMap<String, String>,
+    text: &text::Values<'_>,
+) -> Answer<String> {
     match value {
         Value::Scalar(scalar) => {
             let value = cell(witness, &scalar.code)?;
             super::super::model_scalar(value, scalar.sort)
         }
         Value::Text(scalar) => text
-            .identity(cell(witness, &scalar.code)?)
+            .identity(&scalar.code, cell(witness, &scalar.code)?)
             .ok_or_else(|| "invalid String in proof model".into()),
         Value::Opaque(_, scalar) => Ok(cell(witness, &scalar.code)?.to_owned()),
         Value::Data(data) => {

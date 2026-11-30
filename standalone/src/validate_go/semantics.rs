@@ -530,6 +530,7 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
     let (operator, arity, output) = match name {
         "Add" => ("+", 2, Sort::Int),
         "Concat" => ("str.++", 2, Sort::String),
+        "Length" => ("str.len", 1, Sort::Int),
         "Sub" => ("-", 2, Sort::Int),
         "Mul" => ("*", 2, Sort::Int),
         "Div" => ("div", 2, Sort::Int),
@@ -553,7 +554,7 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
             return Err("Go Equal requires scalar operands".into());
         }
         "Equal" | "VariantEqual" => args[0].sort.clone(),
-        "Concat" => Sort::String,
+        "Concat" | "Length" => Sort::String,
         _ => Sort::Int,
     };
     let mut safe = "true".to_owned();
@@ -568,7 +569,11 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
     if matches!(name, "Div" | "Mod") {
         safe = and(safe, format!("(distinct {} 0)", terms[1]));
     }
-    Value::bounded(format!("({operator} {})", terms.join(" ")), output, safe)
+    let term = format!("({operator} {})", terms.join(" "));
+    if name == "Length" {
+        return Value::bounded(format!("(div {term} 2)"), output, safe);
+    }
+    Value::bounded(term, output, safe)
 }
 
 fn and(left: String, right: String) -> String {

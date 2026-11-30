@@ -78,14 +78,15 @@ impl Query {
         &self,
         name: &str,
         witness: &BTreeMap<String, String>,
+        text: &text::Values<'_>,
     ) -> Answer<String> {
-        if let Some(value) = self.structured.value(name, witness, &self.text) {
+        if let Some(value) = self.structured.value(name, witness, text) {
             return value;
         }
         let value = witness
             .get(name)
             .ok_or_else(|| format!("unknown requested model value {name}"))?;
-        if let Some(token) = self.text.value(name, value) {
+        if let Some(token) = text.value(name, value) {
             return Ok(token);
         }
         model_scalar(value, self.variables[name])
@@ -170,8 +171,8 @@ pub(super) fn previous_text_encoding(input: &[u8]) -> Option<Vec<u8>> {
     let mut encoded = Vec::new();
     let mut previous_end = 0;
     while let Some(token) = tokens.next() {
-        if token == "str.++" {
-            // The earlier spelling did not preserve concatenation.
+        if matches!(token, "str.++" | "str.len") {
+            // The earlier spelling did not preserve concatenation or length.
             return None;
         }
         if text::is_literal(token) && !token.starts_with("\"@") {

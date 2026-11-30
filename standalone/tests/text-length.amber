@@ -1,0 +1,61 @@
+module text_sizes layer app;
+
+type UpToTwo = Int where self >= 0 && self <= text.length("ab");
+
+fn size(value: String) -> Int effects {}
+    requires text.length(value) >= 2;
+    ensures result == text.length(value);
+{
+    return text.length(value);
+}
+
+fn two(value: UpToTwo) -> Int effects {}
+    ensures result >= 0 && result <= 2;
+{
+    return value;
+}
+
+fn combined(prefix: String, suffix: String) -> Int effects {}
+    ensures result == text.length(prefix) + text.length(suffix);
+{
+    return text.length(prefix + suffix);
+}
+
+fn four(a: String, b: String, c: String, d: String) -> Int effects {}
+    ensures result >= 0;
+    ensures result == text.length(a) + text.length(b) + text.length(c) + text.length(d);
+{
+    return text.length(a + b + c + d);
+}
+
+fn same_count(left: String, right: String) -> Int effects {}
+    requires left == right;
+    ensures result == text.length(right);
+{
+    return text.length(left);
+}
+
+fn blank(value: String) -> Bool effects {}
+    ensures result == (value == "");
+{
+    return text.length(value) == 0;
+}
+
+fn select(flag: Bool, yes: String, no: String) -> Int effects {}
+    ensures result == if flag { text.length(yes) } else { text.length(no) };
+{
+    return text.length(if flag { yes } else { no });
+}
+
+fn payload(value: Option<String>) -> Int effects {}
+    ensures result >= 0;
+{
+    return text.length(match value { Some(content) => content, None => "" });
+}
+
+fn underdetermined(value: String) -> Int effects {}
+    requires text.length(value) == 3;
+    ensures result >= 0;
+{
+    return 0;
+}

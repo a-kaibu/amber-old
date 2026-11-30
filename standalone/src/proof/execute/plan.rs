@@ -189,6 +189,9 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
             ("text-concat", [left, right]) => self
                 .expression(left, scope, next)?
                 .concatenate(self.expression(right, scope, next)?)?,
+            ("text-length", [value]) => {
+                Value::Int(self.expression(value, scope, next)?.byte_length()?)
+            }
             ("var", [name]) => scope
                 .get(string(name)?)
                 .cloned()

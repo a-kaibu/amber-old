@@ -73,6 +73,8 @@ pub(in crate::proof) struct Model {
     literals: BTreeMap<Vec<u8>, usize>,
     bytes: Vec<Vec<u8>>,
     words: BTreeMap<String, Vec<String>>,
+    lengths: BTreeMap<String, String>,
+    observed_identities: BTreeSet<String>,
     byte_literals: bool,
 }
 
@@ -164,11 +166,68 @@ impl Model {
         Some((self.word(left), self.word(right)))
     }
 
-    fn parts<'a>(&'a self, symbol: &'a str) -> Vec<&'a str> {
+    pub(super) fn parts<'a>(&'a self, symbol: &'a str) -> Vec<&'a str> {
         self.words.get(symbol).map_or_else(
             || vec![symbol],
             |parts| parts.iter().map(String::as_str).collect(),
         )
+    }
+
+    pub(super) fn literal_length(&self, symbol: &str) -> Option<usize> {
+        let index = symbol.parse::<usize>().ok()?;
+        Some(self.bytes.get(index)?.len())
+    }
+
+    pub(super) fn length_symbol(&mut self, text: &str, fresh: impl FnOnce() -> String) -> String {
+        self.byte_literals = true;
+        self.lengths
+            .entry(text.to_owned())
+            .or_insert_with(fresh)
+            .clone()
+    }
+
+    pub(super) fn has_lengths(&self) -> bool {
+        !self.lengths.is_empty()
+    }
+
+    pub(super) fn length_constraints(&mut self, used_symbols: &BTreeSet<&str>) -> Vec<String> {
+        self.observed_identities.extend(
+            self.lengths
+                .keys()
+                .filter(|text| used_symbols.contains(text.as_str()))
+                .cloned(),
+        );
+        // A byte count needs no equality constraints when the proof does not
+        // use the source's String identity.
+        let mut constraints = self
+            .lengths
+            .values()
+            .map(|length| format!("(<= 0 {length})"))
+            .collect::<Vec<_>>();
+        if self.observed_identities.is_empty() {
+            return constraints;
+        }
+        let empty = self.intern(Vec::new());
+        let lengths = self
+            .lengths
+            .iter()
+            .filter(|(text, _)| self.observed_identities.contains(*text))
+            .collect::<Vec<_>>();
+        for (index, (text, length)) in lengths.iter().enumerate() {
+            constraints.push(format!("(=> (= {length} 0) (= {text} {empty}))"));
+            for (identity, bytes) in self.bytes.iter().enumerate() {
+                constraints.push(format!(
+                    "(=> (= {text} {identity}) (= {length} {}))",
+                    bytes.len()
+                ));
+            }
+            for (other, other_length) in &lengths[..index] {
+                constraints.push(format!(
+                    "(=> (= {text} {other}) (= {length} {other_length}))"
+                ));
+            }
+        }
+        constraints
     }
 
     fn word(&mut self, parts: Vec<String>) -> String {
@@ -192,27 +251,107 @@ impl Model {
         }
     }
 
-    pub fn value(&self, name: &str, identity: &str) -> Option<String> {
-        if !self.names.contains(name) {
-            return None;
+    pub(in crate::proof) fn resolve<'a>(
+        &'a self,
+        witness: &BTreeMap<String, String>,
+    ) -> Answer<Values<'a>> {
+        let mut chosen = BTreeMap::new();
+        let mut used = BTreeSet::new();
+        let mut lengths_only = BTreeMap::new();
+        let mut remaining = 1024 * 1024usize;
+        for (term, size) in &self.lengths {
+            let length = witness
+                .get(size)
+                .and_then(|size| size.parse::<usize>().ok())
+                .filter(|&size| size <= 1024 * 1024)
+                .ok_or("String proof model exceeds the byte limit")?;
+            if !self.observed_identities.contains(term) {
+                remaining = remaining
+                    .checked_sub(length)
+                    .ok_or("String proof model exceeds the byte limit")?;
+                lengths_only.insert(term.clone(), length);
+                continue;
+            }
+            let identity = witness
+                .get(term)
+                .ok_or("missing String identity in proof model")?;
+            if let Some(known) = self.literal_length(identity) {
+                if known != length {
+                    return Err("inconsistent String literal length in proof model".into());
+                }
+                continue;
+            }
+            if let Some(bytes) = chosen.get(identity) {
+                if Vec::<u8>::len(bytes) != length {
+                    return Err("inconsistent String length in proof model".into());
+                }
+                continue;
+            }
+            remaining = remaining
+                .checked_sub(length)
+                .ok_or("String proof model exceeds the byte limit")?;
+            let mut candidate = vec![b' '; length];
+            while self.literals.contains_key(&candidate) || used.contains(&candidate) {
+                let mut digits = candidate.iter_mut().rev();
+                loop {
+                    let digit = digits
+                        .next()
+                        .ok_or("cannot realize String lengths in proof model")?;
+                    if *digit != b'~' {
+                        *digit += 1;
+                        break;
+                    }
+                    *digit = b' ';
+                }
+            }
+            used.insert(candidate.clone());
+            chosen.insert(identity.clone(), candidate);
         }
-        self.identity(identity)
+        Ok(Values {
+            model: self,
+            chosen,
+            used,
+            lengths_only,
+        })
+    }
+}
+
+pub(in crate::proof) struct Values<'a> {
+    model: &'a Model,
+    chosen: BTreeMap<String, Vec<u8>>,
+    used: BTreeSet<Vec<u8>>,
+    lengths_only: BTreeMap<String, usize>,
+}
+
+impl Values<'_> {
+    pub fn value(&self, name: &str, identity: &str) -> Option<String> {
+        self.model
+            .names
+            .contains(name)
+            .then(|| self.identity(name, identity))
+            .flatten()
     }
 
-    pub(super) fn identity(&self, identity: &str) -> Option<String> {
+    pub(super) fn identity(&self, symbol: &str, identity: &str) -> Option<String> {
+        if let Some(&length) = self.lengths_only.get(symbol) {
+            return Some(self.model.encode(&vec![b' '; length]));
+        }
         let number = identity.parse::<BigInt>().ok()?;
         if let Some(bytes) = usize::try_from(&number)
             .ok()
-            .and_then(|index| self.bytes.get(index))
+            .and_then(|index| self.model.bytes.get(index))
         {
-            return Some(self.encode(bytes));
+            return Some(self.model.encode(bytes));
+        }
+        if let Some(bytes) = self.chosen.get(identity) {
+            return Some(self.model.encode(bytes));
         }
         // Equality only constrains finitely many literal values. Assign every
         // other identity its own valid text, disjoint from all those literals.
         let mut candidate = format!("amber proof text {identity}:").into_bytes();
-        while self.literals.contains_key(&candidate) {
+        while self.model.literals.contains_key(&candidate) || self.used.contains(&candidate) {
             candidate.push(b':');
         }
-        Some(self.encode(&candidate))
+        Some(self.model.encode(&candidate))
     }
 }
