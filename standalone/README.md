@@ -275,6 +275,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `decimal.Fixed2` は、100 分の 1 単位までの数を任意精度整数で表します。`from_parts(whole, fraction)` は `whole * 100 + fraction` を保存し、`fraction` の範囲を `Index<100>` で検証します。たとえば `-1.25` は整数部 `-2` と小数部 `75` に分解されます。`add` は同じ単位で正確に加算します。
 
+`byteorder` は、2 または 4 要素の `Vector<Byte, N>` と符号なし 16 または 32 ビット整数を相互に変換します。`read_u16_be`、`write_u16_be` などの末尾 `be` はビッグエンディアン、`le` はリトルエンディアンです。バイトが 0 から 255 に収まることと、変換前後で表す整数が等しいことを契約で検証します。
+
 ```json
 {"stdlib":["math"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}
 ```

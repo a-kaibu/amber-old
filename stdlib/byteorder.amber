@@ -1,0 +1,53 @@
+module byteorder layer stdlib;
+
+type Byte = Int where self >= 0 && self < 256;
+type UInt16 = Int where self >= 0 && self < 65536;
+type UInt32 = Int where self >= 0 && self < 4294967296;
+
+fn read_u16_be(value: Vector<Byte, 2>) -> UInt16 effects {}
+    ensures match value { Items(a, b) => result == a * 256 + b, };
+{
+    return at(value, 0) * 256 + at(value, 1);
+}
+
+fn read_u16_le(value: Vector<Byte, 2>) -> UInt16 effects {}
+    ensures match value { Items(a, b) => result == a + b * 256, };
+{
+    return at(value, 0) + at(value, 1) * 256;
+}
+
+fn write_u16_be(value: UInt16) -> Vector<Byte, 2> effects {}
+    ensures match result { Items(a, b) => a * 256 + b == value, };
+{
+    return Vector::<Byte, 2>.Items(value / 256, value % 256);
+}
+
+fn write_u16_le(value: UInt16) -> Vector<Byte, 2> effects {}
+    ensures match result { Items(a, b) => a + b * 256 == value, };
+{
+    return Vector::<Byte, 2>.Items(value % 256, value / 256);
+}
+
+fn read_u32_be(value: Vector<Byte, 4>) -> UInt32 effects {}
+    ensures match value { Items(a, b, c, d) => result == a * 16777216 + b * 65536 + c * 256 + d, };
+{
+    return at(value, 0) * 16777216 + at(value, 1) * 65536 + at(value, 2) * 256 + at(value, 3);
+}
+
+fn read_u32_le(value: Vector<Byte, 4>) -> UInt32 effects {}
+    ensures match value { Items(a, b, c, d) => result == a + b * 256 + c * 65536 + d * 16777216, };
+{
+    return at(value, 0) + at(value, 1) * 256 + at(value, 2) * 65536 + at(value, 3) * 16777216;
+}
+
+fn write_u32_be(value: UInt32) -> Vector<Byte, 4> effects {}
+    ensures match result { Items(a, b, c, d) => a * 16777216 + b * 65536 + c * 256 + d == value, };
+{
+    return concat(write_u16_be(value / 65536), write_u16_be(value % 65536));
+}
+
+fn write_u32_le(value: UInt32) -> Vector<Byte, 4> effects {}
+    ensures match result { Items(a, b, c, d) => a + b * 256 + c * 65536 + d * 16777216 == value, };
+{
+    return concat(write_u16_le(value % 65536), write_u16_le(value / 65536));
+}

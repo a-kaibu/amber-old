@@ -572,6 +572,57 @@ jobs:
             exit 1
           fi
           grep -q 'obligation failed for receipt.invalid' build/decimal-error
+      - name: Verify and run the bundled byte-order module
+        run: |
+          set -eu
+          amber=standalone/target/release/amber-standalone
+          wasm=standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+          project=build/stdlib-byteorder
+          mkdir -p "$project"
+          printf '%s\n' '{"stdlib":["byteorder"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}' > "$project/policy.json"
+          cat > "$project/main.amber" <<'EOF'
+          module packet layer app;
+          fn decode_be(value: Vector<byteorder.Byte, 4>) -> byteorder.UInt32 effects {} {
+              return byteorder.read_u32_be(value);
+          }
+          fn decode_le(value: Vector<byteorder.Byte, 4>) -> byteorder.UInt32 effects {} {
+              return byteorder.read_u32_le(value);
+          }
+          fn encode_be(value: byteorder.UInt32) -> Vector<byteorder.Byte, 4> effects {} {
+              return byteorder.write_u32_be(value);
+          }
+          fn encode_le(value: byteorder.UInt32) -> Vector<byteorder.Byte, 4> effects {} {
+              return byteorder.write_u32_le(value);
+          }
+          fn short_roundtrip(value: byteorder.UInt16, little_endian: Bool) -> byteorder.UInt16 effects {}
+              ensures result == value;
+          {
+              return if little_endian { byteorder.read_u16_le(byteorder.write_u16_le(value)) }
+                  else { byteorder.read_u16_be(byteorder.write_u16_be(value)) };
+          }
+          EOF
+          PATH= "$amber" certify "$project" build/byteorder.proof.json
+          PATH= build/wasmtime run --dir . "$wasm" audit "$project" build/byteorder.proof.json
+          PATH= "$amber" build "$project" --aot -o build/byteorder-native
+          PATH= build/wasmtime run --dir . "$wasm" build "$project" --aot -o build/byteorder.wasm
+          verify() {
+            request=$1
+            expected=$2
+            test "$(printf '%s' "$request" | PATH= build/byteorder-native)" = "$expected"
+            test "$(printf '%s' "$request" | PATH= build/wasmtime run build/byteorder.wasm)" = "$expected"
+          }
+          verify '{"function":"packet.decode_be","args":[{"tag":"Items","values":[18,52,86,120]}]}' 305419896
+          verify '{"function":"packet.decode_le","args":[{"tag":"Items","values":[120,86,52,18]}]}' 305419896
+          verify '{"function":"packet.encode_be","args":[305419896]}' '{"tag":"Items","values":[18,52,86,120]}'
+          verify '{"function":"packet.encode_le","args":[305419896]}' '{"tag":"Items","values":[120,86,52,18]}'
+          verify '{"function":"packet.encode_be","args":[4294967295]}' '{"tag":"Items","values":[255,255,255,255]}'
+          verify '{"function":"packet.encode_le","args":[0]}' '{"tag":"Items","values":[0,0,0,0]}'
+          verify '{"function":"packet.short_roundtrip","args":[65535,false]}' 65535
+          verify '{"function":"packet.short_roundtrip","args":[4660,true]}' 4660
+          if printf '%s' '{"function":"packet.encode_be","args":[4294967296]}' | PATH= build/byteorder-native 2> build/byteorder-error; then
+            exit 1
+          fi
+          grep -q E_PRECONDITION build/byteorder-error
       - name: Pin offline Amber packages to their source digest
         run: |
           set -eu
