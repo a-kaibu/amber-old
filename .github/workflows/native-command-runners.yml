@@ -1,0 +1,45 @@
+name: Native command runners
+
+on:
+  push:
+    paths:
+      - .github/workflows/native-command-runners.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Rebuild ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-linux
+            rust: x86_64-unknown-linux-musl
+            artifact: runner.elf
+          - runner: ubuntu-24.04-arm
+            target: aarch64-linux
+            rust: aarch64-unknown-linux-musl
+            artifact: runner-aarch64.elf
+          - runner: macos-15
+            target: aarch64-macos
+            rust: aarch64-apple-darwin
+            artifact: runner-aarch64.macho
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --target ${{ matrix.rust }}
+      - name: Build the embedded command runner
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.0'
+        run: sh standalone/src/ir/aot/native_command/rebuild.sh '${{ matrix.target }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-command-${{ matrix.target }}
+          path: standalone/src/ir/aot/native_command/${{ matrix.artifact }}
+          if-no-files-found: error
