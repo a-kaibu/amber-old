@@ -1,0 +1,168 @@
+module path layer stdlib;
+
+enum Scan { Cursor(Int, String) }
+
+fn is_absolute(value: String) -> Bool effects {} {
+  return text.byte(value, 0) == 47;
+}
+
+private fn append_part(stack: String, part: String) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == text.length(stack) + text.length(part) +
+(if (text.length(stack) == 0) { 0 } else { 1 });
+{
+  return if (text.length(stack) == 0) { part } else { stack + "/" + part };
+}
+
+private fn ascend(stack: String, root: Bool) -> String effects {}
+  decreases text.length(stack) + 2;
+  ensures text.length(result) <= text.length(stack) + (if (text.length(stack) == 0) { 2 } else { 3 });
+{
+  let length = text.length(stack);
+  return match (strings.rfind_byte(stack, 47, length)) {
+    Some(sep) => if (!root && text.slice(stack, sep + 1, length) == "..") { append_part(stack, "..") }
+    else { text.slice(stack, 0, sep) },
+    None => if (!root && (length == 0 || stack == "..")) { append_part(stack, "..") }
+    else { "" },
+  };
+}
+
+private fn update(stack: String, part: String, root: Bool) -> String effects {}
+  decreases text.length(stack) + 3;
+  ensures text.length(result) <= text.length(stack) + text.length(part)
++ (if (text.length(stack) == 0) { 0 } else { 1 });
+{
+  let size = text.length(part);
+  return if (size == 0 || part == ".") { stack }
+  else { if (size == 2 && part == "..") { ascend(stack, root) }
+    else { append_part(stack, part) } };
+}
+
+private fn segment_end(value: String, offset: Int) -> Int effects {}
+  decreases text.length(value) + 2;
+  requires 0 <= offset && offset <= text.length(value);
+  ensures offset <= result && result <= text.length(value);
+{
+  return match (strings.find_byte(value, 47, offset)) {
+    Some(end) => end,
+    None => text.length(value),
+  };
+}
+
+private fn advance(value: String, offset: Int, stack: String, root: Bool) -> Scan effects {}
+  decreases text.length(value) + 4;
+  requires 0 <= offset && offset < text.length(value);
+  requires text.length(stack) <= offset - (if (offset > 0) { 1 } else { 0 });
+  ensures match (result) {
+  Cursor(next, parts) => offset < next && next <= text.length(value)
+  && text.length(parts) <= next - (if (next < text.length(value)) { 1 } else { 0 }),
+};
+{
+  let last = segment_end(value, offset);
+  let next = if (last == text.length(value)) { last } else { last + 1 };
+  let part = text.slice(value, offset, last);
+  return Scan.Cursor(next, update(stack, part, root));
+}
+
+private fn walk(value: String, offset: Int, stack: String, root: Bool, budget: Int) -> Scan effects {}
+  decreases text.length(value) + budget + 4;
+  requires 0 <= offset && offset <= text.length(value) && budget >= 0;
+  requires text.length(stack) <= offset - (if (0 < offset && offset < text.length(value)) { 1 } else { 0 });
+  ensures match (result) {
+  Cursor(next, parts) => offset <= next && next <= text.length(value)
+  && (next == text.length(value) || offset + budget <= next)
+  && text.length(parts) <= next - (if (0 < next && next < text.length(value)) { 1 } else { 0 }),
+};
+{
+  let half = budget / 2;
+  return if (budget == 0 || offset == text.length(value)) { Scan.Cursor(offset, stack) }
+  else { if (budget == 1) { advance(value, offset, stack, root) }
+    else { match (walk(value, offset, stack, root, half)) {
+        Cursor(next, parts) => if (next == text.length(value)) { Scan.Cursor(next, parts) }
+        else { walk(value, next, parts, root, budget - half) },
+  } } };
+}
+
+fn clean(value: String) -> String effects {}
+  decreases 2 * text.length(value) + 5;
+  ensures text.length(result) > 0;
+  ensures text.length(result) <= text.length(value) + 1;
+{
+  let root = is_absolute(value);
+  return match (walk(value, 0, "", root, text.length(value))) {
+    Cursor(last, parts) => if (root) { "/" + parts }
+    else { if (text.length(parts) == 0) { "." } else { parts } },
+  };
+}
+
+fn join(left: String, right: String) -> String effects {} {
+  return if (text.length(left) == 0) {
+    if (text.length(right) == 0) { "" } else { clean(right) }
+  } else {
+    if (text.length(right) == 0) { clean(left) } else { clean(left + "/" + right) }
+  };
+}
+
+private fn component_start(value: String, end: Int) -> Int effects {}
+  decreases text.length(value) + 2;
+  requires 0 <= end && end <= text.length(value);
+  ensures 0 <= result && result <= end;
+{
+  return match (strings.rfind_byte(value, 47, end)) {
+    Some(sep) => sep + 1,
+    None => 0,
+  };
+}
+
+fn split(value: String) -> Pair<String, String> effects {}
+  ensures match (result) { Both(directory, name) => directory + name == value, };
+{
+  return strings.split_at(value, component_start(value, text.length(value)));
+}
+
+fn dir(value: String) -> String effects {} {
+  let end = component_start(value, text.length(value));
+  return clean(text.slice(value, 0, end));
+}
+
+private fn trim_slashes(value: String, end: Int, count: Int) -> Int effects {}
+  decreases count;
+  requires 0 <= count && count <= end && end <= text.length(value);
+  ensures end - count <= result && result <= end;
+{
+  let half = count / 2;
+  let middle = end - half;
+  return if (count == 0) { end }
+  else { if (count == 1) { if (text.byte(value, end - 1) == 47) { end - 1 } else { end } }
+    else { trim_before(value, middle, count - half, trim_slashes(value, end, half)) } };
+}
+
+private fn trim_before(value: String, middle: Int, count: Int, right: Int) -> Int effects {}
+  requires 0 <= count && count <= middle && middle <= right && right <= text.length(value);
+{
+  return if (right == middle) { trim_slashes(value, middle, count) } else { right };
+}
+
+private fn base_end(value: String) -> Int effects {}
+  decreases text.length(value) + 1;
+  ensures 0 <= result && result <= text.length(value);
+{
+  let length = text.length(value);
+  return trim_slashes(value, length, length);
+}
+
+fn base(value: String) -> String effects {} {
+  let end = base_end(value);
+  let start = component_start(value, end);
+  return if (end > 0) { text.slice(value, start, end) }
+  else { if (text.length(value) == 0) { "." } else { "/" } };
+}
+
+fn extension(value: String) -> String effects {} {
+  let length = text.length(value);
+  let start = component_start(value, length);
+  return match (strings.rfind_byte(value, 46, length)) {
+    Some(dot) => if (start <= dot) { text.slice(value, dot, length) } else { "" },
+    None => "",
+  };
+}

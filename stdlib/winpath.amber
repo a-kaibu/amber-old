@@ -1,0 +1,162 @@
+module winpath layer stdlib;
+
+enum Root {
+  Relative, CurrentDrive, DriveRelative, DriveAbsolute, UNC(Int), Device, Invalid
+}
+
+private fn letter(byte: Int) -> Bool effects {} {
+  return (65 <= byte && byte <= 90) || (97 <= byte && byte <= 122);
+}
+
+private fn map_range(value: String, from: Int, count: Int, to_slash: Bool) -> String effects {}
+  decreases count;
+  requires 0 <= from && 0 <= count && from + count <= text.length(value);
+  ensures text.length(result) == count;
+{
+  let half = count / 2;
+  let byte = text.byte(value, from);
+  return if (count == 0) { "" } else { if (count == 1) {
+      if (to_slash && byte == 92) { "/" } else {
+        if (!to_slash && byte == 47) { "\\" } else { text.slice(value, from, from + 1) }
+      }
+    } else {
+      map_range(value, from, half, to_slash) + map_range(value, from + half, count - half, to_slash)
+  } };
+}
+
+private fn map_separators(value: String, to_slash: Bool) -> String effects {}
+  decreases text.length(value) + 1;
+  ensures text.length(result) == text.length(value);
+{
+  return map_range(value, 0, text.length(value), to_slash);
+}
+
+private fn device_prefix(value: String) -> Bool effects {} {
+  return text.byte(value, 0) == 92 && text.byte(value, 1) == 92
+  && (text.byte(value, 2) == 46 || text.byte(value, 2) == 63) && text.byte(value, 3) == 92;
+}
+
+private fn device_name_present(value: String) -> Bool effects {} {
+  return text.length(value) > 4 && text.byte(value, 4) != 47 && text.byte(value, 4) != 92;
+}
+
+private fn share_end(value: String, server_end: Int) -> Root effects {}
+  decreases text.length(value) + 2;
+  requires 2 < server_end && server_end < text.length(value);
+  ensures match (result) { UNC(end) => 3 < end && end <= text.length(value), Relative => false,
+  CurrentDrive => false, DriveRelative => false, DriveAbsolute => false, Device => false, Invalid => true, };
+{
+  let start = server_end + 1;
+  return if (start == text.length(value) || text.byte(value, start) == 47) { Root.Invalid }
+  else { match (strings.find_byte(value, 47, start)) {
+      Some(end) => Root.UNC(end),
+      None => Root.UNC(text.length(value)),
+  } };
+}
+
+private fn unc(value: String) -> Root effects {}
+  decreases text.length(value) + 3;
+  requires text.length(value) >= 2;
+  ensures match (result) { UNC(end) => 3 < end && end <= text.length(value), Relative => false,
+  CurrentDrive => false, DriveRelative => false, DriveAbsolute => false, Device => false, Invalid => true, };
+{
+  let first = text.byte(value, 2);
+  return if (first < 0 || first == 47 || ((first == 63 || first == 46) && text.byte(value, 3) == 47)) {
+    Root.Invalid
+  }
+  else { match (strings.find_byte(value, 47, 2)) {
+      Some(server_end) => if (server_end > 2) { share_end(value, server_end) } else { Root.Invalid },
+      None => Root.Invalid,
+  } };
+}
+
+private fn root_normalized(value: String) -> Root effects {}
+  decreases text.length(value) + 4;
+  ensures match (result) {
+  CurrentDrive => text.length(value) >= 1,
+  DriveRelative => text.length(value) >= 2,
+  DriveAbsolute => text.length(value) >= 3,
+  UNC(end) => 3 < end && end <= text.length(value),
+  Relative => true,
+  Device => false,
+  Invalid => true,
+};
+{
+  let length = text.length(value);
+  let first = text.byte(value, 0);
+  let second = text.byte(value, 1);
+  return if (length >= 2 && letter(first) && second == 58) {
+    if (length >= 3 && text.byte(value, 2) == 47) { Root.DriveAbsolute } else { Root.DriveRelative }
+  } else { if (length >= 1 && first == 47) {
+      if (length >= 2 && second == 47) { unc(value) } else { Root.CurrentDrive }
+    } else { Root.Relative } };
+}
+
+fn root(value: String) -> Root effects {} {
+  return if (device_prefix(value)) {
+    if (device_name_present(value)) {
+      Root.Device
+    } else { Root.Invalid }
+  } else { root_normalized(map_separators(value, true)) };
+}
+
+fn is_absolute(value: String) -> Bool effects {} {
+  return match (root(value)) {
+    DriveAbsolute => true,
+    UNC(end) => true,
+    Device => true,
+    Relative => false,
+    CurrentDrive => false,
+    DriveRelative => false,
+    Invalid => false,
+  };
+}
+
+private fn cleaned(value: String) -> Option<String> effects {} {
+  return Option::<String>.Some(map_separators(value, false));
+}
+
+private fn clean_with_drive(value: String) -> Option<String> effects {}
+  requires text.length(value) >= 2;
+{
+  let drive = text.slice(value, 0, 2);
+  let rest = text.slice(value, 2, text.length(value));
+  return cleaned(drive + path.clean(rest));
+}
+
+private fn clean_with_share(value: String, end: Int) -> Option<String> effects {}
+  requires 3 < end && end <= text.length(value);
+{
+  let volume = text.slice(value, 0, end);
+  let rest = text.slice(value, end, text.length(value));
+  let tail = if (text.length(rest) == 0) { "/" } else { path.clean(rest) };
+  return if (tail == "/") { cleaned(volume) } else { cleaned(volume + tail) };
+}
+
+private fn clean_relative(value: String) -> Option<String> effects {} {
+  let relative = path.clean(value);
+  // Dropping early components must not make a relative path drive-relative.
+  return if (letter(text.byte(relative, 0)) && text.byte(relative, 1) == 58) {
+    cleaned("./" + relative)
+  } else { cleaned(relative) };
+}
+
+private fn clean_normalized(value: String) -> Option<String> effects {} {
+  return match (root_normalized(value)) {
+    Relative => clean_relative(value),
+    CurrentDrive => cleaned(path.clean(value)),
+    DriveRelative => clean_with_drive(value),
+    DriveAbsolute => clean_with_drive(value),
+    UNC(end) => clean_with_share(value, end),
+    Device => Option::<String>.None,
+    Invalid => Option::<String>.None,
+  };
+}
+
+fn clean(value: String) -> Option<String> effects {} {
+  return if (device_prefix(value)) {
+    if (device_name_present(value)) {
+      Option::<String>.Some(value)
+    } else { Option::<String>.None }
+  } else { clean_normalized(map_separators(value, true)) };
+}

@@ -250,6 +250,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("base64") || names.contains("utf8") {
         names.insert("bytes");
     }
+    if names.contains("winpath") {
+        names.insert("path");
+    }
+    if names.contains("path") {
+        names.insert("strings");
+    }
     let modules = names
         .into_iter()
         .map(|name| match name {
@@ -261,8 +267,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "decimal" => Ok(include_bytes!("../../stdlib/decimal.amber").as_slice()),
             "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
+            "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
+            "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
             _ => Err(format!("E_POLICY: unknown standard module {name}")),
         })
         .collect::<Answer<Vec<_>>>()?;

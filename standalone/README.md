@@ -328,6 +328,14 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `strings.first_byte` は `Option<Index<256>>` を返します。空の列なら `None`、それ以外なら先頭のバイト値が `Some` に入ります。`strings.split_at(value, cut)` は 0 からバイト長までの位置で列を分けます。返した二つの列の長さと、連結すると元に戻ることを契約で検証します。
 
+`strings.find_byte(value, byte, start)` は指定位置から終端までを前方検索し、`strings.rfind_byte(value, byte, end)` は先頭から `end` の直前までを後方検索します。バイトが見つからない場合や範囲外の位置を指定した場合は `None` を返します。成功時は位置が検索範囲にあり、指定のバイトと一致することを契約で検証します。
+
+`path` は `/` 区切りの論理パスを、ファイルシステムへのアクセスなしで扱います。`path.clean` は重複する区切りと `.` を取り除き、解決できる `..` を処理します。絶対パスはルートを越えず、相対パスに残った先頭の `..` は保持します。空の結果は `.` です。`path.join` は空でない二つの引数を `/` でつないでから正規化し、両方が空の場合は空文字を返します。`path.is_absolute` は先頭が `/` かを判定します。
+
+`path.split` は最後の `/` の直後で分け、末尾の区切りを含むディレクトリ部分と名前を返します。`path.dir` はディレクトリ部分を正規化し、`path.base` は末尾の区切りを除いた最後の要素を返します。`path.extension` は最後の要素の最後のドットから末尾までを返します。`stdlib` で `path` を選ぶと `strings` も読み込みます。
+
+`winpath.root` は Windows の相対パス、現在のドライブ基準、ドライブ相対、ドライブ絶対、UNC、デバイス形式を区別します。`UNC(end)` の `end` は共有名の直後のバイト位置です。`winpath.is_absolute` は現在のドライブやディレクトリに依存しない形式を判定します。`winpath.clean` は区切りをバックスラッシュに統一して `.` と `..` を処理し、ドライブや UNC 共有のルートを保持します。デバイスパスの文字列はそのまま返し、不完全な UNC・デバイス接頭辞には `None` を返します。これらは字句操作です。`stdlib` の `winpath` は `path` と `strings` も読み込みます。 [Windows のパス形式](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats)
+
 `bytes.from_byte` は `Index<256>` から1バイトの `String` を作ります。`encode_u16_be`、`encode_u32_be`、`encode_u64_be` は符号なし整数をビッグエンディアンのバイト列に変換します。対応する `decode_u*_be` は指定幅の列から整数を復元します。値とバイト数は契約で検証します。
 
 `utf8.decode(value, offset)` は、0 からバイト長までの位置を受け取ります。終端では `End`、壊れた列や途中で切れた文字では `Invalid`、文字を読めた場合は `Scalar(codepoint, width)` を返します。最短形より長い符号化、サロゲート、U+10FFFF を超える値を拒否します。各バイト列を受理する条件、返すコードポイント、1 から 4 のバイト数とその範囲を契約で検証します。

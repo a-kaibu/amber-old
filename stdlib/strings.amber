@@ -47,3 +47,53 @@ fn split_at(value: String, cut: Int) -> Pair<String, String> effects {}
     return Pair::<String, String>.Both(text.slice(value, 0, cut),
         text.slice(value, cut, text.length(value)));
 }
+
+private fn locate_byte(value: String, needle: Int, start: Int, count: Int, reverse: Bool) -> Int effects {}
+  decreases count;
+  requires 0 <= start && 0 <= count && start + count <= text.length(value);
+  ensures result == -1 || (start <= result && result < start + count);
+{
+  let left = count / 2;
+  let right = count - left;
+  let middle = start + left;
+  return if (count == 0) { -1 }
+  else { if (count == 1) { if (text.byte(value, start) == needle) { start } else { -1 } }
+    else { if (reverse) {
+        locate_other_half(value, needle, start, left, reverse, locate_byte(value, needle, middle, right, reverse))
+      } else {
+        locate_other_half(value, needle, middle, right, reverse, locate_byte(value, needle, start, left, reverse))
+  } } };
+}
+
+private fn locate_other_half(value: String, needle: Int, start: Int, count: Int, reverse: Bool, found: Int) -> Int effects {}
+  requires 0 <= start && 0 <= count && start + count <= text.length(value);
+{
+  return if (found >= 0) { found } else { locate_byte(value, needle, start, count, reverse) };
+}
+
+fn find_byte(value: String, needle: Index<256>, start: Int) -> Option<Int> effects {}
+  decreases text.length(value) + 1;
+  ensures match (result) {
+  Some(found) => 0 <= start && start <= found && found < text.length(value) && text.byte(value, found) == needle,
+  None => true,
+};
+{
+  let length = text.length(value);
+  let found = if (0 <= start && start <= length) { locate_byte(value, needle, start, length - start, false) }
+  else { -1 };
+  return if (0 <= found && text.byte(value, found) == needle) { Option::<Int>.Some(found) }
+  else { Option::<Int>.None };
+}
+
+fn rfind_byte(value: String, needle: Index<256>, end: Int) -> Option<Int> effects {}
+  decreases text.length(value) + 1;
+  ensures match (result) {
+  Some(found) => 0 <= found && found < end && end <= text.length(value) && text.byte(value, found) == needle,
+  None => true,
+};
+{
+  let found = if (0 <= end && end <= text.length(value)) { locate_byte(value, needle, 0, end, true) }
+  else { -1 };
+  return if (0 <= found && text.byte(value, found) == needle) { Option::<Int>.Some(found) }
+  else { Option::<Int>.None };
+}
