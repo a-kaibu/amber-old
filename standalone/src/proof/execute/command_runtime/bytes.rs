@@ -174,6 +174,30 @@ mod linked {
 
 impl Context<'_, '_, '_> {
     pub(super) fn text_operation(&mut self, operation: Operation, words: [i64; 3]) -> Answer<i64> {
+        match operation {
+            Operation::Byte => {
+                let bytes = self.text.get(words[0])?;
+                let byte = self
+                    .word_index(words[1])?
+                    .and_then(|index| bytes.get(index));
+                return self.encode_small(byte.map_or(-1, |&byte| i64::from(byte)));
+            }
+            Operation::Length => {
+                let length = self.text.get(words[0])?.len();
+                return self.encode_small(length as i64);
+            }
+            Operation::Slice => {
+                let begin = self.word_index(words[1])?;
+                let end = self.word_index(words[2])?;
+                let bytes = self.text.get(words[0])?;
+                let slice = begin
+                    .zip(end)
+                    .and_then(|(begin, end)| bytes.get(begin..end))
+                    .ok_or("string index out of bounds")?;
+                return self.text.insert(Rc::from(slice));
+            }
+            _ => {}
+        }
         if let Some(builtin) = operation.builtin() {
             let arguments = operation
                 .kinds()
@@ -201,10 +225,11 @@ impl Context<'_, '_, '_> {
                 integers.enter();
                 self.text.enter();
             }
-            Operation::KeepInteger => integers.keep(words[0])?,
+            Operation::KeepInteger if words[0] >= 0 => integers.keep(words[0])?,
             Operation::KeepText => self.text.keep(words[0])?,
-            Operation::RetainInteger => integers.retain(words[0])?,
+            Operation::RetainInteger if words[0] >= 0 => integers.retain(words[0])?,
             Operation::RetainText => self.text.retain(words[0])?,
+            Operation::KeepInteger | Operation::RetainInteger => {}
             Operation::Restart => {
                 integers.restart()?;
                 self.text.restart()?;

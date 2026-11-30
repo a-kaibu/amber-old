@@ -32,6 +32,23 @@ def call(host, name, *args, error=None):
 
 
 source = """module probe layer app;
+
+enum Calculation { Checked(Int, Int, Int, Int, Int, Int, Int, Int, Int, Bool, Bool) }
+
+private fn advance(value: Int, step: Int, turns: Int) -> Int effects {}
+  decreases turns;
+  requires turns >= 0;
+{
+  return if (turns == 0) { value } else { advance(value + step, step, turns - 1) };
+}
+
+fn managed(data: String, left: Int, right: Int) -> Calculation effects {}
+  requires right != 0;
+{
+  return Calculation.Checked(left + right, left - right, left * right, -left, left / right,
+    left % right, advance(left, right, 3), text.byte(data, left), text.length(data), left == right, left < right);
+}
+
 fn gcd(left: Int, right: Int) -> Int effects {}
   ensures result >= 0;
   ensures (result == 0) == (left == 0 && right == 0);
@@ -119,6 +136,20 @@ fn remainder(value: Int, divisor: Int) -> Int effects {}
             assert call(host, "modular", base, exponent, modulus) == pow(base, exponent, modulus)
         for value, divisor in ((0, -5), (3, 100), (3, -100), (common, 11), (common, -11)):
             assert call(host, "remainder", value, divisor) == value % abs(divisor)
+        # A runtime String keeps this function on the managed command ABI.
+        for a, b in (
+            (0, 1), (1, -3), (-1, -3), (2, 2),
+            (-(1 << 62), -1), (-(1 << 62) - 1, 1), ((1 << 62) - 1, 1),
+            (-(1 << 63), -1), ((1 << 63) - 1, 2), (-(1 << 63) + 3, -(1 << 63)),
+            (common, -11), (-common, common - 1),
+        ):
+            quotient, remainder = divmod(a, abs(b))
+            byte = (0, 255)[a] if 0 <= a < 2 else -1
+            assert call(host, "managed", {"bytes": "00ff"}, a, b) == {
+                "tag": "Checked",
+                "values": [a + b, a - b, a * b, -a, quotient if b > 0 else -quotient,
+                           remainder, a + 3 * b, byte, 2, a == b, a < b],
+            }
         call(host, "power", 2, -1, error="E_PRECONDITION")
         call(host, "modular", 2, 3, 0, error="E_PRECONDITION")
         call(host, "modular", 2, 3, -7, error="E_PRECONDITION")

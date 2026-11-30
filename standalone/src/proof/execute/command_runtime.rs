@@ -5,6 +5,7 @@ use super::direct::{
 };
 use foreign::Pending;
 mod bytes;
+mod integer;
 #[cfg(feature = "compiler-runtime")]
 pub(crate) use bytes::{LinkedCompiler, call_linked_compiler, linked_compiler};
 mod foreign;
@@ -23,7 +24,7 @@ use crate::ir::command_arithmetic::Arithmetic;
 use crate::ir::command_text::BYTE_COMMAND;
 use crate::ir::command_text::Operation as TextOperation;
 use crate::ir::{Answer, COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
-use crate::value::{Solver, euclidean_division};
+use crate::value::Solver;
 use bytes::Arena;
 use num_bigint::BigInt;
 use std::ffi::c_void;
@@ -380,23 +381,8 @@ struct Context<'a, 'replay, 'solver> {
 }
 
 impl Context<'_, '_, '_> {
-    fn decode_word(&self, word: i64) -> Answer<BigInt> {
-        decode_word(word, self.integers.as_ref())
-    }
-
-    fn encode_word(&mut self, value: BigInt) -> Answer<i64> {
-        match &mut self.integers {
-            Some(integers) => integers.insert(value),
-            None => i64::try_from(value)
-                .map_err(|_| "E_EFFECT_RANGE: effect result exceeds signed 64 bits".into()),
-        }
-    }
-
     fn invoke(&mut self, operation: i32, words: [i64; 3]) -> Answer<Value> {
         use CommandImport as Import;
-        if let Some(operation) = Arithmetic::from_opcode(operation) {
-            return self.integer_operation(operation, words);
-        }
         match Import::from_operation(operation) {
             Some(Import::Require) if words[0] == 1 => Ok(Value::Bool(true)),
             Some(Import::Require) => {
@@ -465,35 +451,6 @@ impl Context<'_, '_, '_> {
         }
     }
 
-    fn integer_operation(&self, operation: Arithmetic, words: [i64; 3]) -> Answer<Value> {
-        use Arithmetic::*;
-        let left = self.decode_word(words[0])?;
-        if operation == Neg {
-            return Ok(Value::Int(-left));
-        }
-        let right = self.decode_word(words[1])?;
-        Ok(match operation {
-            Add => Value::Int(left + right),
-            Sub => Value::Int(left - right),
-            Mul => Value::Int(left * right),
-            Equal => Value::Bool(left == right),
-            Different => Value::Bool(left != right),
-            Less => Value::Bool(left < right),
-            LessEqual => Value::Bool(left <= right),
-            Greater => Value::Bool(left > right),
-            GreaterEqual => Value::Bool(left >= right),
-            Div | Mod => {
-                let (quotient, remainder) = euclidean_division(&left, &right)?;
-                Value::Int(if operation == Div {
-                    quotient
-                } else {
-                    remainder
-                })
-            }
-            Neg => unreachable!(),
-        })
-    }
-
     fn encode_result(&mut self, value: Value) -> Answer<i64> {
         match value {
             Value::Int(value) => self.encode_word(value),
@@ -535,6 +492,8 @@ unsafe extern "C" fn amber_command_effect(
     let words = [key, argument, third];
     let result = if let Some(text) = TextOperation::from_opcode(operation) {
         context.text_operation(text, words)
+    } else if let Some(arithmetic) = Arithmetic::from_opcode(operation) {
+        context.integer_operation(arithmetic, words)
     } else {
         context
             .invoke(operation, words)
@@ -544,11 +503,4 @@ unsafe extern "C" fn amber_command_effect(
         context.failure.get_or_insert(error);
         0
     })
-}
-
-fn decode_word(word: i64, integers: Option<&Arena<BigInt>>) -> Answer<BigInt> {
-    match integers {
-        Some(integers) => integers.get(word).cloned(),
-        None => Ok(word.into()),
-    }
 }
