@@ -1,0 +1,81 @@
+module base64 layer stdlib;
+
+private fn symbol(index: Int) -> String effects {} {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let digit = index % 64;
+    return text.slice(alphabet, digit, digit + 1);
+}
+
+fn encode_block(value: String) -> String effects {}
+    requires text.length(value) <= 3;
+    ensures let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
+        let width = text.length(value) in
+        let a = text.byte(value, 0) in
+        let b = if width >= 2 { text.byte(value, 1) } else { 0 } in
+        let c = if width >= 3 { text.byte(value, 2) } else { 0 } in
+        let first = (a / 4) % 64 in
+        let second = (a % 4 * 16 + b / 16) % 64 in
+        let third = (b % 16 * 4 + c / 64) % 64 in
+        let fourth = c % 64 in
+        let prefix = text.slice(alphabet, first, first + 1)
+            + text.slice(alphabet, second, second + 1) in
+        let suffix = if width == 1 { "==" }
+            else { text.slice(alphabet, third, third + 1)
+                + (if width == 2 { "=" } else { text.slice(alphabet, fourth, fourth + 1) }) } in
+        result == if width == 0 { "" } else { prefix + suffix };
+{
+    let width = text.length(value);
+    let a = text.byte(value, 0);
+    let b = if width >= 2 { text.byte(value, 1) } else { 0 };
+    let c = if width >= 3 { text.byte(value, 2) } else { 0 };
+    let prefix = symbol(a / 4) + symbol(a % 4 * 16 + b / 16);
+    let suffix = if width == 1 { "==" }
+        else { symbol(b % 16 * 4 + c / 64) + (if width == 2 { "=" } else { symbol(c) }) };
+    return if width == 0 { "" } else { prefix + suffix };
+}
+
+private fn alphabet_byte(code: Int) -> Bool effects {} {
+    return code == 43 || (code >= 47 && code <= 57)
+        || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+private fn digit(code: Int) -> Int effects {} {
+    // With a text.byte input, each division steps from 0 to 1 at
+    // the next alphabet range: '/', digits, uppercase and lowercase.
+    return code + 19 - 3 * ((code + (256 - 47)) / 256)
+        - 12 * ((code + (256 - 48)) / 256)
+        - 69 * ((code + (256 - 65)) / 256)
+        - 6 * ((code + (256 - 97)) / 256);
+}
+
+private fn unpack(a: Int, b: Int, c: Int, d: Int) -> String effects {}
+    ensures text.length(result) == 3;
+    ensures text.byte(result, 0) == (a * 4 + b / 16) % 256;
+    ensures text.byte(result, 1) == (b % 16 * 16 + c / 4) % 256;
+    ensures text.byte(result, 2) == (c % 4 * 64 + d) % 256;
+{
+    return bytes.from_byte((a * 4 + b / 16) % 256)
+        + bytes.from_byte((b % 16 * 16 + c / 4) % 256)
+        + bytes.from_byte((c % 4 * 64 + d) % 256);
+}
+
+fn decode_block(value: String) -> Option<String> effects {} {
+    let width = text.length(value);
+    let first = text.byte(value, 0);
+    let second = text.byte(value, 1);
+    let third = text.byte(value, 2);
+    let fourth = text.byte(value, 3);
+    let a = digit(first);
+    let b = digit(second);
+    let c = digit(third);
+    let d = digit(fourth);
+    let payload = unpack(a, b, c, d);
+    return if width == 0 { Option::<String>.Some("") }
+        else { if width != 4 || !alphabet_byte(first) || !alphabet_byte(second) { Option::<String>.None }
+        else { if third == 61 && fourth == 61 && b % 16 == 0 {
+            Option::<String>.Some(text.slice(payload, 0, 1))
+        } else { if !alphabet_byte(third) { Option::<String>.None }
+        else { if fourth == 61 && c % 4 == 0 { Option::<String>.Some(text.slice(payload, 0, 2)) }
+        else { if !alphabet_byte(fourth) { Option::<String>.None }
+        else { Option::<String>.Some(payload) } } } } } };
+}

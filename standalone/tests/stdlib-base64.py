@@ -1,0 +1,135 @@
+import base64
+import binascii
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+amber, wasmtime, module, node = (str(Path(path).resolve()) for path in sys.argv[1:5])
+native = [amber]
+wasi = [wasmtime, "run", "--dir", ".", module]
+windows = sys.platform == "win32"
+target = "x86_64-windows" if windows else "x86_64-linux"
+suffix = ".exe" if windows else ".elf"
+environment = {**os.environ, "PATH": ""}
+
+
+def invoke(host, *arguments, request=None, fails=False):
+    command = [*host, *(arg.as_posix() if isinstance(arg, Path) else arg for arg in arguments)]
+    result = subprocess.run(command, input=request, capture_output=True, env=environment, timeout=90)
+    assert (result.returncode != 0) == fails, (command, result.stdout, result.stderr)
+    return result
+
+
+def wire(raw):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"bytes": raw.hex()}
+
+
+def call(host, function, value, fails=False):
+    request = json.dumps({"function": function, "args": [value]}).encode()
+    result = invoke(host, request=request, fails=fails)
+    return result if fails else json.loads(result.stdout)
+
+
+def decoded(group):
+    try:
+        raw = base64.b64decode(group, validate=True)
+    except (binascii.Error, ValueError):
+        return "None"
+    # Python accepts non-zero unused pad bits, so require the canonical encoding.
+    if base64.b64encode(raw) != group:
+        return "None"
+    return {"tag": "Some", "values": [wire(raw)]}
+
+
+with tempfile.TemporaryDirectory(prefix="base64-", dir="build") as directory:
+    work = Path(directory).resolve().relative_to(Path.cwd())
+    project = work / "codec"
+    project.mkdir()
+    (project / "policy.json").write_text(json.dumps({
+        "stdlib": ["base64"],
+        "layers": {"app": {"depends_on": ["stdlib"], "effects": []}},
+    }), encoding="utf-8")
+    (project / "codec.amber").write_text("""module codec layer app;
+fn encode(value: String) -> String effects {}
+    requires text.length(value) <= 3;
+{
+    return base64.encode_block(value);
+}
+fn decode(value: String) -> Option<String> effects {} {
+    return base64.decode_block(value);
+}
+""", encoding="utf-8")
+    certificate = work / "codec.proof"
+    invoke(native, "certify", project, certificate)
+    invoke(wasi, "audit", project, certificate)
+
+    executable = work / f"codec{suffix}"
+    cross_executable = work / f"from-preview3{suffix}"
+    component = work / "codec.wasm"
+    browser = work / "codec-browser.wasm"
+    for host, product in ((native, executable), (wasi, cross_executable)):
+        invoke(host, "build", project, "--aot", "--target", target, "-o", product)
+    assert executable.read_bytes() == cross_executable.read_bytes()
+    invoke(wasi, "build", project, "--aot", "--target", "wasm32-wasip3", "-o", component)
+    invoke(native, "build", project, "--aot", "--target", "wasm32-browser", "-o", browser)
+    apps = (
+        [str(executable.resolve())],
+        [wasmtime, "run", str(component.resolve())],
+        [node, "standalone/tests/browser-command.mjs", str(browser.resolve())],
+    )
+
+    for raw in (b"", b"f", b"fo", b"foo", b"\0", b"\xff\xfe", b"\xfb\xff\xff",
+                b"\xff\0\x80", "雪".encode()):
+        group = base64.b64encode(raw)
+        for app in apps:
+            assert call(app, "codec.encode", wire(raw)) == group.decode("ascii"), (raw, app)
+            assert call(app, "codec.decode", group.decode("ascii")) == decoded(group), (group, app)
+
+    for app in apps:
+        for group in (b"A", b"Zg", b"AAA", b"AAAAA", b"Zg==Zg==", b"====", b"=AAA", b"A=AA",
+                      b"AA=A", b"Zh==", b"Zm9=", b"AA_A", b"AA-A", b"AAA\n", b"A\xffAA"):
+            assert call(app, "codec.decode", wire(group)) == "None", (group, app)
+        assert b"E_PRECONDITION" in call(app, "codec.encode", "four", fails=True).stderr
+
+    # Exhaust the input byte range and the canonical padding cases.
+    alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    for byte in range(256):
+        raw = bytes([byte])
+        assert call(apps[0], "codec.encode", wire(raw)) == base64.b64encode(raw).decode("ascii")
+        group = b"AA" + raw + b"A"
+        assert call(apps[0], "codec.decode", wire(group)) == decoded(group), group
+    for byte in alphabet:
+        symbol = bytes([byte])
+        for group in (b"A" + symbol + b"==", b"AA" + symbol + b"="):
+            assert call(apps[0], "codec.decode", group.decode("ascii")) == decoded(group), group
+
+    for compiler in (native, wasi):
+        run = invoke(compiler, "run", project, "codec.decode", "--args", '["AP8="]')
+        assert json.loads(run.stdout)["result"] == decoded(b"AP8=")
+
+    altered = work / "altered"
+    altered.mkdir()
+    (altered / "policy.json").write_text(json.dumps({
+        "stdlib": ["bytes"], "layers": {"stdlib": {"depends_on": [], "effects": []}},
+    }), encoding="utf-8")
+    source = Path("stdlib/base64.amber").read_text(encoding="utf-8")
+    first_byte = "return bytes.from_byte((a * 4 + b / 16) % 256)"
+    assert first_byte in source
+    (altered / "base64.amber").write_text(
+        source.replace(first_byte, "return bytes.from_byte((a * 4 + b / 16 + 1) % 256)"),
+        encoding="utf-8",
+    )
+    for compiler in (native, wasi):
+        rejected = invoke(compiler, "check", altered, "--json", fails=True)
+        diagnostic, = json.loads(rejected.stdout)["diagnostics"]
+        assert "obligation failed for base64.unpack" in diagnostic["message"], diagnostic
+        assert {"a_a", "a_b"} <= diagnostic["counterexample"].keys(), diagnostic
+
+print("Base64 blocks match the canonical encoding on native, Preview 3 and browser AOT")
