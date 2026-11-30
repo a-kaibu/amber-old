@@ -1,6 +1,5 @@
 use super::{Answer, Encoder, Width, ssa, verified_command::entry_abi, x86_code};
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
-use crate::proof::VerifiedCommand;
 use std::collections::BTreeMap;
 
 #[cfg(not(feature = "command-runtime"))]
@@ -11,7 +10,7 @@ const PAGE: usize = 4096;
 
 pub(in crate::ir) fn emit(
     module: &ssa::Module,
-    command: &VerifiedCommand<'_>,
+    descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let mut runner = Elf::read(RUNNER)?;
@@ -48,8 +47,7 @@ pub(in crate::ir) fn emit(
     let startup = entry_abi(&mut code, function.parameters, words);
     let mut code = x86_code::emit_entry(module, code, &startup, &imports, Width::Word, encoder)?;
     let data = address + code.len();
-    let descriptor = command.runtime_descriptor(words, module.integer_constants())?;
-    code.extend(&descriptor);
+    code.extend(descriptor);
 
     let mut jump = [0xe9, 0, 0, 0, 0];
     relative(&mut jump, 1, invoke.address + 5, address)?;

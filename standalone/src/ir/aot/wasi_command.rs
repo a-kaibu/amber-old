@@ -1,6 +1,5 @@
 use super::{Answer, Encoder, sleb, ssa, uleb, wasm_code};
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
-use crate::proof::VerifiedCommand;
 use crate::wasm_format::{section, unsigned};
 use std::collections::BTreeMap;
 
@@ -17,7 +16,7 @@ const NETWORK_RUNNER: &[u8] = b"";
 
 pub(in crate::ir) fn emit(
     module: &ssa::Module,
-    command: &VerifiedCommand<'_>,
+    descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let mut component = COMPONENT.to_vec();
@@ -36,7 +35,7 @@ pub(in crate::ir) fn emit(
             let core = sections(bytes, CORE)?;
             let exports = exports(contents(&core, 7))?;
             if let Some(&invoke) = exports.get(b"amber_invoke".as_slice()) {
-                let linked_core = link(&core, invoke, &exports, module, command, encoder)?;
+                let linked_core = link(&core, invoke, &exports, module, descriptor, encoder)?;
                 write_section(&mut component, id, &linked_core);
                 linked = true;
                 continue;
@@ -55,7 +54,7 @@ fn link(
     invoke: usize,
     exports: &BTreeMap<&[u8], usize>,
     module: &ssa::Module,
-    command: &VerifiedCommand<'_>,
+    descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let imported = imported_functions(contents(core, 2))?;
@@ -107,7 +106,6 @@ fn link(
     }
 
     let entry = &module.functions[&module.entry];
-    let descriptor = command.runtime_descriptor(entry.returns.len(), module.integer_constants())?;
     let metadata = *exports
         .get(b"amber_metadata".as_slice())
         .ok_or("missing WASI metadata slot")?;
@@ -165,7 +163,7 @@ fn link(
             11 => {
                 let mut output = with_count(data_count + 1, data);
                 output.push(1); // passive data segment
-                write_entry(&mut output, &descriptor);
+                write_entry(&mut output, descriptor);
                 output
             }
             12 => continue, // written immediately before code

@@ -21,17 +21,21 @@ pub(super) struct Module {
 
 impl Module {
     pub(super) fn lower(program: &Program, entry: usize) -> Answer<Self> {
-        Self::lower_with_imports(program, entry, BTreeMap::new())
+        Self::lower_with_imports(program, entry, BTreeMap::new(), false)
     }
 
     pub(super) fn lower_with_imports(
         program: &Program,
         entry: usize,
         imports: BTreeMap<usize, CommandImport>,
+        managed: bool,
     ) -> Answer<Self> {
         let mut functions = BTreeMap::new();
         let mut pending = BTreeSet::from([entry]);
-        let mut records = Records::default();
+        let mut records = Records {
+            shapes: BTreeMap::new(),
+            managed,
+        };
         while let Some(index) = pending.pop_first() {
             if functions.contains_key(&index) || imports.contains_key(&index) {
                 continue;
@@ -68,7 +72,7 @@ impl Module {
                 words
                     .operations
                     .iter()
-                    .map(|(&index, &op)| (index, op.opcode(), op.arity(), false))
+                    .map(|(&index, &(opcode, arity))| (index, opcode, arity, false))
             }))
     }
 
@@ -122,21 +126,24 @@ pub(super) struct Operand {
 impl Operand {
     fn scalar(&self) -> Answer<Id> {
         match (self.kind, self.ids.as_slice()) {
-            (Kind::Int | Kind::Bool, [id]) => Ok(*id),
+            (Kind::Int | Kind::Bool | Kind::Text, [id]) => Ok(*id),
             _ => Err("expected a scalar SSA operand".into()),
         }
     }
 }
 
-#[derive(Default)]
-struct Records(BTreeMap<usize, Vec<Kind>>);
+struct Records {
+    shapes: BTreeMap<usize, Vec<Kind>>,
+    managed: bool,
+}
 
 impl Records {
     fn shape(&mut self, program: &Program, kind: Kind, depth: usize) -> Answer<Vec<Kind>> {
         match kind {
             Kind::Bool | Kind::Int => Ok(vec![kind]),
+            Kind::Text if self.managed => Ok(vec![kind]),
             Kind::Record(record) => {
-                if let Some(shape) = self.0.get(&record) {
+                if let Some(shape) = self.shapes.get(&record) {
                     return Ok(shape.clone());
                 }
                 if depth >= 64 {
@@ -149,7 +156,7 @@ impl Records {
                         return Err("AOT record exceeds 256 scalar fields".into());
                     }
                 }
-                self.0.insert(record, shape.clone());
+                self.shapes.insert(record, shape.clone());
                 Ok(shape)
             }
             Kind::Text => Err(
@@ -390,6 +397,7 @@ struct Lower<'a> {
 enum ScalarConstant {
     Bool(bool),
     Int(Rc<BigInt>),
+    Text(Rc<[u8]>),
 }
 
 impl<'a> Lower<'a> {
@@ -403,6 +411,9 @@ impl<'a> Lower<'a> {
         let (kind, key) = match &value {
             Value::Bool(value) => (Kind::Bool, ScalarConstant::Bool(*value)),
             Value::Int(value) => (Kind::Int, ScalarConstant::Int(value.clone())),
+            Value::Text(value) if self.records.managed => {
+                (Kind::Text, ScalarConstant::Text(value.clone()))
+            }
             _ => return Err("unsupported SSA constant".into()),
         };
         let id = if let Some(&id) = self.constants.get(&key) {
@@ -623,11 +634,13 @@ impl<'a> Lower<'a> {
             arguments.sort_unstable();
         }
         let key = (operation, arguments);
-        if let Some(&id) = self
-            .primitives
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(&key))
+        let pure = !matches!(operation, Fail | Solve);
+        if pure
+            && let Some(&id) = self
+                .primitives
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(&key))
         {
             return Ok(Operand {
                 kind: self.values[id].kind,
@@ -642,17 +655,25 @@ impl<'a> Lower<'a> {
                     .collect::<Vec<_>>(),
             )
             .ok_or("invalid SSA primitive argument types")?;
-        if !matches!(kind, Kind::Bool | Kind::Int) {
+        if !matches!(kind, Kind::Bool | Kind::Int) && !self.records.managed {
             return Err("AOT primitive results must be Bool or Int".into());
         }
-        let id = if let Some(constant) = self.fold(operation, &key.1)? {
+        let folded = self.fold(operation, &key.1);
+        let constant = if self.records.managed {
+            folded.unwrap_or(None)
+        } else {
+            folded?
+        };
+        let id = if let Some(constant) = constant {
             self.constant(constant)?.scalar()?
         } else {
             let id = self.define(kind, None);
             code.push(Instruction::Primitive(id, operation, key.1.clone()));
             id
         };
-        self.primitives.last_mut().unwrap().insert(key, id);
+        if pure {
+            self.primitives.last_mut().unwrap().insert(key, id);
+        }
         Ok(Operand {
             kind,
             ids: vec![id],
@@ -684,6 +705,9 @@ impl<'a> Lower<'a> {
     }
 
     fn fold(&self, operation: Builtin, operands: &[Id]) -> Answer<Option<Value>> {
+        if matches!(operation, Builtin::Fail | Builtin::Solve) {
+            return Ok(None);
+        }
         let args: Option<Vec<_>> = operands
             .iter()
             .map(|id| self.values[*id].constant.clone())

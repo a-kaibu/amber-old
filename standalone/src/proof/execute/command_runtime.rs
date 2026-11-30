@@ -1,16 +1,20 @@
 use super::direct::{CommandDescriptor, ForeignCall};
 use foreign::Pending;
+mod bytes;
 mod foreign;
 use super::simulation::{EffectSources, FaultPlan, Recording, Simulation, Storage};
 use super::{Json, Layout, Value, decode, encode, plan};
 use crate::application::{Options, Request};
 use crate::ir::command_arithmetic::Arithmetic;
+use crate::ir::command_text::{BYTE_COMMAND, Operation as TextOperation};
 use crate::ir::{Answer, COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
 use crate::value::euclidean_division;
+use bytes::Arena;
 use num_bigint::BigInt;
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 unsafe extern "C" {
     fn amber_metadata(output: *mut u8) -> u32;
@@ -22,6 +26,13 @@ pub(crate) fn run() -> Answer<()> {
     let size = unsafe { amber_metadata(std::ptr::null_mut()) } as usize;
     let mut bytes = vec![0; size];
     unsafe { amber_metadata(bytes.as_mut_ptr()) };
+    if let Some(bytes) = bytes.strip_prefix(BYTE_COMMAND) {
+        if std::env::args_os().len() != 1 {
+            return Err("byte commands take input from stdin".into());
+        }
+        let descriptor = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        return bytes::run(descriptor, &read_input()?);
+    }
     let descriptor: CommandDescriptor =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     let options = std::env::args_os()
@@ -32,11 +43,7 @@ pub(crate) fn run() -> Answer<()> {
     if options.storage.is_some() && options.replay.is_some() {
         return Err("E_STORAGE: --storage and --replay cannot be combined".into());
     }
-    let mut input = Vec::new();
-    io::stdin()
-        .read_to_end(&mut input)
-        .map_err(|error| error.to_string())?;
-    let request: Request = serde_json::from_slice(&input)
+    let request: Request = serde_json::from_slice(&read_input()?)
         .map_err(|error| format!("E_INPUT: invalid application request: {error}"))?;
     if request.function != descriptor.name {
         return Err(format!("E_INPUT: expected the command {}", descriptor.name));
@@ -110,6 +117,25 @@ pub(crate) fn run() -> Answer<()> {
         .map_err(|error| error.to_string())
 }
 
+fn read_input() -> Answer<Vec<u8>> {
+    let mut input = Vec::new();
+    io::stdin()
+        .read_to_end(&mut input)
+        .map_err(|error| error.to_string())?;
+    Ok(input)
+}
+
+fn integer_constants(constants: &[String]) -> Answer<Arena<BigInt>> {
+    constants
+        .iter()
+        .map(|text| {
+            text.parse()
+                .map_err(|_| "invalid command integer constant".into())
+        })
+        .collect::<Answer<Vec<_>>>()
+        .map(Arena::new)
+}
+
 fn invoke(
     descriptor: &CommandDescriptor,
     arguments: &[Value],
@@ -122,16 +148,8 @@ fn invoke(
     let mut simulation = Simulation::new(seed, faults, replay, None, storage, sources)?;
     let integers = descriptor
         .integer_constants
-        .as_ref()
-        .map(|constants| {
-            constants
-                .iter()
-                .map(|text| {
-                    text.parse()
-                        .map_err(|_| "invalid command integer constant".into())
-                })
-                .collect::<Answer<Vec<BigInt>>>()
-        })
+        .as_deref()
+        .map(integer_constants)
         .transpose()?;
     if integers.is_none() {
         simulation.check_word_storage()?;
@@ -161,6 +179,7 @@ fn invoke(
         failure: None,
         payload: 0,
         integers,
+        text: Arena::new([]),
         foreign: &descriptor.foreign,
         pending: None,
     };
@@ -181,7 +200,7 @@ fn invoke(
     }
     let mut words = output.as_slice();
     let json: Json = encode(
-        unflatten(&descriptor.output, &mut words, context.integers.as_deref())?,
+        unflatten(&descriptor.output, &mut words, context.integers.as_ref())?,
         &descriptor.output,
     )?;
     if !words.is_empty() {
@@ -194,24 +213,20 @@ struct Context<'a, 'replay> {
     simulation: &'a mut Simulation<'replay>,
     failure: Option<String>,
     payload: i64,
-    integers: Option<Vec<BigInt>>,
+    integers: Option<Arena<BigInt>>,
+    text: Arena<Rc<[u8]>>,
     foreign: &'a [ForeignCall],
     pending: Option<Pending<'a>>,
 }
 
 impl Context<'_, '_> {
     fn decode_word(&self, word: i64) -> Answer<BigInt> {
-        decode_word(word, self.integers.as_deref())
+        decode_word(word, self.integers.as_ref())
     }
 
     fn encode_word(&mut self, value: BigInt) -> Answer<i64> {
         match &mut self.integers {
-            Some(integers) => {
-                let handle =
-                    i64::try_from(integers.len()).map_err(|_| "command integer table exhausted")?;
-                integers.push(value);
-                Ok(handle)
-            }
+            Some(integers) => integers.insert(value),
             None => i64::try_from(value)
                 .map_err(|_| "E_EFFECT_RANGE: effect result exceeds signed 64 bits".into()),
         }
@@ -333,9 +348,14 @@ unsafe extern "C" fn amber_command_effect(
         _ => {}
     }
     context.payload = 0;
-    let result = context
-        .invoke(operation, [key, argument, third])
-        .and_then(|value| context.encode_result(value));
+    let words = [key, argument, third];
+    let result = if let Some(text) = TextOperation::from_opcode(operation) {
+        context.text_operation(text, words)
+    } else {
+        context
+            .invoke(operation, words)
+            .and_then(|value| context.encode_result(value))
+    };
     result.unwrap_or_else(|error| {
         context.failure.get_or_insert(error);
         0
@@ -350,18 +370,18 @@ fn word(words: &mut &[i64]) -> Answer<i64> {
     Ok(*value)
 }
 
-fn decode_word(word: i64, integers: Option<&[BigInt]>) -> Answer<BigInt> {
+fn decode_word(word: i64, integers: Option<&Arena<BigInt>>) -> Answer<BigInt> {
     match integers {
-        Some(integers) => usize::try_from(word)
-            .ok()
-            .and_then(|index| integers.get(index))
-            .cloned()
-            .ok_or("invalid command integer handle".into()),
+        Some(integers) => integers.get(word).cloned(),
         None => Ok(word.into()),
     }
 }
 
-fn unflatten(layout: &Layout, words: &mut &[i64], integers: Option<&[BigInt]>) -> Answer<Value> {
+fn unflatten(
+    layout: &Layout,
+    words: &mut &[i64],
+    integers: Option<&Arena<BigInt>>,
+) -> Answer<Value> {
     match layout {
         Layout::Scalar(kind) if kind == "Int" => {
             Ok(Value::Int(decode_word(word(words)?, integers)?))

@@ -1,34 +1,50 @@
 use super::super::command_arithmetic::Arithmetic;
+use super::super::command_text::Operation;
 use super::ssa::{Block, Definition, Instruction, Module};
 use super::{Answer, Value};
 use crate::value::Kind;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 pub(in crate::ir) struct IntegerWords {
     pub constants: Vec<String>,
-    pub operations: BTreeMap<usize, Arithmetic>,
+    pub text: Vec<Vec<u8>>,
+    pub operations: BTreeMap<usize, (i32, usize)>,
 }
 
-// Keep the generated machine ABI at one word per scalar. Integer words index
-// invocation-owned values, whereas Bool words still carry their values directly.
-pub(in crate::ir) fn lower(module: &mut Module) -> Answer<()> {
+// Int and byte words index invocation-owned values. Bool words carry their value.
+pub(in crate::ir) fn lower(module: &mut Module, managed: bool) -> Answer<()> {
     let mut state = IntegerWords {
         constants: vec!["0".into()],
+        text: vec![Vec::new()],
         operations: BTreeMap::new(),
     };
-    let mut constants = BTreeMap::from([(std::rc::Rc::new(0.into()), 0)]);
+    let mut integers = BTreeMap::from([(Rc::new(0.into()), 0)]);
+    let mut texts = BTreeMap::from([(Rc::<[u8]>::from([]), 0)]);
     for function in module.functions.values_mut() {
         for definition in &mut function.values {
-            if let Some(Value::Int(number)) = &definition.constant {
-                let index = *constants.entry(number.clone()).or_insert_with(|| {
+            let index = match &definition.constant {
+                Some(Value::Int(number)) => *integers.entry(number.clone()).or_insert_with(|| {
                     let index = state.constants.len();
                     state.constants.push(number.to_string());
                     index
-                });
-                definition.constant = Some(Value::integer(index));
-            }
+                }),
+                Some(Value::Text(bytes)) => *texts.entry(bytes.clone()).or_insert_with(|| {
+                    let index = state.text.len();
+                    state.text.push(bytes.to_vec());
+                    index
+                }),
+                _ => continue,
+            };
+            definition.constant = Some(Value::integer(index));
         }
-        replace(&mut function.body, &function.values, &mut state.operations)?;
+        replace(
+            &mut function.body,
+            &mut function.values,
+            &mut state,
+            &module.imports,
+            managed,
+        )?;
     }
     module.integer_words = Some(state);
     Ok(())
@@ -36,24 +52,78 @@ pub(in crate::ir) fn lower(module: &mut Module) -> Answer<()> {
 
 fn replace(
     block: &mut Block,
-    definitions: &[Definition],
-    operations: &mut BTreeMap<usize, Arithmetic>,
+    definitions: &mut Vec<Definition>,
+    state: &mut IntegerWords,
+    imports: &BTreeMap<usize, crate::ir::CommandImport>,
+    managed: bool,
 ) -> Answer<()> {
-    for instruction in &mut block.code {
-        match instruction {
-            Instruction::Primitive(output, op, args) if definitions[args[0]].kind == Kind::Int => {
-                let operation = Arithmetic::from_builtin(*op)
-                    .ok_or("E_AOT_RANGE: unsupported integer command operation")?;
-                let index = usize::MAX - 1 - operation as usize;
-                operations.insert(index, operation);
-                *instruction = Instruction::Call(vec![*output], index, std::mem::take(args));
+    for mut instruction in std::mem::take(&mut block.code) {
+        match &mut instruction {
+            Instruction::Primitive(output, builtin, args) => {
+                let first = definitions[args[0]].kind;
+                let operation =
+                    if managed && let Some(op) = Operation::from_builtin(*builtin, first) {
+                        Some((op as i32, op.arity()))
+                    } else if first == Kind::Int {
+                        let op = Arithmetic::from_builtin(*builtin)
+                            .ok_or("E_AOT_RANGE: unsupported integer command operation")?;
+                        Some((op.opcode(), op.arity()))
+                    } else {
+                        None
+                    };
+                if let Some((opcode, arity)) = operation {
+                    let index = state.target(opcode, arity);
+                    instruction = Instruction::Call(vec![*output], index, std::mem::take(args));
+                }
+            }
+            Instruction::Call(results, callee, _) if managed && !imports.contains_key(callee) => {
+                let keep = results
+                    .iter()
+                    .filter_map(|&result| match definitions[result].kind {
+                        Kind::Int => Some((Operation::KeepInteger, result)),
+                        Kind::Text => Some((Operation::KeepText, result)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                state.scope(&mut block.code, definitions, Operation::Enter, Vec::new());
+                block.code.push(instruction);
+                for (op, result) in keep {
+                    state.scope(&mut block.code, definitions, op, vec![result]);
+                }
+                state.scope(&mut block.code, definitions, Operation::Leave, Vec::new());
+                continue;
             }
             Instruction::If { yes, no, .. } => {
-                replace(yes, definitions, operations)?;
-                replace(no, definitions, operations)?;
+                replace(yes, definitions, state, imports, managed)?;
+                replace(no, definitions, state, imports, managed)?;
             }
             _ => {}
         }
+        block.code.push(instruction);
     }
     Ok(())
+}
+
+impl IntegerWords {
+    fn target(&mut self, opcode: i32, arity: usize) -> usize {
+        let id = usize::MAX - 1 - opcode as usize; // usize::MAX is the failure trampoline.
+        self.operations.insert(id, (opcode, arity));
+        id
+    }
+
+    fn scope(
+        &mut self,
+        code: &mut Vec<Instruction>,
+        definitions: &mut Vec<Definition>,
+        operation: Operation,
+        arguments: Vec<usize>,
+    ) {
+        let result = definitions.len();
+        definitions.push(Definition {
+            kind: Kind::Bool,
+            constant: None,
+        });
+        let target = self.target(operation as i32, operation.arity());
+        code.push(Instruction::Call(vec![result], target, arguments));
+    }
 }

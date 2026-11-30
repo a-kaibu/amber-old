@@ -20,6 +20,18 @@ WASI 版の作成には Rust 1.100 以降を使います。コンパイラは Wa
 
 各 `self-compile` は同梱のシードから三世代の IR を生成し、第2世代と第3世代が一致した場合に出力を保存します。`emit-ir SOURCE OUTPUT` で単一モジュールのブートストラップ用構文をコンパイルし、`run-ir IMAGE` で `main(String) -> String` を実行できます。
 
+`self-compile SOURCE OUTPUT --aot --target TARGET` は、ソースを Amber IR に変換するブートストラップコンパイラを x86-64 Linux または WASI Preview 3 に直接生成します。生成物は標準入力から Amber ソースを読み、標準出力へ IR を書きます。次の例では、生成物を使ってコンパイラの全ソースを再コンパイルします。
+
+```sh
+"$amber" self-compile build/compiler.amber build/amber-bootstrap --aot --target x86_64-linux
+build/amber-bootstrap < build/compiler.amber > build/compiled-by-native.ir
+"$amber" self-compile build/compiler.amber build/amber-bootstrap.wasm --aot --target wasm32-wasip3
+wasmtime run build/amber-bootstrap.wasm < build/compiler.amber > build/compiled-by-wasi.ir
+cmp build/compiled-by-native.ir build/compiled-by-wasi.ir
+```
+
+同じバックエンドはブートストラップ構文の `main(String) -> String` を持つプログラムにも使えます。入力と出力は標準入出力のバイト列です。レコードに入ったバイト列、結合・比較・切り出し、引用、整数のバイト列への変換に対応します。コンパイラ専用の `text.solve` は同梱の証明器を呼び出します。
+
 `emit-core PROJECT OUTPUT` は型、契約、エフェクトを含む検証済みの実行 IR を JSON で保存します。`gate PROJECT BASELINE OUTPUT` が保存する IR も同形式です。`run-ir IMAGE` は実行ファイルと同じ引数形式でこの IR を実行できます。
 
 GitHub Actions の `amber-portable-<arch>-<os>` 成果物から Linux と Windows の x86-64・ARM64 版、macOS の ARM64 版を取得できます。Linux 版は外部共有ライブラリを必要としません。Linux x86-64 版をソースから作る場合は `rustup target add x86_64-unknown-linux-musl` を実行し、Cargo に `--target x86_64-unknown-linux-musl` を指定します。

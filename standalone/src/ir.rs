@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod aot;
 pub(crate) mod command_arithmetic;
+pub(crate) mod command_text;
 mod frontend_cache;
 mod ssa;
 
@@ -542,6 +543,9 @@ impl Program {
     ) -> Answer<Vec<u8>> {
         let entry = self.symbols.lookup_function("a_main")?;
         let signature = &self.symbols.signatures[entry];
+        if signature.accepts(1, Kind::Text) {
+            return self.emit_byte_command("a_main", false, target, compiler, cache);
+        }
         if !signature.inputs.is_empty() || signature.output != Kind::Bool {
             return Err("the AOT entry must be main() -> Bool".into());
         }
@@ -600,9 +604,9 @@ impl Program {
             .iter()
             .map(|&import| Ok((self.symbols.lookup_function(import.symbol())?, import)))
             .collect::<Answer<BTreeMap<_, _>>>()?;
-        let mut module = ssa::Module::lower_with_imports(self, entry, imports)?;
+        let mut module = ssa::Module::lower_with_imports(self, entry, imports, false)?;
         if command.guard.is_none() || command.imports.contains(&CommandImport::Schedule) {
-            aot::integer_words::lower(&mut module)?;
+            aot::integer_words::lower(&mut module, false)?;
         } else {
             aot::bounds::check_inputs(
                 self,
@@ -617,18 +621,61 @@ impl Program {
             )?;
         }
         let encoder = aot::Encoder { compiler, cache };
-        if target == "wasm32-wasip3" {
-            aot::wasi_command::emit(&module, command, &encoder)
-        } else if command.guard.is_none()
-            || module
+        if target == "x86_64-linux"
+            && command.guard.is_some()
+            && !module
                 .imports
                 .values()
                 .copied()
                 .any(CommandImport::needs_shared_runner)
         {
-            aot::native_command::emit(&module, command, &encoder)
-        } else {
-            aot::verified_command::emit(&module, command, &encoder)
+            return aot::verified_command::emit(&module, command, &encoder);
+        }
+        let words = module.functions[&module.entry].returns.len();
+        let descriptor = command.runtime_descriptor(words, module.integer_constants())?;
+        Self::emit_managed(&module, &descriptor, target, &encoder)
+    }
+
+    pub(crate) fn emit_byte_command(
+        &self,
+        entry: &str,
+        compiler_source: bool,
+        target: &str,
+        compiler: &Program,
+        cache: Option<&crate::artifact_cache::Cache<'_>>,
+    ) -> Answer<Vec<u8>> {
+        let entry = self.symbols.lookup_function(entry)?;
+        if !self.symbols.signatures[entry].accepts(1, Kind::Text) {
+            return Err("byte command requires a String -> String entry".into());
+        }
+        let mut module = ssa::Module::lower_with_imports(self, entry, BTreeMap::new(), true)?;
+        aot::integer_words::lower(&mut module, true)?;
+        let scalar = module.integer_words.as_ref().expect("managed byte command");
+        let command = command_text::ByteCommand {
+            compiler_source,
+            integers: scalar.constants.clone(),
+            text: scalar.text.clone(),
+        };
+        let mut descriptor = command_text::BYTE_COMMAND.to_vec();
+        serde_json::to_writer(&mut descriptor, &command).map_err(|error| error.to_string())?;
+        Self::emit_managed(
+            &module,
+            &descriptor,
+            target,
+            &aot::Encoder { compiler, cache },
+        )
+    }
+
+    fn emit_managed(
+        module: &ssa::Module,
+        descriptor: &[u8],
+        target: &str,
+        encoder: &aot::Encoder<'_, '_>,
+    ) -> Answer<Vec<u8>> {
+        match target {
+            "x86_64-linux" => aot::native_command::emit(module, descriptor, encoder),
+            "wasm32-wasip3" | "wasm32-wasi" => aot::wasi_command::emit(module, descriptor, encoder),
+            _ => Err("E_AOT_ENTRY: this command requires x86_64-linux or wasm32-wasip3".into()),
         }
     }
 }
