@@ -58,3 +58,28 @@ fn decode_u32_be(value: String) -> Index<4294967296> effects {}
     return text.byte(value, 0) * 16777216 + text.byte(value, 1) * 65536
         + text.byte(value, 2) * 256 + text.byte(value, 3);
 }
+
+fn encode_u64_be(value: Index<18446744073709551616>) -> String effects {}
+    ensures text.length(result) == 8;
+    ensures text.byte(result, 0) * 72057594037927936
+        + text.byte(result, 1) * 281474976710656
+        + text.byte(result, 2) * 1099511627776
+        + text.byte(result, 3) * 4294967296
+        + text.byte(result, 4) * 16777216 + text.byte(result, 5) * 65536
+        + text.byte(result, 6) * 256 + text.byte(result, 7) == value;
+{
+    return encode_u32_be(value / 4294967296) + encode_u32_be(value % 4294967296);
+}
+
+fn decode_u64_be(value: String) -> Index<18446744073709551616> effects {}
+    requires text.length(value) == 8;
+    ensures result == text.byte(value, 0) * 72057594037927936
+        + text.byte(value, 1) * 281474976710656
+        + text.byte(value, 2) * 1099511627776
+        + text.byte(value, 3) * 4294967296
+        + text.byte(value, 4) * 16777216 + text.byte(value, 5) * 65536
+        + text.byte(value, 6) * 256 + text.byte(value, 7);
+{
+    return decode_u32_be(text.slice(value, 0, 4)) * 4294967296
+        + decode_u32_be(text.slice(value, 4, 8));
+}

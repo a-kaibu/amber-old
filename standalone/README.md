@@ -311,13 +311,17 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `strings.first_byte` は `Option<Index<256>>` を返します。空の列なら `None`、それ以外なら先頭のバイト値が `Some` に入ります。`strings.split_at(value, cut)` は 0 からバイト長までの位置で列を分けます。返した二つの列の長さと、連結すると元に戻ることを契約で検証します。
 
-`bytes.from_byte` は `Index<256>` から1バイトの `String` を作ります。`encode_u16_be` と `encode_u32_be` は符号なし整数をビッグエンディアンのバイト列に変換し、`decode_u16_be` と `decode_u32_be` は指定の幅の列から整数を復元します。各バイトの値とバイト数は契約で検証します。
+`bytes.from_byte` は `Index<256>` から1バイトの `String` を作ります。`encode_u16_be`、`encode_u32_be`、`encode_u64_be` は符号なし整数をビッグエンディアンのバイト列に変換します。対応する `decode_u*_be` は指定幅の列から整数を復元します。値とバイト数は契約で検証します。
 
 `utf8.decode(value, offset)` は、0 からバイト長までの位置を受け取ります。終端では `End`、壊れた列や途中で切れた文字では `Invalid`、文字を読めた場合は `Scalar(codepoint, width)` を返します。最短形より長い符号化、サロゲート、U+10FFFF を超える値を拒否します。各バイト列を受理する条件、返すコードポイント、1 から 4 のバイト数とその範囲を契約で検証します。
 
 `utf8.encode(point)` は Unicode スカラー値を最短の UTF-8 バイト列に変換します。入力型の `utf8.CodePoint` はサロゲートと Unicode の範囲外を拒否し、出力の長さと各バイトの値を契約で検証します。`stdlib` で `utf8` を選ぶと、符号化に使う `bytes` も読み込みます。
 
 `base64.encode_block(value)` は、0〜3 バイトを標準 Base64 の1ブロックに変換します。空の入力は空の結果になり、1・2 バイトの入力には `=` が付きます。`base64.decode_block(value)` は空の入力または4文字のブロックを `Option<String>` に復号し、アルファベット外の文字、不正なパディング、非ゼロのパッドビットを `None` で拒否します。符号化結果と復号のバイト再構成を契約で検証し、0〜3 バイトすべての往復についても証明書を生成できます。`stdlib` で `base64` を選ぶと `bytes` も読み込みます。 [RFC 4648 §3.5・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-3.5)
+
+`cbor` は CBOR の整数とバイト文字列を最短形式で符号化します。`encode_int` と `decode_int` は `-2^64` から `2^64 - 1` までの整数を扱い、`encode_bytes` と `decode_bytes` はバイナリを含む `String` を扱います。復号関数は非最短形式、途切れた入力、後続バイトのある入力を `None` で拒否します。 [RFC 8949 §3・§4.1](https://www.rfc-editor.org/rfc/rfc8949.html#section-3)
+
+`cbor.encode_head` と `cbor.decode_head` は、主型 0〜6 の確定長ヘッダーを扱います。読み取った `Head.Argument` には主型、符号なし引数、ヘッダーのバイト数が入ります。契約は成功時の読み取り範囲、形式の最短性、元のバイトから復元した引数を検証します。ヘッダーに続くバイトは呼び出し元が処理します。`stdlib` で `cbor` を選ぶと `bytes` も読み込みます。 [RFC 8949 §3.1](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.1)
 
 `decimal.Fixed2` は、100 分の 1 単位までの数を任意精度整数で表します。`from_parts(whole, fraction)` は `whole * 100 + fraction` を保存し、`fraction` の範囲を `Index<100>` で検証します。たとえば `-1.25` は整数部 `-2` と小数部 `75` に分解されます。`add` は同じ単位で正確に加算します。
 

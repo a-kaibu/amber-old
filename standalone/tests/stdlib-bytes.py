@@ -48,6 +48,11 @@ fn round16(value: Index<65536>) -> Int effects {}
 {
     return bytes.decode_u16_be(bytes.encode_u16_be(value));
 }
+fn round64(value: Index<18446744073709551616>) -> Int effects {}
+    ensures result == value;
+{
+    return bytes.decode_u64_be(bytes.encode_u64_be(value));
+}
 """, encoding="utf-8")
     # The symbolic byte lookup must account for every run and both ends of the table.
     table = bytes(range(64)) + bytes(range(63, -1, -1)) + b"\xff" * 8
@@ -92,6 +97,7 @@ fn lookup(position: Int) -> Int effects {}
     samples = {
         16: [0, 1, 255, 256, 0x1234, 0xC2A2, 65535],
         32: [0, 65535, 65536, 0x01020304, 0xF09F9880, 0x80FF0001, 2**32 - 1],
+        64: [0, 2**32 - 1, 2**32, 0x0102030405060708, 0x80FF00010000007F, 2**64 - 1],
     }
     for bits, values in samples.items():
         for value in values:
@@ -99,20 +105,24 @@ fn lookup(position: Int) -> Int effects {}
             for app in apps:
                 assert call(app, f"bytes.encode_u{bits}_be", value) == expected, (bits, value)
                 assert call(app, f"bytes.decode_u{bits}_be", expected) == value, (bits, value)
-            if bits == 16:
-                assert call(apps[0], "packet.round16", value) == value
+            if bits in (16, 64):
+                assert call(apps[0], f"packet.round{bits}", value) == value
 
     for app in apps:
         for name, value in [
             ("bytes.from_byte", -1), ("bytes.from_byte", 256), ("bytes.encode_u32_be", 2**32),
-            ("bytes.decode_u16_be", "雪"), ("bytes.decode_u32_be", {"bytes": "ff00"}),
+            ("bytes.encode_u64_be", 2**64), ("bytes.decode_u16_be", "雪"),
+            ("bytes.decode_u32_be", {"bytes": "ff00"}), ("bytes.decode_u64_be", "1234567"),
         ]:
             assert b"E_PRECONDITION" in call(app, name, value, fails=True).stderr
 
     source = Path("stdlib/bytes.amber")
     go = work / "bytes.go"
     invoke(native, "emit-go", source, go)
-    assert len(json.loads(invoke(wasi, "validate-go", source, go, "--strict").stdout)["verified"]) == 5
+    verified = json.loads(invoke(wasi, "validate-go", source, go, "--strict").stdout)["verified"]
+    assert set(verified) == {"a_from_byte"} | {
+        f"a_{direction}_u{bits}_be" for bits in samples for direction in ("encode", "decode")
+    }
 
     # Check that the proof uses the byte values rather than the table's length.
     altered = work / "descending.amber"
