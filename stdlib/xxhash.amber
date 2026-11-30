@@ -1,0 +1,132 @@
+module xxhash layer stdlib;
+
+type Word = Int where 0 <= self && self < 18446744073709551616;
+
+private fn wrap(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return value % 18446744073709551616;
+}
+
+private fn xor_bits(left: Int, right: Int, count: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0;
+  ensures result >= 0;
+{
+  return if (count == 0) { 0 }
+  else { (left + right) % 2 + 2 * xor_bits(left / 2, right / 2, count - 1) };
+}
+
+private fn xor_word(left: Int, right: Int) -> Int effects {}
+  decreases 65;
+{
+  return wrap(xor_bits(left, right, 64));
+}
+
+private fn rotate(value: Int, bits: Int) -> Int effects {}
+  decreases bits + 1;
+  requires bits >= 0;
+{
+  return if (bits == 0) { value }
+  else { rotate(wrap(value * 2 + value / 9223372036854775808), bits - 1) };
+}
+
+private fn read_word(value: String, offset: Int, width: Int) -> Int effects {}
+  decreases width;
+  requires 0 <= width && width <= 8 && 0 <= offset && offset + width <= text.length(value);
+  ensures result >= 0;
+{
+  return if (width == 0) { 0 }
+  else { text.byte(value, offset) + 256 * read_word(value, offset + 1, width - 1) };
+}
+
+private fn mix_lane(digest: Int, lane: Int) -> Int effects {}
+  decreases 33;
+{
+  let mixed = wrap(digest + lane * 14029467366897019727);
+  return wrap(rotate(mixed, 31) * 11400714785074694791);
+}
+
+private fn fold_lane(value: String, offset: Int, count: Int, digest: Int) -> Int effects {}
+  decreases count + 33;
+  requires 0 <= offset && 0 <= count;
+  requires offset + 32 * count <= text.length(value) + 24;
+{
+  let half = count / 2;
+  return if (count == 0) { digest }
+  else { if (count == 1) { mix_lane(digest, read_word(value, offset, 8)) }
+    else { fold_lane(value, offset + 32 * half, count - half, fold_lane(value, offset, half, digest)) } };
+}
+
+private fn merge(digest: Int, lane: Int) -> Int effects {}
+  decreases 66;
+{
+  return wrap(xor_word(digest, mix_lane(0, lane)) * 11400714785074694791 + 9650029242287828579);
+}
+
+private fn striped(value: String, count: Int, seed: Int) -> Int effects {}
+  requires 1 <= count && 32 * count <= text.length(value);
+{
+  let a = fold_lane(value, 0, count, wrap(seed + 11400714785074694791 + 14029467366897019727));
+  let b = fold_lane(value, 8, count, wrap(seed + 14029467366897019727));
+  let c = fold_lane(value, 16, count, seed);
+  let d = fold_lane(value, 24, count, wrap(seed + 7046029288634856825));
+  let digest = wrap(rotate(a, 1) + rotate(b, 7)
+    + rotate(c, 12) + rotate(d, 18));
+  return merge(merge(merge(merge(digest, a), b), c), d);
+}
+
+private fn tail_bytes(value: String, offset: Int, count: Int, digest: Int) -> Int effects {}
+  decreases count + 65;
+  requires 0 <= offset && 0 <= count && count <= 3 && offset + count <= text.length(value);
+{
+  return if (count == 0) { digest }
+  else {
+    tail_bytes(value, offset + 1, count - 1, wrap(rotate(xor_word(digest,
+            wrap(text.byte(value, offset) * 2870177450012600261)), 11) * 11400714785074694791))
+  };
+}
+
+private fn tail_word(value: String, offset: Int, count: Int, digest: Int) -> Int effects {}
+  requires 0 <= offset && 0 <= count && count <= 7 && offset + count <= text.length(value);
+{
+  return if (count < 4) { tail_bytes(value, offset, count, digest) }
+  else {
+    tail_bytes(value, offset + 4, count - 4, wrap(rotate(xor_word(digest,
+            wrap(read_word(value, offset, 4) * 11400714785074694791)), 23)
+        * 14029467366897019727 + 1609587929392839161))
+  };
+}
+
+private fn tail_lanes(value: String, offset: Int, count: Int, digest: Int) -> Int effects {}
+  decreases count + 73;
+  requires 0 <= offset && 0 <= count && count <= 31 && offset + count <= text.length(value);
+{
+  return if (count < 8) { tail_word(value, offset, count, digest) }
+  else {
+    tail_lanes(value, offset + 8, count - 8, wrap(rotate(xor_word(digest,
+            mix_lane(0, read_word(value, offset, 8))), 27)
+        * 11400714785074694791 + 9650029242287828579))
+  };
+}
+
+private fn avalanche(value: Int) -> Int effects {} {
+  let upper = wrap(xor_word(value, value / 8589934592) * 14029467366897019727);
+  let mixed = wrap(xor_word(upper, upper / 536870912) * 1609587929392839161);
+  return xor_word(mixed, mixed / 4294967296);
+}
+
+fn xxh64_seed(value: String, seed: Word) -> Word effects {}
+  decreases text.length(value) + 105;
+{
+  let size = text.length(value);
+  let stripes = size / 32;
+  let initial = if (stripes == 0) { wrap(seed + 2870177450012600261) } else { striped(value, stripes, seed) };
+  return avalanche(tail_lanes(value, 32 * stripes, size % 32, wrap(initial + size))) % 18446744073709551616;
+}
+
+fn xxh64(value: String) -> Word effects {}
+  decreases text.length(value) + 106;
+{
+  return xxh64_seed(value, 0);
+}

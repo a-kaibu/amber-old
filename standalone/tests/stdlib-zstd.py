@@ -34,17 +34,21 @@ def tag(name, *values):
 
 
 def call(host, function, data, *numbers):
-    request = json.dumps({"function": "zstd." + function, "args": [wire(data), *numbers]}).encode()
+    name = function if "." in function else "zstd." + function
+    request = json.dumps({"function": name, "args": [wire(data), *numbers]}).encode()
     return invoke(host, request=request)
 
 
-def reference(operation, data):
+def reference(operation, data, checksum=False):
     code = (
         'const zlib = require("node:zlib"); '
         'const data = require("node:fs").readFileSync(0); '
-        'process.stdout.write(zlib[process.argv[1]](data));'
+        'const options = process.argv[2] === "checked" '
+        '  ? {params: {[zlib.constants.ZSTD_c_checksumFlag]: 1}} : undefined; '
+        'process.stdout.write(zlib[process.argv[1]](data, options));'
     )
-    return subprocess.run([node, "-e", code, operation], input=data, capture_output=True,
+    return subprocess.run([node, "-e", code, operation, "checked" if checksum else "plain"],
+                          input=data, capture_output=True,
                           env=environment, check=True, timeout=30).stdout
 
 
@@ -89,12 +93,32 @@ fn pack(value: String) -> String effects {}
     letters = b"zstd reference compressed sequences " * 256
     compressed = reference("zstdCompressSync", letters)
     rle = single(4, block(1, 4, b"\xff"))
+    binary = b"\x00\xff\x80"
+    checked_binary = reference("zstdCompressSync", binary, checksum=True)
+    checked_repeat = single(4, block(1, 4, b"\xff"), 4) + reference(
+        "zstdCompressSync", b"\xff" * 4, checksum=True
+    )[-4:]
     no_content_size = magic + b"\0\0" + block(0, 3, b"abc")
     many_blocks = single(1, block(0, 0, last=False) * 4096 + block(1, 1, b"z"))
     mixed_blocks = single(5, block(0, 3, b"abc", last=False) + block(1, 2, b"z"))
     assert reference("zstdDecompressSync", many_blocks) == b"z"
     assert reference("zstdDecompressSync", mixed_blocks) == b"abczz"
     for host in hosts:
+        # The seeded vector comes from the reference xxHash project's test-seed target.
+        assert call(host, "xxhash.xxh64_seed", b"test1234", 1234) == 0x9D23D128B345C34D
+        for data, expected in ((b"", 0xEF46DB3751D8E999), (b"abc", 0x44BC2CF5AD770999)):
+            assert call(host, "xxhash.xxh64", data) == expected
+        for data in (b"", binary, bytes(range(256)), b"\xff" * 4097, bytes(range(256)) * 16 + b"\xff"):
+            frame = bytes.fromhex(call(host, "compress_checksummed", data)["bytes"])
+            assert frame[4] & 4 and frame[-4:] == reference("zstdCompressSync", data, checksum=True)[-4:]
+            assert reference("zstdDecompressSync", frame) == data
+            assert call(host, "decompress_basic", frame, len(data)) == tag("Ok", wire(data))
+            tampered = frame[:-1] + bytes([frame[-1] ^ 1])
+            assert call(host, "decompress_basic", tampered, len(data)) == tag("Err", "ChecksumMismatch")
+        assert call(host, "decompress_basic", checked_binary, 3) == tag("Ok", wire(binary))
+        assert call(host, "decompress_basic", checked_repeat, 4) == tag("Ok", wire(b"\xff" * 4))
+        assert call(host, "decompress_basic", checked_repeat, 3) == tag("Err", "OutputLimit")
+        assert call(host, "decompress_basic", checked_binary[:-1], 3) == tag("Err", "Malformed")
         for data in (
             b"", b"z", b"\0\xff\x80", bytes(range(255)), bytes(range(256)),
             (b"xy" * 32895) + b"x", b"\xff" * 65792, b"ab" * 65536 + b"\x80",
@@ -110,7 +134,7 @@ fn pack(value: String) -> String effects {}
         assert call(host, "decompress_basic", no_content_size, 3) == tag("Ok", "abc")
         assert call(host, "decompress_basic", rle, 3) == tag("Err", "OutputLimit")
         assert call(host, "decompress_basic", compressed, len(letters)) == tag("Err", "Unsupported")
-        assert call(host, "decompress_basic", single(0, block(0, 0) + bytes(4), 4), 0) == tag("Err", "Unsupported")
+        assert call(host, "decompress_basic", single(0, block(0, 0) + bytes(4), 4), 0) == tag("Err", "ChecksumMismatch")
         assert call(host, "decompress_basic", magic + b"\x21\x01\x00" + block(0, 0), 0) == tag("Err", "Unsupported")
         for malformed in (
             b"", rle[:-1], rle + b"\0", single(5, block(1, 4, b"a")), single(3, block(1, 4, b"a")),
