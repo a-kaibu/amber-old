@@ -3,9 +3,10 @@ use crate::ir::Answer;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 const PAIR_LIMIT: usize = 8192;
+const DIVISION_PAIR_LIMIT: usize = 32_768;
 type Weights = BTreeMap<usize, BigInt>;
 
 enum Outcome {
@@ -16,9 +17,14 @@ enum Outcome {
 pub fn prove(query: &Query) -> Answer<Evidence> {
     let mut contradictions = Vec::new();
     let mut limitation = None;
-    let mut budget = PAIR_LIMIT;
+    let dynamic = query.has_dynamic_divisions();
+    let mut budget = if dynamic {
+        DIVISION_PAIR_LIMIT
+    } else {
+        PAIR_LIMIT
+    };
     for branch in &query.branches {
-        match eliminate(branch, query.variables.keys(), &mut budget) {
+        match eliminate(branch, query.variables.keys(), &mut budget, dynamic) {
             Ok(Outcome::Contradiction(weights)) => {
                 contradictions.push(
                     weights
@@ -27,7 +33,13 @@ pub fn prove(query: &Query) -> Answer<Evidence> {
                         .collect(),
                 );
             }
-            Ok(Outcome::Witness(model)) => {
+            Ok(Outcome::Witness(mut model)) => {
+                if !query.complete(&mut model) {
+                    limitation = Some(
+                        "linear search did not find a concrete Euclidean division witness".into(),
+                    );
+                    continue;
+                }
                 return Ok(Evidence::Sat {
                     witness: model
                         .into_iter()
@@ -48,6 +60,7 @@ fn eliminate<'a>(
     branch: &[Row],
     variables: impl Iterator<Item = &'a String>,
     budget: &mut usize,
+    minimize_pairs: bool,
 ) -> Answer<Outcome> {
     let mut rows: BTreeMap<_, _> = branch
         .iter()
@@ -56,7 +69,8 @@ fn eliminate<'a>(
         .map(|(index, row)| (row, BTreeMap::from([(index, BigInt::one())])))
         .collect();
     let mut trace = Vec::new();
-    for name in variables {
+    let mut remaining = variables.collect::<VecDeque<_>>();
+    while let Some(name) = next_variable(&mut remaining, &rows, minimize_pairs) {
         if let Some(proof) = contradiction(&rows) {
             return Ok(Outcome::Contradiction(proof));
         }
@@ -99,6 +113,33 @@ fn eliminate<'a>(
         return Ok(Outcome::Contradiction(proof));
     }
     model(trace).map(Outcome::Witness)
+}
+
+fn next_variable<'a>(
+    variables: &mut VecDeque<&'a String>,
+    rows: &BTreeMap<Row, Weights>,
+    minimize_pairs: bool,
+) -> Option<&'a String> {
+    if !minimize_pairs {
+        return variables.pop_front();
+    }
+    let mut counts = BTreeMap::<&str, (usize, usize)>::new();
+    for row in rows.keys() {
+        for (name, coefficient) in &row.coefficients {
+            let entry = counts.entry(name).or_default();
+            if coefficient.is_positive() {
+                entry.0 += 1;
+            } else {
+                entry.1 += 1;
+            }
+        }
+    }
+    let (index, _) = variables.iter().enumerate().min_by_key(|(_, name)| {
+        counts
+            .get(name.as_str())
+            .map_or(0, |(upper, lower)| upper * lower)
+    })?;
+    variables.remove(index)
 }
 
 fn contradiction(rows: &BTreeMap<Row, Weights>) -> Option<Weights> {

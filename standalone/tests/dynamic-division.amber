@@ -1,0 +1,44 @@
+module division_proof layer app;
+
+fn quotient(value: Int, divisor: Int) -> Int effects {}
+    requires divisor != 0;
+    ensures value == divisor * result + value % divisor;
+    ensures if divisor > 0 { result >= 0 == (value >= 0) }
+            else { result <= 0 == (value >= 0) };
+{
+    return value / divisor;
+}
+
+fn remainder(value: Int, divisor: Int) -> Int effects {}
+    requires divisor != 0;
+    ensures result >= 0;
+    ensures result < if divisor > 0 { divisor } else { -divisor };
+    ensures value == (value / divisor) * divisor + result;
+{
+    return value % divisor;
+}
+
+fn bounded(value: Int, divisor: Int) -> Int effects {}
+    requires divisor >= 2 && divisor <= 4;
+    ensures result == if divisor == 2 { value / 2 }
+        else { if divisor == 3 { value / 3 } else { value / 4 } };
+{
+    return value / divisor;
+}
+
+fn guarded(divisor: Int, value: Option<Index<8 / divisor>>) -> Int effects {} {
+    return match value { Some(index) => index, None => -1 };
+}
+
+fn guarded_zero(value: Int, divisor: Int) -> Int effects {}
+    ensures divisor == 0 || result == value % divisor;
+{
+    return if divisor == 0 { value } else { value % divisor };
+}
+
+fn step(value: Int, divisor: Int) -> Int effects {}
+    requires divisor != -1;
+    ensures value + 1 == result * (divisor + 1) + (value + 1) % (divisor + 1);
+{
+    return (value + 1) / (divisor + 1);
+}

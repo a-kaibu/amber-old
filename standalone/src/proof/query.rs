@@ -4,6 +4,7 @@ use num_integer::Integer;
 use num_traits::{One, Zero};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod division;
 mod polynomial;
 mod quantifier;
 mod reduce;
@@ -71,9 +72,33 @@ pub struct Query {
     pub branches: Choices,
     pub(super) text: text::Model,
     structured: reduce::Model,
+    divisions: Vec<division::Cell>,
 }
 
 impl Query {
+    pub(super) fn has_dynamic_divisions(&self) -> bool {
+        !self.divisions.is_empty()
+    }
+
+    pub(super) fn admits(&self, witness: &BTreeMap<String, BigInt>) -> bool {
+        self.divisions.iter().all(|cell| cell.admits(witness))
+            && self.branches.iter().any(|branch| {
+                branch.iter().all(|row| {
+                    let value = row
+                        .coefficients
+                        .iter()
+                        .map(|(name, factor)| &witness[name] * factor)
+                        .sum::<BigInt>();
+                    value <= row.bound
+                })
+            })
+    }
+
+    pub(super) fn complete(&self, witness: &mut BTreeMap<String, BigInt>) -> bool {
+        self.divisions.is_empty()
+            || (self.divisions.iter().all(|cell| cell.complete(witness)) && self.admits(witness))
+    }
+
     pub(super) fn model_value(
         &self,
         name: &str,
@@ -203,6 +228,8 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
         }?;
         query.text = reduced.text;
         query.structured = reduced.structured;
+        query.branches = division::specialize(query.branches, &reduced.divisions);
+        query.divisions = reduced.divisions;
         Ok(query)
     })
 }
@@ -265,6 +292,7 @@ fn read_linear<const COMPACT: bool>(input: &[u8]) -> Answer<Query> {
         branches,
         text: text::Model::default(),
         structured: reduce::Model::default(),
+        divisions: Vec::new(),
     })
 }
 

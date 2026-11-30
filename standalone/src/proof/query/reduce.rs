@@ -1,4 +1,4 @@
-use super::{Expr, Sort, Tokens, expression, parse_term, text};
+use super::{Expr, Sort, Tokens, division, expression, parse_term, text};
 use crate::ir::Answer;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
@@ -159,6 +159,7 @@ struct Lowering<'a> {
     text: text::Model,
     cells: BTreeMap<Group, BTreeMap<Vec<Key>, Value>>,
     divisions: BTreeMap<(String, String), (Scalar, Scalar)>,
+    dynamic_divisions: Vec<division::Cell>,
     assertions: Vec<Scalar>,
     fuel: usize,
     bound_depth: usize,
@@ -171,6 +172,7 @@ pub(super) struct Lowered {
     pub(super) compact: bool,
     pub(super) text: text::Model,
     pub(super) structured: Model,
+    pub(super) divisions: Vec<division::Cell>,
 }
 
 mod model;
@@ -201,6 +203,7 @@ pub(super) fn lower(input: &[u8], names: &[&str]) -> Answer<Lowered> {
         text: text::Model::default(),
         cells: BTreeMap::new(),
         divisions: BTreeMap::new(),
+        dynamic_divisions: Vec::new(),
         assertions: Vec::new(),
         fuel: MAX_TERMS,
         bound_depth: 0,
@@ -444,6 +447,11 @@ impl<'a> Lowering<'a> {
             }
             ("and" | "or" | "not" | "=>", _) => {
                 scalar_operation(operator, args, Sort::Bool, Sort::Bool)
+            }
+            ("*", [Value::Scalar(left), Value::Scalar(right)])
+                if let Some(product) = self.division_product(left, right) =>
+            {
+                Ok(Value::Scalar(Scalar::new(product, Sort::Int)))
             }
             ("+" | "-" | "*", _) => scalar_operation(operator, args, Sort::Int, Sort::Int),
             ("<" | "<=" | ">" | ">=", _) => scalar_operation(operator, args, Sort::Int, Sort::Bool),
@@ -1063,7 +1071,7 @@ impl<'a> Lowering<'a> {
                 format!("(- (ite (< {d} 0) (- {d}) {d}) 1)")
             }
         } else {
-            return Err("arithmetic proof requires a constant divisor or unit dividend".into());
+            return self.dynamic_division(operator, value, divisor);
         };
         let (quotient, remainder) = self
             .divisions
@@ -1086,6 +1094,80 @@ impl<'a> Lowering<'a> {
             ),
             Sort::Int,
         ))
+    }
+
+    fn division_product(&self, left: &Scalar, right: &Scalar) -> Option<&str> {
+        self.dynamic_divisions.iter().find_map(|cell| {
+            ((left.code == cell.quotient && right.code == cell.source.1)
+                || (right.code == cell.quotient && left.code == cell.source.1))
+                .then_some(cell.product.as_str())
+        })
+    }
+
+    fn division_operand(&mut self, value: &Scalar) -> Answer<(division::Operand, String)> {
+        if let Some(integer) = constant_integer(&parse_term(&value.code)?) {
+            return Ok((division::Operand::Constant(integer), value.code.clone()));
+        }
+        let code = if self.symbols.get(&value.code) == Some(&Sort::Int) {
+            value.code.clone()
+        } else {
+            let name = fresh(&mut self.symbols, Sort::Int).code;
+            self.assertions.push(Scalar::new(
+                format!("(= {name} {})", value.code),
+                Sort::Bool,
+            ));
+            name
+        };
+        Ok((division::Operand::Symbol(code.clone()), code))
+    }
+
+    fn dynamic_division(
+        &mut self,
+        operator: &str,
+        value: Scalar,
+        divisor: Scalar,
+    ) -> Answer<Scalar> {
+        let source = (value.code.clone(), divisor.code.clone());
+        let cell = if let Some(cell) = self
+            .dynamic_divisions
+            .iter()
+            .find(|cell| cell.source == source)
+        {
+            cell
+        } else {
+            if self.dynamic_divisions.len() >= MAX_SYMBOLIC_CELLS {
+                return Err("too many dynamic divisions in one proof".into());
+            }
+            let (dividend, a) = self.division_operand(&value)?;
+            let (divisor, d) = self.division_operand(&divisor)?;
+            let q = fresh(&mut self.symbols, Sort::Int).code;
+            let r = fresh(&mut self.symbols, Sort::Int).code;
+            let p = fresh(&mut self.symbols, Sort::Int).code;
+            // The exact product is represented by p. The branch facts bound
+            // the quotient and remainder for either sign of the divisor.
+            let facts = format!(
+                "(ite (= {d} 0) (= {p} 0) (and (= {a} (+ {p} {r})) (<= 0 {r}) \
+                   (ite (< 0 {d}) \
+                     (and (< {r} {d}) (ite (<= 0 {a}) (and (<= 0 {q}) (<= {q} {a})) (and (<= {a} {q}) (< {q} 0)))) \
+                     (and (< {r} (- {d})) (ite (<= 0 {a}) (and (<= {q} 0) (<= (- {a}) {q})) (and (< 0 {q}) (<= {q} (- {a}))))))))"
+            );
+            self.assertions.push(Scalar::new(facts, Sort::Bool));
+            self.dynamic_divisions.push(division::Cell {
+                source,
+                dividend,
+                divisor,
+                quotient: q,
+                remainder: r,
+                product: p,
+            });
+            self.dynamic_divisions.last().expect("inserted division")
+        };
+        let name = if operator == "div" {
+            &cell.quotient
+        } else {
+            &cell.remainder
+        };
+        Ok(Scalar::new(name, Sort::Int))
     }
 
     fn render(mut self, structured: Model) -> Answer<Lowered> {
@@ -1121,6 +1203,7 @@ impl<'a> Lowering<'a> {
             compact: self.compact,
             text: self.text,
             structured,
+            divisions: self.dynamic_divisions,
         })
     }
 }

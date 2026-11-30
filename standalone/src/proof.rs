@@ -461,16 +461,7 @@ fn check_witness(query: &Query, proof: &BTreeMap<String, String>) -> bool {
         }
         witness.insert(name.clone(), value);
     }
-    query.branches.iter().any(|branch| {
-        branch.iter().all(|row| {
-            let value = row
-                .coefficients
-                .iter()
-                .map(|(name, factor)| &witness[name] * factor)
-                .sum::<BigInt>();
-            value <= row.bound
-        })
-    })
+    query.admits(&witness)
 }
 
 fn check_contradictions(query: &Query, proofs: &[Vec<(usize, String)>]) -> bool {

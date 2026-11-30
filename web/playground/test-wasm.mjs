@@ -49,6 +49,8 @@ const textAccess = await readFile(new URL('../../standalone/tests/text-access.am
 assert.equal((await execute(textAccess, 'text.byte(text.slice("雪😀", 0, 1), 0)')).output?.trim(), '233');
 const nestedIndex = await readFile(new URL('../../standalone/tests/nested-index.amber', import.meta.url), 'utf8');
 assert.equal((await execute(nestedIndex, 'run(4, 3)')).output?.trim(), '3');
+const dynamicDivision = await readFile(new URL('../../standalone/tests/dynamic-division.amber', import.meta.url), 'utf8');
+assert.equal((await execute(dynamicDivision, 'quotient(-17, -5)')).output?.trim(), '4');
 async function core(source) {
   const response = await execute(source, '', 'core');
   assert.equal(response.error, undefined);
