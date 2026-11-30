@@ -21,7 +21,7 @@ pub(in crate::ir) fn lower(module: &mut Module, managed: bool) -> Answer<()> {
     };
     let mut integers = BTreeMap::from([(Rc::new(0.into()), 0)]);
     let mut texts = BTreeMap::from([(Rc::<[u8]>::from([]), 0)]);
-    for function in module.functions.values_mut() {
+    for (&index, function) in &mut module.functions {
         for definition in &mut function.values {
             let index = match &definition.constant {
                 Some(Value::Int(number)) => *integers.entry(number.clone()).or_insert_with(|| {
@@ -43,7 +43,8 @@ pub(in crate::ir) fn lower(module: &mut Module, managed: bool) -> Answer<()> {
             &mut function.values,
             &mut state,
             &module.imports,
-            managed,
+            managed.then_some(index),
+            false,
         )?;
     }
     module.integer_words = Some(state);
@@ -55,28 +56,56 @@ fn replace(
     definitions: &mut Vec<Definition>,
     state: &mut IntegerWords,
     imports: &BTreeMap<usize, crate::ir::CommandImport>,
-    managed: bool,
+    owner: Option<usize>,
+    returned_yield: bool,
 ) -> Answer<()> {
-    for mut instruction in std::mem::take(&mut block.code) {
+    let source = std::mem::take(&mut block.code);
+    let count = source.len();
+    for (index, mut instruction) in source.into_iter().enumerate() {
+        let returned = if index + 1 == count {
+            match &block.exit {
+                super::ssa::Exit::Return(value) => Some(value.ids.as_slice()),
+                super::ssa::Exit::Yield(value) if returned_yield => Some(value.ids.as_slice()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         match &mut instruction {
             Instruction::Primitive(output, builtin, args) => {
                 let first = definitions[args[0]].kind;
-                let operation =
-                    if managed && let Some(op) = Operation::from_builtin(*builtin, first) {
-                        Some((op as i32, op.arity()))
-                    } else if first == Kind::Int {
-                        let op = Arithmetic::from_builtin(*builtin)
-                            .ok_or("E_AOT_RANGE: unsupported integer command operation")?;
-                        Some((op.opcode(), op.arity()))
-                    } else {
-                        None
-                    };
+                let operation = if owner.is_some()
+                    && let Some(op) = Operation::from_builtin(*builtin, first)
+                {
+                    Some((op as i32, op.arity()))
+                } else if first == Kind::Int {
+                    let op = Arithmetic::from_builtin(*builtin)
+                        .ok_or("E_AOT_RANGE: unsupported integer command operation")?;
+                    Some((op.opcode(), op.arity()))
+                } else {
+                    None
+                };
                 if let Some((opcode, arity)) = operation {
                     let index = state.target(opcode, arity);
                     instruction = Instruction::Call(vec![*output], index, std::mem::take(args));
                 }
             }
-            Instruction::Call(results, callee, _) if managed && !imports.contains_key(callee) => {
+            Instruction::Call(results, callee, arguments)
+                if owner.is_some() && !imports.contains_key(callee) =>
+            {
+                if owner == Some(*callee) && returned == Some(results.as_slice()) {
+                    for &argument in arguments.iter() {
+                        let op = match definitions[argument].kind {
+                            Kind::Int => Operation::RetainInteger,
+                            Kind::Text => Operation::RetainText,
+                            _ => continue,
+                        };
+                        state.scope(&mut block.code, definitions, op, vec![argument]);
+                    }
+                    state.scope(&mut block.code, definitions, Operation::Restart, Vec::new());
+                    block.exit = super::ssa::Exit::Restart(*callee, std::mem::take(arguments));
+                    continue;
+                }
                 let keep = results
                     .iter()
                     .filter_map(|&result| match definitions[result].kind {
@@ -93,9 +122,12 @@ fn replace(
                 state.scope(&mut block.code, definitions, Operation::Leave, Vec::new());
                 continue;
             }
-            Instruction::If { yes, no, .. } => {
-                replace(yes, definitions, state, imports, managed)?;
-                replace(no, definitions, state, imports, managed)?;
+            Instruction::If {
+                yes, no, result, ..
+            } => {
+                let returned_yield = returned.is_some() && returned == result.as_deref();
+                replace(yes, definitions, state, imports, owner, returned_yield)?;
+                replace(no, definitions, state, imports, owner, returned_yield)?;
             }
             _ => {}
         }

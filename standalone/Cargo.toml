@@ -8,6 +8,7 @@ bundled-z3 = []
 browser = []
 application-runtime = []
 command-runtime = []
+compiler-runtime = []
 wasi-command-runtime = ["command-runtime"]
 wasi-command-network = ["wasi-command-runtime"]
 

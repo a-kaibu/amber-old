@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 mod aot;
 pub(crate) mod command_arithmetic;
 pub(crate) mod command_text;
+mod compiler_image;
+pub(crate) use compiler_image::link as link_compiler_image;
 mod frontend_cache;
 mod ssa;
 
@@ -124,7 +126,7 @@ impl CommandImport {
             .find(|import| import.effect() == Some(name))
     }
 
-    #[cfg(feature = "command-runtime")]
+    #[cfg(any(feature = "command-runtime", feature = "compiler-runtime"))]
     pub(crate) fn from_operation(tag: i32) -> Option<Self> {
         Self::ALL.into_iter().find(|&import| import as i32 == tag)
     }
@@ -225,6 +227,8 @@ struct Symbols {
 }
 
 pub struct Program {
+    #[cfg(feature = "compiler-runtime")]
+    linked: Option<std::rc::Rc<crate::proof::LinkedCompiler>>,
     symbols: Symbols,
     functions: Vec<Function>,
     indexed_sources: Vec<usize>,
@@ -342,11 +346,29 @@ impl Program {
             Vec::new()
         };
         Ok(Self {
+            #[cfg(feature = "compiler-runtime")]
+            linked: None,
             symbols,
             functions,
             indexed_sources,
             frontend: RefCell::default(),
         })
+    }
+
+    #[cfg(feature = "compiler-runtime")]
+    pub(crate) fn linked(compiled: std::rc::Rc<crate::proof::LinkedCompiler>) -> Self {
+        Self {
+            linked: Some(compiled),
+            symbols: Symbols {
+                records: HashMap::new(),
+                fields: Vec::new(),
+                functions: HashMap::new(),
+                signatures: Vec::new(),
+            },
+            functions: Vec::new(),
+            indexed_sources: Vec::new(),
+            frontend: RefCell::default(),
+        }
     }
 
     pub fn text_entry(
@@ -355,6 +377,10 @@ impl Program {
         arguments: &[&[u8]],
         solve: &mut Solver<'_>,
     ) -> Answer<Vec<u8>> {
+        #[cfg(feature = "compiler-runtime")]
+        if let Some(linked) = &self.linked {
+            return crate::proof::call_linked_compiler(linked, name, arguments, solve);
+        }
         let mut invocation = self.start_text(name, arguments)?;
         if self.indexed_sources.is_empty()
             || !arguments
@@ -394,6 +420,10 @@ impl Program {
     }
 
     pub fn check_text_entry(&self, name: &str, arity: usize) -> Answer<()> {
+        #[cfg(feature = "compiler-runtime")]
+        if let Some(linked) = &self.linked {
+            return linked.check_entry(name, arity).map(|_| ());
+        }
         let index = self.symbols.lookup_function(name)?;
         let signature = &self.symbols.signatures[index];
         if !signature.accepts(arity, Kind::Text) {

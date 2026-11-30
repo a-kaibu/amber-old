@@ -57,6 +57,7 @@ fn wasm_operation(records: String, at: Int) -> String effects {} {
     if tag == 2 { return pair("\x20", binary_uleb(value)); }
     if tag == 3 { return pair("\x21", binary_uleb(value)); }
     if tag == 4 { return pair("\x10", binary_uleb(value)); }
+    if tag == 40 { return pair("\x12", binary_uleb(value)); }
     return wasm_numeric_operation(tag, value);
 }
 

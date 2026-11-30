@@ -45,8 +45,10 @@ pub(super) fn emit_entry(
             }
             store(&mut code, slots.get(local), width);
         }
+        let restart = code.index();
         let mut lowering = Lowering {
             code: &mut code,
+            restart,
             calls: &mut calls,
             jumps: &mut jumps,
             function,
@@ -133,6 +135,7 @@ struct Lowering<'a> {
     slots: Slots,
     width: Width,
     check_failure: bool,
+    restart: usize,
 }
 
 impl Lowering<'_> {
@@ -224,6 +227,22 @@ impl Lowering<'_> {
                     }
                 }
                 self.code.push(Operation::Leave);
+            }
+            Exit::Restart(_, arguments) => {
+                // Snapshot the arguments first because their source slots can
+                // overlap the parameter slots overwritten for the next turn.
+                for &argument in arguments {
+                    self.value(argument, 0)?;
+                    self.code.push(Operation::PushLow);
+                }
+                for index in 0..arguments.len() {
+                    let offset = ((arguments.len() - 1 - index) * 8) as i32;
+                    access(self.code, Operation::ReadStack, 0, offset);
+                    store(self.code, self.slots.get(index), Width::Word);
+                }
+                stack_adjust(self.code, Operation::StackFree, arguments.len() * 8);
+                self.jumps
+                    .push((self.code.push(Operation::Jump), self.restart));
             }
             Exit::Unreachable => {
                 self.code.push(Operation::Trap);

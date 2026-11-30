@@ -206,6 +206,7 @@ impl Lowering<'_> {
                 }
                 self.code.push(Operation::Leave);
             }
+            Exit::Restart(..) => return Err("unexpected managed restart".into()),
             Exit::Unreachable => {
                 self.code.push(Operation::Trap);
             }

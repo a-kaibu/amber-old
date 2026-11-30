@@ -43,7 +43,13 @@ const fn initial_template() -> [u8; SLOT_SIZE] {
 }
 
 pub fn compiler() -> Answer<Program> {
-    Program::read(embedded()?)
+    let image = embedded()?;
+    #[cfg(feature = "compiler-runtime")]
+    if image == crate::ir::command_text::COMPILER_COMMAND {
+        let linked = crate::proof::linked_compiler()?.ok_or("missing linked compiler code")?;
+        return Ok(Program::linked(linked));
+    }
+    Program::read(image)
 }
 
 #[cfg(not(feature = "command-runtime"))]

@@ -19,8 +19,6 @@ pub(in crate::ir) fn emit(
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    let mut component = COMPONENT.to_vec();
-    let mut linked = false;
     let runner = if module
         .imports
         .values()
@@ -30,7 +28,18 @@ pub(in crate::ir) fn emit(
     } else {
         RUNNER
     };
-    for (id, bytes) in sections(runner, COMPONENT)? {
+    link_template(runner, module, descriptor, encoder)
+}
+
+pub(in crate::ir) fn link_template(
+    template: &[u8],
+    module: &ssa::Module,
+    descriptor: &[u8],
+    encoder: &Encoder<'_, '_>,
+) -> Answer<Vec<u8>> {
+    let mut component = COMPONENT.to_vec();
+    let mut linked = false;
+    for (id, bytes) in sections(template, COMPONENT)? {
         if id == 1 && !linked {
             let core = sections(bytes, CORE)?;
             let exports = exports(contents(&core, 7))?;
@@ -235,11 +244,15 @@ fn effect_call(body: &mut Vec<u8>, global: usize, effect: usize, tag: i32, param
 
 fn invoke_body(global: usize, function: usize, arity: usize, words: usize) -> Vec<u8> {
     let mut body = Vec::new();
-    uleb(&mut body, usize::from(words > 0));
+    uleb(&mut body, 1 + usize::from(words > 0));
     if words > 0 {
         uleb(&mut body, words);
         body.push(0x7e);
     }
+    body.extend([1, 0x7f, 0x23]); // i32 local for the previous context
+    uleb(&mut body, global);
+    body.push(0x21); // local.set previous context
+    uleb(&mut body, 3 + words);
     body.extend([0x20, 2, 0x24]); // local.get context; global.set
     uleb(&mut body, global);
     for index in 0..arity {
@@ -258,7 +271,9 @@ fn invoke_body(global: usize, function: usize, arity: usize, words: usize) -> Ve
         body.extend([0x37, 3]); // i64.store
         uleb(&mut body, index * 8);
     }
-    body.extend([0x41, 0, 0x24]); // clear the context after returning to the runner
+    body.push(0x20); // local.get previous context
+    uleb(&mut body, 3 + words);
+    body.push(0x24); // global.set
     uleb(&mut body, global);
     body.push(0x0b);
     body

@@ -1,3 +1,5 @@
+#[cfg(feature = "compiler-runtime")]
+pub(crate) use execute::{LinkedCompiler, call_linked_compiler, linked_compiler};
 mod execute;
 #[cfg(not(target_family = "wasm"))]
 mod project_build;

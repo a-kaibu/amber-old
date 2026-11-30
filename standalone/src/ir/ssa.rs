@@ -230,6 +230,7 @@ pub(super) enum Exit {
     Yield(Operand),
     Return(Operand),
     Unreachable,
+    Restart(usize, Vec<Id>),
 }
 
 impl Function {
@@ -353,8 +354,10 @@ impl Lifetime {
             }
         }
         self.at += 1;
-        if let Exit::Yield(value) | Exit::Return(value) = &block.exit {
-            self.use_values(&value.ids);
+        match &block.exit {
+            Exit::Yield(value) | Exit::Return(value) => self.use_values(&value.ids),
+            Exit::Restart(_, arguments) => self.use_values(arguments),
+            _ => {}
         }
     }
 

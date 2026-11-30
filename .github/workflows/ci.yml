@@ -1364,6 +1364,26 @@ jobs:
           PATH= build/amber-standalone self-compile build/compiler.amber build/static-native.ir
           cmp build/native.ir build/static-native.ir
           tar -czf build/amber-standalone-x86_64-linux.tar.gz -C build amber-standalone
+      - name: Build and exercise the AOT compiler CLIs
+        run: |
+          set -eu
+          rustup target add --toolchain 1.100.0 x86_64-unknown-linux-musl
+          mkdir -p build/aot-compilers
+          export RUSTUP_TOOLCHAIN=1.100.0 CARGO_TARGET_DIR=build/aot-cli-target
+          sh standalone/build-compiler-template.sh x86_64-linux build/aot-compilers/linux-template
+          sh standalone/build-compiler-template.sh wasm32-wasip3 build/aot-compilers/preview3-template.wasm
+          amber=standalone/target/release/amber-standalone
+          python3 standalone/tests/compiler-aot.py "$amber" build/wasmtime \
+            build/aot-compilers/linux-template build/aot-compilers/preview3-template.wasm
+          PATH= "$amber" link-compiler build/compiler.amber build/aot-compilers/linux-template \
+            build/aot-compilers/amber-linux --aot
+          PATH= "$amber" link-compiler build/compiler.amber build/aot-compilers/preview3-template.wasm \
+            build/aot-compilers/amber-preview3.wasm --aot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-aot-compiler-toolchain
+          path: build/aot-compilers/
+          if-no-files-found: error
       - name: Build dedicated application runtimes for Linux and Preview 3
         run: |
           set -eu

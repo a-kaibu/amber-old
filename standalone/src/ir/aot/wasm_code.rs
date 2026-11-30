@@ -40,6 +40,7 @@ enum Operation {
     End,
     Return,
     Unreachable,
+    ReturnCall = 40,
 }
 
 impl Operation {
@@ -109,6 +110,10 @@ impl Lowering<'_, '_> {
             Exit::Return(value) => {
                 self.arguments(code, &value.ids)?;
                 Operation::Return.encode(code, 0);
+            }
+            Exit::Restart(function, arguments) => {
+                self.arguments(code, arguments)?;
+                Operation::ReturnCall.encode(code, self.functions[function] as i64);
             }
             Exit::Unreachable => Operation::Unreachable.encode(code, 0),
         }

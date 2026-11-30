@@ -44,7 +44,7 @@ impl Arithmetic {
         if self == Self::Neg { 1 } else { 2 }
     }
 
-    #[cfg(feature = "command-runtime")]
+    #[cfg(any(feature = "command-runtime", feature = "compiler-runtime"))]
     pub(crate) fn from_opcode(opcode: i32) -> Option<Self> {
         [
             Self::Add,

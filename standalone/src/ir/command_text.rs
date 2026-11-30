@@ -9,6 +9,22 @@ pub(crate) struct ByteCommand {
     pub text: Vec<Vec<u8>>,
 }
 
+pub(crate) const COMPILER_COMMAND: &[u8] = b"amber-compiler-code-v1\n";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct CompilerCommand {
+    pub arity: usize,
+    pub entries: std::collections::BTreeMap<String, Entry>,
+    pub integers: Vec<String>,
+    pub text: Vec<Vec<u8>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Entry {
+    pub index: usize,
+    pub arity: usize,
+}
+
 #[derive(Clone, Copy)]
 #[repr(i32)]
 pub(crate) enum Operation {
@@ -27,6 +43,9 @@ pub(crate) enum Operation {
     KeepInteger,
     KeepText,
     Leave,
+    RetainInteger,
+    RetainText,
+    Restart,
 }
 
 impl Operation {
@@ -50,14 +69,14 @@ impl Operation {
 
     pub(super) fn arity(self) -> usize {
         match self {
-            Self::Enter | Self::Leave => 0,
+            Self::Enter | Self::Leave | Self::Restart => 0,
             Self::Slice => 3,
             Self::Byte | Self::Concat | Self::Equal | Self::Different | Self::Literal => 2,
             _ => 1,
         }
     }
 
-    #[cfg(feature = "command-runtime")]
+    #[cfg(any(feature = "command-runtime", feature = "compiler-runtime"))]
     pub(crate) fn from_opcode(opcode: i32) -> Option<Self> {
         [
             Self::Byte,
@@ -75,12 +94,15 @@ impl Operation {
             Self::KeepInteger,
             Self::KeepText,
             Self::Leave,
+            Self::RetainInteger,
+            Self::RetainText,
+            Self::Restart,
         ]
         .into_iter()
         .find(|operation| *operation as i32 == opcode)
     }
 
-    #[cfg(feature = "command-runtime")]
+    #[cfg(any(feature = "command-runtime", feature = "compiler-runtime"))]
     pub(crate) fn builtin(self) -> Option<Builtin> {
         Some(match self {
             Self::Byte => Builtin::Byte,
@@ -98,7 +120,7 @@ impl Operation {
         })
     }
 
-    #[cfg(feature = "command-runtime")]
+    #[cfg(any(feature = "command-runtime", feature = "compiler-runtime"))]
     pub(crate) fn kinds(self) -> &'static [Kind] {
         use Kind::{Int, Text};
         match self {

@@ -1,18 +1,31 @@
-use super::direct::{CommandDescriptor, ForeignCall};
+#[cfg(feature = "command-runtime")]
+use super::direct::CommandDescriptor;
+use super::direct::ForeignCall;
 use foreign::Pending;
 mod bytes;
+#[cfg(feature = "compiler-runtime")]
+pub(crate) use bytes::{LinkedCompiler, call_linked_compiler, linked_compiler};
 mod foreign;
-use super::simulation::{EffectSources, FaultPlan, Recording, Simulation, Storage};
-use super::{Json, Layout, Value, decode, encode, plan};
+use super::Value;
+#[cfg(feature = "command-runtime")]
+use super::simulation::Recording;
+use super::simulation::{EffectSources, FaultPlan, Simulation, Storage};
+#[cfg(feature = "command-runtime")]
+use super::{Json, Layout, decode, encode, plan};
+#[cfg(feature = "command-runtime")]
 use crate::application::{Options, Request};
 use crate::ir::command_arithmetic::Arithmetic;
-use crate::ir::command_text::{BYTE_COMMAND, Operation as TextOperation};
+#[cfg(feature = "command-runtime")]
+use crate::ir::command_text::BYTE_COMMAND;
+use crate::ir::command_text::Operation as TextOperation;
 use crate::ir::{Answer, COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
-use crate::value::euclidean_division;
+use crate::value::{Solver, euclidean_division};
 use bytes::Arena;
 use num_bigint::BigInt;
 use std::ffi::c_void;
+#[cfg(feature = "command-runtime")]
 use std::io::{self, Read, Write};
+#[cfg(feature = "command-runtime")]
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -21,11 +34,18 @@ unsafe extern "C" {
     fn amber_invoke(arguments: *const i64, result: *mut i64, context: *mut c_void);
 }
 
-pub(crate) fn run() -> Answer<()> {
-    // The two core functions above are supplied by the Amber component linker.
+fn metadata() -> Vec<u8> {
     let size = unsafe { amber_metadata(std::ptr::null_mut()) } as usize;
     let mut bytes = vec![0; size];
-    unsafe { amber_metadata(bytes.as_mut_ptr()) };
+    if size != 0 {
+        unsafe { amber_metadata(bytes.as_mut_ptr()) };
+    }
+    bytes
+}
+
+#[cfg(feature = "command-runtime")]
+pub(crate) fn run() -> Answer<()> {
+    let bytes = metadata();
     if let Some(bytes) = bytes.strip_prefix(BYTE_COMMAND) {
         if std::env::args_os().len() != 1 {
             return Err("byte commands take input from stdin".into());
@@ -117,6 +137,7 @@ pub(crate) fn run() -> Answer<()> {
         .map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "command-runtime")]
 fn read_input() -> Answer<Vec<u8>> {
     let mut input = Vec::new();
     io::stdin()
@@ -125,6 +146,7 @@ fn read_input() -> Answer<Vec<u8>> {
     Ok(input)
 }
 
+#[cfg(feature = "command-runtime")]
 fn integer_constants(constants: &[String]) -> Answer<Arena<BigInt>> {
     constants
         .iter()
@@ -136,6 +158,7 @@ fn integer_constants(constants: &[String]) -> Answer<Arena<BigInt>> {
         .map(Arena::new)
 }
 
+#[cfg(feature = "command-runtime")]
 fn invoke(
     descriptor: &CommandDescriptor,
     arguments: &[Value],
@@ -174,8 +197,10 @@ fn invoke(
         }
     }
     let mut output = vec![0; descriptor.words];
+    let mut solve = crate::no_solver;
     let mut context = Context {
         simulation: &mut simulation,
+        solve: &mut solve,
         failure: None,
         payload: 0,
         integers,
@@ -209,7 +234,8 @@ fn invoke(
     simulation.finish(seed, json)
 }
 
-struct Context<'a, 'replay> {
+struct Context<'a, 'replay, 'solver> {
+    solve: &'a mut Solver<'solver>,
     simulation: &'a mut Simulation<'replay>,
     failure: Option<String>,
     payload: i64,
@@ -219,7 +245,7 @@ struct Context<'a, 'replay> {
     pending: Option<Pending<'a>>,
 }
 
-impl Context<'_, '_> {
+impl Context<'_, '_, '_> {
     fn decode_word(&self, word: i64) -> Answer<BigInt> {
         decode_word(word, self.integers.as_ref())
     }
@@ -341,7 +367,7 @@ unsafe extern "C" fn amber_command_effect(
 ) -> i64 {
     // The generated call runs synchronously with exclusive access for the
     // duration of amber_invoke. It never returns this pointer to the host.
-    let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+    let context = unsafe { &mut *context.cast::<Context<'_, '_, '_>>() };
     match operation {
         COMMAND_FAILED => return i64::from(context.failure.is_some()),
         COMMAND_PAYLOAD => return context.payload,
@@ -362,6 +388,7 @@ unsafe extern "C" fn amber_command_effect(
     })
 }
 
+#[cfg(feature = "command-runtime")]
 fn word(words: &mut &[i64]) -> Answer<i64> {
     let (value, remaining) = words
         .split_first()
@@ -377,6 +404,7 @@ fn decode_word(word: i64, integers: Option<&Arena<BigInt>>) -> Answer<BigInt> {
     }
 }
 
+#[cfg(feature = "command-runtime")]
 fn unflatten(
     layout: &Layout,
     words: &mut &[i64],

@@ -1,5 +1,7 @@
 use super::query::{Expr, parse_term};
 use crate::ir::{Answer, Program};
+#[cfg(feature = "compiler-runtime")]
+pub(crate) use command_runtime::{LinkedCompiler, call_linked_compiler, linked_compiler};
 use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -7,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-#[cfg(feature = "command-runtime")]
+#[cfg(any(feature = "command-runtime", feature = "compiler-runtime"))]
 mod command_runtime;
 mod direct;
 mod plan;

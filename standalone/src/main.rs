@@ -214,6 +214,16 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
+        [mode, source, template, output, aot]
+            if mode == Path::new("link-compiler") && aot == Path::new("--aot") =>
+        {
+            let compiler = seed::compiler()?;
+            let image = compile(&compiler, &read(source)?)?;
+            let executable = ir::link_compiler_image(&image, read(template)?, &compiler)?;
+            filesystem::atomic_write(output, &executable, None)?;
+            if !executable.starts_with(b"\\0asm") { mark_executable(output)?; }
+            Ok(())
+        }
         [mode, source, template, output] if mode == Path::new("link-compiler") => {
             let image = self_compile(&read(source)?)?;
             let executable = seed::link(read(template)?, &image)?;
@@ -221,7 +231,7 @@ fn compile_command(args: &[PathBuf]) -> Answer<()> {
             if !executable.starts_with(b"\0asm") { mark_executable(output)?; }
             Ok(())
         }
-        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt PATH [--check] | build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE | --replay FILE] [--network FILE] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--network FILE] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--cache DIR] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | emit-core PROJECT OUTPUT [--cache DIR] | run-ir IMAGE [OPTIONS] | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT [--aot --target TARGET] | link-compiler SOURCE TEMPLATE OUTPUT | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
+        _ => Err("usage: amber-standalone init [DIRECTORY] | lsp | fmt PATH [--check] | build PROJECT [--target TARGET ...] [-o OUTPUT | --out-dir DIR] [--cache DIR] [--artifact-cache DIR] | check PROJECT [--cache DIR] [--json] | lint PROJECT [--json] | eval PROJECT EXPRESSION | run PROJECT [--storage FILE | --replay FILE] [--network FILE] [--wall-clock] [--system-random] | run PROJECT FUNCTION [--args JSON] [--seed UINT32] [--faults JSON] [--storage FILE | --replay FILE] [--network FILE] [--wall-clock] [--system-random] [--tests] | sweep PROJECT FUNCTION [OPTIONS] | simulate PROJECT [NAME] [--record FILE] | test PROJECT [--filter NAME] [--kind KIND] [--cache DIR] [--record FILE | --replay FILE] | bench PROJECT [--iterations N] [--filter NAME] | snapshot PROJECT [OUTPUT] | gate PROJECT [BASELINE [OUTPUT]] | patch PROJECT CANDIDATE [--baseline FILE] [--write] | compare CURRENT PREVIOUS | spec-check PROJECT [FUNCTION] | api PROJECT [SYMBOL] | protocols PROJECT | emit-go PROJECT OUTPUT | package hash DIRECTORY | package PROJECT NAME OUTPUT | validate-go PROJECT SOURCE.go [--strict] | emit-ir SOURCE OUTPUT | emit-core PROJECT OUTPUT [--cache DIR] | run-ir IMAGE [OPTIONS] | assemble COMPILER_DIR SOURCE | self-compile SOURCE OUTPUT [--aot --target TARGET] | link-compiler SOURCE TEMPLATE OUTPUT [--aot] | certify SOURCE OUTPUT [--cache DIR] | audit SOURCE CERTIFICATE".into()),
     }
 }
 

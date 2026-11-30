@@ -344,6 +344,7 @@ impl Bounds<'_> {
                 join(&mut frame.returned, value);
                 Outcome::Finished
             }
+            Exit::Restart(..) => return Err("unexpected managed restart".into()),
             Exit::Unreachable => Outcome::Finished,
         })
     }

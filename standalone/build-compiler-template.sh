@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+if [ "$#" -ne 2 ]; then
+    echo "usage: sh standalone/build-compiler-template.sh TARGET OUTPUT" >&2
+    exit 1
+fi
+directory=$(cd "$(dirname "$0")" && pwd)
+temporary=$(mktemp -d)
+trap 'rm -f "$temporary/stub.o"; rmdir "$temporary"' EXIT
+target_dir=${CARGO_TARGET_DIR:-"$directory/target"}
+
+case "$1" in
+    x86_64-linux)
+        target=x86_64-unknown-linux-musl
+        gcc -m64 -c "$directory/src/ir/aot/native_command/stub.S" -o "$temporary/stub.o"
+        set -- "$2" amber-standalone -C link-arg=-Wl,--undefined=amber_dispatch -C link-arg=-Wl,--build-id
+        ;;
+    wasm32-wasip3)
+        target=wasm32-wasip3
+        rustc --target "$target" --edition 2024 --crate-type lib --emit=obj -O \
+            "$directory/src/ir/aot/wasi_command/stub.rs" -o "$temporary/stub.o"
+        set -- "$2" amber-standalone.wasm -C link-arg=--export=amber_metadata \
+            -C link-arg=--export=amber_invoke -C link-arg=--export=amber_command_effect
+        ;;
+    *)
+        echo "unsupported AOT compiler template target $1" >&2
+        exit 1
+        ;;
+esac
+output=$1
+artifact=$2
+shift 2
+cargo rustc --manifest-path "$directory/Cargo.toml" --locked --release --target "$target" \
+    --target-dir "$target_dir" --features compiler-runtime -- \
+    -C "link-arg=$temporary/stub.o" "$@"
+cp "$target_dir/$target/release/$artifact" "$output"

@@ -13,7 +13,16 @@ pub(in crate::ir) fn emit(
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    let mut runner = Elf::read(RUNNER)?;
+    link_template(RUNNER, module, descriptor, encoder)
+}
+
+pub(in crate::ir) fn link_template(
+    template: &[u8],
+    module: &ssa::Module,
+    descriptor: &[u8],
+    encoder: &Encoder<'_, '_>,
+) -> Answer<Vec<u8>> {
+    let mut runner = Elf::read(template)?;
     let invoke = runner.slot(b"amber-command-invoke-v1", 1, 5)?;
     let metadata = runner.slot(b"amber-command-metadata-v1", 3, 32)?;
     let dispatch = runner.slot(b"amber-command-dispatch-v1", 2, 0)?;

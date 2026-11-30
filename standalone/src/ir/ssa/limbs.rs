@@ -166,6 +166,7 @@ impl<'a> Expansion<'a> {
         }
         let exit = match &block.exit {
             Exit::Continue => Exit::Continue,
+            Exit::Restart(..) => return Err("unexpected managed restart".into()),
             Exit::Unreachable => Exit::Unreachable,
             Exit::Yield(value) => Exit::Yield(self.operand(value)),
             Exit::Return(value) => Exit::Return(self.operand(value)),

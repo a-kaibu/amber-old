@@ -8,7 +8,7 @@ pub(super) struct Pending<'a> {
     replay: Option<Value>,
 }
 
-impl Context<'_, '_> {
+impl Context<'_, '_, '_> {
     pub(super) fn foreign_operation(
         &mut self,
         operation: Import,
