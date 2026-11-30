@@ -19,6 +19,15 @@ pub fn run(program: &Executable, entry: &str, request: Run<'_>, path: &Path) -> 
     if request.replay.is_some() {
         return Err("E_STORAGE: --storage and --replay cannot be combined".into());
     }
+    update(path, |storage| {
+        program.run_with_storage(entry, request, storage)
+    })
+}
+
+pub fn update(
+    path: &Path,
+    operation: impl FnOnce(Storage) -> Answer<(Recording, Storage)>,
+) -> Answer<Recording> {
     let mut lock = path
         .file_name()
         .ok_or("E_STORAGE: expected a state file path")?
@@ -39,7 +48,7 @@ pub fn run(program: &Executable, entry: &str, request: Run<'_>, path: &Path) -> 
     } else {
         Storage::default()
     };
-    let (result, updated) = program.run_with_storage(entry, request, storage.clone())?;
+    let (result, updated) = operation(storage.clone())?;
     if updated != storage {
         if read(path)?.0 != snapshot {
             return Err(format!(

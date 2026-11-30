@@ -384,7 +384,7 @@ fn binary(op: &str, left: Value, right: Value) -> Answer<Value> {
     })
 }
 
-fn pack_vector(mut items: Vec<Value>) -> Value {
+pub(super) fn pack_vector(mut items: Vec<Value>) -> Value {
     let mut tail = Value::Bool(false);
     while let Some(head) = items.pop() {
         tail = Value::Variant("amber_both".into(), vec![head, tail]);

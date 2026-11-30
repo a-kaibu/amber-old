@@ -14,6 +14,7 @@ pub(crate) struct Branch {
     pub rows: Vec<Inequality>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Inequality {
     pub terms: Vec<(usize, i64)>,
     pub bound: i128,

@@ -17,7 +17,10 @@ impl Network {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(not(any(
+    all(target_arch = "wasm32", target_os = "unknown"),
+    all(feature = "wasi-command-runtime", target_os = "wasi")
+)))]
 mod host {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
@@ -150,23 +153,34 @@ mod host {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(super) use host::Udp;
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub(super) struct Udp;
+#[cfg(any(
+    all(target_arch = "wasm32", target_os = "unknown"),
+    all(feature = "wasi-command-runtime", target_os = "wasi")
+))]
+mod host {
+    use super::*;
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-impl Udp {
-    pub(super) fn open(_: &Path) -> Answer<Self> {
-        Err("E_NETWORK: browser runtime has no UDP adapter".into())
-    }
+    pub(crate) struct Udp;
 
-    pub(super) fn send(&self, _: &BigInt, _: &BigInt, _: &BigInt) -> bool {
-        false
-    }
+    const DIAGNOSTIC: &str = if cfg!(target_os = "unknown") {
+        "E_NETWORK: browser runtime has no UDP adapter"
+    } else {
+        "E_NETWORK: the AOT command does not support UDP"
+    };
 
-    pub(super) fn receive(&mut self, _: &BigInt) -> Answer<Option<BigInt>> {
-        Err("E_NETWORK: browser runtime has no UDP adapter".into())
+    impl Udp {
+        pub(crate) fn open(_: &Path) -> Answer<Self> {
+            Err(DIAGNOSTIC.into())
+        }
+
+        pub(crate) fn send(&self, _: &BigInt, _: &BigInt, _: &BigInt) -> bool {
+            false
+        }
+
+        pub(crate) fn receive(&mut self, _: &BigInt) -> Answer<Option<BigInt>> {
+            Err(DIAGNOSTIC.into())
+        }
     }
 }

@@ -57,6 +57,7 @@ fn runtime_bundle(output: &Path) {
     println!("cargo:rerun-if-env-changed=AMBER_RUNTIME_BUNDLE_DIR");
     let mut source = String::from("static EMBEDDED: &[Embedded] = &[\n");
     if env::var_os("CARGO_FEATURE_APPLICATION_RUNTIME").is_none()
+        && env::var_os("CARGO_FEATURE_WASI_COMMAND_RUNTIME").is_none()
         && let Some(directory) = env::var_os("AMBER_RUNTIME_BUNDLE_DIR")
     {
         let directory = PathBuf::from(directory);

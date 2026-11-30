@@ -6,6 +6,7 @@ pub(super) fn emit(
     function: &Function,
     functions: &BTreeMap<usize, usize>,
     runtime: &mut Option<Wide>,
+    failure: Option<usize>,
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let slots = function.slots();
@@ -15,6 +16,7 @@ pub(super) fn emit(
         functions,
         slots,
         runtime,
+        failure,
         uses_division: false,
     };
     let mut operations = Vec::new();
@@ -56,6 +58,7 @@ struct Lowering<'a, 'runtime> {
     functions: &'a BTreeMap<usize, usize>,
     slots: Slots,
     runtime: &'runtime mut Option<Wide>,
+    failure: Option<usize>,
     uses_division: bool,
 }
 
@@ -72,6 +75,15 @@ impl Lowering<'_, '_> {
                     self.arguments(code, arguments)?;
                     Operation::Call.encode(code, self.functions[function] as i64);
                     self.save(code, results);
+                    if let Some(failure) = self.failure {
+                        Operation::Call.encode(code, failure as i64);
+                        Operation::If.encode(code, 0);
+                        for _ in &self.function.returns {
+                            Operation::Const.encode(code, 0);
+                        }
+                        Operation::Return.encode(code, 0);
+                        Operation::End.encode(code, 0);
+                    }
                 }
                 Instruction::If {
                     condition,

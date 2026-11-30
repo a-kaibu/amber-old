@@ -69,9 +69,9 @@ wasmtime run build/truth.component.wasm
 
 `build PROJECT` は実行中のプラットフォーム向けにビルドします。`wasm32-wasip3` は `wasm32-wasi` と同じ出力を生成します。直接コード生成の対象外では、検証済みの実行計画とスタンドアロン実行器を成果物に組み込みます。`--aot` を指定すると直接コード生成が可能な場合だけビルドします。
 
-x86-64 Linux の `--aot` は、整数を引数に取り、整数・真偽値・列挙型・ベクターを JSON で返すコマンドにも対応します。公開入口を一つ持つプログラムでは `main` を使い、複数の公開関数を持つプロジェクトでは `--entry <公開関数名>` で対象を選びます。許容される入力と本体の各整数演算が符号付き 64 ビットに収まることを検査し、引数の篩型と線形の事前条件を入口の機械語に組み込みます。生成物は標準入力で `function` と整数の配列 `args` を受け付けます。`seed` と `trace` は省略できます。ディレクトリのプロジェクトでは `function` にモジュール修飾名を指定します。
+x86-64 Linux と WASI Preview 3 の `--aot` は、整数を引数に取り、整数・真偽値・列挙型・ベクターを JSON で返すコマンドにも対応します。公開入口を一つ持つプログラムでは `main` を使い、複数の公開関数を持つプロジェクトでは `--entry <公開関数名>` で対象を選びます。許容される入力と本体の各整数演算が符号付き 64 ビットに収まることを検査し、実行時は関数本体の前に引数の篩型と線形の事前条件を検査します。生成物は標準入力で `function` と整数の配列 `args` を受け付けます。`seed` と `trace` は省略できます。ディレクトリのプロジェクトでは `function` にモジュール修飾名を指定します。
 
-この経路では `Clock`、`Random`、`Storage` を使用できます。時計と乱数は既定でシードから再現できる値を返し、`--wall-clock` と `--system-random` を指定すると Linux から値を取得します。`--storage FILE` を指定すると通常版と共通のスナップショットを読み書きします。スナップショット内のキーと値は符号付き 64 ビットに収まる必要があります。リクエストの `"faults":{"write":[2]}` を使うと、証明が許す範囲で指定した回の書き込みを失敗させられます。
+この経路では `Clock`、`Random`、`Storage` を使用できます。時計と乱数は既定でシードから再現できる値を返し、`--wall-clock` と `--system-random` を指定すると実行ホストから値を取得します。`--storage FILE` を指定すると通常版と共通のスナップショットを読み書きします。スナップショット内のキーと値は符号付き 64 ビットに収まる必要があります。リクエストの `"faults":{"write":[2]}` を使うと、証明が許す範囲で指定した回の書き込みを失敗させられます。
 
 `requires` の `state(key)` と `old_state(key)` は、入口と内部呼び出しの両方で実行時に評価します。参照した初期値は再生用の記録に含めます。AOT の整数範囲検査では、短絡評価と分岐ごとの比較条件を使います。
 
@@ -90,9 +90,12 @@ fn main(balance: Balance, amount: Int) -> Int effects {}
 ```sh
 "$amber" build command.amber --aot --target x86_64-linux -o build/command
 printf '%s\n' '{"function":"main","args":[100,25]}' | build/command
+
+"$amber" build command.amber --aot --target wasm32-wasip3 -o build/command.wasm
+printf '%s\n' '{"function":"main","args":[100,25]}' | wasmtime run build/command.wasm
 ```
 
-この入口の入出力コードを変更した場合は、Linux 上で `sh standalone/src/ir/aot/verified_command/rebuild.sh` を実行して同梱の機械語を更新します。
+この入口の入出力コードを変更した場合は、Linux 上で `sh standalone/src/ir/aot/verified_command/rebuild.sh` を実行して同梱の機械語を更新します。WASI Preview 3 の入出力ランナーを変更した場合は、同ターゲットを含む Rust ツールチェーンで `sh standalone/src/ir/aot/wasi_command/rebuild.sh` を実行します。
 
 `init [DIRECTORY]` は最小の `policy.json` と `main.amber` を作成します。`run PROJECT` は成果物を作らずに、`build PROJECT` で生成する実行ファイルと同じ入口を実行します。`run PROJECT FUNCTION` で関数名、引数、シードを指定できます。
 

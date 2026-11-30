@@ -15,6 +15,7 @@ pub enum ApplicationEntry {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(i32)]
 pub(crate) enum CommandImport {
     Clock,
     Random,
@@ -430,8 +431,8 @@ impl Program {
         compiler: &Program,
         cache: Option<&crate::artifact_cache::Cache<'_>>,
     ) -> Answer<Vec<u8>> {
-        if target != "x86_64-linux" {
-            return Err("E_AOT_ENTRY: JSON commands currently require x86_64-linux".into());
+        if !matches!(target, "x86_64-linux" | "wasm32-wasip3") {
+            return Err("E_AOT_ENTRY: JSON commands require x86_64-linux or wasm32-wasip3".into());
         }
         let entry = self.symbols.lookup_function("a_main")?;
         let signature = &self.symbols.signatures[entry];
@@ -455,7 +456,12 @@ impl Program {
                 .iter()
                 .map(|branch| branch.ranges.as_slice()),
         )?;
-        aot::verified_command::emit(&module, command, &aot::Encoder { compiler, cache })
+        let encoder = aot::Encoder { compiler, cache };
+        if target == "wasm32-wasip3" {
+            aot::wasi_command::emit(&module, command, &encoder)
+        } else {
+            aot::verified_command::emit(&module, command, &encoder)
+        }
     }
 }
 

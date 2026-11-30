@@ -23,6 +23,36 @@ pub(crate) struct VerifiedCommand<'a> {
     pub imports: BTreeSet<CommandImport>,
     pub output: Vec<u8>,
     pub fault_safe: bool,
+    layout: &'a Layout,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct WasiDescriptor {
+    pub name: String,
+    pub guard: Vec<Vec<crate::proof::integer_guard::Inequality>>,
+    pub arity: usize,
+    pub words: usize,
+    pub output: Layout,
+    pub fault_safe: bool,
+}
+
+impl VerifiedCommand<'_> {
+    pub(crate) fn wasi_descriptor(&self, words: usize) -> Answer<Vec<u8>> {
+        serde_json::to_vec(&WasiDescriptor {
+            name: self.name.to_owned(),
+            arity: self.guard.arity,
+            words,
+            output: self.layout.clone(),
+            guard: self
+                .guard
+                .branches
+                .iter()
+                .map(|branch| branch.rows.clone())
+                .collect(),
+            fault_safe: self.fault_safe,
+        })
+        .map_err(|error| error.to_string())
+    }
 }
 
 impl Executable {
@@ -89,6 +119,7 @@ impl Executable {
             imports,
             output,
             fault_safe: main.fault_safe != Some(false),
+            layout: &main.layout,
         };
         program
             .emit_verified_command(target, &command, compiler, cache)

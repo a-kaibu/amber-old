@@ -217,6 +217,15 @@ pub(super) struct Simulation<'a> {
 }
 
 impl<'a> Simulation<'a> {
+    #[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
+    pub(super) fn check_word_storage(&self) -> Answer<()> {
+        if self.storage.fits_word() {
+            Ok(())
+        } else {
+            Err("E_STORAGE: snapshot entries must fit signed 64 bits".into())
+        }
+    }
+
     pub(super) fn new(
         seed: u32,
         faults: FaultPlan,
@@ -238,6 +247,11 @@ impl<'a> Simulation<'a> {
             },
             |recording| recording.network,
         );
+        if cfg!(all(feature = "wasi-command-runtime", target_os = "wasi"))
+            && network == Network::Udp
+        {
+            return Err("E_NETWORK: the AOT command does not support UDP".into());
+        }
         if network == Network::Udp
             && !(faults.delay.is_empty() && faults.partition.is_empty() && faults.crash.is_empty())
         {

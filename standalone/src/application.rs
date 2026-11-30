@@ -20,9 +20,9 @@ pub struct Execution {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options<'a> {
-    storage: Option<&'a Path>,
-    replay: Option<&'a Path>,
-    sources: EffectSources<'a>,
+    pub(crate) storage: Option<&'a Path>,
+    pub(crate) replay: Option<&'a Path>,
+    pub(crate) sources: EffectSources<'a>,
 }
 
 impl<'a> Options<'a> {
@@ -58,13 +58,13 @@ impl<'a> Options<'a> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
-    function: String,
-    args: Option<Vec<Json>>,
-    seed: Option<u32>,
+pub(crate) struct Request {
+    pub(crate) function: String,
+    pub(crate) args: Option<Vec<Json>>,
+    pub(crate) seed: Option<u32>,
     #[serde(default)]
-    trace: bool,
-    faults: Option<Json>,
+    pub(crate) trace: bool,
+    pub(crate) faults: Option<Json>,
 }
 
 pub fn encode(verified: bool, bytes: &[u8]) -> Vec<u8> {

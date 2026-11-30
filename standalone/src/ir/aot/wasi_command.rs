@@ -1,0 +1,316 @@
+use super::{Answer, Encoder, sleb, ssa, uleb, wasm_code};
+use crate::proof::VerifiedCommand;
+use crate::wasm_format::{section, unsigned};
+use std::collections::BTreeMap;
+
+const CORE: &[u8] = b"\0asm\x01\0\0\0";
+const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
+#[cfg(not(feature = "wasi-command-runtime"))]
+const RUNNER: &[u8] = include_bytes!("wasi_command/runner.wasm");
+#[cfg(feature = "wasi-command-runtime")]
+const RUNNER: &[u8] = b"";
+
+pub(in crate::ir) fn emit(
+    module: &ssa::Module,
+    command: &VerifiedCommand<'_>,
+    encoder: &Encoder<'_, '_>,
+) -> Answer<Vec<u8>> {
+    let mut component = COMPONENT.to_vec();
+    let mut linked = false;
+    for (id, bytes) in sections(RUNNER, COMPONENT)? {
+        if id == 1 && !linked {
+            let core = sections(bytes, CORE)?;
+            let exports = exports(contents(&core, 7))?;
+            if let Some(&invoke) = exports.get(b"amber_invoke".as_slice()) {
+                let linked_core = link(&core, invoke, &exports, module, command, encoder)?;
+                write_section(&mut component, id, &linked_core);
+                linked = true;
+                continue;
+            }
+        }
+        write_section(&mut component, id, bytes);
+    }
+    if !linked {
+        return Err("the WASI command runner has no Amber link slots".into());
+    }
+    Ok(component)
+}
+
+fn link(
+    core: &[(u8, &[u8])],
+    invoke: usize,
+    exports: &BTreeMap<&[u8], usize>,
+    module: &ssa::Module,
+    command: &VerifiedCommand<'_>,
+    encoder: &Encoder<'_, '_>,
+) -> Answer<Vec<u8>> {
+    let imported = imported_functions(contents(core, 2))?;
+    let (type_count, types) = vector(contents(core, 1))?;
+    let (function_count, functions) = vector(contents(core, 3))?;
+    let (code_count, mut bodies) = vector(contents(core, 10))?;
+    let (global_count, globals) = vector(contents(core, 6))?;
+    let (data_count, data) = vector(contents(core, 11))?;
+    if function_count != code_count || global_count == 0 || data_count == 0 {
+        return Err("invalid WASI command runner module".into());
+    }
+    let mut types = types.to_vec();
+    let mut functions = functions.to_vec();
+    let mut added = Vec::new();
+    let mut indexes = BTreeMap::new();
+    let function_base = imported + function_count;
+    let effect = *exports
+        .get(b"amber_command_effect".as_slice())
+        .ok_or("missing WASI effect adapter")?;
+    for (&index, &import) in &module.imports {
+        indexes.insert(index, function_base + added.len());
+        function_type(&mut types, import.arguments(), 1);
+        uleb(&mut functions, type_count + added.len());
+        added.push(effect_body(
+            global_count,
+            effect,
+            import as i32,
+            import.arguments(),
+        ));
+    }
+    let failure = (!module.imports.is_empty()).then(|| {
+        let index = function_base + added.len();
+        function_type(&mut types, 0, 1);
+        uleb(&mut functions, type_count + added.len());
+        added.push(effect_body(global_count, effect, -1, 0));
+        index
+    });
+    let app_base = added.len();
+    for (i, (&index, function)) in module.functions.iter().enumerate() {
+        indexes.insert(index, function_base + app_base + i);
+        function_type(&mut types, function.parameters, function.returns.len());
+        uleb(&mut functions, type_count + app_base + i);
+    }
+    for function in module.functions.values() {
+        added.push(wasm_code::emit(
+            function, &indexes, &mut None, failure, encoder,
+        )?);
+    }
+
+    let entry = &module.functions[&module.entry];
+    let descriptor = command.wasi_descriptor(entry.returns.len())?;
+    let metadata = *exports
+        .get(b"amber_metadata".as_slice())
+        .ok_or("missing WASI metadata slot")?;
+    let index_of_body = |index: usize| {
+        index
+            .checked_sub(imported)
+            .filter(|&index| index < code_count)
+            .ok_or("invalid WASI command link slot")
+    };
+    let invoke = index_of_body(invoke)?;
+    let metadata = index_of_body(metadata)?;
+    let mut code = Vec::new();
+    uleb(&mut code, code_count + added.len());
+    for i in 0..code_count {
+        let original = sized(&mut bodies)?;
+        let replacement = if i == invoke {
+            invoke_body(
+                global_count,
+                indexes[&module.entry],
+                entry.parameters,
+                entry.returns.len(),
+            )
+        } else if i == metadata {
+            metadata_body(data_count, descriptor.len())?
+        } else {
+            write_entry(&mut code, original);
+            continue;
+        };
+        write_entry(&mut code, &replacement);
+    }
+    if !bodies.is_empty() {
+        return Err("unexpected bytes at end of WASI code section".into());
+    }
+    for body in &added {
+        write_entry(&mut code, body);
+    }
+
+    let mut data_count_section = Vec::new();
+    uleb(&mut data_count_section, data_count + 1);
+    let mut output = CORE.to_vec();
+    for &(id, bytes) in core {
+        let replacement = match id {
+            1 => with_count(type_count + added.len(), &types),
+            3 => with_count(function_count + added.len(), &functions),
+            6 => {
+                let mut output = with_count(global_count + 1, globals);
+                output.extend([0x7f, 1, 0x41, 0, 0x0b]); // mutable i32 context pointer
+                output
+            }
+            10 => {
+                write_section(&mut output, 12, &data_count_section);
+                write_section(&mut output, 10, &code);
+                continue;
+            }
+            11 => {
+                let mut output = with_count(data_count + 1, data);
+                output.push(1); // passive data segment
+                write_entry(&mut output, &descriptor);
+                output
+            }
+            12 => continue, // written immediately before code
+            _ => {
+                write_section(&mut output, id, bytes);
+                continue;
+            }
+        };
+        write_section(&mut output, id, &replacement);
+    }
+    Ok(output)
+}
+
+fn function_type(types: &mut Vec<u8>, parameters: usize, results: usize) {
+    types.push(0x60);
+    uleb(types, parameters);
+    types.extend(std::iter::repeat_n(0x7e, parameters));
+    uleb(types, results);
+    types.extend(std::iter::repeat_n(0x7e, results));
+}
+
+fn metadata_body(data: usize, length: usize) -> Answer<Vec<u8>> {
+    let length =
+        i32::try_from(length).map_err(|_| "WASI command descriptor exceeds wasm32 memory")?;
+    let mut body = vec![0, 0x20, 0, 0x04, 0x40]; // no locals; if output != 0
+    body.extend([0x20, 0, 0x41, 0, 0x41]); // destination, data offset, length
+    sleb(&mut body, i64::from(length));
+    body.extend([0xfc, 8]); // memory.init data, memory 0
+    uleb(&mut body, data);
+    body.extend([0, 0x0b, 0x41]); // end if; return length
+    sleb(&mut body, i64::from(length));
+    body.push(0x0b);
+    Ok(body)
+}
+
+fn effect_body(global: usize, effect: usize, tag: i32, parameters: usize) -> Vec<u8> {
+    let mut body = vec![0, 0x23]; // no locals; global.get context
+    uleb(&mut body, global);
+    body.push(0x41);
+    sleb(&mut body, i64::from(tag));
+    for index in 0..2 {
+        if index < parameters {
+            body.extend([0x20, index as u8]); // local.get argument
+        } else {
+            body.extend([0x42, 0]); // unused argument
+        }
+    }
+    body.push(0x10);
+    uleb(&mut body, effect);
+    body.push(0x0b);
+    body
+}
+
+fn invoke_body(global: usize, function: usize, arity: usize, words: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    uleb(&mut body, usize::from(words > 0));
+    if words > 0 {
+        uleb(&mut body, words);
+        body.push(0x7e);
+    }
+    body.extend([0x20, 2, 0x24]); // local.get context; global.set
+    uleb(&mut body, global);
+    for index in 0..arity {
+        body.extend([0x20, 0, 0x29, 3]); // local.get arguments; i64.load
+        uleb(&mut body, index * 8);
+    }
+    body.push(0x10);
+    uleb(&mut body, function);
+    for index in (0..words).rev() {
+        body.push(0x21); // local.set a returned word
+        uleb(&mut body, index + 3);
+    }
+    for index in 0..words {
+        body.extend([0x20, 1, 0x20]); // local.get result pointer; local.get word
+        uleb(&mut body, index + 3);
+        body.extend([0x37, 3]); // i64.store
+        uleb(&mut body, index * 8);
+    }
+    body.extend([0x41, 0, 0x24]); // clear the context after returning to the runner
+    uleb(&mut body, global);
+    body.push(0x0b);
+    body
+}
+
+fn sections<'a>(bytes: &'a [u8], header: &[u8]) -> Answer<Vec<(u8, &'a [u8])>> {
+    let mut remaining = bytes
+        .strip_prefix(header)
+        .ok_or("invalid WASI command runner header")?;
+    let mut output = Vec::new();
+    while !remaining.is_empty() {
+        output.push(section(&mut remaining).ok_or("invalid WASI command runner section")?);
+    }
+    Ok(output)
+}
+
+fn contents<'a>(sections: &[(u8, &'a [u8])], id: u8) -> &'a [u8] {
+    sections
+        .iter()
+        .find(|(section, _)| *section == id)
+        .map_or(&[], |(_, bytes)| bytes)
+}
+
+fn vector(mut bytes: &[u8]) -> Answer<(usize, &[u8])> {
+    let count = unsigned(&mut bytes).ok_or("invalid WASI runner vector count")? as usize;
+    Ok((count, bytes))
+}
+
+fn sized<'a>(bytes: &mut &'a [u8]) -> Answer<&'a [u8]> {
+    let length = unsigned(bytes).ok_or("missing WASI section entry length")? as usize;
+    let (entry, remaining) = bytes
+        .split_at_checked(length)
+        .ok_or("truncated WASI section entry")?;
+    *bytes = remaining;
+    Ok(entry)
+}
+
+fn imported_functions(bytes: &[u8]) -> Answer<usize> {
+    let (count, mut data) = vector(bytes)?;
+    for _ in 0..count {
+        sized(&mut data)?;
+        sized(&mut data)?;
+        data = data
+            .strip_prefix(&[0])
+            .ok_or("WASI command runner must import only core functions")?;
+        unsigned(&mut data).ok_or("missing WASI import type")?;
+    }
+    if !data.is_empty() {
+        return Err("unexpected bytes after WASI runner imports".into());
+    }
+    Ok(count)
+}
+
+fn exports(bytes: &[u8]) -> Answer<BTreeMap<&[u8], usize>> {
+    let (count, mut data) = vector(bytes)?;
+    let mut exported = BTreeMap::new();
+    for _ in 0..count {
+        let name = sized(&mut data)?;
+        let (&kind, remaining) = data.split_first().ok_or("missing WASI export kind")?;
+        data = remaining;
+        let index = unsigned(&mut data).ok_or("missing WASI export index")? as usize;
+        if kind == 0 {
+            exported.insert(name, index);
+        }
+    }
+    Ok(exported)
+}
+
+fn with_count(count: usize, bytes: &[u8]) -> Vec<u8> {
+    let mut result = Vec::new();
+    uleb(&mut result, count);
+    result.extend(bytes);
+    result
+}
+
+fn write_section(output: &mut Vec<u8>, id: u8, bytes: &[u8]) {
+    output.push(id);
+    write_entry(output, bytes);
+}
+
+fn write_entry(output: &mut Vec<u8>, bytes: &[u8]) {
+    uleb(output, bytes.len());
+    output.extend(bytes);
+}

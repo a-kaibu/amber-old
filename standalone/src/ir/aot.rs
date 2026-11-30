@@ -9,6 +9,7 @@ mod operations;
 pub(in crate::ir) mod pe;
 mod relocations;
 pub(super) mod verified_command;
+pub(super) mod wasi_command;
 mod wasm_code;
 mod wide;
 mod x86_code;
@@ -136,7 +137,7 @@ pub(super) fn wasm(
         uleb(&mut functions, type_base + number);
     }
     for function in module.functions.values() {
-        let body = wasm_code::emit(function, &function_indexes, &mut runtime, encoder)?;
+        let body = wasm_code::emit(function, &function_indexes, &mut runtime, None, encoder)?;
         uleb(&mut bodies, body.len());
         bodies.extend(body);
     }

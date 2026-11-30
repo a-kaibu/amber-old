@@ -11,9 +11,13 @@ mod direct;
 mod plan;
 mod simulation;
 mod tests;
+#[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
+mod wasi_runtime;
 pub(crate) use direct::VerifiedCommand;
 pub use simulation::{Clock, EffectSources, FaultPlan, Random, Recording, Storage};
 pub use tests::{TestRecording, TestReport};
+#[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
+pub(crate) use wasi_runtime::run as run_aot_wasi;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Value {

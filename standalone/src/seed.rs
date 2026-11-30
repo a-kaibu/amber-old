@@ -1,4 +1,5 @@
 use crate::ir::{Answer, Program};
+#[cfg(not(feature = "wasi-command-runtime"))]
 use std::hint::black_box;
 
 pub(crate) mod codesign;
@@ -9,20 +10,24 @@ mod target;
 pub use runtime_bundle::embedded_template;
 use slots::{APPLICATION_PREFIX, CAPACITY, COMPILER_PREFIX, SUFFIX, slot_size};
 
+#[cfg(not(feature = "wasi-command-runtime"))]
 const SLOT_PREFIX: &[u8] = if cfg!(feature = "application-runtime") {
     APPLICATION_PREFIX
 } else {
     COMPILER_PREFIX
 };
+#[cfg(not(feature = "wasi-command-runtime"))]
 const SLOT_SIZE: usize = slot_size(SLOT_PREFIX);
-#[cfg(not(feature = "application-runtime"))]
+#[cfg(not(any(feature = "wasi-command-runtime", feature = "application-runtime")))]
 const SEED: &[u8] = include_bytes!("../seed/compiler.ir");
-#[cfg(feature = "application-runtime")]
+#[cfg(all(feature = "application-runtime", not(feature = "wasi-command-runtime")))]
 const SEED: &[u8] = slots::UNLINKED_APPLICATION;
 
+#[cfg(not(feature = "wasi-command-runtime"))]
 #[used]
 static LINKED_IMAGE: [u8; SLOT_SIZE] = initial_template();
 
+#[cfg(not(feature = "wasi-command-runtime"))]
 const fn initial_template() -> [u8; SLOT_SIZE] {
     assert!(SEED.len() <= CAPACITY);
     let mut block = [0xff; SLOT_SIZE];
@@ -41,9 +46,15 @@ pub fn compiler() -> Answer<Program> {
     Program::read(embedded()?)
 }
 
+#[cfg(not(feature = "wasi-command-runtime"))]
 pub fn embedded() -> Answer<&'static [u8]> {
     // The linker can replace the image after the runtime has been built.
     image(black_box(&LINKED_IMAGE), SLOT_PREFIX.len())
+}
+
+#[cfg(feature = "wasi-command-runtime")]
+pub fn embedded() -> Answer<&'static [u8]> {
+    Err("the WASI command runner has no compiler image".into())
 }
 
 pub fn link(executable: Vec<u8>, compiled: &[u8]) -> Answer<Vec<u8>> {

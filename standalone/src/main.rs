@@ -32,6 +32,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    #[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
+    let outcome = proof::run_aot_wasi().map(|()| true);
+    #[cfg(not(all(feature = "wasi-command-runtime", target_os = "wasi")))]
     let outcome = seed::embedded().and_then(|bytes| {
         if application::is_application(bytes) {
             application::installed(bytes)

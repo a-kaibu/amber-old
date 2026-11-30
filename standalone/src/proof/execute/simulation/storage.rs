@@ -9,6 +9,13 @@ use std::collections::BTreeMap;
 pub struct Storage(BTreeMap<BigInt, BigInt>);
 
 impl Storage {
+    #[cfg(all(feature = "wasi-command-runtime", target_os = "wasi"))]
+    pub(super) fn fits_word(&self) -> bool {
+        self.0
+            .iter()
+            .all(|(key, value)| i64::try_from(key).is_ok() && i64::try_from(value).is_ok())
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
