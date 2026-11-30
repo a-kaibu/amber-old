@@ -305,6 +305,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("path") {
         names.insert("strings");
     }
+    if names.contains("x509") {
+        names.insert("der");
+    }
     if names.contains("big") {
         names.insert("math");
     }
@@ -324,6 +327,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "deflate_huffman" => Ok(include_bytes!("../../stdlib/deflate_huffman.amber").as_slice()),
             "deflate_symbol" => Ok(include_bytes!("../../stdlib/deflate_symbol.amber").as_slice()),
             "deflate_write" => Ok(include_bytes!("../../stdlib/deflate_write.amber").as_slice()),
+            "der" => Ok(include_bytes!("../../stdlib/der.amber").as_slice()),
             "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
             "http" => Ok(include_bytes!("../../stdlib/http.amber").as_slice()),
             "http_chunked" => Ok(include_bytes!("../../stdlib/http_chunked.amber").as_slice()),
@@ -337,6 +341,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
+            "x509" => Ok(include_bytes!("../../stdlib/x509.amber").as_slice()),
             "xxhash" => Ok(include_bytes!("../../stdlib/xxhash.amber").as_slice()),
             "zstd" => Ok(include_bytes!("../../stdlib/zstd.amber").as_slice()),
             "zstd_bits" => Ok(include_bytes!("../../stdlib/zstd_bits.amber").as_slice()),

@@ -1,0 +1,91 @@
+module x509 layer stdlib;
+
+enum Envelope { Signed(String, String, Int, String) }
+
+private fn algorithm_parameters(value: String, start: Int, end: Int) -> Bool effects {}
+  decreases 17;
+{
+  return start == end || match (der.read_at(value, start, end)) {
+    Some(item) => match (item) { Value(class, tag, nested, first, next) => next == end, },
+    None => false,
+  };
+}
+
+private fn valid_algorithm(value: String, start: Int, end: Int) -> Bool effects {}
+  decreases text.length(value) + 20;
+{
+  return match (der.read_at(value, start, end)) {
+    Some(item) => match (item) {
+      Value(class, tag, nested, first, next) => class == 0 && tag == 6 && !nested
+      && der.valid_oid_contents(value, first, next) && algorithm_parameters(value, next, end),
+    },
+    None => false,
+  };
+}
+
+private fn signed_bytes(value: String, tbs: Int, algorithm: Int, signature: Int, first: Int, end: Int) -> Option<Envelope> effects {}
+  decreases 9;
+{
+  return if (tbs < 0 || algorithm < tbs || signature < algorithm || signature > text.length(value)) {
+    Option::<Envelope>.None
+  } else { match (der.bit_string_contents(value, first, end)) {
+      Some(bits) => match (bits) {
+        Bits(unused, data) => Option::<Envelope>.Some(Envelope.Signed(
+            text.slice(value, tbs, algorithm), text.slice(value, algorithm, signature), unused, data)),
+      },
+      None => Option::<Envelope>.None,
+  } };
+}
+
+private fn read_signature(value: String, tbs: Int, algorithm: Int, signature: Int, limit: Int) -> Option<Envelope> effects {}
+  decreases 18;
+{
+  return match (der.read_at(value, signature, limit)) {
+    Some(item) => match (item) {
+      Value(class, tag, nested, first, end) => if (class == 0 && tag == 3 && !nested && end == limit) {
+        signed_bytes(value, tbs, algorithm, signature, first, end)
+      } else { Option::<Envelope>.None },
+    },
+    None => Option::<Envelope>.None,
+  };
+}
+
+private fn read_algorithm(value: String, tbs: Int, algorithm: Int, limit: Int) -> Option<Envelope> effects {}
+  decreases text.length(value) + 21;
+{
+  return match (der.read_at(value, algorithm, limit)) {
+    Some(item) => match (item) {
+      Value(class, tag, nested, first, end) => if (class == 0 && tag == 16 && nested && valid_algorithm(value, first, end)) {
+        read_signature(value, tbs, algorithm, end, limit)
+      } else { Option::<Envelope>.None },
+    },
+    None => Option::<Envelope>.None,
+  };
+}
+
+private fn read_tbs(value: String, first: Int, limit: Int) -> Option<Envelope> effects {}
+  decreases text.length(value) + 22;
+{
+  return match (der.read_at(value, first, limit)) {
+    Some(item) => match (item) {
+      Value(class, tag, nested, contents, end) => if (class == 0 && tag == 16 && nested && contents < end) {
+        read_algorithm(value, first, end, limit)
+      } else { Option::<Envelope>.None },
+    },
+    None => Option::<Envelope>.None,
+  };
+}
+
+fn read_envelope(value: String) -> Option<Envelope> effects {}
+  decreases text.length(value) + 23;
+{
+  let size = text.length(value);
+  return match (der.read_at(value, 0, size)) {
+    Some(item) => match (item) {
+      Value(class, tag, nested, first, end) => if (class == 0 && tag == 16 && nested && end == size) {
+        read_tbs(value, first, end)
+      } else { Option::<Envelope>.None },
+    },
+    None => Option::<Envelope>.None,
+  };
+}

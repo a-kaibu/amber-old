@@ -368,6 +368,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `http.encode_request(method, target, host, fields, body)` と `http.encode_response(status, request_method, fields, body)` は HTTP/1.1 のバイト列を生成します。`fields` には CRLF で終わる追加ヘッダーを並べます。エンコーダーがリクエストの `Host` と、必要な場合の `Content-Length` を組み立て、競合するフレーミング指定や不正なヘッダーを拒否します。HEAD のレスポンスでは `body` の長さを `Content-Length` に使い、ヘッダーだけを出力します。 [RFC 9112 §3・§6](https://www.rfc-editor.org/rfc/rfc9112.html#section-3)
 
+`stdlib` で `der` を選ぶと、`der.read_at(value, offset, limit)` で DER 要素のタグクラス、タグ番号、構築形式フラグ、内容の開始位置と終了位置を取得できます。`limit` は親要素の終了位置です。クラスの 0〜3 は universal・application・context-specific・private に対応します。タグと長さの最短表現を検査し、タグ番号は最大63ビット、長形式の長さは最大8バイトを扱います。不正な入力は `None` を返します。内容の検査には `integer_contents`、`boolean_contents`、`bit_string_contents`、`valid_oid_contents` を使えます。 [ITU-T X.690](https://www.itu.int/rec/T-REC-X.690-202102-I/en)
+
+`stdlib` で `x509` を選ぶと `der` も組み込まれます。`x509.read_envelope(value)` は証明書の外側を読み取り、署名対象の `TBSCertificate` と署名アルゴリズムの元の DER、および署名の未使用ビット数とバイト列を返します。証明書の信頼性を判断するには、この読み取りに加えて署名・チェーン・有効期間の検証が必要です。 [RFC 5280 §4.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.1)
+
 `xxhash.xxh64(value)` と `xxhash.xxh64_seed(value, seed)` はバイト列の XXH64 を返します。seed を省略する場合は 0 です。`Word` は 0 以上 2⁶⁴ 未満の整数です。 [xxHash の XXH64 仕様](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md#xxh64-algorithm-description)
 
 `stdlib` で `gzip` を選ぶと、`gzip.compress(value)` でバイナリを含む `String` を単一の gzip メンバーに符号化できます。LZ77 の一致を固定 Huffman ブロックとして符号化し、出力が小さくなる場合に採用します。ほかの入力には非圧縮 DEFLATE ブロックを使います。`gzip.decompress(input, limit)` は非圧縮ブロック、固定および動的 Huffman ブロックを展開し、同じメンバー内ではブロックをまたぐ最大32 KiB の履歴参照を処理します。連結メンバーは順に展開し、出力全体に上限を適用します。gzip ヘッダーの補助フィールドとヘッダー CRC、各メンバーの CRC-32 と ISIZE も検査します。 [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html) [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952.html)

@@ -1,0 +1,137 @@
+module der layer stdlib;
+
+enum Element { Value(Int, Int, Bool, Int, Int) }
+enum BitString { Bits(Int, String) }
+enum Prefix { Number(Int, Int) }
+
+private fn tag_number(value: String, offset: Int, limit: Int, budget: Int, acc: Int) -> Option<Prefix> effects {}
+  decreases budget;
+  requires budget >= 0;
+  ensures match (result) { Some(prefix) => match (prefix) { Number(tag, next) => tag >= 31 && offset < next && next <= limit, }, None => true, };
+{
+  let code = text.byte(value, offset);
+  let number = acc * 128 + code % 128;
+  return if (budget == 0 || offset >= limit || code < 0 || (acc == 0 && code == 128)) {
+    Option::<Prefix>.None
+  } else { if (code >= 128) { tag_number(value, offset + 1, limit, budget - 1, number) }
+    else { if (number < 31) { Option::<Prefix>.None }
+      else { Option::<Prefix>.Some(Prefix.Number(number, offset + 1)) } } };
+}
+
+private fn length_digits(value: String, offset: Int, count: Int, acc: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { acc }
+  else { length_digits(value, offset + 1, count - 1, acc * 256 + text.byte(value, offset)) };
+}
+
+private fn finish(class: Int, tag: Int, constructed: Bool, start: Int, size: Int, limit: Int) -> Option<Element> effects {}
+  decreases 0;
+  ensures match (result) { Some(item) => match (item) { Value(c, n, nested, first, end) => first == start && 0 <= first && first <= end && end <= limit, }, None => true, };
+{
+  let end = start + size;
+  return if (start < 0 || size < 0 || end > limit || (class == 0 && tag == 0)) {
+    Option::<Element>.None
+  } else { Option::<Element>.Some(Element.Value(class, tag, constructed, start, end)) };
+}
+
+private fn read_length(value: String, class: Int, tag: Int, constructed: Bool, offset: Int, limit: Int) -> Option<Element> effects {}
+  decreases 12;
+  ensures match (result) { Some(item) => match (item) { Value(c, n, nested, first, end) => offset < first && 0 <= first && first <= end && end <= limit, }, None => true, };
+{
+  let code = text.byte(value, offset);
+  let start = offset + 1;
+  let count = code - 128;
+  return if (offset >= limit || code < 0 || code == 128 || count > 8) {
+    Option::<Element>.None
+  } else { if (code < 128) {
+      finish(class, tag, constructed, start, code, limit)
+    } else { read_long_length(value, class, tag, constructed, start, count, limit) } };
+}
+
+private fn read_long_length(value: String, class: Int, tag: Int, constructed: Bool, start: Int, count: Int, limit: Int) -> Option<Element> effects {}
+  decreases count + 2;
+  requires count > 0;
+  ensures match (result) { Some(item) => match (item) { Value(c, n, nested, first, end) => start < first && 0 <= first && first <= end && end <= limit, }, None => true, };
+{
+  return if (start + count > limit || text.byte(value, start) <= 0) {
+    Option::<Element>.None
+  } else { finish_long(class, tag, constructed, start + count, length_digits(value, start, count, 0), limit) };
+}
+
+private fn finish_long(class: Int, tag: Int, constructed: Bool, start: Int, size: Int, limit: Int) -> Option<Element> effects {}
+  decreases 1;
+  ensures match (result) { Some(item) => match (item) { Value(c, n, nested, first, end) => first == start && 0 <= first && first <= end && end <= limit, }, None => true, };
+{
+  return if (size < 128) { Option::<Element>.None }
+  else { finish(class, tag, constructed, start, size, limit) };
+}
+
+fn read_at(value: String, offset: Int, limit: Int) -> Option<Element> effects {}
+  decreases 16;
+  ensures match (result) { Some(item) => match (item) { Value(class, tag, constructed, first, end) => 0 <= offset && offset < first && first <= end && end <= limit && limit <= text.length(value), }, None => true, };
+{
+  let code = text.byte(value, offset);
+  let class = code / 64;
+  let constructed = code % 64 >= 32;
+  let tag = code % 32;
+  return if (offset < 0 || limit > text.length(value) || offset >= limit || code < 0) {
+    Option::<Element>.None
+  } else { if (tag < 31) { read_length(value, class, tag, constructed, offset + 1, limit) }
+    else { match (tag_number(value, offset + 1, limit, 9, 0)) {
+        Some(prefix) => match (prefix) { Number(high, next) => read_length(value, class, high, constructed, next, limit), },
+        None => Option::<Element>.None,
+  } } };
+}
+
+fn integer_contents(value: String, first: Int, end: Int) -> Option<String> effects {} {
+  let head = text.byte(value, first);
+  let second = text.byte(value, first + 1);
+  return if (first < 0 || end <= first || end > text.length(value)
+    || (end - first > 1 && ((head == 0 && second < 128) || (head == 255 && second >= 128)))) {
+    Option::<String>.None
+  } else { Option::<String>.Some(text.slice(value, first, end)) };
+}
+
+fn boolean_contents(value: String, first: Int, end: Int) -> Option<Bool> effects {} {
+  let code = text.byte(value, first);
+  return if (first < 0 || end != first + 1 || end > text.length(value) || (code != 0 && code != 255)) {
+    Option::<Bool>.None
+  } else { Option::<Bool>.Some(code == 255) };
+}
+
+private fn zero_padding(value: Int, count: Int) -> Bool effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { true }
+  else { value % 2 == 0 && zero_padding(value / 2, count - 1) };
+}
+
+fn bit_string_contents(value: String, first: Int, end: Int) -> Option<BitString> effects {}
+  decreases 8;
+{
+  let unused = text.byte(value, first);
+  return if (first < 0 || end <= first || end > text.length(value) || unused < 0 || unused > 7
+    || (end == first + 1 && unused != 0) || !zero_padding(text.byte(value, end - 1), unused)) {
+    Option::<BitString>.None
+  } else { Option::<BitString>.Some(BitString.Bits(unused, text.slice(value, first + 1, end))) };
+}
+
+private fn scan_oid(value: String, offset: Int, count: Int) -> Bool effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { true }
+  else { if (count == 1) { text.byte(value, offset) != 128 || text.byte(value, offset - 1) >= 128 }
+    else { scan_oid(value, offset, half) && scan_oid(value, offset + half, count - half) } };
+}
+
+fn valid_oid_contents(value: String, first: Int, end: Int) -> Bool effects {}
+  decreases text.length(value) + 1;
+{
+  return first >= 0 && first < end && end <= text.length(value) && text.byte(value, first) != 128
+  && text.byte(value, end - 1) < 128 && scan_oid(value, first + 1, end - first - 1);
+}
