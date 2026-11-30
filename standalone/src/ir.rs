@@ -45,6 +45,9 @@ pub(crate) enum CommandImport {
     FileRead,
     FileWrite,
     FileReadAt,
+    FileStage,
+    FileCommit,
+    FileDiscard,
 }
 
 pub(crate) const COMMAND_FAILED: i32 = -1;
@@ -84,6 +87,9 @@ impl CommandImport {
         Self::FileRead,
         Self::FileWrite,
         Self::FileReadAt,
+        Self::FileStage,
+        Self::FileCommit,
+        Self::FileDiscard,
     ];
 
     pub(crate) fn symbol(self) -> &'static str {
@@ -112,6 +118,9 @@ impl CommandImport {
             Self::FileRead => "__amber_aot_file_read",
             Self::FileWrite => "__amber_aot_file_write",
             Self::FileReadAt => "__amber_aot_file_read_at",
+            Self::FileStage => "__amber_aot_file_stage",
+            Self::FileCommit => "__amber_aot_file_commit",
+            Self::FileDiscard => "__amber_aot_file_discard",
         }
     }
 
@@ -129,6 +138,9 @@ impl CommandImport {
             Self::FileRead => "sim.file_read",
             Self::FileWrite => "sim.file_write",
             Self::FileReadAt => "sim.file_read_at",
+            Self::FileStage => "sim.file_stage",
+            Self::FileCommit => "sim.file_commit",
+            Self::FileDiscard => "sim.file_discard",
             _ => return None,
         })
     }
@@ -150,8 +162,8 @@ impl CommandImport {
 
     pub(crate) fn argument_kinds(self) -> &'static [&'static str] {
         match self {
-            Self::FileRead => &["String"],
-            Self::FileWrite => &["String", "String"],
+            Self::FileRead | Self::FileCommit | Self::FileDiscard => &["String"],
+            Self::FileWrite | Self::FileStage => &["String", "String"],
             Self::FileReadAt => &["String", "Int", "Int"],
             Self::Clock
             | Self::Random
@@ -206,6 +218,9 @@ impl CommandImport {
                     | Self::FileRead
                     | Self::FileWrite
                     | Self::FileReadAt
+                    | Self::FileStage
+                    | Self::FileCommit
+                    | Self::FileDiscard
             )
     }
 
@@ -789,7 +804,12 @@ impl Program {
         if module.imports.values().any(|import| {
             matches!(
                 import,
-                CommandImport::FileRead | CommandImport::FileWrite | CommandImport::FileReadAt
+                CommandImport::FileRead
+                    | CommandImport::FileWrite
+                    | CommandImport::FileReadAt
+                    | CommandImport::FileStage
+                    | CommandImport::FileCommit
+                    | CommandImport::FileDiscard
             )
         }) && !matches!(
             target,

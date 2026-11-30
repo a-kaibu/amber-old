@@ -313,6 +313,15 @@ fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effe
     if (same(prefix_token.spelling, "fs") && same(member.spelling, "read_at")) {
       return file_read_at(ctx, member, after);
     }
+    if (same(prefix_token.spelling, "fs") && same(member.spelling, "stage")) {
+      return file_mutation(ctx, member, after, "String String ", "sim.file_stage", "amber.FileStage(");
+    }
+    if (same(prefix_token.spelling, "fs") && same(member.spelling, "commit")) {
+      return file_mutation(ctx, member, after, "String ", "sim.file_commit", "amber.FileCommit(");
+    }
+    if (same(prefix_token.spelling, "fs") && same(member.spelling, "discard")) {
+      return file_mutation(ctx, member, after, "String ", "sim.file_discard", "amber.FileDiscard(");
+    }
     let name = three(prefix_token.spelling, ".", member.spelling);
     return plain_term(error_at(prefix_token.start, pair("unknown qualified expression ", name)), "", "", "", member);
 }

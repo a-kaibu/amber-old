@@ -13,7 +13,7 @@ mod layout;
 use super::Value;
 #[cfg(feature = "command-runtime")]
 use super::simulation::Recording;
-use super::simulation::{EffectSources, FaultPlan, Simulation, Storage};
+use super::simulation::{EffectSources, FaultPlan, FileOutput, Simulation, Storage};
 #[cfg(feature = "command-runtime")]
 use super::{Json, decode, encode, evaluate, parse_term};
 #[cfg(feature = "command-runtime")]
@@ -416,6 +416,16 @@ impl Context<'_, '_, '_> {
                 self.text.get(words[0])?.as_ref(),
                 self.text.get(words[1])?.as_ref(),
             ),
+            Some(Import::FileStage) => self.simulation.file_output(
+                self.text.get(words[0])?.as_ref(),
+                FileOutput::Stage(self.text.get(words[1])?.as_ref()),
+            ),
+            Some(Import::FileCommit) => self
+                .simulation
+                .file_output(self.text.get(words[0])?.as_ref(), FileOutput::Commit),
+            Some(Import::FileDiscard) => self
+                .simulation
+                .file_output(self.text.get(words[0])?.as_ref(), FileOutput::Discard),
             Some(Import::Schedule) => {
                 let group = u64::try_from(self.decode_word(words[0])?)
                     .map_err(|_| "invalid scheduler group")?;

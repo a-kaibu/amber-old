@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -55,6 +56,30 @@ fn write_file(key: String, data: String) -> Bool effects { FileSystem } {
 }
 fn write_read(key: String, data: String) -> Option<String> effects { FileSystem } {
   return if (fs.write(key, data)) { fs.read(key) } else { Option::<String>.None };
+}
+fn publish_chunks(key: String, first: String, last: String) -> Bool effects { FileSystem } {
+  let started = fs.stage(key, first);
+  let continued = fs.stage(key, last);
+  let published = fs.commit(key);
+  return started && continued && published;
+}
+fn observe_staged(key: String, data: String) -> Option<String> effects { FileSystem } {
+  let staged = fs.stage(key, data);
+  return if (staged) { fs.read(key) } else { Option::<String>.None };
+}
+fn discard_staged(key: String, data: String) -> Bool effects { FileSystem } {
+  let staged = fs.stage(key, data);
+  let discarded = fs.discard(key);
+  let published = fs.commit(key);
+  return staged && discarded && !published;
+}
+fn interrupted(key: String, data: String) -> Bool effects { FileSystem } {
+  let staged = fs.stage(key, data);
+  let blocked = fs.stage("directory", data);
+  return staged && blocked;
+}
+fn commit_only(key: String) -> Bool effects { FileSystem } {
+  return fs.commit(key);
 }
 fn size(key: String) -> Int effects { FileSystem }
   ensures result >= -1;
@@ -203,6 +228,51 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
     write_trace.write_text(json.dumps(written), encoding="utf-8")
     invoke(browser_command, "--replay", write_trace, request=update_request, error="E_REPLAY_FILES")
 
+    def chunk_event(chunk):
+        return {
+            "call": "sim.file_stage",
+            "arguments": ["update", {"length": len(chunk), "sha256": hashlib.sha256(chunk).hexdigest()}],
+            "value": True,
+        }
+
+    chunk_request = request("update", "inputs.publish_chunks", {"bytes": "ff00"}, "雪")
+    chunk_record = {
+        "result": True,
+        "seed": 1,
+        "trace": [
+            chunk_event(b"\xff\x00"),
+            chunk_event("雪".encode()),
+            {"call": "sim.file_commit", "arguments": ["update"], "value": True},
+        ],
+    }
+    chunk_trace = work / "chunks.json"
+    chunk_trace.write_text(json.dumps(chunk_record), encoding="utf-8")
+    for host in hosts:
+        updated.write_bytes(b"existing file")
+        assert invoke(host, "--files", fixture, request=chunk_request) == chunk_record
+        assert updated.read_bytes() == b"\xff\x00" + "雪".encode()
+        assert invoke(host, "--files", fixture,
+                      request=request("update", "inputs.publish_chunks", "", ""))["result"] is True
+        assert updated.read_bytes() == b""
+        updated.write_bytes(b"stable")
+        assert invoke(host, "--files", fixture, request=request("update", "inputs.observe_staged", "pending"))["result"] == some("stable")
+        assert invoke(host, "--files", fixture, request=request("update", "inputs.discard_staged", "pending"))["result"] is True
+        assert invoke(host, "--files", fixture, request=request("update", "inputs.commit_only"))["result"] is False
+        invoke(host, "--files", fixture, request=request("update", "inputs.interrupted", "pending"), error="E_FILES")
+        assert updated.read_bytes() == b"stable"
+        assert not any(path.name.lower().startswith(".amber-write-") and path != output for path in work.iterdir())
+        assert invoke(host, "--files", fixture,
+                      request=request("asset", "inputs.publish_chunks", "forbidden", "data"))["result"] is False
+        assert invoke(host, "--replay", chunk_trace, request=chunk_request) == chunk_record
+        assert updated.read_bytes() == b"stable"
+    assert invoke(browser_command, "--replay", chunk_trace, request=chunk_request) == chunk_record
+    invoke(browser_command, "--replay", chunk_trace,
+           request=request("update", "inputs.publish_chunks", {"bytes": "ff01"}, "雪"), error="E_REPLAY_FILES")
+    chunk_record["trace"] = chunk_record["trace"][-1:]
+    chunk_trace.write_text(json.dumps(chunk_record), encoding="utf-8")
+    invoke(browser_command, "--replay", chunk_trace, request=request("update", "inputs.commit_only"),
+           error="E_REPLAY_FILES")
+
     trace = work / "trace.json"
     trace.write_text(json.dumps(first), encoding="utf-8")
     (work / "asset.bin").write_bytes(b"changed on disk")
@@ -244,4 +314,4 @@ fn implicit_write(key: String) -> Bool effects {} {
 """, encoding="utf-8")
     invoke(native, "check", project, error="operation requires the FileSystem effect")
 
-print("File read/write grants, bounded ranges, certificate audit and replay agree on native, Preview 3 and browser AOT")
+print("File ranges, staged writes, certificate audit and replay agree on native, Preview 3 and browser AOT")

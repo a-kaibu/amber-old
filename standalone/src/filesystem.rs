@@ -1,30 +1,80 @@
 use crate::ir::Answer;
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 pub fn atomic_write(path: &Path, data: &[u8], permissions: Option<Permissions>) -> Answer<()> {
-    let parent = containing_directory(path);
-    for attempt in 0..128 {
-        let temporary = parent.join(format!(".amber-write-{attempt}.tmp"));
-        if temporary
-            .file_name()
-            .zip(path.file_name())
-            .is_some_and(|(temporary, target)| {
-                temporary
+    let mut staged = AtomicFile::create(path, ".amber-write-")?;
+    staged.append(data)?;
+    staged.commit(permissions)
+}
+
+pub(crate) struct AtomicFile {
+    target: PathBuf,
+    temporary: Option<PathBuf>,
+    file: Option<File>,
+}
+
+impl AtomicFile {
+    #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+    pub(crate) fn stage(target: &Path) -> Answer<Self> {
+        let nonce = getrandom::u64().map_err(|error| format!("{}: {error}", target.display()))?;
+        Self::create(target, &format!(".amber-write-{nonce:016x}-"))
+    }
+
+    #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
+    pub(crate) fn stage(target: &Path) -> Answer<Self> {
+        Err(format!(
+            "{}: filesystem access is unavailable",
+            target.display()
+        ))
+    }
+
+    fn create(target: &Path, prefix: &str) -> Answer<Self> {
+        let parent = containing_directory(target);
+        for attempt in 0..128 {
+            let name = format!("{prefix}{attempt}.tmp");
+            if target.file_name().is_some_and(|target| {
+                target
                     .as_encoded_bytes()
-                    .eq_ignore_ascii_case(target.as_encoded_bytes())
-            })
-        {
-            continue;
+                    .eq_ignore_ascii_case(name.as_bytes())
+            }) {
+                continue;
+            }
+            let temporary = parent.join(name);
+            match new_file().open(&temporary) {
+                Ok(file) => {
+                    return Ok(Self {
+                        target: target.to_owned(),
+                        temporary: Some(temporary),
+                        file: Some(file),
+                    });
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(format!("{}: {error}", temporary.display())),
+            }
         }
-        let mut file = match new_file().open(&temporary) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("{}: {error}", temporary.display())),
-        };
+        Err(format!(
+            "could not reserve a temporary file in {}",
+            parent.display()
+        ))
+    }
+
+    pub(crate) fn target(&self) -> &Path {
+        &self.target
+    }
+
+    pub(crate) fn append(&mut self, data: &[u8]) -> Answer<()> {
+        self.file
+            .as_mut()
+            .expect("open stage")
+            .write_all(data)
+            .map_err(|error| format!("{}: {error}", self.target.display()))
+    }
+
+    pub(crate) fn commit(mut self, permissions: Option<Permissions>) -> Answer<()> {
+        let file = self.file.take().expect("open stage");
         let result = (|| {
-            file.write_all(data)?;
             #[cfg(not(target_os = "wasi"))]
             if let Some(permissions) = permissions {
                 file.set_permissions(permissions)?;
@@ -34,16 +84,30 @@ pub fn atomic_write(path: &Path, data: &[u8], permissions: Option<Permissions>) 
             file.sync_all()
         })();
         drop(file);
-        if let Err(error) = result.and_then(|_| fs::rename(&temporary, path)) {
-            let _ = fs::remove_file(&temporary);
-            return Err(format!("{}: {error}", path.display()));
-        }
-        return Ok(());
+        let temporary = self.temporary.as_ref().expect("stage path");
+        result
+            .and_then(|_| fs::rename(temporary, &self.target))
+            .map_err(|error| format!("{}: {error}", self.target.display()))?;
+        self.temporary = None;
+        Ok(())
     }
-    Err(format!(
-        "could not reserve a temporary file in {}",
-        parent.display()
-    ))
+
+    pub(crate) fn discard(mut self) -> Answer<()> {
+        drop(self.file.take());
+        let temporary = self.temporary.as_ref().expect("stage path");
+        fs::remove_file(temporary).map_err(|error| format!("{}: {error}", temporary.display()))?;
+        self.temporary = None;
+        Ok(())
+    }
+}
+
+impl Drop for AtomicFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if let Some(temporary) = &self.temporary {
+            let _ = fs::remove_file(temporary);
+        }
+    }
 }
 
 pub fn new_file() -> OpenOptions {

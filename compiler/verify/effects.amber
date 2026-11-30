@@ -29,11 +29,15 @@ fn file_read(ctx: Core, member: Token, open: Token) -> Term effects {} {
 }
 
 fn file_write(ctx: Core, member: Token, open: Token) -> Term effects {} {
+  return file_mutation(ctx, member, open, "String String ", "sim.file_write", "amber.FileWrite(");
+}
+
+fn file_mutation(ctx: Core, member: Token, open: Token, fields: String, name: String, go_name: String) -> Term effects {} {
   let allowed = require_effect(ctx, member, "FileSystem");
-  let args = enum_arguments(ctx, "String String ", take(ctx.source, open, "("));
+  let args = enum_arguments(ctx, fields, take(ctx.source, open, "("));
   let site = text.quote(effect_site(ctx, member));
-  let legacy = three("amber.FileWrite(", text.slice(args.go_code, 2, text.length(args.go_code)), ")");
-  return new Term(effect_code(ctx, "sim.file_write", args.go_code, legacy),
+  let legacy = three(go_name, text.slice(args.go_code, 2, text.length(args.go_code)), ")");
+  return new Term(effect_code(ctx, name, args.go_code, legacy),
     smt_unary("amber_file_write", site), "Bool", args.safe, args.next, args.state_after, args.moves);
 }
 

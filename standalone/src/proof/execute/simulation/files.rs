@@ -1,8 +1,8 @@
-use crate::filesystem::{atomic_write, containing_directory};
+use crate::filesystem::{AtomicFile, atomic_write, containing_directory};
 use crate::ir::Answer;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -29,7 +29,10 @@ enum Entry {
 }
 
 #[derive(Default)]
-pub(super) struct Files(BTreeMap<String, Entry>);
+pub(super) struct Files {
+    entries: BTreeMap<String, Entry>,
+    staged: BTreeMap<Vec<u8>, AtomicFile>,
+}
 
 impl Files {
     pub(super) fn open(path: &Path) -> Answer<Self> {
@@ -53,7 +56,10 @@ impl Files {
                 Ok((name, entry))
             })
             .collect::<Answer<_>>()?;
-        Ok(Self(entries))
+        Ok(Self {
+            entries,
+            ..Self::default()
+        })
     }
 
     pub(super) fn read_at(&self, name: &[u8], offset: u64, limit: u64) -> Answer<Option<Vec<u8>>> {
@@ -78,27 +84,73 @@ impl Files {
     }
 
     pub(super) fn write(&self, name: &[u8], data: &[u8]) -> Answer<bool> {
-        let Some(Entry::Output(path) | Entry::Update(path)) = self.entry(name) else {
+        let Some(path) = self.output(name) else {
             return Ok(false);
         };
-        let permissions = match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
-            Ok(_) => {
-                return Err(format!(
-                    "E_FILES: {}: expected a regular file",
-                    path.display()
-                ));
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(format!("E_FILES: {}: {error}", path.display())),
-        };
-        atomic_write(path, data, permissions).map_err(|error| format!("E_FILES: {error}"))?;
+        atomic_write(path, data, output_permissions(path)?).map_err(file_error)?;
         Ok(true)
     }
 
-    fn entry(&self, name: &[u8]) -> Option<&Entry> {
-        self.0.get(str::from_utf8(name).ok()?)
+    pub(super) fn stage(&mut self, name: &[u8], data: &[u8]) -> Answer<bool> {
+        if !self.staged.contains_key(name) {
+            let Some(path) = self.output(name) else {
+                return Ok(false);
+            };
+            output_permissions(path)?;
+            let file = AtomicFile::stage(path).map_err(file_error)?;
+            self.staged.insert(name.to_vec(), file);
+        }
+        let file = self.staged.get_mut(name).expect("staged output");
+        if let Err(error) = file.append(data) {
+            self.staged.remove(name);
+            return Err(file_error(error));
+        }
+        Ok(true)
     }
+
+    pub(super) fn commit(&mut self, name: &[u8]) -> Answer<bool> {
+        let Some(file) = self.staged.remove(name) else {
+            return Ok(false);
+        };
+        let permissions = output_permissions(file.target())?;
+        file.commit(permissions).map_err(file_error)?;
+        Ok(true)
+    }
+
+    pub(super) fn discard(&mut self, name: &[u8]) -> Answer<bool> {
+        let Some(file) = self.staged.remove(name) else {
+            return Ok(false);
+        };
+        file.discard().map_err(file_error)?;
+        Ok(true)
+    }
+
+    fn output(&self, name: &[u8]) -> Option<&Path> {
+        match self.entry(name) {
+            Some(Entry::Output(path) | Entry::Update(path)) => Some(path),
+            _ => None,
+        }
+    }
+
+    fn entry(&self, name: &[u8]) -> Option<&Entry> {
+        self.entries.get(str::from_utf8(name).ok()?)
+    }
+}
+
+fn output_permissions(path: &Path) -> Answer<Option<Permissions>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata.permissions())),
+        Ok(_) => Err(format!(
+            "E_FILES: {}: expected a regular file",
+            path.display()
+        )),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("E_FILES: {}: {error}", path.display())),
+    }
+}
+
+fn file_error(error: String) -> String {
+    format!("E_FILES: {error}")
 }
 
 fn read_range(path: &Path, offset: u64, limit: u64) -> std::io::Result<Vec<u8>> {

@@ -4,6 +4,7 @@ use num_bigint::{BigInt, Sign};
 use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -198,12 +199,19 @@ struct Nodes {
     messages: Vec<Message>,
 }
 
+pub(super) enum FileOutput<'a> {
+    Stage(&'a [u8]),
+    Commit,
+    Discard,
+}
+
 pub(super) struct Simulation<'a> {
     clock: Clock,
     random_source: Random,
     network: Network,
     udp: Option<Udp>,
     files: Files,
+    replayed_stages: BTreeSet<Vec<u8>>,
     time: BigInt,
     random: u32,
     scheduler: u32,
@@ -274,6 +282,7 @@ impl<'a> Simulation<'a> {
                 .map(Files::open)
                 .transpose()?
                 .unwrap_or_default(),
+            replayed_stages: BTreeSet::new(),
             time: CLOCK_EPOCH.into(),
             random: seed,
             scheduler: seed ^ 0x9e3779b9,
@@ -452,6 +461,18 @@ impl<'a> Simulation<'a> {
             };
             return self.file_write(key, data);
         }
+        match (name, args.as_slice()) {
+            ("sim.file_stage", [Value::Text(key), Value::Text(data)]) => {
+                return self.file_output(key, FileOutput::Stage(data));
+            }
+            ("sim.file_commit", [Value::Text(key)]) => {
+                return self.file_output(key, FileOutput::Commit);
+            }
+            ("sim.file_discard", [Value::Text(key)]) => {
+                return self.file_output(key, FileOutput::Discard);
+            }
+            _ => {}
+        }
         let arguments = args.iter().map(scalar_json).collect::<Answer<Vec<_>>>()?;
         let ints = args
             .into_iter()
@@ -610,6 +631,51 @@ impl<'a> Simulation<'a> {
             self.files.write(key, data)?
         };
         self.record(EFFECT, arguments, json!(wrote));
+        Ok(Value::Bool(wrote))
+    }
+
+    pub(super) fn file_output(&mut self, key: &[u8], output: FileOutput<'_>) -> Answer<Value> {
+        let mut arguments = vec![crate::text::to_json(key)];
+        let call = match output {
+            FileOutput::Stage(data) => {
+                arguments.push(json!({
+                    "length": data.len(),
+                    "sha256": format!("{:x}", Sha256::digest(data)),
+                }));
+                "sim.file_stage"
+            }
+            FileOutput::Commit => "sim.file_commit",
+            FileOutput::Discard => "sim.file_discard",
+        };
+        let wrote = if self.expected.is_some() {
+            let invalid = || format!("E_REPLAY_FILES: missing or invalid {call}");
+            let wrote = self
+                .recorded_value(call, &arguments)
+                .and_then(Json::as_bool)
+                .ok_or_else(invalid)?;
+            match output {
+                FileOutput::Stage(_) if wrote => {
+                    self.replayed_stages.insert(key.to_vec());
+                }
+                FileOutput::Stage(_) if self.replayed_stages.contains(key) => {
+                    return Err(invalid());
+                }
+                FileOutput::Stage(_) => {}
+                FileOutput::Commit | FileOutput::Discard => {
+                    if self.replayed_stages.remove(key) != wrote {
+                        return Err(invalid());
+                    }
+                }
+            }
+            wrote
+        } else {
+            match output {
+                FileOutput::Stage(data) => self.files.stage(key, data)?,
+                FileOutput::Commit => self.files.commit(key)?,
+                FileOutput::Discard => self.files.discard(key)?,
+            }
+        };
+        self.record(call, arguments, json!(wrote));
         Ok(Value::Bool(wrote))
     }
 
