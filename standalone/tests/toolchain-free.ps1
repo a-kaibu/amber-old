@@ -100,6 +100,12 @@ try {
     Assert-SameFile 'native.ir' 'wasi.ir'
     Write-Output 'The Windows and Preview 3 compilers rebuilt each other byte-for-byte.'
 
+    $null = Invoke-Amber $native @('link-compiler', 'compiler.amber', $native, 'legacy.exe') -ExpectedExit 1 -ExpectedError 'E_RUNTIME_TEMPLATE'
+    $null = Invoke-Amber $wasi @('link-compiler', 'compiler.amber', 'amber-from-native.wasm', 'legacy.wasm') -ExpectedExit 1 -ExpectedError 'E_RUNTIME_TEMPLATE'
+    if ((Test-Path -LiteralPath 'legacy.exe') -or (Test-Path -LiteralPath 'legacy.wasm')) {
+        throw 'A compact compiler accepted an interpreted compiler image.'
+    }
+
     Copy-Item -LiteralPath 'compiler.amber' -Destination 'changed-compiler.amber'
     Add-Content -LiteralPath 'changed-compiler.amber' -Value @'
 
@@ -121,6 +127,14 @@ fn self_compile_probe() -> String effects {} { return ""; }
     Assert-SameFile 'changed.ir' 'changed-native.ir'
     Assert-SameFile 'changed-native.ir' 'changed-wasi.ir'
     Write-Output 'The edited compiler reached the same fixed point through both AOT backends.'
+
+    $cachedBuild = @('build', 'billing', '--aot', '--target', $WindowsTarget, '--artifact-cache', 'artifact-cache', '-o')
+    $null = Invoke-Amber $native ($cachedBuild + 'cached-original.exe')
+    $null = Invoke-Amber './changed.exe' ($cachedBuild + 'cached-edited.exe')
+    if (@(Get-ChildItem -LiteralPath 'artifact-cache' -Filter '*.artifact').Count -ne 2) {
+        throw 'The two compiler images must have distinct artifact cache entries.'
+    }
+    Assert-SameFile 'cached-original.exe' 'cached-edited.exe'
 
     foreach ($target in $WindowsTarget, 'wasm32-wasip3') {
         $suffix = if ($target -eq $WindowsTarget) { '.exe' } else { '.wasm' }

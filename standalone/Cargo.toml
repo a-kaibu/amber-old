@@ -9,6 +9,7 @@ browser = []
 application-runtime = []
 command-runtime = []
 compiler-runtime = []
+compact-compiler = ["compiler-runtime"]
 wasi-command-runtime = ["command-runtime"]
 wasi-command-network = ["wasi-command-runtime"]
 

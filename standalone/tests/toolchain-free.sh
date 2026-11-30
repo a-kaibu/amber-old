@@ -33,6 +33,11 @@ native self-compile compiler.amber native.ir --require-aot
 wasm self-compile compiler.amber wasi.ir --require-aot
 cmp compiler.ir native.ir
 cmp native.ir wasi.ir
+if native link-compiler compiler.amber amber.from-wasi legacy 2>legacy.err; then
+    exit 1
+fi
+grep -q E_RUNTIME_TEMPLATE legacy.err
+test ! -e legacy
 
 for target in x86_64-linux wasm32-wasip3; do
     output=billing-$target

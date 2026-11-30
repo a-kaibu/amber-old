@@ -5,10 +5,14 @@ param(
     [Parameter(Mandatory)]
     [string] $Output,
     [switch] $CommandRuntime,
-    [switch] $Network
+    [switch] $Network,
+    [switch] $Compact
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CommandRuntime -and $Compact) {
+    throw '-Compact requires a compiler template.'
+}
 if ($Network -and (!$CommandRuntime -or $Target -ne 'wasm32-wasip3')) {
     throw '-Network requires the wasm32-wasip3 command runtime.'
 }
@@ -22,7 +26,8 @@ $features = if ($Network) {
 } elseif ($CommandRuntime) {
     if ($browser) { 'command-runtime,browser' } else { 'wasi-command-runtime' }
 } else {
-    if ($browser) { 'compiler-runtime,browser' } else { 'compiler-runtime' }
+    $compilerFeature = if ($Compact) { 'compact-compiler' } else { 'compiler-runtime' }
+    if ($browser) { "$compilerFeature,browser" } else { $compilerFeature }
 }
 $stub = $null
 try {

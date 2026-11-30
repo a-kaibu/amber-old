@@ -36,7 +36,7 @@ impl<'a> Cache<'a> {
             program,
             explicit_aot,
             entry,
-            compiler: Sha256::digest(seed::embedded()?).into(),
+            compiler: seed::compiler_identity()?,
         })
     }
 

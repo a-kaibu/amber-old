@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
-if [ "$#" -ne 2 ]; then
-    echo "usage: sh standalone/build-compiler-template.sh TARGET OUTPUT" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || { [ "$#" -eq 3 ] && [ "$3" != "--compact" ]; }; then
+    echo "usage: sh standalone/build-compiler-template.sh TARGET OUTPUT [--compact]" >&2
     exit 1
 fi
 directory=$(cd "$(dirname "$0")" && pwd)
@@ -9,6 +9,9 @@ temporary=$(mktemp -d)
 trap 'rm -f "$temporary/stub.o"; rmdir "$temporary"' EXIT
 target_dir=${CARGO_TARGET_DIR:-"$directory/target"}
 features=compiler-runtime
+if [ "${3:-}" = "--compact" ]; then
+    features=compact-compiler
+fi
 
 case "$1" in
     x86_64-linux)
@@ -39,7 +42,7 @@ case "$1" in
         ;;
     wasm32-browser)
         target=wasm32-unknown-unknown
-        features=compiler-runtime,browser
+        features="$features,browser"
         set -- "$2" amber-standalone.wasm
         ;;
     *)

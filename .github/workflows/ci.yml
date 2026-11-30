@@ -1875,6 +1875,13 @@ jobs:
           pattern: amber-application-runtime-*
           merge-multiple: true
           path: runtime-inputs
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-standalone-${{ matrix.platform }}
+          path: build/bootstrap
+      - name: Unpack the bootstrap compiler on native Unix
+        if: runner.os != 'Windows' && matrix.target != 'wasm32-wasip3'
+        run: tar -xzf 'build/bootstrap/amber-standalone-${{ matrix.platform }}.tar.gz' -C build/bootstrap
       - run: rustup toolchain install 1.100.0 --profile minimal --target ${{ matrix.target }}
       - name: Build the bundled AOT compiler template
         if: runner.os != 'Windows'
@@ -1885,7 +1892,7 @@ jobs:
         run: |
           set -eu
           mkdir -p build
-          sh standalone/build-compiler-template.sh '${{ matrix.aot_target }}' 'build/compiler-template${{ matrix.suffix }}'
+          sh standalone/build-compiler-template.sh '${{ matrix.aot_target }}' 'build/compiler-template${{ matrix.suffix }}' --compact
       - name: Build the bundled PE compiler template
         if: runner.os == 'Windows'
         shell: pwsh
@@ -1894,18 +1901,19 @@ jobs:
           AMBER_RUNTIME_BUNDLE_DIR: ${{ github.workspace }}/runtime-inputs
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
-          ./standalone/build-windows-template.ps1 '${{ matrix.aot_target }}' build/compiler-template.exe
+          ./standalone/build-windows-template.ps1 '${{ matrix.aot_target }}' build/compiler-template.exe -Compact
       - name: Exercise AOT proof checking, commands and replay on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python standalone/tests/compiler-native.py build/compiler-template.exe build/compiler-template.exe '${{ matrix.aot_target }}'
+        run: python standalone/tests/compiler-native.py build/bootstrap/amber-standalone.exe build/compiler-template.exe '${{ matrix.aot_target }}'
       - name: Self-compile with bundled runtimes and build all seven targets
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Force build/portable | Out-Null
-          $seed = 'build/compiler-template${{ matrix.suffix }}'
+          $seed = 'build/bootstrap/amber-standalone${{ matrix.suffix }}'
+          $template = 'build/compiler-template${{ matrix.suffix }}'
           $next = 'build/portable/amber-standalone${{ matrix.suffix }}'
           $tool = "./$seed"
           $start = @()
@@ -1917,7 +1925,7 @@ jobs:
           }
           $env:Path = ''
           & $tool @start assemble compiler build/compiler.amber
-          & $tool @start link-compiler build/compiler.amber $seed $next --aot
+          & $tool @start link-compiler build/compiler.amber $template $next --aot
           if ($start.Count -eq 0) {
             $tool = "./$next"
           } else {
@@ -1926,6 +1934,8 @@ jobs:
           $again = 'build/again${{ matrix.suffix }}'
           & $tool @start link-compiler build/compiler.amber $next $again --aot
           if ((Get-FileHash $next).Hash -ne (Get-FileHash $again).Hash) { exit 1 }
+          & $tool @start self-compile build/compiler.amber build/portable-compiler.ir --require-aot
+          if ((Get-FileHash build/portable-compiler.ir).Hash -ne (Get-FileHash standalone/seed/compiler.ir).Hash) { exit 1 }
           & $tool @start check examples/billing
           & $tool @start build examples/certified --target x86_64-linux --target aarch64-linux --target aarch64-macos --target x86_64-windows --target aarch64-windows --target wasm32-wasip3 --target wasm32-browser --out-dir build/portable-apps
           if (@(Get-ChildItem build/portable-apps -File).Count -ne 7) { exit 1 }

@@ -75,8 +75,7 @@ pub(crate) fn link(image: &[u8], template: Vec<u8>, compiler: &Program) -> Answe
     };
     let mut bytes = COMPILER_COMMAND.to_vec();
     serde_json::to_writer(&mut bytes, &descriptor).map_err(|error| error.to_string())?;
-    // The compiled compiler needs no interpreter image in the old seed slot.
-    let template = crate::seed::link(template, COMPILER_COMMAND)?;
+    let template = crate::seed::prepare_aot(template)?;
     let encoder = aot::Encoder {
         compiler,
         cache: None,

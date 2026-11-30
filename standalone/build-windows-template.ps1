@@ -6,16 +6,21 @@ param(
     [string] $Output,
     [ValidateSet('msvc', 'gnullvm')]
     [string] $RustAbi = 'msvc',
-    [switch] $CommandRuntime
+    [switch] $CommandRuntime,
+    [switch] $Compact
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CommandRuntime -and $Compact) {
+    throw '-Compact requires a compiler template.'
+}
 $architecture = $Target.Split('-')[0]
 $rustTarget = "$architecture-pc-windows-$RustAbi"
 $cargoTargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else {
     Join-Path $PSScriptRoot 'target'
 }
 $features = 'compiler-runtime'
+if ($Compact) { $features = 'compact-compiler' }
 # Keep space for the additional executable section in the PE headers.
 $rustFlags = @('-C', 'target-feature=+crt-static')
 if ($RustAbi -eq 'gnullvm') {

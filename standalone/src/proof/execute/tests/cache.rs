@@ -19,7 +19,7 @@ impl<'a> Cache<'a> {
             .map_err(|error| format!("E_TEST_CACHE: {}: {error}", directory.display()))?;
         Ok(Self {
             directory,
-            compiler: Sha256::digest(crate::seed::embedded()?).into(),
+            compiler: crate::seed::compiler_identity()?,
         })
     }
 

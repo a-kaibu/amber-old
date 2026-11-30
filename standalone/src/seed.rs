@@ -1,4 +1,6 @@
+use crate::ir::command_text::COMPILER_COMMAND;
 use crate::ir::{Answer, Program};
+use sha2::{Digest, Sha256};
 #[cfg(not(feature = "command-runtime"))]
 use std::hint::black_box;
 
@@ -8,7 +10,7 @@ mod slots;
 mod target;
 
 pub use runtime_bundle::embedded_template;
-use slots::{APPLICATION_PREFIX, CAPACITY, COMPILER_PREFIX, SUFFIX, slot_size};
+use slots::{APPLICATION_PREFIX, CAPACITY, COMPILER_PREFIX, SUFFIX, slot_size, slot_size_for};
 
 #[cfg(not(feature = "command-runtime"))]
 const SLOT_PREFIX: &[u8] = if cfg!(feature = "application-runtime") {
@@ -17,9 +19,27 @@ const SLOT_PREFIX: &[u8] = if cfg!(feature = "application-runtime") {
     COMPILER_PREFIX
 };
 #[cfg(not(feature = "command-runtime"))]
-const SLOT_SIZE: usize = slot_size(SLOT_PREFIX);
-#[cfg(not(any(feature = "command-runtime", feature = "application-runtime")))]
+const EMBEDDED_CAPACITY: usize = if cfg!(all(
+    feature = "compact-compiler",
+    not(feature = "application-runtime")
+)) {
+    COMPILER_COMMAND.len()
+} else {
+    CAPACITY
+};
+#[cfg(not(feature = "command-runtime"))]
+const SLOT_SIZE: usize = slot_size_for(SLOT_PREFIX, EMBEDDED_CAPACITY);
+#[cfg(not(any(
+    feature = "command-runtime",
+    feature = "application-runtime",
+    feature = "compact-compiler"
+)))]
 const SEED: &[u8] = include_bytes!("../seed/compiler.ir");
+#[cfg(all(
+    feature = "compact-compiler",
+    not(any(feature = "command-runtime", feature = "application-runtime"))
+))]
+const SEED: &[u8] = COMPILER_COMMAND;
 #[cfg(all(feature = "application-runtime", not(feature = "command-runtime")))]
 const SEED: &[u8] = slots::UNLINKED_APPLICATION;
 
@@ -29,11 +49,11 @@ static LINKED_IMAGE: [u8; SLOT_SIZE] = initial_template();
 
 #[cfg(not(feature = "command-runtime"))]
 const fn initial_template() -> [u8; SLOT_SIZE] {
-    assert!(SEED.len() <= CAPACITY);
+    assert!(SEED.len() <= EMBEDDED_CAPACITY);
     let mut block = [0xff; SLOT_SIZE];
     let (prefix, rest) = block.split_at_mut(SLOT_PREFIX.len());
     let (size, rest) = rest.split_at_mut(4);
-    let (payload, suffix) = rest.split_at_mut(CAPACITY);
+    let (payload, suffix) = rest.split_at_mut(EMBEDDED_CAPACITY);
     let (seed, _) = payload.split_at_mut(SEED.len());
     prefix.copy_from_slice(SLOT_PREFIX);
     size.copy_from_slice(&(SEED.len() as u32).to_le_bytes());
@@ -45,11 +65,23 @@ const fn initial_template() -> [u8; SLOT_SIZE] {
 pub fn compiler() -> Answer<Program> {
     let image = embedded()?;
     #[cfg(feature = "compiler-runtime")]
-    if image == crate::ir::command_text::COMPILER_COMMAND {
+    if image == COMPILER_COMMAND {
         let linked = crate::proof::linked_compiler()?.ok_or("missing linked compiler code")?;
         return Ok(Program::linked(linked));
     }
     Program::read(image)
+}
+
+pub(crate) fn compiler_identity() -> Answer<[u8; 32]> {
+    let image = embedded()?;
+    #[cfg(feature = "compiler-runtime")]
+    if image == COMPILER_COMMAND
+        && let Some(linked) = crate::proof::linked_compiler()?
+        && let Some(digest) = linked.image_sha256
+    {
+        return Ok(digest);
+    }
+    Ok(Sha256::digest(image).into())
 }
 
 #[cfg(not(feature = "command-runtime"))]
@@ -65,6 +97,24 @@ pub fn embedded() -> Answer<&'static [u8]> {
 
 pub fn link(executable: Vec<u8>, compiled: &[u8]) -> Answer<Vec<u8>> {
     install(executable, compiled, &[COMPILER_PREFIX])
+}
+
+pub(crate) fn prepare_aot(executable: Vec<u8>) -> Answer<Vec<u8>> {
+    let size = slot_size_for(COMPILER_PREFIX, COMPILER_COMMAND.len());
+    let mut compact = executable.windows(size).filter(|block| {
+        block.starts_with(COMPILER_PREFIX)
+            && block.ends_with(SUFFIX)
+            && image(block, COMPILER_PREFIX.len()).is_ok_and(|marker| marker == COMPILER_COMMAND)
+    });
+    if compact.next().is_none() {
+        return link(executable, COMPILER_COMMAND);
+    }
+    if compact.next().is_some() {
+        return Err(
+            "E_RUNTIME_TEMPLATE: template has multiple compact compiler image markers".into(),
+        );
+    }
+    Ok(executable)
 }
 
 fn install(mut executable: Vec<u8>, compiled: &[u8], prefixes: &[&[u8]]) -> Answer<Vec<u8>> {
@@ -121,7 +171,7 @@ pub fn template_name(target: &str) -> Answer<&'static str> {
 fn image(block: &[u8], prefix_size: usize) -> Answer<&[u8]> {
     let payload = prefix_size + 4;
     let len = u32::from_le_bytes(block[prefix_size..payload].try_into().unwrap()) as usize;
-    if len == 0 || len > CAPACITY {
+    if len == 0 || len > block.len() - payload - SUFFIX.len() {
         return Err("invalid length in the linked Amber image".into());
     }
     Ok(&block[payload..payload + len])

@@ -5,7 +5,11 @@ pub(super) const CAPACITY: usize = 4 * 1024 * 1024;
 pub(super) const UNLINKED_APPLICATION: &[u8] = b"amber-unlinked-application\n";
 
 pub(super) const fn slot_size(prefix: &[u8]) -> usize {
-    prefix.len() + 4 + CAPACITY + SUFFIX.len()
+    slot_size_for(prefix, CAPACITY)
+}
+
+pub(super) const fn slot_size_for(prefix: &[u8], capacity: usize) -> usize {
+    prefix.len() + 4 + capacity + SUFFIX.len()
 }
 
 pub(super) const RUNTIMES: &[(&str, &str)] = &[
