@@ -1974,6 +1974,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - uses: actions/download-artifact@v4
         with:
           name: amber-portable-${{ matrix.arch }}-windows
@@ -1996,3 +1999,11 @@ jobs:
             -Wasmtime "build/$release/wasmtime.exe" `
             -WindowsTarget '${{ matrix.arch }}-windows' `
             -WorkDirectory (Join-Path $env:RUNNER_TEMP 'amber-clean-room')
+      - name: Run proof, gate and lock recovery regressions on Windows
+        shell: pwsh
+        run: |
+          $release = 'wasmtime-v51.0.0-${{ matrix.arch }}-windows'
+          python standalone/tests/review-regressions.py `
+            build/distribution/windows/amber-standalone.exe `
+            "build/$release/wasmtime.exe" `
+            build/distribution/preview3/amber-standalone.wasm
