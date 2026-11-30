@@ -75,6 +75,8 @@ x86-64 Linux の `--aot` は、整数を引数に取り、整数・真偽値・�
 
 `"trace":true` で出力した記録は、通常版と AOT 版のどちらでも `--replay FILE` で再生できます。再生時は記録された初期ストレージ・時計・乱数を使い、実行したエフェクトの順序、引数、値と最終結果を照合します。再生中のストレージはメモリ上に保持します。
 
+WASI Preview 3 上のコンパイラから Linux や macOS 向けの実行ファイルを生成した場合は、ホスト側で `chmod +x OUTPUT` を実行します。実行許可の設定にはホストのファイルシステム API を使います。[WASI 0.3 のファイルシステム仕様](https://github.com/WebAssembly/WASI/blob/v0.3.0/proposals/filesystem/wit/types.wit)
+
 ```amber
 module command layer app;
 type Balance = Int where self >= 0 && self <= 1000000;
