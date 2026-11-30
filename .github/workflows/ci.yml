@@ -31,6 +31,8 @@ jobs:
         run: python3 standalone/tests/file-effects.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Audit and run arbitrary-precision arithmetic on three backends
         run: python3 standalone/tests/stdlib-big.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
+      - name: Audit and run CRC-32 and Adler-32 on three backends
+        run: python3 standalone/tests/stdlib-checksum.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Compare self-compilation with no toolchain on PATH
         run: |
           set -eu

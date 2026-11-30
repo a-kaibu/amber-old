@@ -348,6 +348,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `big.gcd(left, right)` は符号付きの任意精度整数を受け取り、非負の最大公約数を返します。片方がゼロなら、もう片方の絶対値が結果です。`stdlib` で `big` を選ぶと、絶対値の計算に使う `math` も読み込みます。`big.pow(base, exponent)` と `big.mod_pow(base, exponent, modulus)` は、指数を半分にしながら平方を使って計算します。指数は非負で、剰余累乗の法は正である必要があります。指数がゼロなら `pow` は 1、`mod_pow` は 1 を法で割った剰余を返します。剰余累乗の結果は 0 以上かつ法未満であることを契約で検証します。
 
+`checksum.crc32(value)` と `checksum.adler32(value)` は、任意のバイト列から IEEE CRC-32 と Adler-32 を計算します。`crc32_update(previous, chunk)` と `adler32_update(previous, chunk)` には前回の戻り値を渡して続きを処理できます。初回の状態はそれぞれ 0 と 1 で、空のチャンクで更新しても状態は変わりません。`AdlerState` は上下の 16 ビットがそれぞれ 65521 未満の整数です。状態の範囲、空チャンクの結果、範囲走査の停止性を検証します。
+
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
 
 `strings` は空文字を判定する `is_empty`、空文字に既定値を使う `or_else`、真偽値を変換する `bool_text` と `parse_bool` を提供します。`parse_bool` が受け付ける表記は `"true"` と `"false"` です。

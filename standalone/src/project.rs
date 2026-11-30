@@ -267,6 +267,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "byteorder" => Ok(include_bytes!("../../stdlib/byteorder.amber").as_slice()),
             "bytes" => Ok(include_bytes!("../../stdlib/bytes.amber").as_slice()),
             "cbor" => Ok(include_bytes!("../../stdlib/cbor.amber").as_slice()),
+            "checksum" => Ok(include_bytes!("../../stdlib/checksum.amber").as_slice()),
             "collections" => Ok(include_bytes!("../../stdlib/collections.amber").as_slice()),
             "decimal" => Ok(include_bytes!("../../stdlib/decimal.amber").as_slice()),
             "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
