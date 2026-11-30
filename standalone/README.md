@@ -273,6 +273,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `strings` は空文字を判定する `is_empty`、空文字に既定値を使う `or_else`、真偽値を変換する `bool_text` と `parse_bool` を提供します。`parse_bool` が受け付ける表記は `"true"` と `"false"` です。
 
+`strings.first_byte` は空の列なら `None`、それ以外なら先頭のバイト値を `Some` で返します。`strings.split_at(value, cut)` は 0 からバイト長までの位置で列を分けます。返した二つの列の長さと、連結すると元に戻ることを契約で検証します。
+
 `decimal.Fixed2` は、100 分の 1 単位までの数を任意精度整数で表します。`from_parts(whole, fraction)` は `whole * 100 + fraction` を保存し、`fraction` の範囲を `Index<100>` で検証します。たとえば `-1.25` は整数部 `-2` と小数部 `75` に分解されます。`add` は同じ単位で正確に加算します。
 
 `byteorder` は、2 または 4 要素の `Vector<Byte, N>` と符号なし 16 または 32 ビット整数を相互に変換します。`read_u16_be`、`write_u16_be` などの末尾 `be` はビッグエンディアン、`le` はリトルエンディアンです。バイトが 0 から 255 に収まることと、変換前後で表す整数が等しいことを契約で検証します。

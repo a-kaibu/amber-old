@@ -522,12 +522,16 @@ jobs:
               let ordered = collections.ordered_pair(9, 4);
               let reversed = collections.swap::<Int>(ordered);
               let flags = collections.swap::<Bool>(Vector::<Bool, 2>.Items(false, true));
+              let text_parts = strings.split_at("雪😀", 3);
+              let split_ok = match text_parts { Both(head, tail) => head == "雪" && tail == "😀" };
               return math.abs(-15) == 15 && math.min(5, 9) == 5 && math.max(5, 9) == 9
                   && math.clamp(50, 0, 40) == 40 && collections.first::<Int>(reversed) == 9
                   && collections.second::<Int>(reversed) == 4 && collections.first::<Bool>(flags)
                   && strings.or_else("", "雪") == "雪"
                   && strings.parse_bool(strings.bool_text(false)) == Option::<Bool>.Some(false)
-                  && strings.parse_bool("True") == Option::<Bool>.None;
+                  && strings.parse_bool("True") == Option::<Bool>.None
+                  && split_ok && strings.first_byte("雪") == Option::<Int>.Some(233)
+                  && strings.first_byte("") == Option::<Int>.None;
           }
           EOF
           PATH= "$amber" certify "$project" build/math-native.proof.json

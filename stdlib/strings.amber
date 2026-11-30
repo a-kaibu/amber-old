@@ -25,3 +25,24 @@ fn parse_bool(value: String) -> Option<Bool> effects {}
     return if value == bool_text(true) { Option::<Bool>.Some(true) }
         else { if value == bool_text(false) { Option::<Bool>.Some(false) } else { Option::<Bool>.None } };
 }
+
+fn first_byte(value: String) -> Option<Int> effects {}
+    ensures result == if text.length(value) == 0 { Option::<Int>.None }
+        else { Option::<Int>.Some(text.byte(value, 0)) };
+    ensures match result { Some(byte) => byte >= 0 && byte <= 255, None => true };
+{
+    let byte = text.byte(value, 0);
+    return if byte == -1 { Option::<Int>.None } else { Option::<Int>.Some(byte) };
+}
+
+fn split_at(value: String, cut: Int) -> Pair<String, String> effects {}
+    requires cut >= 0;
+    requires cut <= text.length(value);
+    ensures match result {
+        Both(head, tail) => text.length(head) == cut
+            && text.length(tail) == text.length(value) - cut && head + tail == value,
+    };
+{
+    return Pair::<String, String>.Both(text.slice(value, 0, cut),
+        text.slice(value, cut, text.length(value)));
+}
