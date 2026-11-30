@@ -337,7 +337,7 @@ pub fn counterexample(message: &str) -> Option<BTreeMap<&str, serde_json::Value>
         return None;
     };
     let mut values = BTreeMap::new();
-    for definition in &definitions {
+    for definition in definitions.iter() {
         let Ok(("define-fun", [Expr::Atom(name), Expr::List(args), Expr::Atom(sort), value])) =
             definition.prefix()
         else {

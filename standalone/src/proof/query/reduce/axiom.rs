@@ -104,8 +104,8 @@ fn replace<'a>(
             items
                 .iter()
                 .map(|item| replace(item, function, binders, found))
-                .collect::<Answer<_>>()
-                .map(Expr::List)
+                .collect::<Answer<Vec<_>>>()
+                .map(|items| Expr::List(Rc::new(items)))
         }
     }
 }

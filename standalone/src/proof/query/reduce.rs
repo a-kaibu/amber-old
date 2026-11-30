@@ -1,8 +1,8 @@
-use super::{Expr, Sort, Tokens, division, expression, parse_term, text};
+use super::{Expr, Sort, Tokens, division, parse_expression, parse_term, shared, text};
 use crate::ir::Answer;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -150,6 +150,27 @@ enum Group {
 
 type Scope<'a> = BTreeMap<&'a str, Value>;
 
+#[derive(Default)]
+struct SharedValues<'a> {
+    values: HashMap<shared::ListId<'a>, Value>,
+    bytes: usize,
+}
+
+impl<'a> SharedValues<'a> {
+    fn remember(&mut self, id: shared::ListId<'a>, value: &Value) {
+        const MAX_BYTES: usize = 8 * 1024 * 1024;
+        let scalar = match value {
+            Value::Scalar(scalar) | Value::Text(scalar) => scalar,
+            _ => return,
+        };
+        let bytes = scalar.code.len() + 128;
+        if self.bytes + bytes <= MAX_BYTES {
+            self.values.insert(id, value.clone());
+            self.bytes += bytes;
+        }
+    }
+}
+
 struct Lowering<'a> {
     declarations: BTreeMap<&'a str, Declaration<'a>>,
     contracts: BTreeMap<&'a str, axiom::Contract<'a>>,
@@ -164,6 +185,7 @@ struct Lowering<'a> {
     fixed_divisions: Vec<division::FixedCell>,
     dynamic_divisions: Vec<division::Cell>,
     assertions: Vec<Scalar>,
+    shared: Option<SharedValues<'a>>,
     fuel: usize,
     bound_depth: usize,
     bound_index: usize,
@@ -197,11 +219,16 @@ pub(super) enum Mode {
     Bounds,
     AffineTables,
     BoundedText,
+    SharedTerms,
 }
 
 impl Mode {
+    fn bounded_text(&self) -> bool {
+        matches!(self, Self::BoundedText | Self::SharedTerms)
+    }
+
     fn piecewise_tables(&self) -> bool {
-        matches!(self, Self::AffineTables | Self::BoundedText)
+        *self == Self::AffineTables || self.bounded_text()
     }
 }
 
@@ -209,8 +236,10 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let mut parser = Tokens { remainder: text }.peekable();
     let mut forms = Vec::new();
+    let use_sharing = mode == Mode::SharedTerms;
+    let mut lists = use_sharing.then(shared::Lists::default);
     while parser.peek().is_some() {
-        forms.push(expression(&mut parser, 0)?);
+        forms.push(parse_expression(&mut parser, 0, &mut lists)?);
     }
     let mut lowering = Lowering {
         declarations: BTreeMap::new(),
@@ -226,6 +255,7 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
         fixed_divisions: Vec::new(),
         dynamic_divisions: Vec::new(),
         assertions: Vec::new(),
+        shared: use_sharing.then(SharedValues::default),
         fuel: MAX_TERMS,
         bound_depth: 0,
         bound_index: 0,
@@ -247,6 +277,12 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
 
 impl<'a> Lowering<'a> {
     fn form(&mut self, form: &'a Expr<'a>) -> Answer<()> {
+        // Declarations and contract registrations can change between forms.
+        // Within one form the same closed expression has the same value.
+        if let Some(shared) = &mut self.shared {
+            shared.values.clear();
+            shared.bytes = 0;
+        }
         match form.prefix()? {
             ("set-option", [_, _]) => Ok(()),
             ("declare-datatypes", [declarations, bodies]) => self.data.read(declarations, bodies),
@@ -276,7 +312,7 @@ impl<'a> Lowering<'a> {
             ),
             ("define-fun", [name, Expr::List(args), result, body]) => {
                 let mut formals = Vec::with_capacity(args.len());
-                for argument in args {
+                for argument in args.iter() {
                     let Expr::List(pair) = argument else {
                         return Err("invalid SMT formal".into());
                     };
@@ -323,6 +359,24 @@ impl<'a> Lowering<'a> {
 
     fn term(&mut self, term: &Expr<'a>, scope: &Scope<'a>, depth: usize) -> Answer<Value> {
         self.step(depth)?;
+        if let (Some(shared), Expr::List(items)) = (&self.shared, term)
+            && scope.is_empty()
+            && self.bound_depth == 0
+        {
+            let id = Rc::as_ptr(items);
+            if let Some(value) = shared.values.get(&id) {
+                return Ok(value.clone());
+            }
+            let value = self.expand_term(term, scope, depth)?;
+            if let Some(shared) = &mut self.shared {
+                shared.remember(id, &value);
+            }
+            return Ok(value);
+        }
+        self.expand_term(term, scope, depth)
+    }
+
+    fn expand_term(&mut self, term: &Expr<'a>, scope: &Scope<'a>, depth: usize) -> Answer<Value> {
         if let Expr::Atom(symbol) = term {
             if let Some(value) = scope.get(symbol) {
                 return Ok(value.clone());
@@ -494,7 +548,7 @@ impl<'a> Lowering<'a> {
             ("=" | "distinct", [lhs, rhs]) => {
                 let equal = if let (Value::Text(left), Value::Text(right)) = (&*lhs, &*rhs) {
                     self.text_equality(left, right, depth)?
-                } else if self.mode == Mode::BoundedText {
+                } else if self.mode.bounded_text() {
                     self.bounded_equality(lhs, rhs, depth)?
                 } else {
                     equal_values(lhs, rhs)?

@@ -3,12 +3,14 @@ use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Zero};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 mod division;
 pub(super) use division::DivisionRecovery;
 mod polynomial;
 mod quantifier;
 mod reduce;
+mod shared;
 pub(super) mod text;
 
 const BRANCH_LIMIT: usize = 128;
@@ -146,10 +148,10 @@ fn model_scalar(value: &str, sort: Sort) -> Answer<String> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Expr<'a> {
     Atom(&'a str),
-    List(Vec<Expr<'a>>),
+    List(Rc<Vec<Expr<'a>>>),
 }
 
 impl<'a> Expr<'a> {
@@ -281,6 +283,20 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 .and_then(read_reduced)
                 .or(Err(original))
         })
+        .or_else(|original| {
+            if !normalization_limit(&original)
+                && !matches!(
+                    original.as_str(),
+                    "normalized SMT term exceeds its size limit"
+                        | "normalized proof exceeds its size limit"
+                )
+            {
+                return Err(original);
+            }
+            reduce::lower(input, names, reduce::Mode::SharedTerms)
+                .and_then(read_reduced)
+                .or(Err(original))
+        })
 }
 
 fn normalization_limit(error: &str) -> bool {
@@ -340,13 +356,10 @@ fn read_linear<const COMPACT: bool>(input: &[u8]) -> Answer<Query> {
                 }
             }
             ("assert", _) => {
-                let Expr::List(mut items) = form else {
-                    unreachable!()
-                };
-                if items.len() != 2 {
+                let Ok(("assert", [statement])) = form.prefix() else {
                     return Err("expected one assertion".into());
-                }
-                assertions.push(items.pop().unwrap());
+                };
+                assertions.push(statement.clone());
             }
             ("check-sat", []) => checked = true,
             (command, _) => return Err(format!("unsupported proof command {command}")),
@@ -784,15 +797,27 @@ fn string_end(text: &str) -> Option<usize> {
 }
 
 fn expression<'a>(tokens: &mut std::iter::Peekable<Tokens<'a>>, depth: usize) -> Answer<Expr<'a>> {
+    parse_expression(tokens, depth, &mut None)
+}
+
+fn parse_expression<'a>(
+    tokens: &mut std::iter::Peekable<Tokens<'a>>,
+    depth: usize,
+    interner: &mut Option<shared::Lists<'a>>,
+) -> Answer<Expr<'a>> {
     check_limit(depth, 256, "SMT expression is too deeply nested")?;
     match tokens.next().ok_or("incomplete SMT expression")? {
         "(" => {
             let mut items = Vec::new();
             while tokens.peek() != Some(&")") {
-                items.push(expression(tokens, depth + 1)?);
+                items.push(parse_expression(tokens, depth + 1, interner)?);
             }
             tokens.next();
-            Ok(Expr::List(items))
+            let list = match interner {
+                Some(interner) => interner.intern(items)?,
+                None => Rc::new(items),
+            };
+            Ok(Expr::List(list))
         }
         ")" => Err("unexpected SMT right parenthesis".into()),
         token => Ok(Expr::Atom(token)),

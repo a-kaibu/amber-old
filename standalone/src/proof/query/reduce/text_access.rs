@@ -130,7 +130,7 @@ impl Lowering<'_> {
                     &number(empty),
                 ));
             }
-            if self.mode == Mode::BoundedText {
+            if self.mode.bounded_text() {
                 let start = constant_integer(&parse_term(&left.first)?);
                 let mid = constant_integer(&parse_term(&right.first)?);
                 let end = constant_integer(&parse_term(&right.last)?);
@@ -160,7 +160,7 @@ impl Lowering<'_> {
         if left == right {
             return Ok(boolean("true"));
         }
-        if self.mode == Mode::BoundedText
+        if self.mode.bounded_text()
             && let Some(bound) = self
                 .short_text_bound(&left.code, depth + 1)?
                 .into_iter()
@@ -286,7 +286,7 @@ impl Lowering<'_> {
             return Ok(result);
         }
         if let Some(view) = View::parse(subject) {
-            if self.mode == Mode::BoundedText {
+            if self.mode.bounded_text() {
                 let start = parse_term(&view.first)?;
                 let offset = self.add_byte_offsets(&view.first, &index.code)?;
                 let offset_term = parse_term(&offset.code)?;
@@ -432,7 +432,7 @@ impl Lowering<'_> {
     fn add_byte_offsets(&self, start: &str, index: &str) -> Answer<Scalar> {
         let left = constant_integer(&parse_term(start)?);
         let right = constant_integer(&parse_term(index)?);
-        if self.mode == Mode::BoundedText
+        if self.mode.bounded_text()
             && let (Some(left), Some(right)) = (&left, &right)
         {
             return Ok(number((left + right).to_string()));
