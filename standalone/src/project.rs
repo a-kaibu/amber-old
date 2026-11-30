@@ -247,7 +247,26 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("cbor") || names.contains("json") {
         names.insert("utf8");
     }
-    if names.contains("base64") || names.contains("utf8") || names.contains("zstd") {
+    if names.contains("gzip") {
+        names.insert("checksum");
+        names.insert("deflate");
+        names.insert("strings");
+    }
+    if names.contains("deflate") {
+        names.insert("deflate_dynamic");
+        names.insert("deflate_symbol");
+    }
+    if names.contains("deflate_dynamic") || names.contains("deflate_symbol") {
+        names.insert("deflate_huffman");
+    }
+    if names.contains("deflate_huffman") {
+        names.insert("zstd_bits");
+    }
+    if names.contains("base64")
+        || names.contains("deflate_huffman")
+        || names.contains("utf8")
+        || names.contains("zstd")
+    {
         names.insert("bytes");
     }
     if names.contains("zstd") {
@@ -286,6 +305,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "checksum" => Ok(include_bytes!("../../stdlib/checksum.amber").as_slice()),
             "collections" => Ok(include_bytes!("../../stdlib/collections.amber").as_slice()),
             "decimal" => Ok(include_bytes!("../../stdlib/decimal.amber").as_slice()),
+            "deflate" => Ok(include_bytes!("../../stdlib/deflate.amber").as_slice()),
+            "deflate_dynamic" => Ok(include_bytes!("../../stdlib/deflate_dynamic.amber").as_slice()),
+            "deflate_huffman" => Ok(include_bytes!("../../stdlib/deflate_huffman.amber").as_slice()),
+            "deflate_symbol" => Ok(include_bytes!("../../stdlib/deflate_symbol.amber").as_slice()),
+            "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
             "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),

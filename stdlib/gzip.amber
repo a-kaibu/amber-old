@@ -1,0 +1,188 @@
+module gzip layer stdlib;
+
+enum Header { Deflate(Int), Invalid, HeaderChecksumMismatch }
+enum Trailer { End(Int), InvalidTrailer, ChecksumMismatch, SizeMismatch }
+
+private fn read_word(value: String, offset: Int, width: Int) -> Int effects {}
+  decreases width;
+  requires 0 <= offset && 0 <= width && width <= 4 && offset + width <= text.length(value);
+  ensures result >= 0;
+{
+  return if (width == 0) { 0 }
+  else { text.byte(value, offset) + 256 * read_word(value, offset + 1, width - 1) };
+}
+
+private fn write_word(value: Int, width: Int) -> String effects {}
+  decreases width;
+  requires 0 <= value && 0 <= width && width <= 4;
+{
+  return if (width == 0) { "" }
+  else { bytes.from_byte(value % 256) + write_word(value / 256, width - 1) };
+}
+
+private fn extra_end(value: String, offset: Int) -> Int effects {}
+  decreases 3;
+{
+  return if (offset < 0 || offset + 2 > text.length(value)) { -1 }
+  else { offset + 2 + read_word(value, offset, 2) };
+}
+
+private fn name_end(value: String, offset: Int) -> Int effects {}
+  decreases text.length(value) + 2;
+{
+  return match (strings.find_byte(value, 0, offset)) {
+    Some(next) => next + 1,
+    None => -1,
+  };
+}
+
+private fn after_comment(value: String, start: Int, next: Int, flags: Int) -> Header effects {} {
+  return if (start < 0 || next < start + 10 || next > text.length(value)) { Header.Invalid }
+  else { if ((flags / 2) % 2 == 1) { header_checksum(value, start, next) }
+    else { Header.Deflate(next) } };
+}
+
+private fn header_checksum(value: String, start: Int, next: Int) -> Header effects {}
+  requires 0 <= start && start <= next;
+{
+  return if (next + 2 > text.length(value)) { Header.Invalid }
+  else { if (checksum.crc32(text.slice(value, start, next)) % 65536 == read_word(value, next, 2)) { Header.Deflate(next + 2) }
+    else { Header.HeaderChecksumMismatch } };
+}
+
+private fn optional_header(value: String, start: Int, flags: Int) -> Header effects {}
+  requires 0 <= start && start + 10 <= text.length(value);
+{
+  let extra = if ((flags / 4) % 2 == 1) { extra_end(value, start + 10) } else { start + 10 };
+  let name = if ((flags / 8) % 2 == 1 && extra >= 0) { name_end(value, extra) } else { extra };
+  let comment = if ((flags / 16) % 2 == 1 && name >= 0) { name_end(value, name) } else { name };
+  return after_comment(value, start, comment, flags);
+}
+
+fn header(value: String, offset: Int) -> Header effects {}
+  decreases text.length(value) + 16;
+{
+  return if (offset < 0 || offset + 10 > text.length(value)) { Header.Invalid }
+  else {
+    if (text.slice(value, offset, offset + 3) != "\x1f\x8b\x08" || text.byte(value, offset + 3) >= 32) { Header.Invalid }
+    else { optional_header(value, offset, text.byte(value, offset + 3)) }
+  };
+}
+
+fn trailer(value: String, offset: Int, decoded: String) -> Trailer effects {}
+  decreases text.length(decoded) + 12;
+{
+  return if (offset < 0 || offset + 8 > text.length(value)) { Trailer.InvalidTrailer }
+  else {
+    if (read_word(value, offset, 4) != checksum.crc32(decoded)) { Trailer.ChecksumMismatch }
+    else { if (read_word(value, offset + 4, 4) != text.length(decoded) % 4294967296) { Trailer.SizeMismatch }
+      else { Trailer.End(offset + 8) } }
+  };
+}
+
+private fn write_block(value: String, start: Int, width: Int, last: Bool) -> String effects {}
+  decreases 3;
+  requires 0 <= start && 0 <= width && width <= 65535 && start + width <= text.length(value);
+{
+  return (if (last) { "\x01" } else { "\x00" }) + write_word(width, 2) + write_word(65535 - width, 2)
+  + text.slice(value, start, start + width);
+}
+
+private fn full_blocks(value: String, start: Int, blocks: Int) -> String effects {}
+  decreases blocks + 3;
+  requires 0 <= start && 0 <= blocks && start + 65535 * blocks <= text.length(value);
+{
+  let half = blocks / 2;
+  return if (blocks == 0) { "" }
+  else { if (blocks == 1) { write_block(value, start, 65535, false) }
+    else { full_blocks(value, start, half) + full_blocks(value, start + 65535 * half, blocks - half) } };
+}
+
+fn compress(value: String) -> String effects {} {
+  let length = text.length(value);
+  let complete = if (length == 0) { 0 } else { (length - 1) / 65535 };
+  let finish = 65535 * complete;
+  return "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
+  + full_blocks(value, 0, complete) + write_block(value, finish, length - finish, true)
+  + write_word(checksum.crc32(value), 4) + write_word(length % 4294967296, 4);
+}
+
+
+// Member errors are distinguished from exhaustion of the aggregate output limit.
+enum Error { Malformed, OutputLimit, HeaderChecksumMismatch, ChecksumMismatch, SizeMismatch }
+enum Member { Segment(String, Int), Failed(Error) }
+
+private fn checked_trailer(value: String, offset: Int, decoded: String, limit: Int) -> Member effects {}
+  decreases limit + 20;
+  requires limit >= 0;
+{
+  return if (text.length(decoded) > limit) { Member.Failed(Error.OutputLimit) }
+  else { match (trailer(value, offset, decoded)) {
+      End(next) => Member.Segment(decoded, next),
+      InvalidTrailer => Member.Failed(Error.Malformed),
+      ChecksumMismatch => Member.Failed(Error.ChecksumMismatch),
+      SizeMismatch => Member.Failed(Error.SizeMismatch),
+  } };
+}
+
+private fn read_member(value: String, offset: Int, limit: Int) -> Member effects {}
+  decreases 24 * text.length(value) + limit + 2510;
+  requires limit >= 0;
+{
+  return match (header(value, offset)) {
+    Invalid => Member.Failed(Error.Malformed),
+    HeaderChecksumMismatch => Member.Failed(Error.HeaderChecksumMismatch),
+    Deflate(first) => if (first < offset + 10 || first >= text.length(value) - 8) { Member.Failed(Error.Malformed) }
+    else { match (deflate.decode(value, first, text.length(value) - 8, limit)) {
+        Ok(decoded) => match (decoded) {
+          Stream(payload, trailer_offset) => checked_trailer(value, trailer_offset, payload, limit),
+        },
+        Err(error) => match (error) {
+          Malformed => Member.Failed(Error.Malformed),
+          OutputLimit => Member.Failed(Error.OutputLimit),
+        },
+    } },
+  };
+}
+
+private fn append_members(value: String, offset: Int, limit: Int, prefix: String, budget: Int) -> Member effects {}
+  decreases 24 * text.length(value) + limit + 2 * budget + 2512;
+  requires limit >= 0 && budget >= 0;
+{
+  return match (members(value, offset, limit, budget)) {
+    Failed(error) => Member.Failed(error),
+    Segment(payload, next) => Member.Segment(prefix + payload, next),
+  };
+}
+
+private fn members(value: String, offset: Int, limit: Int, budget: Int) -> Member effects {}
+  decreases 24 * text.length(value) + limit + 2 * budget + 2511;
+  requires limit >= 0 && budget >= 0;
+{
+  let half = budget / 2;
+  return if (budget == 0 || offset == text.length(value)) { Member.Segment("", offset) }
+  else { if (budget == 1) { read_member(value, offset, limit) }
+    else { match (members(value, offset, limit, half)) {
+        Failed(error) => Member.Failed(error),
+        Segment(payload, next) => if (next < offset || next > text.length(value)) { Member.Failed(Error.Malformed) }
+        else { if (text.length(payload) > limit) { Member.Failed(Error.OutputLimit) }
+          else { if (next == text.length(value)) { Member.Segment(payload, next) }
+            else { append_members(value, next, limit - text.length(payload), payload, budget - half) } } },
+  } } };
+}
+
+fn decompress(value: String, limit: Int) -> Result<String, Error> effects {}
+  requires limit >= 0;
+  ensures match (result) {
+  Ok(payload) => text.length(payload) <= limit,
+  Err(error) => true,
+};
+{
+  return if (text.length(value) < 18) { Result::<String, Error>.Err(Error.Malformed) }
+  else { match (members(value, 0, limit, text.length(value) / 18)) {
+      Failed(error) => Result::<String, Error>.Err(error),
+      Segment(payload, next) => if (next != text.length(value)) { Result::<String, Error>.Err(Error.Malformed) }
+      else { if (text.length(payload) > limit) { Result::<String, Error>.Err(Error.OutputLimit) }
+        else { Result::<String, Error>.Ok(payload) } },
+  } };
+}

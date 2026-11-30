@@ -1,0 +1,134 @@
+module deflate_symbol layer stdlib;
+
+enum Command { Literal(Int, Int), Match(Int, Int, Int), End(Int), Invalid }
+
+private fn reverse(code: Int, width: Int, value: Int) -> Int effects {}
+  decreases width;
+  requires width >= 0;
+{
+  return if (width == 0) { value }
+  else { reverse(code / 2, width - 1, 2 * value + code % 2) };
+}
+
+private fn fixed_suffix(value: String, cursor: Int, limit: Int, prefix: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 12;
+{
+  return if (prefix < 24) { Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(256 + prefix, cursor)) }
+  else { if (prefix < 100) {
+      match (zstd_bits.forward(value, cursor, limit, 1)) {
+        Some(read) => match (read) {
+          Both(bit, next) => Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(
+              if (2 * prefix + bit < 192) { 2 * prefix + bit - 48 } else { 2 * prefix + bit + 88 }, next)),
+        },
+        None => Option::<Pair<Int, Int>>.None,
+      }
+    } else {
+      match (zstd_bits.forward(value, cursor, limit, 2)) {
+        Some(read) => match (read) {
+          Both(bits, next) => Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(4 * prefix + 2 * (bits % 2) + bits / 2 - 256, next)),
+        },
+        None => Option::<Pair<Int, Int>>.None,
+      }
+  } };
+}
+
+private fn fixed_literal(value: String, cursor: Int, limit: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 16;
+{
+  return match (zstd_bits.forward(value, cursor, limit, 7)) {
+    Some(read) => match (read) {
+      Both(bits, next) => fixed_suffix(value, next, limit, reverse(bits, 7, 0)),
+    },
+    None => Option::<Pair<Int, Int>>.None,
+  };
+}
+
+private fn fixed_distance(value: String, cursor: Int, limit: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 14;
+{
+  return match (zstd_bits.forward(value, cursor, limit, 5)) {
+    Some(read) => match (read) {
+      Both(bits, next) => Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(reverse(bits, 5, 0), next)),
+    },
+    None => Option::<Pair<Int, Int>>.None,
+  };
+}
+
+private fn power(width: Int) -> Int effects {}
+  decreases width;
+  requires 0 <= width && width <= 13;
+{
+  return if (width == 0) { 1 } else { 2 * power(width - 1) };
+}
+
+private fn distance_extra(value: String, cursor: Int, limit: Int, length: Int, base: Int, width: Int) -> Command effects {}
+  decreases 40;
+{
+  return match (zstd_bits.forward(value, cursor, limit, width)) {
+    Some(read) => match (read) {
+      Both(extra, next) => Command.Match(length, base + extra, next),
+    },
+    None => Command.Invalid,
+  };
+}
+
+private fn distance(value: String, cursor: Int, limit: Int, length: Int, code: Int) -> Command effects {}
+  decreases 41;
+{
+  let width = code / 2 - 1;
+  return if (code < 0 || code > 29) { Command.Invalid }
+  else { if (code < 4) { Command.Match(length, code + 1, cursor) }
+    else { if (1 <= width && width <= 13) {
+        distance_extra(value, cursor, limit, length, 1 + (2 + code % 2) * power(width), width)
+      } else { Command.Invalid } } };
+}
+
+private fn take_distance(value: String, cursor: Int, limit: Int, length: Int, fixed: Bool, ranks: String, symbols: String,
+  width: Int) -> Command effects {}
+  decreases 64;
+{
+  let decoded = if (fixed) { fixed_distance(value, cursor, limit) }
+  else { deflate_huffman.symbol(value, cursor, limit, ranks, symbols, width) };
+  return match (decoded) {
+    Some(read) => match (read) {
+      Both(code, next) => distance(value, next, limit, length, code),
+    },
+    None => Command.Invalid,
+  };
+}
+
+private fn length_extra(value: String, cursor: Int, limit: Int, code: Int, fixed: Bool, ranks: String, symbols: String,
+  width: Int) -> Command effects {}
+  decreases 65;
+  requires 257 <= code && code <= 285;
+{
+  // Base lengths for codes 257 through 284. The final code has length 258.
+  let bases = "\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0d\x0f\x11\x13\x17\x1b\x1f"
+  + "\x23\x2b\x33\x3b\x43\x53\x63\x73\x83\xa3\xc3\xe3";
+  let base = if (code == 285) { 258 } else { text.byte(bases, code - 257) };
+  let bits = if (code < 265 || code == 285) { 0 } else { (code - 261) / 4 };
+  return match (zstd_bits.forward(value, cursor, limit, bits)) {
+    Some(read) => match (read) {
+      Both(extra, next) => take_distance(value, next, limit, base + extra, fixed, ranks, symbols, width),
+    },
+    None => Command.Invalid,
+  };
+}
+
+fn read(value: String, cursor: Int, limit: Int, fixed: Bool, literal_ranks: String, literal_symbols: String, literal_width: Int,
+  distance_ranks: String, distance_symbols: String, distance_width: Int) -> Command effects {}
+  decreases 66;
+{
+  let decoded = if (fixed) { fixed_literal(value, cursor, limit) }
+  else { deflate_huffman.symbol(value, cursor, limit, literal_ranks, literal_symbols, literal_width) };
+  return match (decoded) {
+    Some(read) => match (read) {
+      Both(code, next) => if (0 <= code && code <= 255) { Command.Literal(code, next) }
+      else { if (code == 256) { Command.End(next) }
+        else { if (257 <= code && code <= 285) {
+            length_extra(value, next, limit, code, fixed, distance_ranks, distance_symbols, distance_width)
+          } else { Command.Invalid } } },
+    },
+    None => Command.Invalid,
+  };
+}

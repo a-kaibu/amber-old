@@ -1,0 +1,253 @@
+module deflate layer stdlib;
+
+enum Block { Stored(Bool, Int, Int), Fixed(Bool, Int), Dynamic(Bool, Int) }
+enum Decoded { Stream(String, Int) }
+enum Error { Malformed, OutputLimit }
+enum Progress { Produced(Bool, Int, String), Invalid, TooLarge }
+
+private fn stored_data(value: String, limit: Int, offset: Int, last: Bool, size: Int, inverse: Int) -> Option<Block> effects {} {
+  let start = offset + 4;
+  return if (size + inverse != 65535 || 8 * (start + size) > limit || start + size > text.length(value)) { Option::<Block>.None }
+  else { Option::<Block>.Some(Block.Stored(last, start, start + size)) };
+}
+
+private fn stored_header(value: String, cursor: Int, limit: Int, last: Bool) -> Option<Block> effects {} {
+  let start = (cursor + 7) / 8;
+  return if (start < 0 || 8 * (start + 4) > limit || start + 4 > text.length(value)) { Option::<Block>.None }
+  else { stored_data(value, limit, start, last, text.byte(value, start) + 256 * text.byte(value, start + 1),
+      text.byte(value, start + 2) + 256 * text.byte(value, start + 3)) };
+}
+
+private fn classify(value: String, cursor: Int, limit: Int, bits: Int) -> Option<Block> effects {} {
+  let last = bits % 2 == 1;
+  let kind = bits / 2;
+  return if (kind == 0) { stored_header(value, cursor, limit, last) }
+  else { if (kind == 1) { Option::<Block>.Some(Block.Fixed(last, cursor)) }
+    else { if (kind == 2) { Option::<Block>.Some(Block.Dynamic(last, cursor)) }
+      else { Option::<Block>.None } } };
+}
+
+fn block_header(value: String, cursor: Int, limit: Int) -> Option<Block> effects {}
+  decreases 12;
+{
+  return match (zstd_bits.forward(value, cursor, limit, 3)) {
+    Some(header) => match (header) {
+      Both(bits, next) => classify(value, next, limit, bits),
+    },
+    None => Option::<Block>.None,
+  };
+}
+
+private fn history_tail(history: String, payload: String) -> String effects {}
+  decreases 0;
+{
+  let added = text.length(payload);
+  let previous = text.length(history);
+  return if (added >= 32768) { text.slice(payload, added - 32768, added) }
+  else { if (previous + added <= 32768) { history + payload }
+    else { text.slice(history, previous + added - 32768, previous) + payload } };
+}
+
+private fn expand(pattern: String, size: Int) -> String effects {}
+  decreases (if (size > text.length(pattern)) { size - text.length(pattern) } else { 0 });
+  requires text.length(pattern) > 0 && size >= 0;
+  ensures text.length(result) == size;
+{
+  return if (size <= text.length(pattern)) { text.slice(pattern, 0, size) }
+  else { expand(pattern + pattern, size) };
+}
+
+private fn match_prefix(history: String, prefix: String, distance: Int, count: Int) -> String effects {}
+  decreases 0;
+  requires 0 < count && count <= distance && distance <= text.length(history) + text.length(prefix);
+  ensures text.length(result) == count;
+{
+  let edge = text.length(history);
+  let first = edge + text.length(prefix) - distance;
+  let last = first + count;
+  return if (first >= edge) { text.slice(prefix, first - edge, last - edge) }
+  else { if (last <= edge) { text.slice(history, first, last) }
+    else { text.slice(history, first, edge) + text.slice(prefix, 0, last - edge) } };
+}
+
+private fn append_match(history: String, prefix: String, count: Int, distance: Int, limit: Int, cursor: Int) -> Progress effects {}
+  decreases 260;
+{
+  return if (count < 3 || count > 258 || distance < 1 || distance > 32768 || distance > text.length(history) + text.length(prefix)) {
+    Progress.Invalid
+  } else { if (text.length(prefix) + count > limit) { Progress.TooLarge }
+    else {
+      Progress.Produced(false, cursor,
+        prefix + expand(match_prefix(history, prefix, distance, if (count < distance) { count } else { distance }), count))
+  } };
+}
+
+private fn step_command(value: String, cursor: Int, stop: Int, limit: Int, history: String, prefix: String, fixed: Bool,
+  lr: String, ls: String, lw: Int, dr: String, ds: String, dw: Int) -> Progress effects {}
+  decreases 261;
+{
+  return match (deflate_symbol.read(value, cursor, stop, fixed, lr, ls, lw, dr, ds, dw)) {
+    Invalid => Progress.Invalid,
+    End(next) => if (cursor < next && next <= stop) { Progress.Produced(true, next, prefix) } else { Progress.Invalid },
+    Literal(byte, next) => if (next <= cursor || next > stop || byte < 0 || byte > 255) { Progress.Invalid }
+    else { if (text.length(prefix) >= limit) { Progress.TooLarge }
+      else { Progress.Produced(false, next, prefix + bytes.from_byte(byte)) } },
+    Match(count, distance, next) => if (next <= cursor || next > stop) { Progress.Invalid }
+    else { append_match(history, prefix, count, distance, limit, next) },
+  };
+}
+
+// Keep the history and the output of a small batch separate. This avoids copying the
+// entire window for every literal and preserves overlapping length/distance matches.
+private fn batch(value: String, cursor: Int, stop: Int, limit: Int, history: String, prefix: String, budget: Int,
+  fixed: Bool, lr: String, ls: String, lw: Int, dr: String, ds: String, dw: Int) -> Progress effects {}
+  decreases budget + 261;
+  requires budget >= 0;
+{
+  return if (budget == 0) { Progress.Produced(false, cursor, prefix) }
+  else { match (step_command(value, cursor, stop, limit, history, prefix, fixed, lr, ls, lw, dr, ds, dw)) {
+      Invalid => Progress.Invalid,
+      TooLarge => Progress.TooLarge,
+      Produced(done, next, payload) => if (done) { Progress.Produced(true, next, payload) }
+      else { batch(value, next, stop, limit, history, payload, budget - 1, fixed, lr, ls, lw, dr, ds, dw) },
+  } };
+}
+
+private fn compressed(value: String, cursor: Int, stop: Int, limit: Int, history: String, budget: Int,
+  fixed: Bool, lr: String, ls: String, lw: Int, dr: String, ds: String, dw: Int) -> Progress effects {}
+  decreases 2 * budget + 300;
+  requires budget >= 0;
+{
+  let half = budget / 2;
+  return if (budget <= 32) { batch(value, cursor, stop, limit, history, "", budget, fixed, lr, ls, lw, dr, ds, dw) }
+  else { match (compressed(value, cursor, stop, limit, history, half, fixed, lr, ls, lw, dr, ds, dw)) {
+      Invalid => Progress.Invalid,
+      TooLarge => Progress.TooLarge,
+      Produced(done, next, payload) => if (done) { Progress.Produced(true, next, payload) }
+      else { more_commands(value, next, stop, limit - text.length(payload), history, payload, budget - half, fixed, lr, ls, lw, dr, ds, dw) },
+  } };
+}
+
+private fn more_commands(value: String, cursor: Int, stop: Int, limit: Int, history: String, prefix: String, budget: Int,
+  fixed: Bool, lr: String, ls: String, lw: Int, dr: String, ds: String, dw: Int) -> Progress effects {}
+  decreases 2 * budget + 301;
+  requires budget >= 0;
+{
+  return match (compressed(value, cursor, stop, limit, history_tail(history, prefix), budget, fixed, lr, ls, lw, dr, ds, dw)) {
+    Invalid => Progress.Invalid,
+    TooLarge => Progress.TooLarge,
+    Produced(done, next, payload) => Progress.Produced(done, next, prefix + payload),
+  };
+}
+
+private fn finish_block(last: Bool, start: Int, stop: Int, limit: Int, decoded: Progress) -> Progress effects {} {
+  return match (decoded) {
+    Invalid => Progress.Invalid,
+    TooLarge => Progress.TooLarge,
+    Produced(ended, next, payload) => if (!ended || next <= start || next > stop) { Progress.Invalid }
+    else { if (text.length(payload) > limit) { Progress.TooLarge }
+      else { Progress.Produced(last, next, payload) } },
+  };
+}
+
+private fn read_fixed(value: String, start: Int, stop: Int, limit: Int, history: String, last: Bool) -> Progress effects {}
+  decreases 2 * stop + 2500;
+  requires stop >= 0;
+{
+  return if (start < 0 || start >= stop) { Progress.Invalid }
+  else { finish_block(last, start, stop, limit,
+      compressed(value, start, stop, limit, history, stop - start, true, "", "", 0, "", "", 0)) };
+}
+
+private fn dynamic_distances(value: String, start: Int, stop: Int, limit: Int, history: String, last: Bool, head: Int,
+  lr: String, ls: String, lw: Int, distances: Option<deflate_huffman.Table>) -> Progress effects {}
+  requires stop >= 0;
+{
+  return if (head <= start || head < 0 || head >= stop) { Progress.Invalid }
+  else { match (distances) {
+      None => finish_block(last, start, stop, limit,
+        compressed(value, head, stop, limit, history, stop - head, false, lr, ls, lw, "", "", 0)),
+      Some(tree) => match (tree) {
+        Canonical(dr, ds, dw) => finish_block(last, start, stop, limit,
+          compressed(value, head, stop, limit, history, stop - head, false, lr, ls, lw, dr, ds, dw)),
+      },
+  } };
+}
+
+private fn read_dynamic(value: String, start: Int, stop: Int, limit: Int, history: String, last: Bool) -> Progress effects {}
+  decreases 2 * stop + 2500;
+  requires stop >= 0;
+{
+  return match (deflate_dynamic.header(value, start, stop)) {
+    None => Progress.Invalid,
+    Some(header) => match (header) {
+      Trees(literals, distances, head) => match (literals) {
+        Canonical(lr, ls, lw) => dynamic_distances(value, start, stop, limit, history, last, head, lr, ls, lw, distances),
+      },
+    },
+  };
+}
+
+private fn stored_payload(value: String, cursor: Int, stop: Int, limit: Int, last: Bool, first: Int, end: Int) -> Progress effects {}
+  decreases 0;
+{
+  return if (first < 0 || end < first || end > text.length(value) || 8 * end <= cursor || 8 * end > stop) {
+    Progress.Invalid
+  } else { if (end - first > limit) { Progress.TooLarge }
+    else { Progress.Produced(last, 8 * end, text.slice(value, first, end)) } };
+}
+
+private fn read_block(value: String, cursor: Int, stop: Int, limit: Int, history: String) -> Progress effects {}
+  decreases 2 * stop + 2501;
+  requires stop >= 0;
+{
+  return match (block_header(value, cursor, stop)) {
+    None => Progress.Invalid,
+    Some(block) => match (block) {
+      Stored(last, first, end) => stored_payload(value, cursor, stop, limit, last, first, end),
+      Fixed(last, start) => read_fixed(value, start, stop, limit, history, last),
+      Dynamic(last, start) => read_dynamic(value, start, stop, limit, history, last),
+    },
+  };
+}
+
+private fn blocks(value: String, cursor: Int, stop: Int, limit: Int, history: String, budget: Int) -> Progress effects {}
+  decreases 2 * stop + 2 * budget + 2502;
+  requires budget >= 0 && stop >= 0;
+{
+  let half = budget / 2;
+  return if (budget == 0) { Progress.Produced(false, cursor, "") }
+  else { if (budget == 1) { read_block(value, cursor, stop, limit, history) }
+    else { match (blocks(value, cursor, stop, limit, history, half)) {
+        Invalid => Progress.Invalid,
+        TooLarge => Progress.TooLarge,
+        Produced(done, next, payload) => if (done) { Progress.Produced(true, next, payload) }
+        else { more_blocks(value, next, stop, limit - text.length(payload), history, payload, budget - half) },
+  } } };
+}
+
+private fn more_blocks(value: String, cursor: Int, stop: Int, limit: Int, history: String, prefix: String, budget: Int) -> Progress effects {}
+  decreases 2 * stop + 2 * budget + 2503;
+  requires budget >= 0 && stop >= 0;
+{
+  return match (blocks(value, cursor, stop, limit, history_tail(history, prefix), budget)) {
+    Invalid => Progress.Invalid,
+    TooLarge => Progress.TooLarge,
+    Produced(done, next, payload) => Progress.Produced(done, next, prefix + payload),
+  };
+}
+
+fn decode(value: String, first: Int, end: Int, limit: Int) -> Result<Decoded, Error> effects {}
+  decreases 24 * text.length(value) + 2504;
+{
+  return if (first < 0 || first >= end || end > text.length(value) || limit < 0) {
+    Result::<Decoded, Error>.Err(Error.Malformed)
+  } else { match (blocks(value, 8 * first, 8 * end, limit, "", 8 * (end - first) / 3)) {
+      Invalid => Result::<Decoded, Error>.Err(Error.Malformed),
+      TooLarge => Result::<Decoded, Error>.Err(Error.OutputLimit),
+      Produced(done, next, payload) => if (!done || next <= 8 * first || next > 8 * end) {
+        Result::<Decoded, Error>.Err(Error.Malformed)
+      } else { if (text.length(payload) > limit) { Result::<Decoded, Error>.Err(Error.OutputLimit) }
+        else { Result::<Decoded, Error>.Ok(Decoded.Stream(payload, (next + 7) / 8)) } },
+  } };
+}

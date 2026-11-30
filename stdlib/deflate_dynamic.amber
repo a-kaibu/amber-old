@@ -1,0 +1,158 @@
+module deflate_dynamic layer stdlib;
+
+enum Header { Trees(deflate_huffman.Table, Option<deflate_huffman.Table>, Int) }
+
+private fn code_lengths(value: String, cursor: Int, limit: Int, remaining: Int, lengths: String) -> Option<Pair<String, Int>> effects {}
+  decreases remaining + 40;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { Option::<Pair<String, Int>>.Some(Pair::<String, Int>.Both(lengths, cursor)) }
+  else { match (zstd_bits.forward(value, cursor, limit, 3)) {
+      Some(bits) => match (bits) {
+        Both(width, next) => code_lengths(value, next, limit, remaining - 1, lengths + bytes.from_byte(width % 256)),
+      },
+      None => Option::<Pair<String, Int>>.None,
+  } };
+}
+
+private fn restore_order(lengths: String, order: String, first: Int, remaining: Int) -> String effects {}
+  decreases remaining;
+  requires remaining >= 0;
+{
+  let width = text.byte(lengths, text.byte(order, first));
+  let safe_width = if (width < 0 || width > 7) { 0 } else { width };
+  return if (remaining == 0) { "" }
+  else { bytes.from_byte(safe_width) + restore_order(lengths, order, first + 1, remaining - 1) };
+}
+
+private fn doubled(value: String) -> String effects {} {
+  return value + value;
+}
+
+private fn repeated(width: Int, count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" }
+  else { if (count % 2 == 1) { bytes.from_byte(width % 256) + repeated(width, count - 1) }
+    else { doubled(repeated(width, count / 2)) } };
+}
+
+private fn all_zero(lengths: String, first: Int, rest: Int) -> Bool effects {}
+  decreases rest;
+  requires rest >= 0;
+{
+  return rest == 0 || (text.byte(lengths, first) == 0 && all_zero(lengths, first + 1, rest - 1));
+}
+
+private fn distance_tree(codes: deflate_huffman.Table, lengths: String, cursor: Int) -> Option<Header> effects {} {
+  return if (text.length(lengths) > 32) { Option::<Header>.None }
+  else { if (all_zero(lengths, 0, text.length(lengths))) {
+      Option::<Header>.Some(Header.Trees(codes, Option::<deflate_huffman.Table>.None, cursor))
+    } else { match (deflate_huffman.table(lengths, true)) {
+        Some(distance) => Option::<Header>.Some(Header.Trees(codes, Option::<deflate_huffman.Table>.Some(distance), cursor)),
+        None => Option::<Header>.None,
+  } } };
+}
+
+private fn trees(lengths: String, literals: Int, cursor: Int) -> Option<Header> effects {} {
+  return if (literals < 257 || literals > 286 || literals >= text.length(lengths) || text.length(lengths) > 318 ||
+    text.byte(lengths, 256) <= 0) { Option::<Header>.None }
+  else { match (deflate_huffman.table(text.slice(lengths, 0, literals), true)) {
+      Some(codes) => distance_tree(codes, text.slice(lengths, literals, text.length(lengths)), cursor),
+      None => Option::<Header>.None,
+  } };
+}
+
+private fn alphabet_lengths(value: String, cursor: Int, limit: Int, ranks: String, symbols: String, width: Int,
+  literals: Int, remaining: Int, lengths: String, previous: Int) -> Option<Header> effects {}
+  decreases remaining * 4 + 700;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { trees(lengths, literals, cursor) }
+  else { match (deflate_huffman.symbol(value, cursor, limit, ranks, symbols, width)) {
+      Some(decoded) => match (decoded) {
+        Both(code, next) => add_length(value, next, limit, ranks, symbols, width, literals, remaining, lengths, previous, code),
+      },
+      None => Option::<Header>.None,
+  } };
+}
+
+private fn append_widths(value: String, cursor: Int, limit: Int, ranks: String, symbols: String, width: Int,
+  literals: Int, remaining: Int, lengths: String, entry: Int, count: Int) -> Option<Header> effects {}
+  decreases remaining * 4 + 697;
+  requires remaining > 0;
+{
+  return if (count <= 0 || count > remaining) { Option::<Header>.None }
+  else { alphabet_lengths(value, cursor, limit, ranks, symbols, width, literals, remaining - count,
+      lengths + repeated(entry, count), entry) };
+}
+
+private fn repeat_width(value: String, cursor: Int, limit: Int, ranks: String, symbols: String, width: Int, literals: Int,
+  remaining: Int, lengths: String, entry: Int, extra: Int, minimum: Int) -> Option<Header> effects {}
+  decreases remaining * 4 + 698;
+  requires remaining > 0;
+{
+  return if (entry < 0) { Option::<Header>.None }
+  else { match (zstd_bits.forward(value, cursor, limit, extra)) {
+      Some(bits) => match (bits) {
+        Both(count, next) => append_widths(value, next, limit, ranks, symbols, width, literals, remaining, lengths, entry, minimum + count),
+      },
+      None => Option::<Header>.None,
+  } };
+}
+
+private fn add_length(value: String, cursor: Int, limit: Int, ranks: String, symbols: String, width: Int,
+  literals: Int, remaining: Int, lengths: String, previous: Int, code: Int) -> Option<Header> effects {}
+  decreases remaining * 4 + 699;
+  requires remaining > 0;
+{
+  return if (0 <= code && code <= 15) {
+    append_widths(value, cursor, limit, ranks, symbols, width, literals, remaining, lengths, code, 1)
+  } else { if (code == 16) {
+      repeat_width(value, cursor, limit, ranks, symbols, width, literals, remaining, lengths, previous, 2, 3)
+    } else { if (code == 17) {
+        repeat_width(value, cursor, limit, ranks, symbols, width, literals, remaining, lengths, 0, 3, 3)
+      } else { if (code == 18) {
+          repeat_width(value, cursor, limit, ranks, symbols, width, literals, remaining, lengths, 0, 7, 11)
+        } else { Option::<Header>.None } } } };
+}
+
+private fn alphabet_table(value: String, cursor: Int, limit: Int, lengths: String, literals: Int, distances: Int) -> Option<Header> effects {}
+  decreases 2000;
+  requires 257 <= literals && literals <= 286 && 1 <= distances && distances <= 32;
+{
+  let order = "\x03\x11\x0f\x0d\x0b\x09\x07\x05\x04\x06\x08\x0a\x0c\x0e\x10\x12\x00\x01\x02";
+  return match (deflate_huffman.table(restore_order(lengths, order, 0, 19), false)) {
+    Some(table) => match (table) {
+      Canonical(ranks, symbols, width) => alphabet_lengths(value, cursor, limit, ranks, symbols, width, literals, literals + distances, "", -1),
+    },
+    None => Option::<Header>.None,
+  };
+}
+
+private fn read_code_lengths(value: String, cursor: Int, limit: Int, bits: Int) -> Option<Header> effects {}
+  decreases 2100;
+{
+  let literals = 257 + bits % 32;
+  let distances = 1 + (bits / 32) % 32;
+  let lengths = 4 + bits / 1024;
+  return if (literals < 257 || literals > 286 || distances < 1 || distances > 32 || lengths < 4 || lengths > 19) { Option::<Header>.None }
+  else { match (code_lengths(value, cursor, limit, lengths, "")) {
+      Some(read) => match (read) {
+        Both(codes, next) => alphabet_table(value, next, limit, codes, literals, distances),
+      },
+      None => Option::<Header>.None,
+  } };
+}
+
+fn header(value: String, cursor: Int, limit: Int) -> Option<Header> effects {}
+  decreases 2110;
+{
+  return match (zstd_bits.forward(value, cursor, limit, 14)) {
+    Some(fields) => match (fields) {
+      Both(bits, next) => read_code_lengths(value, next, limit, bits),
+    },
+    None => Option::<Header>.None,
+  };
+}
