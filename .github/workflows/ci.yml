@@ -150,7 +150,7 @@ jobs:
         run: python3 standalone/tests/stdlib-json.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify portable and Windows paths on native, Preview 3 and browser targets
         run: python3 standalone/tests/stdlib-path.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
-      - name: Verify file grants, binary reads and cross-host replay
+      - name: Verify binary file reads and writes with cross-host replay
         run: python3 standalone/tests/file-effects.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify byte construction and binary integer codecs
         run: python3 standalone/tests/stdlib-bytes.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
@@ -2001,6 +2001,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
       - uses: actions/download-artifact@v4
         with:
           name: amber-portable-${{ matrix.arch }}-windows
@@ -2040,3 +2043,12 @@ jobs:
           $hostPath = $PWD.Path
           $guestPath = '/' + $hostPath.Replace('\', '/')
           python standalone/tests/lsp.py "build/$release/wasmtime.exe" run --dir "$hostPath::$guestPath" build/distribution/preview3/amber-standalone.wasm
+      - name: Verify binary file reads and writes on Windows and Preview 3
+        shell: pwsh
+        run: |
+          $release = 'wasmtime-v51.0.0-${{ matrix.arch }}-windows'
+          python standalone/tests/file-effects.py `
+            build/distribution/windows/amber-standalone.exe `
+            "build/$release/wasmtime.exe" `
+            build/distribution/preview3/amber-standalone.wasm `
+            (Get-Command node).Source

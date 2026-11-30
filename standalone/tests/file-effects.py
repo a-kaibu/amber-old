@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,10 @@ amber, wasmtime, component, node = (str(Path(value).resolve()) for value in sys.
 native = [amber]
 wasi = [wasmtime, "run", "--dir", ".", component]
 windows = sys.platform == "win32"
-target = "x86_64-windows" if windows else "x86_64-linux"
+machine = os.environ.get("PROCESSOR_ARCHITEW6432", platform.machine()).lower()
+target = "x86_64-linux"
+if windows:
+    target = "aarch64-windows" if machine in ("arm64", "aarch64") else "x86_64-windows"
 environment = {**os.environ, "PATH": ""}
 
 
@@ -23,8 +27,8 @@ def invoke(host, *arguments, request=None, error=None):
     assert result.returncode == 1 and error.encode() in result.stderr, (command, result.stdout, result.stderr)
 
 
-def request(key, function="inputs.read_file"):
-    return json.dumps({"function": function, "args": [key], "trace": True}).encode()
+def request(key, function="inputs.read_file", *other):
+    return json.dumps({"function": function, "args": [key, *other], "trace": True}).encode()
 
 
 def some(value):
@@ -34,6 +38,12 @@ def some(value):
 source = """module inputs layer app;
 fn read_file(key: String) -> Option<String> effects { FileSystem } {
   return fs.read(key);
+}
+fn write_file(key: String, data: String) -> Bool effects { FileSystem } {
+  return fs.write(key, data);
+}
+fn write_read(key: String, data: String) -> Option<String> effects { FileSystem } {
+  return if (fs.write(key, data)) { fs.read(key) } else { Option::<String>.None };
 }
 fn size(key: String) -> Int effects { FileSystem }
   ensures result >= -1;
@@ -54,6 +64,8 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
     module = project / "read.amber"
     module.write_text(source, encoding="utf-8")
     (work / "asset.bin").write_bytes(b"\xffA\x00")
+    output = work / ".AMBER-WRITE-0.TMP"
+    updated = work / "updated.bin"
     fixture = work / "grants.json"
     fixture.write_text(json.dumps({
         "asset": {"file": "asset.bin"},
@@ -61,6 +73,10 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
         "empty": {"text": ""},
         "unicode": {"text": "雪🌄"},
         "bytes": {"bytes": "ff0080"},
+        "output": {"output": output.name},
+        "update": {"update": updated.name},
+        "directory": {"output": "."},
+        "missing_parent": {"output": "no-directory/output.bin"},
     }), encoding="utf-8")
 
     proof = work / "proof.json"
@@ -103,6 +119,39 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
         assert invoke(host, "--files", fixture, request=request({"bytes": "ff"}))["result"] == "None"
         assert invoke(host, request=request("asset"))["result"] == "None"
     assert invoke(browser_command, request=request("asset"))["result"] == "None"
+    assert invoke(browser_command, request=request("output", "inputs.write_file", "text"))["result"] is False
+
+    update_request = request("update", "inputs.write_read", {"bytes": "0001ff"})
+    write_event = {"call": "sim.file_write", "arguments": ["update", {"bytes": "0001ff"}], "value": True}
+    read_event = {"call": "sim.file_read", "arguments": ["update"], "value": some({"bytes": "0001ff"})}
+    written = {"result": some({"bytes": "0001ff"}), "seed": 1, "trace": [write_event, read_event]}
+    write_trace = work / "write-trace.json"
+    write_trace.write_text(json.dumps(written), encoding="utf-8")
+    for host in hosts:
+        output.unlink(missing_ok=True)
+        updated.unlink(missing_ok=True)
+        assert invoke(host, "--files", fixture, request=request("update"))["result"] == "None"
+        assert invoke(host, "--files", fixture, request=update_request) == written
+        assert updated.read_bytes() == b"\x00\x01\xff"
+        assert invoke(host, "--files", fixture, request=request("output", "inputs.write_file", "雪"))["result"] is True
+        assert output.read_bytes() == "雪".encode()
+        assert invoke(host, "--files", fixture, request=request("output"))["result"] == "None"
+        assert invoke(host, "--files", fixture, request=request("update", "inputs.write_file", ""))["result"] is True
+        assert updated.read_bytes() == b""
+        for name in ("asset", "empty", "bytes", "not_granted", output.name, {"bytes": "ff"}):
+            assert invoke(host, "--files", fixture, request=request(name, "inputs.write_file", "x"))["result"] is False
+        assert (work / "asset.bin").read_bytes() == b"\xffA\x00"
+        invoke(host, "--files", fixture, request=request("directory", "inputs.write_file", "x"), error="E_FILES")
+        invoke(host, "--files", fixture, request=request("missing_parent", "inputs.write_file", "x"), error="E_FILES")
+        assert [path for path in work.iterdir()
+                if path.name.lower().startswith(".amber-write-") and path != output] == []
+        assert invoke(host, "--replay", write_trace, request=update_request) == written
+        assert updated.read_bytes() == b""
+        invoke(host, "--replay", write_trace, request=request("update", "inputs.write_read", "x"), error="E_REPLAY_FILES")
+    assert invoke(browser_command, "--replay", write_trace, request=update_request) == written
+    write_event["value"] = "true"
+    write_trace.write_text(json.dumps(written), encoding="utf-8")
+    invoke(browser_command, "--replay", write_trace, request=update_request, error="E_REPLAY_FILES")
 
     trace = work / "trace.json"
     trace.write_text(json.dumps(first), encoding="utf-8")
@@ -127,5 +176,11 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
     policy.write_text(approved_policy, encoding="utf-8")
     module.write_text(source.replace("effects { FileSystem }", "effects {}"), encoding="utf-8")
     invoke(native, "check", project, error="operation requires the FileSystem effect")
+    module.write_text("""module inputs layer app;
+fn implicit_write(key: String) -> Bool effects {} {
+  return fs.write(key, "x");
+}
+""", encoding="utf-8")
+    invoke(native, "check", project, error="operation requires the FileSystem effect")
 
-print("File grants, certificate audit and replay agree on native, Preview 3 and browser AOT")
+print("File read/write grants, certificate audit and replay agree on native, Preview 3 and browser AOT")

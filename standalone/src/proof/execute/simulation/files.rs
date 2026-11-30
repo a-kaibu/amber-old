@@ -1,4 +1,4 @@
-use crate::filesystem::containing_directory;
+use crate::filesystem::{atomic_write, containing_directory};
 use crate::ir::Answer;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "snake_case")]
 enum Grant {
     File(PathBuf),
+    Output(PathBuf),
+    Update(PathBuf),
     Text(String),
     Bytes(String),
 }
@@ -21,6 +23,8 @@ struct Manifest(
 
 enum Entry {
     File(PathBuf),
+    Output(PathBuf),
+    Update(PathBuf),
     Inline(Vec<u8>),
 }
 
@@ -38,6 +42,8 @@ impl Files {
             .map(|(name, grant)| {
                 let entry = match grant {
                     Grant::File(path) => Entry::File(directory.join(path)),
+                    Grant::Output(path) => Entry::Output(directory.join(path)),
+                    Grant::Update(path) => Entry::Update(directory.join(path)),
                     Grant::Text(text) => Entry::Inline(text.into_bytes()),
                     Grant::Bytes(hex) => Entry::Inline(
                         crate::text::from_json(serde_json::json!({ "bytes": hex }))
@@ -51,12 +57,9 @@ impl Files {
     }
 
     pub(super) fn read(&self, name: &[u8]) -> Answer<Option<Vec<u8>>> {
-        let Some(entry) = str::from_utf8(name).ok().and_then(|name| self.0.get(name)) else {
-            return Ok(None);
-        };
-        match entry {
-            Entry::Inline(value) => Ok(Some(value.clone())),
-            Entry::File(path) => {
+        match self.entry(name) {
+            Some(Entry::Inline(value)) => Ok(Some(value.clone())),
+            Some(Entry::File(path) | Entry::Update(path)) => {
                 let read = || {
                     if !fs::metadata(path)?.is_file() {
                         return Err(std::io::Error::other("expected a regular file"));
@@ -69,6 +72,30 @@ impl Files {
                     Err(error) => Err(format!("E_FILES: {}: {error}", path.display())),
                 }
             }
+            _ => Ok(None),
         }
+    }
+
+    pub(super) fn write(&self, name: &[u8], data: &[u8]) -> Answer<bool> {
+        let Some(Entry::Output(path) | Entry::Update(path)) = self.entry(name) else {
+            return Ok(false);
+        };
+        let permissions = match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+            Ok(_) => {
+                return Err(format!(
+                    "E_FILES: {}: expected a regular file",
+                    path.display()
+                ));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("E_FILES: {}: {error}", path.display())),
+        };
+        atomic_write(path, data, permissions).map_err(|error| format!("E_FILES: {error}"))?;
+        Ok(true)
+    }
+
+    fn entry(&self, name: &[u8]) -> Option<&Entry> {
+        self.0.get(str::from_utf8(name).ok()?)
     }
 }

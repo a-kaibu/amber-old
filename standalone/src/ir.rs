@@ -43,6 +43,7 @@ pub(crate) enum CommandImport {
     ForeignIntCommit,
     ForeignBoolCommit,
     FileRead,
+    FileWrite,
 }
 
 pub(crate) const COMMAND_FAILED: i32 = -1;
@@ -57,7 +58,7 @@ pub(crate) enum CommandResult {
 }
 
 impl CommandImport {
-    const ALL: [Self; 22] = [
+    const ALL: &[Self] = &[
         Self::Clock,
         Self::Random,
         Self::Load,
@@ -80,6 +81,7 @@ impl CommandImport {
         Self::ForeignIntCommit,
         Self::ForeignBoolCommit,
         Self::FileRead,
+        Self::FileWrite,
     ];
 
     pub(crate) fn symbol(self) -> &'static str {
@@ -106,6 +108,7 @@ impl CommandImport {
             Self::ForeignIntCommit => "__amber_aot_foreign_int_commit",
             Self::ForeignBoolCommit => "__amber_aot_foreign_bool_commit",
             Self::FileRead => "__amber_aot_file_read",
+            Self::FileWrite => "__amber_aot_file_write",
         }
     }
 
@@ -121,24 +124,30 @@ impl CommandImport {
             Self::GetLocal => "sim.get_local",
             Self::PutLocal => "sim.put_local",
             Self::FileRead => "sim.file_read",
+            Self::FileWrite => "sim.file_write",
             _ => return None,
         })
     }
 
     pub(crate) fn from_effect(name: &str) -> Option<Self> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|import| import.effect() == Some(name))
     }
 
     #[cfg(any(feature = "command-runtime", feature = "compiler-runtime"))]
     pub(crate) fn from_operation(tag: i32) -> Option<Self> {
-        Self::ALL.into_iter().find(|&import| import as i32 == tag)
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|&import| import as i32 == tag)
     }
 
     pub(crate) fn argument_kinds(self) -> &'static [&'static str] {
         match self {
             Self::FileRead => &["String"],
+            Self::FileWrite => &["String", "String"],
             Self::Clock
             | Self::Random
             | Self::StartGroup
@@ -190,6 +199,7 @@ impl CommandImport {
                     | Self::StartGroup
                     | Self::Schedule
                     | Self::FileRead
+                    | Self::FileWrite
             )
     }
 
@@ -773,10 +783,11 @@ impl Program {
         if module
             .imports
             .values()
-            .any(|import| *import == CommandImport::FileRead)
+            .any(|import| matches!(import, CommandImport::FileRead | CommandImport::FileWrite))
             && !matches!(
                 target,
                 "x86_64-windows"
+                    | "aarch64-windows"
                     | "wasm32-wasip3"
                     | "wasm32-wasi"
                     | "wasm32-browser"

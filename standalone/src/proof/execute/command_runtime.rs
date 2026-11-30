@@ -406,9 +406,11 @@ impl Context<'_, '_, '_> {
                 self.simulation.stored(&self.decode_word(words[0])?),
             )),
             Some(Import::StartGroup) => Ok(Value::Int(self.simulation.start_group().into())),
-            Some(Import::FileRead) => {
-                self.simulation.file_read(self.text.get(words[0])?.as_ref())
-            }
+            Some(Import::FileRead) => self.simulation.file_read(self.text.get(words[0])?.as_ref()),
+            Some(Import::FileWrite) => self.simulation.file_write(
+                self.text.get(words[0])?.as_ref(),
+                self.text.get(words[1])?.as_ref(),
+            ),
             Some(Import::Schedule) => {
                 let group = u64::try_from(self.decode_word(words[0])?)
                     .map_err(|_| "invalid scheduler group")?;

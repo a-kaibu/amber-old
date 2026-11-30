@@ -440,6 +440,12 @@ impl<'a> Simulation<'a> {
             };
             return self.file_read(key);
         }
+        if name == "sim.file_write" {
+            let [Value::Text(key), Value::Text(data)] = args.as_slice() else {
+                return Err("invalid file write arguments".into());
+            };
+            return self.file_write(key, data);
+        }
         let arguments = args.iter().map(scalar_json).collect::<Answer<Vec<_>>>()?;
         let ints = args
             .into_iter()
@@ -547,6 +553,20 @@ impl<'a> Simulation<'a> {
         };
         self.record(EFFECT, arguments, event_json(&result)?);
         Ok(result)
+    }
+
+    pub(super) fn file_write(&mut self, key: &[u8], data: &[u8]) -> Answer<Value> {
+        const EFFECT: &str = "sim.file_write";
+        let arguments = vec![crate::text::to_json(key), crate::text::to_json(data)];
+        let wrote = if self.expected.is_some() {
+            self.recorded_value(EFFECT, &arguments)
+                .and_then(Json::as_bool)
+                .ok_or("E_REPLAY_FILES: missing or invalid fs.write")?
+        } else {
+            self.files.write(key, data)?
+        };
+        self.record(EFFECT, arguments, json!(wrote));
+        Ok(Value::Bool(wrote))
     }
 
     fn advance_nodes(&mut self) {

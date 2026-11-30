@@ -7,6 +7,17 @@ pub fn atomic_write(path: &Path, data: &[u8], permissions: Option<Permissions>) 
     let parent = containing_directory(path);
     for attempt in 0..128 {
         let temporary = parent.join(format!(".amber-write-{attempt}.tmp"));
+        if temporary
+            .file_name()
+            .zip(path.file_name())
+            .is_some_and(|(temporary, target)| {
+                temporary
+                    .as_encoded_bytes()
+                    .eq_ignore_ascii_case(target.as_encoded_bytes())
+            })
+        {
+            continue;
+        }
         let mut file = match new_file().open(&temporary) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
