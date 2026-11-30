@@ -49,6 +49,24 @@ fn round16(value: Index<65536>) -> Int effects {}
     return bytes.decode_u16_be(bytes.encode_u16_be(value));
 }
 """, encoding="utf-8")
+    # The symbolic byte lookup must account for every run and both ends of the table.
+    table = bytes(range(64)) + bytes(range(63, -1, -1)) + b"\xff" * 8
+    literal = " +\n        ".join(
+        '"' + "".join(f"\\x{byte:02x}" for byte in table[start:start + 32]) + '"'
+        for start in range(0, len(table), 32)
+    )
+    lookup = project / "table.amber"
+    lookup.write_text("""module table layer app;
+fn lookup(position: Int) -> Int effects {}
+    ensures result == if position < 0 { -1 }
+        else { if position < 64 { position }
+        else { if position < 128 { 127 - position }
+        else { if position < 136 { 255 } else { -1 } } } };
+{
+    let entries = """ + literal + """;
+    return text.byte(entries, position);
+}
+""", encoding="utf-8")
 
     proof = work / "packet.proof.json"
     invoke(native, "certify", project, proof)
@@ -66,6 +84,10 @@ fn round16(value: Index<65536>) -> Int effects {}
         assert call(apps[0], "bytes.from_byte", value) == binary(bytes([value])), value
     for value in (0, 9, 127, 128, 194, 254, 255):
         assert call(apps[1], "bytes.from_byte", value) == binary(bytes([value])), value
+    for position in (-9, -1, 0, 63, 64, 65, 127, 128, 135, 136, 2**120):
+        expected = table[position] if 0 <= position < len(table) else -1
+        for app in apps:
+            assert call(app, "table.lookup", position) == expected, position
 
     samples = {
         16: [0, 1, 255, 256, 0x1234, 0xC2A2, 65535],
@@ -106,4 +128,11 @@ fn round16(value: Index<65536>) -> Int effects {}
     invoke(native, "certify", altered, proof)
     invoke(wasi, "audit", altered, proof)
 
-print("Verified byte construction and big-endian integer codecs agree in native and Preview 3")
+    original = lookup.read_text(encoding="utf-8")
+    lookup.write_text(original.replace("127 - position", "126 - position"), encoding="utf-8")
+    wrong = invoke(native, "check", project, "--json", fails=True)
+    diagnostic, = json.loads(wrong.stdout)["diagnostics"]
+    assert "obligation failed for table.lookup" in diagnostic["message"], diagnostic
+    assert 64 <= diagnostic["counterexample"]["a_position"] < 128, diagnostic
+
+print("Verified byte construction, integer codecs and literal tables agree in native and Preview 3")

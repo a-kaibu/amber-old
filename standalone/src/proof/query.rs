@@ -248,20 +248,32 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
             })
         })
         .or_else(|original| {
-            if !matches!(
-                original.as_str(),
-                reduce::TERM_BUDGET
-                    | "too many Boolean proof branches"
-                    | "too many piecewise integer terms"
-            ) {
+            if !normalization_limit(&original) {
                 return Err(original);
             }
             // Preserve the normalized rows used by existing certificates.
             // Try bounds only when the original normalization hits a limit.
             reduce::lower(input, names, reduce::Mode::Bounds)
                 .and_then(read_reduced)
-                .or(Err(original))
+                .or_else(|error| {
+                    if !normalization_limit(&error) {
+                        return Err(original);
+                    }
+                    reduce::lower(input, names, reduce::Mode::AffineTables)
+                        .and_then(read_reduced)
+                        .or(Err(original))
+                })
         })
+}
+
+fn normalization_limit(error: &str) -> bool {
+    matches!(
+        error,
+        reduce::TERM_BUDGET
+            | "too many Boolean proof branches"
+            | "too many piecewise integer terms"
+            | "symbolic byte lookup in a literal exceeds the proof limit"
+    )
 }
 
 fn read_reduced(reduced: reduce::Lowered) -> Answer<Query> {

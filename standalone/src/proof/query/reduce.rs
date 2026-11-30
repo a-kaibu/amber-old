@@ -168,8 +168,7 @@ struct Lowering<'a> {
     bound_depth: usize,
     bound_index: usize,
     compact: bool,
-    alias_byte_reads: bool,
-    use_bounds: bool,
+    mode: Mode,
 }
 
 pub(super) struct Lowered {
@@ -191,10 +190,12 @@ struct Projection {
     result: Value,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) enum Mode {
     Plain,
     AliasByteReads,
     Bounds,
+    AffineTables,
 }
 
 pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered> {
@@ -222,8 +223,7 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
         bound_depth: 0,
         bound_index: 0,
         compact: false,
-        alias_byte_reads: !matches!(mode, Mode::Plain),
-        use_bounds: matches!(mode, Mode::Bounds),
+        mode,
     };
     let Some((last, forms)) = forms.split_last() else {
         return Err("missing SMT commands".into());
@@ -391,7 +391,7 @@ impl<'a> Lowering<'a> {
             }
         }
         let (operator, operands) = term.prefix()?;
-        if self.use_bounds {
+        if matches!(self.mode, Mode::Bounds | Mode::AffineTables) {
             if let Some(value) = bounds::comparison(operator, operands) {
                 return Ok(Value::Scalar(Scalar::new(
                     if value { "true" } else { "false" },

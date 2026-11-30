@@ -1,9 +1,10 @@
 use super::{
-    Expr, Lowering, Scalar, Sort, choose_scalar, constant_integer, equality, fresh, parse_term,
+    Expr, Lowering, Mode, Scalar, Sort, choose_scalar, constant_integer, equality, fresh,
+    parse_term,
 };
 use crate::ir::Answer;
 use num_bigint::BigInt;
-use num_traits::Signed;
+use num_traits::{Signed, Zero};
 use std::collections::BTreeMap;
 
 fn number(value: impl Into<String>) -> Scalar {
@@ -88,7 +89,7 @@ impl Lowering<'_> {
         let first = &view.first;
         let last = &view.last;
         if view.selects_one()
-            && let Some(size) = self.large_literal_size(&view.subject)
+            && let Some(size) = self.one_byte_literal_size(&view.subject)
         {
             if self.literal_index_in_range(first, size) {
                 return Ok(number("1"));
@@ -183,6 +184,13 @@ impl Lowering<'_> {
                     .and_then(|index| bytes.get(index));
                 return Ok(number(value.map_or("(- 1)".into(), u8::to_string)));
             }
+            if self.mode == Mode::AffineTables {
+                let within = self.literal_index_in_range(&index.code, bytes.len());
+                if let Some(byte) = piecewise_literal_byte(bytes, &index, within) {
+                    self.compact = true;
+                    return Ok(byte);
+                }
+            }
             if bytes.len() > 128 {
                 self.compact = true;
                 let within = self.literal_index_in_range(&index.code, bytes.len());
@@ -198,7 +206,12 @@ impl Lowering<'_> {
             return Ok(result);
         }
         if let Some(view) = View::parse(subject) {
-            if view.selects_one() && self.large_literal_size(&view.subject).is_some() {
+            if view.selects_one() && self.one_byte_literal_size(&view.subject).is_some() {
+                if self.mode == Mode::AffineTables
+                    && fixed.as_ref().is_some_and(|position| !position.is_zero())
+                {
+                    return Ok(number("(- 1)"));
+                }
                 let byte = self.text_byte(&view.subject, number(view.first), depth + 1)?;
                 let at_start = equality(&index, &number("0"));
                 return Ok(choose_scalar(&at_start, &byte, &number("(- 1)")));
@@ -266,7 +279,7 @@ impl Lowering<'_> {
             };
             let byte = fresh(&mut self.symbols, Sort::Int);
             let bounds = format!("(and (<= 0 {0}) (<= {0} 255))", byte.code);
-            let assertion = if self.alias_byte_reads {
+            let assertion = if self.mode != Mode::Plain {
                 format!("(ite {} {bounds} (= {} (- 1)))", valid.code, byte.code)
             } else {
                 bounds
@@ -275,18 +288,18 @@ impl Lowering<'_> {
             self.text.record_read(key, position, byte.code.clone())?;
             byte
         };
-        if self.alias_byte_reads {
+        if self.mode != Mode::Plain {
             Ok(byte)
         } else {
             Ok(choose_scalar(&valid, &byte, &number("(- 1)")))
         }
     }
 
-    fn large_literal_size(&self, subject: &str) -> Option<usize> {
+    fn one_byte_literal_size(&self, subject: &str) -> Option<usize> {
         self.text
             .literal_bytes(subject)
             .map(<[u8]>::len)
-            .filter(|&size| size > 128)
+            .filter(|&size| size > 128 || self.mode == Mode::AffineTables)
     }
 
     fn literal_index_in_range(&self, index: &str, size: usize) -> bool {
@@ -325,6 +338,56 @@ impl Lowering<'_> {
             return Ok(number(start));
         }
         Ok(number(format!("(+ {start} {index})")))
+    }
+}
+
+fn piecewise_literal_byte(bytes: &[u8], index: &Scalar, within: bool) -> Option<Scalar> {
+    const MAX_RUNS: usize = 8;
+    let position = &index.code;
+    let mut runs = Vec::new();
+    let mut start = 0;
+    while start < bytes.len() {
+        if runs.len() == MAX_RUNS {
+            return None;
+        }
+        let base = i16::from(bytes[start]);
+        let step = bytes
+            .get(start + 1)
+            .map_or(0, |&next| i16::from(next) - base);
+        let mut end = (start + 2).min(bytes.len());
+        while end < bytes.len() && i16::from(bytes[end]) - i16::from(bytes[end - 1]) == step {
+            end += 1;
+        }
+        let formula = if step == 0 {
+            number(base.to_string())
+        } else {
+            let slope = if step < 0 {
+                format!("(- {})", -step)
+            } else {
+                step.to_string()
+            };
+            number(format!("(+ {base} (* {slope} (- {position} {start})))"))
+        };
+        runs.push((end, formula));
+        start = end;
+    }
+    let missing = number("(- 1)");
+    let mut result = missing.clone();
+    for (end, formula) in runs.into_iter().rev() {
+        result = if within && end == bytes.len() {
+            formula
+        } else {
+            choose_scalar(&boolean(format!("(< {position} {end})")), &formula, &result)
+        };
+    }
+    if within {
+        Some(result)
+    } else {
+        Some(choose_scalar(
+            &boolean(format!("(<= 0 {position})")),
+            &result,
+            &missing,
+        ))
     }
 }
 
