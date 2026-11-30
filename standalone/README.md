@@ -43,7 +43,7 @@ GitHub Actions の `amber-portable-<arch>-<os>` 成果物から Linux と Window
 wasmtime run --dir . "$wasm" link-compiler build/compiler.amber "$wasm" build/amber-next.wasm
 ```
 
-`link-compiler SOURCE TEMPLATE OUTPUT --aot` は、通常の CLI に Amber コンパイラの直接生成コードをリンクします。x86-64 Linux と WASI Preview 3 に対応します。生成した CLI は `check`、`certify`、`audit`、`build` から Amber のコンパイラコードを呼び出し、証明キャッシュと独立した証明書検査を使えます。次世代をリンクするには、リンク前の同じテンプレートを指定します。
+`link-compiler SOURCE TEMPLATE OUTPUT --aot` は、通常の CLI に Amber コンパイラの直接生成コードをリンクします。x86-64 Linux と WASI Preview 3 に対応します。生成した CLI は `check`、`certify`、`audit`、`build` から Amber のコンパイラコードを呼び出し、証明キャッシュと独立した証明書検査を使えます。配布された AOT 版の実行ファイル自身をテンプレートにして、次世代をリンクできます。
 
 ```sh
 sh standalone/build-compiler-template.sh x86_64-linux build/linux-template
@@ -52,11 +52,11 @@ sh standalone/build-compiler-template.sh wasm32-wasip3 build/preview3-template.w
 "$amber" link-compiler build/compiler.amber build/preview3-template.wasm build/amber-aot.wasm --aot
 build/amber-aot check examples/billing
 wasmtime run --dir . build/amber-aot.wasm build examples/billing --aot --entry adapter.count_flags
-build/amber-aot link-compiler build/compiler.amber build/linux-template build/amber-next-aot --aot
+build/amber-aot link-compiler build/compiler.amber build/amber-aot build/amber-next-aot --aot
 cmp build/amber-aot build/amber-next-aot
 ```
 
-テンプレートをソースから用意する工程では Rust とターゲットのリンカーを使います。GitHub Actions の `amber-aot-compiler-toolchain` にはビルド済み CLI とテンプレートが入ります。以降の Amber の再コンパイルとリンクは、配布したファイルだけで行えます。
+テンプレートをソースから用意する工程では Rust とターゲットのリンカーを使います。GitHub Actions の `amber-portable-x86_64-linux` と `amber-portable-wasip3` には、アプリ用の実行器を同梱した AOT 版が入ります。各実行ファイルから同じターゲットの次世代を生成できます。
 
 実行器で構造体、関数、任意精度整数、真偽値、バイト列を扱えます。直接コード生成は、`main() -> Bool` から到達する純粋な関数の `Bool`、`Int`、それらを含む入れ子の構造体を扱います。構造体はフィールドに展開して関数の引数と戻り値に使います。WASI Preview 3 とブラウザ用 Wasm は任意精度の加減乗算と比較に対応します。Linux ELF、Windows PE、macOS Mach-O では中間値の範囲を検査し、符号付き 64 ビット、128 ビット、または 30 ビット単位に分けた固定幅の整数を使います。直接コード生成の範囲や命令数を超える場合も、通常のビルドは任意精度で動く実行器を組み込みます。ネイティブプログラムは `true` で終了コード 0 を返します。WASI Component は `wasi:cli/run@0.3.0` を公開し、ブラウザ用 Wasm は `main()` から `true` を `1` として返します。
 

@@ -57,10 +57,29 @@ with tempfile.TemporaryDirectory(prefix="compiler-aot-", dir="build") as directo
         run(command, "audit", billing, candidate, error="E_CERTIFICATE_BINDING")
 
     for command in (native, wasi):
-        for template, original in templates:
+        for _, original in templates:
             next_compiler = work / "next"
-            run(command, "link-compiler", source, template, next_compiler, "--aot")
+            run(command, "link-compiler", source, original, next_compiler, "--aot")
             assert original.read_bytes() == next_compiler.read_bytes()
+
+    native_bytes = native[-1].read_bytes()
+    wasm_bytes = wasi[-1].read_bytes()
+    trailer = b"\0amber-elf-template-v1\n"
+    assert native_bytes.endswith(trailer)
+    footer_length = len(trailer) + 4
+    broken_elf = native_bytes[:-footer_length] + b"\0" * 4 + trailer
+    name = b"amber-compiler-template-v1"
+    journal = wasm_bytes.rindex(name) + len(name)
+    assert wasm_bytes[journal:journal + 1] == b"{"
+    broken_wasi = wasm_bytes[:journal] + b"?" + wasm_bytes[journal + 1:]
+    for image, error in (
+        (broken_elf, "invalid native template journal"),
+        (broken_wasi, "invalid WASI compiler template journal"),
+    ):
+        bad_template, link_output = work / "broken", work / "unexpected"
+        bad_template.write_bytes(image)
+        run(baseline, "link-compiler", source, bad_template, link_output, "--aot", error=error)
+        assert not link_output.exists()
 
     changed_source, receipt = work / "changed.amber", work / "receipt.ir"
     before = rb'return pair(ir_node("amber-ir-v1", join_comma(identity, declarations)), "\n");'
@@ -68,9 +87,9 @@ with tempfile.TemporaryDirectory(prefix="compiler-aot-", dir="build") as directo
     original = source.read_bytes()
     assert original.count(before) == 1
     changed_source.write_bytes(original.replace(before, after))
-    for command, (template, target) in zip((native, wasi), templates):
+    for command, (_, target) in zip((native, wasi), templates):
         changed = work / ("changed-" + target.name)
-        run(command, "link-compiler", changed_source, template, changed, "--aot")
+        run(command, "link-compiler", changed_source, target, changed, "--aot")
         assert target.read_bytes() != changed.read_bytes()
         changed_command = [*command[:-1], changed]
         run(changed_command, "emit-ir", "examples/bootstrap/receipt.amber", receipt)

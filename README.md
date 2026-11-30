@@ -8,6 +8,8 @@ Amberは、関数の型、契約、プロパティをソースに記述できる
 
 CI の Artifacts から、OS と CPU に合う `amber-portable-<arch>-<os>` をダウンロードします。Linux と Windows は x86-64 と ARM64、macOS は ARM64 に対応しています。展開した単一ファイルに、7 ターゲットのアプリケーション実行器が含まれます。Linux と macOS では `chmod +x amber-standalone` を実行します。Windows のファイル名は `amber-standalone.exe` です。 [GitHub Actions の CI](https://github.com/a-kaibu/amber/actions/workflows/ci.yml)
 
+x86-64 Linux と WASI Preview 3 の配布版は、Amber コンパイラ自身を直接生成したコードで実行します。同じ実行ファイルをテンプレートにして、外部ツールチェーンなしで次世代を生成できます。 [自己コンパイルの手順](standalone/README.md)
+
 以下の例はリポジトリのルートで実行します。`amber` には展開したバイナリのパスを指定します。
 
 ```sh

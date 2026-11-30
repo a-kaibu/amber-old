@@ -3,6 +3,9 @@ use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
 use crate::wasm_format::{section, unsigned};
 use std::collections::BTreeMap;
 
+mod template;
+pub(in crate::ir) use template::recover as recover_template;
+
 const CORE: &[u8] = b"\0asm\x01\0\0\0";
 const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
 #[cfg(not(feature = "command-runtime"))]
@@ -28,7 +31,7 @@ pub(in crate::ir) fn emit(
     } else {
         RUNNER
     };
-    link_template(runner, module, descriptor, encoder)
+    link_template(runner, module, descriptor, encoder, false)
 }
 
 pub(in crate::ir) fn link_template(
@@ -36,15 +39,26 @@ pub(in crate::ir) fn link_template(
     module: &ssa::Module,
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
+    preserve_template: bool,
 ) -> Answer<Vec<u8>> {
     let mut component = COMPONENT.to_vec();
     let mut linked = false;
+    let mut journal = None;
     for (id, bytes) in sections(template, COMPONENT)? {
         if id == 1 && !linked {
             let core = sections(bytes, CORE)?;
             let exports = exports(contents(&core, 7))?;
             if let Some(&invoke) = exports.get(b"amber_invoke".as_slice()) {
-                let linked_core = link(&core, invoke, &exports, module, descriptor, encoder)?;
+                let (linked_core, undo) = link(
+                    &core,
+                    invoke,
+                    &exports,
+                    module,
+                    descriptor,
+                    encoder,
+                    preserve_template,
+                )?;
+                journal = undo;
                 write_section(&mut component, id, &linked_core);
                 linked = true;
                 continue;
@@ -54,6 +68,9 @@ pub(in crate::ir) fn link_template(
     }
     if !linked {
         return Err("the WASI command runner has no Amber link slots".into());
+    }
+    if let Some(journal) = journal {
+        journal.append(&mut component)?;
     }
     Ok(component)
 }
@@ -65,7 +82,8 @@ fn link(
     module: &ssa::Module,
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
-) -> Answer<Vec<u8>> {
+    preserve_template: bool,
+) -> Answer<(Vec<u8>, Option<template::Undo>)> {
     let imported = imported_functions(contents(core, 2))?;
     let (type_count, types) = vector(contents(core, 1))?;
     let (function_count, functions) = vector(contents(core, 3))?;
@@ -75,6 +93,17 @@ fn link(
     if function_count != code_count || global_count == 0 || data_count == 0 {
         return Err("invalid WASI command runner module".into());
     }
+    let mut undo = preserve_template.then(|| template::Undo {
+        vectors: [
+            (type_count, types.len()),
+            (function_count, functions.len()),
+            (global_count, globals.len()),
+            (data_count, data.len()),
+        ],
+        code_count,
+        bodies: Vec::new(),
+        data_count: contents(core, 12).to_vec(),
+    });
     let mut types = types.to_vec();
     let mut functions = functions.to_vec();
     let mut added = Vec::new();
@@ -143,6 +172,9 @@ fn link(
             write_entry(&mut code, original);
             continue;
         };
+        if let Some(undo) = &mut undo {
+            undo.bodies.push((i, original.to_vec()));
+        }
         write_entry(&mut code, &replacement);
     }
     if !bodies.is_empty() {
@@ -183,7 +215,7 @@ fn link(
         };
         write_section(&mut output, id, &replacement);
     }
-    Ok(output)
+    Ok((output, undo))
 }
 
 fn function_type(types: &mut Vec<u8>, parameters: usize, results: usize) {

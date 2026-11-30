@@ -4,6 +4,12 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 pub(crate) fn link(image: &[u8], template: Vec<u8>, compiler: &Program) -> Answer<Vec<u8>> {
+    let native = template.starts_with(b"\x7fELF");
+    let template = if native {
+        aot::native_command::recover_template(template)?
+    } else {
+        aot::wasi_command::recover_template(template)?
+    };
     let mut layout = Layout::parse(image)?;
     if !layout.compiler {
         return Err("AOT compiler linking requires module compiler layer bootstrap".into());
@@ -73,9 +79,9 @@ pub(crate) fn link(image: &[u8], template: Vec<u8>, compiler: &Program) -> Answe
         cache: None,
     };
     if template.starts_with(b"\x7fELF") {
-        aot::native_command::link_template(&template, &module, &bytes, &encoder)
+        aot::native_command::link_template(&template, &module, &bytes, &encoder, true)
     } else {
-        aot::wasi_command::link_template(&template, &module, &bytes, &encoder)
+        aot::wasi_command::link_template(&template, &module, &bytes, &encoder, true)
     }
 }
 

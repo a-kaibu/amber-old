@@ -7,13 +7,14 @@ const RUNNER: &[u8] = include_bytes!("native_command/runner.elf");
 #[cfg(feature = "command-runtime")]
 const RUNNER: &[u8] = b"";
 const PAGE: usize = 4096;
+const TEMPLATE_TRAILER: &[u8] = b"\0amber-elf-template-v1\n";
 
 pub(in crate::ir) fn emit(
     module: &ssa::Module,
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
-    link_template(RUNNER, module, descriptor, encoder)
+    link_template(RUNNER, module, descriptor, encoder, false)
 }
 
 pub(in crate::ir) fn link_template(
@@ -21,6 +22,7 @@ pub(in crate::ir) fn link_template(
     module: &ssa::Module,
     descriptor: &[u8],
     encoder: &Encoder<'_, '_>,
+    preserve_template: bool,
 ) -> Answer<Vec<u8>> {
     let mut runner = Elf::read(template)?;
     let invoke = runner.slot(b"amber-command-invoke-v1", 1, 5)?;
@@ -60,7 +62,6 @@ pub(in crate::ir) fn link_template(
 
     let mut jump = [0xe9, 0, 0, 0, 0];
     relative(&mut jump, 1, invoke.address + 5, address)?;
-    runner.patch(invoke.offset, &jump)?;
     let size =
         u32::try_from(descriptor.len()).map_err(|_| "native command descriptor is too large")?;
     let mut copy = vec![0xb8]; // mov eax, size
@@ -70,8 +71,21 @@ pub(in crate::ir) fn link_template(
     let next = copy.len();
     relative(&mut copy, next - 4, metadata.address + next, data)?;
     copy.extend([0x89, 0xc1, 0xf3, 0xa4, 0xc3]); // mov ecx,eax; rep movsb; ret
+    let undo = preserve_template
+        .then(|| runner.undo(invoke.offset, jump.len(), metadata.offset, copy.len()))
+        .transpose()?;
+    runner.patch(invoke.offset, &jump)?;
     runner.patch(metadata.offset, &copy)?;
-    runner.append(&code)
+    let mut image = runner.append(&code)?;
+    if let Some(undo) = undo {
+        let start = image.len();
+        serde_json::to_writer(&mut image, &undo).map_err(|error| error.to_string())?;
+        let length =
+            u32::try_from(image.len() - start).map_err(|_| "native template journal too large")?;
+        image.extend(length.to_le_bytes());
+        image.extend(TEMPLATE_TRAILER);
+    }
+    Ok(image)
 }
 
 fn trampoline(
@@ -140,6 +154,42 @@ struct Segment {
     offset: usize,
     address: usize,
     size: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Undo {
+    length: usize,
+    patches: Vec<(usize, Vec<u8>)>,
+}
+
+pub(in crate::ir) fn recover_template(mut image: Vec<u8>) -> Answer<Vec<u8>> {
+    let Some(prefix) = image.strip_suffix(TEMPLATE_TRAILER) else {
+        return Ok(image);
+    };
+    let (payload, size) = prefix
+        .split_last_chunk::<4>()
+        .ok_or("invalid native template journal size")?;
+    let size = u32::from_le_bytes(*size) as usize;
+    let start = payload
+        .len()
+        .checked_sub(size)
+        .ok_or("truncated native template journal")?;
+    let undo: Undo = serde_json::from_slice(&payload[start..])
+        .map_err(|error| format!("invalid native template journal: {error}"))?;
+    if undo.length > start {
+        return Err("invalid native template length".into());
+    }
+    image.truncate(undo.length);
+    for (offset, bytes) in undo.patches {
+        let end = offset
+            .checked_add(bytes.len())
+            .ok_or("invalid native template patch")?;
+        image
+            .get_mut(offset..end)
+            .ok_or("invalid native template patch")?
+            .copy_from_slice(&bytes);
+    }
+    Ok(image)
 }
 
 struct Elf {
@@ -232,6 +282,35 @@ impl Elf {
         Ok(Slot {
             offset: segment.offset + index,
             address: segment.address + index,
+        })
+    }
+
+    fn undo(
+        &self,
+        invoke: usize,
+        jump_size: usize,
+        metadata: usize,
+        copy_size: usize,
+    ) -> Answer<Undo> {
+        let patches = [
+            (40, 8),
+            (58, 6),
+            (self.note, 56),
+            (invoke, jump_size),
+            (metadata, copy_size),
+        ]
+        .into_iter()
+        .map(|(offset, size)| {
+            let bytes = self
+                .bytes
+                .get(offset..offset + size)
+                .ok_or("invalid native template patch")?;
+            Ok((offset, bytes.to_vec()))
+        })
+        .collect::<Answer<_>>()?;
+        Ok(Undo {
+            length: self.bytes.len(),
+            patches,
         })
     }
 
