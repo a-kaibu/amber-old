@@ -52,13 +52,17 @@ fn main(value: Sample) -> Int effects {}
     assert machine.read_bytes().startswith(b"\x7fELF")
     assert b"amber-application-v1" not in machine.read_bytes()
 
-    fallback = work / "normal"
-    invoke(native, "build", source, *options, "-o", fallback)
+    normal = work / "normal"
+    invoke(native, "build", source, *options, "-o", normal)
+    assert b"amber-application-v1" not in normal.read_bytes()
+    fallback = work / "fallback"
+    invoke(native, "build", source, *options, "--runtime-template", amber, "-o", fallback)
     assert b"amber-application-v1" in fallback.read_bytes()
     for number in [-100, -99, -1, 0, 1, 199, 200]:
         request = input_for(number)
         oracle = invoke([fallback], request=request).stdout
         assert invoke([machine], request=request).stdout == oracle == f"{(number + 1) * 2}\n".encode()
+        assert invoke([normal], request=request).stdout == oracle
     reversed_keys = b'{"a\\u0072gs":[-4],"function":"m\\u0061in"}' + b" " * 30000
     assert invoke([machine], request=reversed_keys).stdout == b"-6\n"
     assert json.loads(invoke([fallback], request=input_for(4, trace=True)).stdout)["result"] == 10

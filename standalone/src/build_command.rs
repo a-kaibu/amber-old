@@ -243,14 +243,12 @@ impl Codegen<'_> {
         let direct = || match image {
             Image::Basic(executable) => executable.emit_aot(target, compiler, artifacts.as_ref()),
             Image::Verified(executable) => {
-                if (self.aot_only || target == "wasm32-browser")
-                    && let Some(artifact) = executable.verified_command(
-                        target,
-                        self.entry,
-                        compiler,
-                        artifacts.as_ref(),
-                    )?
-                {
+                let artifact = if self.aot_only {
+                    executable.verified_command(target, self.entry, compiler, artifacts.as_ref())
+                } else {
+                    executable.verified_application(target, compiler, artifacts.as_ref())
+                }?;
+                if let Some(artifact) = artifact {
                     return Ok(artifact);
                 }
                 executable

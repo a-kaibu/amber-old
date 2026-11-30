@@ -115,4 +115,13 @@ fn main(balance: Amount, amount: Amount, label: String) -> Payment effects {Rand
     record.write_bytes(trace)
     assert run(command, "--replay", record, data=data) == trace
 
+    payment = work / f"billing{suffix}"
+    run(linked, "build", billing, "--target", target, "-o", payment)
+    assert b"amber-application-v1" not in payment.read_bytes()
+    if target == "aarch64-macos":
+        run(["/usr/bin/codesign"], "--verify", "--strict", payment)
+    payment = [*emulator, payment]
+    assert run(payment, data=b'{"function":"ledger.debit","args":[100,25]}') == b"75\n"
+    assert run(payment, "--replay", record, data=data) == trace
+
 print(f"{target} compiler self-linked and matched proof checking, replay and application code generation")

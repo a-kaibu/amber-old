@@ -1,6 +1,6 @@
-#[cfg(feature = "command-runtime")]
-use super::direct::CommandDescriptor;
 use super::direct::ForeignCall;
+#[cfg(feature = "command-runtime")]
+use super::direct::{APPLICATION_COMMANDS, ApplicationDescriptor, CommandDescriptor};
 use foreign::Pending;
 mod bytes;
 #[cfg(feature = "compiler-runtime")]
@@ -113,7 +113,13 @@ fn run_json(
     load_replay: impl FnOnce() -> Answer<Option<Recording>>,
 ) -> Answer<Vec<u8>> {
     let descriptor: CommandDescriptor =
-        serde_json::from_slice(descriptor).map_err(|error| error.to_string())?;
+        if let Some(bytes) = descriptor.strip_prefix(APPLICATION_COMMANDS) {
+            let application: ApplicationDescriptor =
+                serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+            application.select(request.function.clone())?
+        } else {
+            serde_json::from_slice(descriptor).map_err(|error| error.to_string())?
+        };
     if request.function != descriptor.name {
         return Err(format!("E_INPUT: expected the command {}", descriptor.name));
     }
@@ -254,7 +260,10 @@ fn invoke(
             return Err("E_PRECONDITION: arguments violate the verified input contract".into());
         }
     }
-    let mut output = vec![0; descriptor.words];
+    let output_words = descriptor
+        .dispatch
+        .map_or(descriptor.words, |dispatch| dispatch.result_words);
+    let mut output = vec![0; output_words];
     let mut solve = crate::no_solver;
     let mut context = Context {
         simulation: &mut simulation,
@@ -287,6 +296,13 @@ fn invoke(
             inputs.push(context.encode_result(argument)?);
         }
     }
+    if let Some(dispatch) = descriptor.dispatch {
+        if inputs.len() > dispatch.input_words {
+            return Err("native command input exceeds the application frame".into());
+        }
+        inputs.insert(0, dispatch.selector);
+        inputs.resize(1 + dispatch.input_words, 0);
+    }
     unsafe {
         amber_invoke(
             inputs.as_ptr(),
@@ -297,7 +313,9 @@ fn invoke(
     if let Some(error) = context.failure {
         return Err(error);
     }
-    let mut words = output.as_slice();
+    let mut words = output
+        .get(..descriptor.words)
+        .ok_or("invalid native command result width")?;
     let json: Json = encode(
         context.unflatten(&descriptor.output, &mut words)?,
         &descriptor.output,

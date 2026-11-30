@@ -6,7 +6,6 @@ mod project_build;
 mod query;
 mod search;
 
-pub(crate) use execute::VerifiedCommand;
 #[cfg(feature = "command-runtime")]
 pub(crate) use execute::run_aot_command;
 #[cfg(all(
@@ -19,6 +18,7 @@ pub use execute::{
     Clock, EffectSources, Executable, FaultPlan, Random, Recording, Run, Storage, TestRecording,
     TestReport,
 };
+pub(crate) use execute::{VerifiedApplication, VerifiedCommand};
 pub(crate) use query::text::encode as text_literal;
 
 use crate::ir::{Answer, Program};

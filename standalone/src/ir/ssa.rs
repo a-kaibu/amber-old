@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::ops::Range;
 use std::rc::Rc;
 
+mod commands;
 pub(super) mod limbs;
 
 pub(super) type Id = usize;
@@ -30,8 +31,17 @@ impl Module {
         imports: BTreeMap<usize, CommandImport>,
         managed: bool,
     ) -> Answer<Self> {
+        Self::lower_roots(program, &mut [entry], imports, managed)
+    }
+
+    pub(super) fn lower_roots(
+        program: &Program,
+        entries: &mut [usize],
+        imports: BTreeMap<usize, CommandImport>,
+        managed: bool,
+    ) -> Answer<Self> {
         let mut functions = BTreeMap::new();
-        let mut pending = BTreeSet::from([entry]);
+        let mut pending = entries.iter().copied().collect::<BTreeSet<_>>();
         let mut records = Records {
             shapes: BTreeMap::new(),
             managed,
@@ -46,12 +56,12 @@ impl Module {
             functions.insert(index, function);
         }
         let mut module = Self {
-            entry,
+            entry: *entries.first().ok_or("no SSA entry points")?,
             functions,
             imports,
             integer_words: None,
         };
-        module.fold_identical();
+        module.fold_identical(entries);
         Ok(module)
     }
 
@@ -82,7 +92,7 @@ impl Module {
             .map(|words| words.constants.as_slice())
     }
 
-    fn fold_identical(&mut self) {
+    fn fold_identical(&mut self, entries: &mut [usize]) {
         let mut equivalents = BTreeMap::new();
         let mut aliases = BTreeMap::new();
         // AOT has no observable function addresses. Keep the first function in
@@ -98,6 +108,11 @@ impl Module {
         }
         if let Some(canonical) = aliases.get(&self.entry) {
             self.entry = *canonical;
+        }
+        for entry in entries {
+            if let Some(&canonical) = aliases.get(entry) {
+                *entry = canonical;
+            }
         }
         self.functions.retain(|index, function| {
             if aliases.contains_key(index) {

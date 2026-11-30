@@ -20,6 +20,97 @@ mod output;
 pub(super) use foreign::ForeignCall;
 mod parallel;
 
+pub(super) const APPLICATION_COMMANDS: &[u8] = b"amber-compiled-commands-v1\n";
+
+pub(crate) struct VerifiedApplication {
+    pub imports: BTreeSet<CommandImport>,
+    pub symbols: Vec<String>,
+    entries: BTreeMap<String, ApplicationEntry>,
+    foreign: Vec<ForeignCall>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ApplicationEntry {
+    inputs: Vec<Layout>,
+    domain: InputDomain,
+    output: Layout,
+    fault_safe: bool,
+    selector: usize,
+    words: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct ApplicationDescriptor {
+    entries: BTreeMap<String, ApplicationEntry>,
+    integer_constants: Vec<String>,
+    text_constants: Vec<Vec<u8>>,
+    foreign: Vec<ForeignCall>,
+    input_words: usize,
+    result_words: usize,
+}
+
+#[cfg(feature = "command-runtime")]
+#[derive(Clone, Copy)]
+pub(super) struct Dispatch {
+    pub selector: i64,
+    pub input_words: usize,
+    pub result_words: usize,
+}
+
+impl VerifiedApplication {
+    pub(crate) fn runtime_descriptor(
+        mut self,
+        input_words: usize,
+        result_words: usize,
+        entry_words: &[usize],
+        integer_constants: Vec<String>,
+        text_constants: Vec<Vec<u8>>,
+    ) -> Answer<Vec<u8>> {
+        for entry in self.entries.values_mut() {
+            entry.words = entry_words[entry.selector];
+        }
+        let descriptor = ApplicationDescriptor {
+            entries: self.entries,
+            integer_constants,
+            text_constants,
+            foreign: self.foreign,
+            input_words,
+            result_words,
+        };
+        let mut bytes = APPLICATION_COMMANDS.to_vec();
+        serde_json::to_writer(&mut bytes, &descriptor).map_err(|error| error.to_string())?;
+        Ok(bytes)
+    }
+}
+
+#[cfg(feature = "command-runtime")]
+impl ApplicationDescriptor {
+    pub(super) fn select(mut self, name: String) -> Answer<CommandDescriptor> {
+        let entry = self
+            .entries
+            .remove(&name)
+            .ok_or_else(|| format!("unknown or unsupported entry {name}"))?;
+        Ok(CommandDescriptor {
+            name,
+            guard: None,
+            arity: entry.inputs.len(),
+            words: entry.words,
+            output: entry.output,
+            fault_safe: entry.fault_safe,
+            integer_constants: Some(self.integer_constants),
+            text_constants: self.text_constants,
+            precise_inputs: Some(entry.inputs),
+            input_domain: Some(entry.domain),
+            foreign: self.foreign,
+            dispatch: Some(Dispatch {
+                selector: i64::try_from(entry.selector).map_err(|_| "invalid command selector")?,
+                input_words: self.input_words,
+                result_words: self.result_words,
+            }),
+        })
+    }
+}
+
 pub(crate) struct VerifiedCommand<'a> {
     pub name: &'a str,
     pub guard: Option<IntegerGuard>,
@@ -54,6 +145,9 @@ pub(super) struct CommandDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_domain: Option<InputDomain>,
     pub foreign: Vec<ForeignCall>,
+    #[cfg(feature = "command-runtime")]
+    #[serde(skip)]
+    pub dispatch: Option<Dispatch>,
 }
 
 impl VerifiedCommand<'_> {
@@ -81,12 +175,85 @@ impl VerifiedCommand<'_> {
             precise_inputs: self.precise_inputs.clone(),
             input_domain: self.input_domain.clone(),
             foreign: self.foreign.clone(),
+            #[cfg(feature = "command-runtime")]
+            dispatch: None,
         })
         .map_err(|error| error.to_string())
     }
 }
 
 impl Executable {
+    pub(crate) fn verified_application(
+        &self,
+        target: &str,
+        compiler: &Program,
+        cache: Option<&Cache<'_>>,
+    ) -> Answer<Option<Vec<u8>>> {
+        if self.status_entry().is_some() {
+            return Ok(None);
+        }
+        let public = self
+            .0
+            .functions
+            .iter()
+            .filter_map(|(symbol, function)| {
+                let function = function.as_ref()?;
+                Some((symbol.as_str(), function.label.as_deref()?, function))
+            })
+            .collect::<Vec<_>>();
+        if public.is_empty() {
+            return Ok(None);
+        }
+        let Lowered {
+            program,
+            imports,
+            foreign,
+            ..
+        } = Lower::for_entries(
+            &self.0,
+            public.iter().map(|(symbol, _, _)| *symbol),
+            None,
+            Some(target),
+            true,
+        )
+        .program()?;
+        let mut entries = BTreeMap::new();
+        let mut symbols = Vec::with_capacity(public.len());
+        for (selector, (symbol, name, function)) in public.into_iter().enumerate() {
+            output::describe(&function.layout)?;
+            let domain = InputDomain::for_function(function);
+            let entry = ApplicationEntry {
+                inputs: function
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.layout.clone())
+                    .collect(),
+                domain,
+                output: function.layout.clone(),
+                fault_safe: function.fault_safe != Some(false),
+                selector,
+                words: 0,
+            };
+            if entries.insert(name.to_owned(), entry).is_some() {
+                return Err(format!("E_AOT_ENTRY: duplicate public function {name}"));
+            }
+            symbols.push(symbol.to_owned());
+        }
+        program
+            .emit_verified_application(
+                target,
+                VerifiedApplication {
+                    imports,
+                    symbols,
+                    entries,
+                    foreign,
+                },
+                compiler,
+                cache,
+            )
+            .map(Some)
+    }
+
     pub(crate) fn verified_command(
         &self,
         target: &str,
@@ -104,10 +271,10 @@ impl Executable {
                     .ok_or_else(|| format!("E_AOT_ENTRY: no public function {selected}"))?,
             )
         } else {
-            self.main_function()?
+            self.main_function().ok().flatten()
         };
         let Some((entry, main)) = choice else {
-            return Ok(None);
+            return self.verified_application(target, compiler, cache);
         };
         let has_foreign =
             main.foreign.is_some() || main.effects.iter().any(|effect| effect == "Foreign");
@@ -127,7 +294,7 @@ impl Executable {
                 .flatten()
                 .any(|function| function.label.as_deref().is_some_and(|label| label != name))
         {
-            return Err("E_AOT_ENTRY: use --entry to select a public JSON command".into());
+            return self.verified_application(target, compiler, cache);
         }
         let inputs = main
             .parameters
@@ -175,10 +342,7 @@ impl Executable {
             layout: &main.layout,
             arity: inputs.len(),
             precise_inputs: precise.then_some(inputs),
-            input_domain: precise.then(|| InputDomain {
-                names: names.into_iter().map(str::to_owned).collect(),
-                formula: main.domain.clone(),
-            }),
+            input_domain: precise.then(|| InputDomain::for_function(main)),
             foreign,
         };
         program
@@ -196,6 +360,19 @@ impl Executable {
         Lower::new(&self.0, entry, None, false)
             .program()
             .map(|lowered| lowered.program)
+    }
+}
+
+impl InputDomain {
+    fn for_function(function: &Function) -> Self {
+        Self {
+            names: function
+                .parameters
+                .iter()
+                .map(|parameter| parameter.name.clone())
+                .collect(),
+            formula: function.domain.clone(),
+        }
     }
 }
 
@@ -264,7 +441,8 @@ struct Lowered {
 
 struct Lower<'a> {
     module: &'a Module,
-    entry: &'a str,
+    entries: BTreeSet<&'a str>,
+    entry_alias: Option<&'a str>,
     target: Option<&'a str>,
     precise: bool,
     foreign: Vec<ForeignCall>,
@@ -280,15 +458,27 @@ struct Lower<'a> {
 
 impl<'a> Lower<'a> {
     fn new(module: &'a Module, entry: &'a str, target: Option<&'a str>, precise: bool) -> Self {
+        Self::for_entries(module, [entry], Some(entry), target, precise)
+    }
+
+    fn for_entries(
+        module: &'a Module,
+        entries: impl IntoIterator<Item = &'a str>,
+        entry_alias: Option<&'a str>,
+        target: Option<&'a str>,
+        precise: bool,
+    ) -> Self {
+        let entries = entries.into_iter().collect::<BTreeSet<_>>();
         Self {
             module,
-            entry,
+            entry_alias,
             target,
             precise,
             foreign: Vec::new(),
             portable_library: false,
             imports: BTreeSet::new(),
-            pending: BTreeSet::from([entry.to_owned()]),
+            pending: entries.iter().map(|entry| (*entry).to_owned()).collect(),
+            entries,
             records: BTreeMap::new(),
             literals: BTreeMap::new(),
             uses_text: false,
@@ -349,7 +539,11 @@ impl<'a> Lower<'a> {
     }
 
     fn symbol<'name>(&self, name: &'name str) -> &'name str {
-        if self.entry == name { "a_main" } else { name }
+        if self.entry_alias == Some(name) {
+            "a_main"
+        } else {
+            name
+        }
     }
 
     fn declare(&mut self, name: &str, function: &Function) -> Answer<Json> {
@@ -375,7 +569,7 @@ impl<'a> Lower<'a> {
             parameters.push(json!([parameter.name, kind]));
         }
         let mut body = Vec::new();
-        if name == self.entry && self.precise {
+        if self.precise && self.entries.contains(name) {
             // The runner checks the input domain before it invokes the entry.
             let condition = self.expression(&function.requires, &scope, Some(&bool_layout()))?;
             body.push(json!([

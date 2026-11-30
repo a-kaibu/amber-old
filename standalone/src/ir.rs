@@ -626,11 +626,7 @@ impl Program {
         if signature.inputs.len() != command.arity {
             return Err("E_AOT_ENTRY: incorrect command arity".into());
         }
-        let imports = command
-            .imports
-            .iter()
-            .map(|&import| Ok((self.symbols.lookup_function(import.symbol())?, import)))
-            .collect::<Answer<BTreeMap<_, _>>>()?;
+        let imports = self.command_imports(command.imports.iter().copied())?;
         let managed = command.guard.is_none();
         let mut module = ssa::Module::lower_with_imports(self, entry, imports, managed)?;
         if managed || command.imports.contains(&CommandImport::Schedule) {
@@ -669,6 +665,56 @@ impl Program {
                 .map_or(&[], |words| words.text.as_slice()),
         )?;
         Self::emit_managed(&module, &descriptor, target, &encoder)
+    }
+
+    pub(crate) fn emit_verified_application(
+        &self,
+        target: &str,
+        application: crate::proof::VerifiedApplication,
+        compiler: &Program,
+        cache: Option<&crate::artifact_cache::Cache<'_>>,
+    ) -> Answer<Vec<u8>> {
+        if !supports_managed_command(target) {
+            return Err(format!(
+                "E_AOT_ENTRY: {target} has no AOT application runtime"
+            ));
+        }
+        let mut roots = application
+            .symbols
+            .iter()
+            .map(|symbol| self.symbols.lookup_function(symbol))
+            .collect::<Answer<Vec<_>>>()?;
+        let imports = self.command_imports(application.imports.iter().copied())?;
+        let mut module = ssa::Module::lower_roots(self, &mut roots, imports, true)?;
+        aot::integer_words::lower(&mut module, true)?;
+        // Dispatch uses a raw selector and copies already lowered words.
+        let (inputs, outputs, entry_words) = module.dispatch_commands(self.functions.len(), &roots);
+        let constants = module
+            .integer_words
+            .as_mut()
+            .expect("managed application constants");
+        let descriptor = application.runtime_descriptor(
+            inputs,
+            outputs,
+            &entry_words,
+            std::mem::take(&mut constants.constants),
+            std::mem::take(&mut constants.text),
+        )?;
+        Self::emit_managed(
+            &module,
+            &descriptor,
+            target,
+            &aot::Encoder { compiler, cache },
+        )
+    }
+
+    fn command_imports(
+        &self,
+        imports: impl Iterator<Item = CommandImport>,
+    ) -> Answer<BTreeMap<usize, CommandImport>> {
+        imports
+            .map(|import| Ok((self.symbols.lookup_function(import.symbol())?, import)))
+            .collect()
     }
 
     pub(crate) fn emit_byte_command(
