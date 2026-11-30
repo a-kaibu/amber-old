@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -90,4 +91,82 @@ fn size(value: String) -> Int effects {}
     go.write_text(code.replace(original, 'return amber.Integer("0")', 1), encoding="utf8")
     execute(native, "validate-go", source, go, "--strict", fails=True)
 
-print("Byte length proofs, diagnostics and native / Preview 3 AOT agree")
+    access = Path("standalone/tests/text-access.amber")
+    execute(native, "certify", access, proof)
+    execute(wasi, "audit", access, proof)
+    for host in (native, wasi):
+        for function in ("unknown", "unknown_header"):
+            analysis = json.loads(execute(host, "spec-check", access, function).stdout)
+            example = analysis["functions"][function]["example"]
+            value = example["arguments"]["value"].encode()
+            assert len(value) == 2 and value[0] == 65, example
+            assert example["results"][0] != example["results"][1], example
+        assert execute(host, "eval", access, 'text.byte(text.slice("雪", 0, 1), 0)').stdout.strip() == b"233"
+
+    execute(native, "build", access, "--aot", "-o", application)
+    execute(wasi, "build", access, "--aot", "-o", wasm_output)
+    cases = [
+        ("read", ["雪", 1], 155),
+        ("read", ["雪", -1], -1),
+        ("read", ["雪", 2**160], -1),
+        ("read", ["\x00", 0], 0),
+        ("joined", ["雪", "😀", 3], 240),
+        ("middle_byte", ["雪😀"], 155),
+        ("take", ["雪😀", 3, 7], "😀"),
+        ("take", ["雪😀", 7, 7], ""),
+        ("rejoin", ["雪😀", 1], "雪😀"),
+        ("all_bytes", ["雪😀"], "雪😀"),
+        ("optional_head", [""], ""),
+        ("optional_head", ["AB"], "A"),
+        ("header", ["AB"], 65),
+        ("limited", [64], 64),
+    ]
+    for host in ([str(application)], [wasmtime, "run", str(wasm_output)]):
+        for function, args, expected in cases:
+            request = json.dumps({"function": function, "args": args}).encode()
+            assert json.loads(execute(host, data=request).stdout) == expected
+        invalid_inputs = [
+            ("take", ["雪", 0, 4]),
+            ("take", ["AB", 2, 1]),
+            ("limited", [65]),
+            ("header", ["BA"]),
+            ("header", [""]),
+        ]
+        for function, args in invalid_inputs:
+            request = json.dumps({"function": function, "args": args}).encode()
+            assert b"E_PRECONDITION" in execute(host, data=request, fails=True).stderr
+
+    invalid_body = """module invalid layer app;
+fn slice(value: String, index: Int) -> String effects {}
+{
+    return text.slice(value, index, index + 1);
+}
+"""
+    invalid_contract = """module invalid layer app;
+fn slice(value: String) -> Bool effects {}
+    requires text.slice(value, 0, 1) == "A";
+{
+    return true;
+}
+"""
+    certificate = json.loads(proof.read_bytes())
+    for program, diagnostic in [(invalid_body, b"obligation failed"), (invalid_contract, b"E_CONTRACT_SAFETY")]:
+        invalid.write_text(program)
+        certificate["subject"] = hashlib.sha256(invalid.read_bytes()).hexdigest()
+        proof.write_text(json.dumps(certificate))
+        for host in (native, wasi):
+            checked = execute(host, "check", invalid, "--json", fails=True)
+            assert diagnostic in checked.stdout, checked.stdout
+            execute(host, "certify", invalid, work / "invalid-proof.json", fails=True)
+            execute(host, "audit", invalid, proof, fails=True)
+            execute(host, "build", invalid, "--aot", "-o", work / "invalid-output", fails=True)
+
+    execute(native, "emit-go", access, go)
+    execute(wasi, "validate-go", access, go, "--strict")
+    code = go.read_text(encoding="utf8")
+    original = "return amber.Byte(a_value, a_index)"
+    assert original in code
+    go.write_text(code.replace(original, "return amber.Integer(\"-1\")", 1), encoding="utf8")
+    execute(native, "validate-go", access, go, "--strict", fails=True)
+
+print("String byte operations agree across proofs, diagnostics and native / Preview 3 AOT")

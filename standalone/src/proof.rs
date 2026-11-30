@@ -4,6 +4,7 @@ mod execute;
 #[cfg(not(target_family = "wasm"))]
 mod project_build;
 mod query;
+pub(crate) use query::text::byte_term;
 mod search;
 
 #[cfg(feature = "command-runtime")]

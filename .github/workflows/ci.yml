@@ -154,7 +154,7 @@ jobs:
             exit 1
           fi
           grep -Fq '"counterexample":{"a_value":"雪😀"}' build/text-invalid.json
-      - name: Check byte length across proofs, execution and AOT
+      - name: Check String byte operations across proofs, execution and AOT
         run: |
           set -eu
           python3 standalone/tests/text-length.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
@@ -800,6 +800,7 @@ jobs:
             PATH= "$amber" build --aot --target "$target" standalone/tests/records.amber -o "build/targets/records-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/text.amber -o "build/targets/text-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/text-length.amber -o "build/targets/text-length-$name"
+            PATH= "$amber" build --aot --target "$target" standalone/tests/text-access.amber -o "build/targets/text-access-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/native_division.amber -o "build/targets/division-$name"
           done
           PATH= "$amber" build --target wasm32-wasi "$source" -o build/targets/wasi.wasm
@@ -1573,6 +1574,7 @@ jobs:
           codesign --verify --strict --verbose=2 build/targets/records-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/text-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/text-length-aarch64-macos
+          codesign --verify --strict --verbose=2 build/targets/text-access-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/division-aarch64-macos
       - name: Run the native executable with no toolchain on PATH
         if: runner.os != 'Windows'
@@ -1588,6 +1590,10 @@ jobs:
           chmod +x "$output"
           test "$(printf '%s' '{"function":"two","args":[2]}' | PATH= "$output")" = 2
           test "$(printf '%s' '{"function":"size","args":["\u96ea"]}' | PATH= "$output")" = 3
+          output="build/targets/text-access-${{ matrix.artifact }}"
+          chmod +x "$output"
+          test "$(printf '%s' '{"function":"take","args":["AB",1,2]}' | PATH= "$output")" = '"B"'
+          test "$(printf '%s' '{"function":"limited","args":[64]}' | PATH= "$output")" = 64
       - name: Run the Windows executable with no toolchain on PATH
         if: runner.os == 'Windows'
         shell: pwsh
@@ -1602,6 +1608,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $value -ne '2') { exit 1 }
           $value = '{"function":"size","args":["\u96ea"]}' | & $output
           if ($LASTEXITCODE -ne 0 -or $value -ne '3') { exit 1 }
+          $output = Join-Path $PWD "build/targets/text-access-${{ matrix.artifact }}"
+          $value = '{"function":"take","args":["AB",1,2]}' | & $output
+          if ($LASTEXITCODE -ne 0 -or $value -ne '"B"') { exit 1 }
+          $value = '{"function":"limited","args":[64]}' | & $output
+          if ($LASTEXITCODE -ne 0 -or $value -ne '64') { exit 1 }
 
   standalone-browser:
     runs-on: ubuntu-latest

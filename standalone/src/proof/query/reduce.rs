@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 mod axiom;
 mod data;
+mod text_access;
 mod variant;
 
 const MAX_TERMS: usize = 40_000;
@@ -375,6 +376,25 @@ impl<'a> Lowering<'a> {
             }
         }
         let (operator, operands) = term.prefix()?;
+        if let Some((subject, index)) = text::byte_arguments(term) {
+            let Value::Text(subject) = self.term(subject, scope, depth)? else {
+                return Err("expected a String operand for byte extraction".into());
+            };
+            let index = self.term(index, scope, depth)?.of_sort(Sort::Int)?;
+            return self
+                .text_byte(&subject.code, index, depth)
+                .map(Value::Scalar);
+        }
+        if let Some((subject, first, last)) = text::slice_arguments(term) {
+            let Value::Text(subject) = self.term(subject, scope, depth)? else {
+                return Err("expected a String operand for slicing".into());
+            };
+            let first = self.term(first, scope, depth)?.of_sort(Sort::Int)?;
+            let last = self.term(last, scope, depth)?.of_sort(Sort::Int)?;
+            return self
+                .text_slice(&subject.code, first, last, depth)
+                .map(Value::Text);
+        }
         if let (op @ ("exists" | "forall"), [Expr::List(binders), body]) = (operator, operands) {
             return self.quantifier(op, binders, body, scope, depth);
         }
@@ -412,10 +432,9 @@ impl<'a> Lowering<'a> {
                 let divisor = divisor.clone().of_sort(Sort::Int)?;
                 self.division(operator, value, divisor).map(Value::Scalar)
             }
-            ("str.++", [Value::Text(left), Value::Text(right)]) => Ok(Value::Text(Scalar::new(
-                self.text.concat(&left.code, &right.code)?,
-                Sort::Int,
-            ))),
+            ("str.++", [Value::Text(left), Value::Text(right)]) => {
+                self.text_concat(left, right, depth).map(Value::Text)
+            }
             ("str.len", [Value::Text(value)]) => {
                 let length = self.text_length(&value.code, depth)?;
                 Ok(Value::Scalar(Scalar::new(
@@ -429,13 +448,8 @@ impl<'a> Lowering<'a> {
             ("+" | "-" | "*", _) => scalar_operation(operator, args, Sort::Int, Sort::Int),
             ("<" | "<=" | ">" | ">=", _) => scalar_operation(operator, args, Sort::Int, Sort::Bool),
             ("=" | "distinct", [lhs, rhs]) => {
-                let equal = if let (Value::Text(left), Value::Text(right)) = (&*lhs, &*rhs)
-                    && let Some((left, right)) = self.text.cancel(&left.code, &right.code)
-                {
-                    equality(
-                        &Scalar::new(left, Sort::Int),
-                        &Scalar::new(right, Sort::Int),
-                    )
+                let equal = if let (Value::Text(left), Value::Text(right)) = (&*lhs, &*rhs) {
+                    self.text_equality(left, right, depth)?
                 } else {
                     equal_values(lhs, rhs)?
                 };
@@ -457,6 +471,9 @@ impl<'a> Lowering<'a> {
         self.step(depth)?;
         if let Some(length) = self.text.literal_length(value) {
             return Ok(Scalar::new(length.to_string(), Sort::Int));
+        }
+        if let Some(view) = text_access::View::parse(value) {
+            return self.view_length(&view, depth + 1);
         }
         if let Ok(term) = parse_term(value)
             && let Ok(("ite", [condition, yes, no])) = term.prefix()

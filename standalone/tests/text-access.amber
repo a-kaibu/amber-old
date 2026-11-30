@@ -1,0 +1,111 @@
+module text_bytes layer app;
+
+type Limit = Int where self >= 0 && self < text.byte("A", 0);
+
+fn read(value: String, index: Int) -> Int effects {}
+    ensures result >= -1 && result <= 255;
+    ensures (result == -1) == (index < 0 || index >= text.length(value));
+{
+    return text.byte(value, index);
+}
+
+fn literal(index: Int) -> Int effects {}
+    requires index >= 0;
+    requires index < 3;
+    ensures result == if index == 0 { 233 } else { if index == 1 { 155 } else { 170 } };
+{
+    return text.byte("雪", index);
+}
+
+fn joined(left: String, right: String, index: Int) -> Int effects {}
+    requires index >= 0;
+    ensures result == if index < text.length(left) { text.byte(left, index) }
+        else { text.byte(right, index - text.length(left)) };
+{
+    return text.byte(left + right, index);
+}
+
+fn synonyms(value: String, first: Int, second: Int) -> Int effects {}
+    requires first == second;
+    ensures result == text.byte(value, second);
+{
+    return text.byte(value, first);
+}
+
+fn same_bytes(left: String, right: String, index: Int) -> Int effects {}
+    requires left == right;
+    ensures result == text.byte(right, index);
+{
+    return text.byte(left, index);
+}
+
+fn known_first(value: String) -> Int effects {}
+    requires value == "AZ";
+    ensures result == 65;
+{
+    return text.byte(value, 0);
+}
+
+fn limited(value: Limit) -> Int effects {} {
+    return value;
+}
+
+fn unknown(value: String) -> Int effects {}
+    requires text.length(value) == 2;
+    requires text.byte(value, 0) == 65;
+    ensures result >= 0;
+{
+    return 0;
+}
+
+fn take(value: String, first: Int, last: Int) -> String effects {}
+    requires first >= 0;
+    requires first <= last;
+    requires last <= text.length(value);
+    ensures text.length(result) == last - first;
+{
+    return text.slice(value, first, last);
+}
+
+fn rejoin(value: String, cut: Int) -> String effects {}
+    requires cut >= 0;
+    requires cut <= text.length(value);
+    ensures result == value;
+{
+    return text.slice(value, 0, cut) + text.slice(value, cut, text.length(value));
+}
+
+fn all_bytes(value: String) -> String effects {}
+    ensures result == value;
+{
+    return text.slice(value, 0, text.length(value));
+}
+
+fn middle_byte(value: String) -> Int effects {}
+    requires text.length(value) >= 3;
+    ensures result == text.byte(value, 1);
+{
+    return text.byte(text.slice(value, 1, 3), 0);
+}
+
+fn optional_head(value: String) -> String effects {}
+    ensures text.length(result) <= 1;
+{
+    return if text.length(value) > 0 { text.slice(value, 0, 1) } else { "" };
+}
+
+fn header(value: String) -> Int effects {}
+    requires text.length(value) >= 1;
+    requires text.slice(value, 0, 1) == "A";
+    ensures result == 65;
+{
+    return text.byte(value, 0);
+}
+
+fn unknown_header(value: String) -> Int effects {}
+    requires text.length(value) == 2;
+    requires text.slice(value, 0, 1) == "A";
+    ensures result >= 0;
+{
+    return 0;
+}

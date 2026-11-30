@@ -7,12 +7,16 @@ struct VerificationScan {
     next: Token,
 }
 
-fn verified_marker(source: String, token: Token) -> Bool effects {} {
+fn verified_marker(source: String, token: Token, checked_slices: Bool) -> Bool effects {} {
     if same(token.spelling, "/") || same(token.spelling, "%") { return true; }
     if same(token.spelling, "extern") { return true; }
     if same(token.spelling, "linear") || same(token.spelling, "protocol") { return true; }
     if same(token.spelling, "?") { return true; }
     if same(token.spelling, "parallel") { return true; }
+    if checked_slices && same(token.spelling, "text") {
+        let dot = scan(source, token.end);
+        if same(dot.spelling, ".") && same(scan(source, dot.end).spelling, "slice") { return true; }
+    }
     if test_definition(token.spelling) { return true; }
     if same(token.spelling, "fn") {
         let name = scan(source, token.end);
@@ -37,22 +41,22 @@ fn verified_marker(source: String, token: Token) -> Bool effects {} {
     return false;
 }
 
-fn verification_batch(source: String, at: Token, remaining: Int) -> VerificationScan effects {} {
+fn verification_batch(source: String, at: Token, remaining: Int, checked_slices: Bool) -> VerificationScan effects {} {
     if at.kind == 0 || remaining == 0 { return new VerificationScan(false, at); }
-    if verified_marker(source, at) { return new VerificationScan(true, at); }
-    return verification_batch(source, scan(source, at.end), remaining - 1);
+    if verified_marker(source, at, checked_slices) { return new VerificationScan(true, at); }
+    return verification_batch(source, scan(source, at.end), remaining - 1, checked_slices);
 }
 
-fn seek_verification(source: String, at: Token) -> Bool effects {} {
-    let batch = verification_batch(source, at, 256);
+fn seek_verification(source: String, at: Token, checked_slices: Bool) -> Bool effects {} {
+    let batch = verification_batch(source, at, 256, checked_slices);
     if batch.matched { return true; }
     if batch.next.kind == 0 { return false; }
-    return seek_verification(source, batch.next);
+    return seek_verification(source, batch.next, checked_slices);
 }
 
-fn is_verified(source: String, token: Token) -> Bool effects {} {
+fn is_verified(source: String, token: Token, layer_name: String) -> Bool effects {} {
     if source_is_project(source) { return true; }
-    return seek_verification(source, token);
+    return seek_verification(source, token, !same(layer_name, "bootstrap"));
 }
 
 fn verified_declarations(ctx: Core, token: Token) -> VerifiedModule effects {} {

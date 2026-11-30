@@ -192,6 +192,17 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
             ("text-length", [value]) => {
                 Value::Int(self.expression(value, scope, next)?.byte_length()?)
             }
+            ("text-byte", [value, index]) => {
+                let value = self.expression(value, scope, next)?;
+                let index = self.expression(index, scope, next)?.integer()?;
+                Value::Int(value.byte_at(index)?)
+            }
+            ("text-slice", [value, first, last]) => {
+                let value = self.expression(value, scope, next)?;
+                let first = self.expression(first, scope, next)?.integer()?;
+                let last = self.expression(last, scope, next)?.integer()?;
+                value.byte_slice(first, last, false)?
+            }
             ("var", [name]) => scope
                 .get(string(name)?)
                 .cloned()

@@ -771,6 +771,31 @@ impl<'a> Lower<'a> {
                 append_literal_text(value, &mut bytes, 0)?;
                 Ok(typed(&int_layout(), integer(bytes.len())))
             }
+            ("text-byte", [value, index]) if self.target.is_some() => {
+                self.uses_text = true;
+                let value = self.expression(value, scope, Some(&text_layout()))?;
+                let index = self.expression(index, scope, Some(&int_layout()))?;
+                Ok(typed(
+                    &int_layout(),
+                    json!(["call", ["builtin", "Byte"], value.code, index.code]),
+                ))
+            }
+            ("text-slice", [value, first, last]) if self.target.is_some() => {
+                self.uses_text = true;
+                let value = self.expression(value, scope, Some(&text_layout()))?;
+                let first = self.expression(first, scope, Some(&int_layout()))?;
+                let last = self.expression(last, scope, Some(&int_layout()))?;
+                Ok(typed(
+                    &text_layout(),
+                    json!([
+                        "call",
+                        ["builtin", "Slice"],
+                        value.code,
+                        first.code,
+                        last.code
+                    ]),
+                ))
+            }
             ("text" | "text-concat", _) => {
                 let mut bytes = Vec::new();
                 append_literal_text(value, &mut bytes, 0)?;

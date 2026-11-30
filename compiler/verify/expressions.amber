@@ -106,6 +106,53 @@ fn verified_text_length(ctx: Core, after: Token) -> Term effects {} {
     return new Term(code, size, "Int", value.safe, take(ctx.source, value.next, ")"), value.state_after, value.moves);
 }
 
+fn verified_text_byte(ctx: Core, after: Token) -> Term effects {} {
+    let value = core_expression_as(ctx, take(ctx.source, after, "("), 1, "String");
+    let checked = require_kind(value, "String");
+    let next = after_term(ctx, value);
+    let index = core_expression_as(next, take(ctx.source, value.next, ","), 1, "Int");
+    let checked_index = coerce(next, index, "Int");
+    let code = verified_text_byte_code(ctx, value.go_code, index.go_code);
+    let smt = three(
+        three("(let ((amber_bytes ", value.smt, ") (amber_index "),
+        index.smt,
+        ")) (ite (and (<= 0 amber_index) (< (* 2 amber_index) (str.len amber_bytes))) (+ (* 16 (- (str.to_code (str.at amber_bytes (* 2 amber_index))) 65)) (- (str.to_code (str.at amber_bytes (+ (* 2 amber_index) 1))) 65)) (- 1)))"
+    );
+    let moves = linear_sequence(value.moves, index.moves, after, "E_LINEAR_USED");
+    return new Term(code, smt, "Int", both(value.safe, index.safe), take(ctx.source, index.next, ")"), state_after(next, index), moves);
+}
+
+fn verified_text_byte_code(ctx: Core, value: String, index: String) -> String effects {} {
+    if ctx.portable { return ir_node("text-byte", join_comma(value, index)); }
+    return three("amber.Byte(", three(value, ", ", index), ")");
+}
+
+fn verified_text_slice(ctx: Core, after: Token) -> Term effects {} {
+    let value = core_expression_as(ctx, take(ctx.source, after, "("), 1, "String");
+    let checked = require_kind(value, "String");
+    let next = after_term(ctx, value);
+    let first = core_expression_as(next, take(ctx.source, value.next, ","), 1, "Int");
+    let checked_first = coerce(next, first, "Int");
+    let last_context = after_term(next, first);
+    let last = core_expression_as(last_context, take(ctx.source, first.next, ","), 1, "Int");
+    let checked_last = coerce(last_context, last, "Int");
+    let size = smt_binary("div", smt_unary("str.len", value.smt), "2");
+    let bounds = both(smt_binary("<=", "0", first.smt),
+        both(smt_binary("<=", first.smt, last.smt), smt_binary("<=", last.smt, size)));
+    let safe = both(both(value.safe, first.safe), both(last.safe, bounds));
+    let count = smt_binary("-", last.smt, first.smt);
+    let smt = three(three("(str.substr ", value.smt, " "), smt_binary("*", "2", first.smt),
+        three(" ", smt_binary("*", "2", count), ")"));
+    let code = verified_text_slice_code(ctx, value.go_code, first.go_code, last.go_code);
+    let moves = linear_sequence(linear_sequence(value.moves, first.moves, after, "E_LINEAR_USED"), last.moves, after, "E_LINEAR_USED");
+    return new Term(code, smt, "String", safe, take(ctx.source, last.next, ")"), state_after(last_context, last), moves);
+}
+
+fn verified_text_slice_code(ctx: Core, value: String, first: String, last: String) -> String effects {} {
+    if ctx.portable { return ir_node("text-slice", join_comma(value, join_comma(first, last))); }
+    return three("amber.Slice(", three(value, ", ", three(first, ", ", last)), ")");
+}
+
 fn storage_read(ctx: Core, at: Token, current: String, history: Bool) -> Term effects {} {
     if same(current, "") {
         let issue = error_at(at.start, "storage operation requires the Storage effect");

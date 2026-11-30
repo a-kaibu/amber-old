@@ -45,6 +45,8 @@ assert.match((await execute(ledger.replace('return balance - amount;', 'return b
 assert.equal((await execute(outcome, 'credited(issue(42))')).output?.trim(), '42');
 const textLength = await readFile(new URL('../../standalone/tests/text-length.amber', import.meta.url), 'utf8');
 assert.equal((await execute(textLength, 'combined("雪", "😀")')).output?.trim(), '7');
+const textAccess = await readFile(new URL('../../standalone/tests/text-access.amber', import.meta.url), 'utf8');
+assert.equal((await execute(textAccess, 'text.byte(text.slice("雪😀", 0, 1), 0)')).output?.trim(), '233');
 async function core(source) {
   const response = await execute(source, '', 'core');
   assert.equal(response.error, undefined);

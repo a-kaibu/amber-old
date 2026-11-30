@@ -64,7 +64,7 @@ fn verified_source_mode(source: String) -> String effects {} {
     if source_is_project(source) { return "verified"; }
     let header = read_module_header(source, scan(source, 0));
     let compiler_module = same(header.name.spelling, "compiler") && same(header.layer_token.spelling, "bootstrap");
-    if !compiler_module && is_verified(source, header.body) { return "verified"; }
+    if !compiler_module && is_verified(source, header.body, header.layer_token.spelling) { return "verified"; }
     return "portable";
 }
 

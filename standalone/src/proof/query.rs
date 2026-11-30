@@ -107,7 +107,7 @@ fn model_scalar(value: &str, sort: Sort) -> Answer<String> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Expr<'a> {
     Atom(&'a str),
     List(Vec<Expr<'a>>),
@@ -171,7 +171,7 @@ pub(super) fn previous_text_encoding(input: &[u8]) -> Option<Vec<u8>> {
     let mut encoded = Vec::new();
     let mut previous_end = 0;
     while let Some(token) = tokens.next() {
-        if matches!(token, "str.++" | "str.len") {
+        if matches!(token, "str.++" | "str.len" | "str.to_code" | "str.substr") {
             // The earlier spelling did not preserve concatenation or length.
             return None;
         }

@@ -57,6 +57,40 @@ impl Value {
         }
     }
 
+    fn byte_at(self, index: BigInt) -> Answer<BigInt> {
+        let Self::Text(bytes) = self else {
+            return Err("expected a String expression".into());
+        };
+        let byte = usize::try_from(&index)
+            .ok()
+            .and_then(|index| bytes.get(index));
+        Ok(byte.map_or_else(|| BigInt::from(-1), |byte| BigInt::from(*byte)))
+    }
+
+    fn byte_slice(self, first: BigInt, last: BigInt, clamp: bool) -> Answer<Self> {
+        let Self::Text(bytes) = self else {
+            return Err("expected a String expression".into());
+        };
+        let start = usize::try_from(&first);
+        if clamp {
+            let Ok(start) = start else {
+                return Ok(Self::Text([].into()));
+            };
+            if last <= first || start >= bytes.len() {
+                return Ok(Self::Text([].into()));
+            }
+            let end = usize::try_from(&last)
+                .unwrap_or(bytes.len())
+                .min(bytes.len());
+            return Ok(Self::Text(bytes[start..end].into()));
+        }
+        let interval = start.ok().zip(usize::try_from(&last).ok());
+        let selected = interval
+            .and_then(|(start, end)| bytes.get(start..end))
+            .ok_or("E_BOUNDS: String slice is outside the byte range")?;
+        Ok(Self::Text(selected.into()))
+    }
+
     fn concatenate(self, right: Self) -> Answer<Self> {
         let (Self::Text(left), Self::Text(right)) = (self, right) else {
             return Err("String concatenation requires two String values".into());
@@ -635,6 +669,17 @@ fn evaluate(term: &Expr<'_>, bindings: &BTreeMap<String, Value>) -> Answer<Value
         };
     }
     let (operator, args) = term.prefix()?;
+    if let Some((text, position)) = super::query::text::byte_arguments(term) {
+        let value = evaluate(text, bindings)?;
+        let index = evaluate(position, bindings)?.integer()?;
+        return Ok(Value::Int(value.byte_at(index)?));
+    }
+    if let Some((text, first, last)) = super::query::text::slice_arguments(term) {
+        let value = evaluate(text, bindings)?;
+        let first = evaluate(first, bindings)?.integer()?;
+        let last = evaluate(last, bindings)?.integer()?;
+        return value.byte_slice(first, last, true);
+    }
     let value = match (operator, args) {
         ("as", [Expr::Atom(symbol), _]) if constructor(symbol) => {
             Value::Variant((*symbol).into(), Vec::new())

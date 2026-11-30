@@ -531,6 +531,8 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
         "Add" => ("+", 2, Sort::Int),
         "Concat" => ("str.++", 2, Sort::String),
         "Length" => ("str.len", 1, Sort::Int),
+        "Byte" => ("", 2, Sort::Int),
+        "Slice" => ("", 3, Sort::String),
         "Sub" => ("-", 2, Sort::Int),
         "Mul" => ("*", 2, Sort::Int),
         "Div" => ("div", 2, Sort::Int),
@@ -554,17 +556,34 @@ fn intrinsic(name: &str, args: Vec<Value>, dialect: Dialect) -> Answer<Value> {
             return Err("Go Equal requires scalar operands".into());
         }
         "Equal" | "VariantEqual" => args[0].sort.clone(),
-        "Concat" | "Length" => Sort::String,
+        "Concat" | "Length" | "Byte" | "Slice" => Sort::String,
         _ => Sort::Int,
     };
     let mut safe = "true".to_owned();
     let mut terms = Vec::with_capacity(arity);
-    for arg in args {
-        if arg.sort != input {
+    for (index, arg) in args.into_iter().enumerate() {
+        let expected = if matches!(name, "Byte" | "Slice") && index > 0 {
+            &Sort::Int
+        } else {
+            &input
+        };
+        if &arg.sort != expected {
             return Err(format!("incorrect Go operand type for {name}"));
         }
         terms.push(arg.term);
         safe = and(safe, arg.safe);
+    }
+    if name == "Byte" {
+        return Value::bounded(crate::proof::byte_term(&terms[0], &terms[1]), output, safe);
+    }
+    if name == "Slice" {
+        let [value, first, last] = terms.as_slice() else {
+            return Err("incorrect Go operand count for Slice".into());
+        };
+        let size = format!("(div (str.len {value}) 2)");
+        let bounds = format!("(and (<= 0 {first}) (and (<= {first} {last}) (<= {last} {size})))");
+        let term = format!("(str.substr {value} (* 2 {first}) (* 2 (- {last} {first})))");
+        return Value::bounded(term, output, and(safe, bounds));
     }
     if matches!(name, "Div" | "Mod") {
         safe = and(safe, format!("(distinct {} 0)", terms[1]));

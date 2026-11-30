@@ -3,6 +3,50 @@ use num_bigint::BigInt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+use super::{Expr, parse_term};
+
+const BYTE_BODY: &str = "(ite (and (<= 0 amber_index) (< (* 2 amber_index) (str.len amber_bytes))) (+ (* 16 (- (str.to_code (str.at amber_bytes (* 2 amber_index))) 65)) (- (str.to_code (str.at amber_bytes (+ (* 2 amber_index) 1))) 65)) (- 1))";
+
+pub(crate) fn byte_term(text: &str, index: &str) -> String {
+    format!("(let ((amber_bytes {text}) (amber_index {index})) {BYTE_BODY})")
+}
+
+pub(in crate::proof) fn byte_arguments<'a, 'source>(
+    term: &'a Expr<'source>,
+) -> Option<(&'a Expr<'source>, &'a Expr<'source>)> {
+    let ("let", [Expr::List(bindings), body]) = term.prefix().ok()? else {
+        return None;
+    };
+    let [Expr::List(text), Expr::List(index)] = bindings.as_slice() else {
+        return None;
+    };
+    let [Expr::Atom("amber_bytes"), text] = text.as_slice() else {
+        return None;
+    };
+    let [Expr::Atom("amber_index"), index] = index.as_slice() else {
+        return None;
+    };
+    (body == &parse_term(BYTE_BODY).expect("Amber byte extraction term")).then_some((text, index))
+}
+
+pub(in crate::proof) fn slice_arguments<'a, 'source>(
+    term: &'a Expr<'source>,
+) -> Option<(&'a Expr<'source>, &'a Expr<'source>, &'a Expr<'source>)> {
+    let ("str.substr", [subject, offset, count]) = term.prefix().ok()? else {
+        return None;
+    };
+    let ("*", [Expr::Atom("2"), first]) = offset.prefix().ok()? else {
+        return None;
+    };
+    let ("*", [Expr::Atom("2"), count]) = count.prefix().ok()? else {
+        return None;
+    };
+    let ("-", [last, repeated]) = count.prefix().ok()? else {
+        return None;
+    };
+    (first == repeated).then_some((subject, first, last))
+}
+
 pub(in crate::proof) fn is_literal(token: &str) -> bool {
     token
         .strip_prefix('"')
@@ -75,7 +119,13 @@ pub(in crate::proof) struct Model {
     words: BTreeMap<String, Vec<String>>,
     lengths: BTreeMap<String, String>,
     observed_identities: BTreeSet<String>,
+    reads: BTreeMap<(String, String), Read>,
     byte_literals: bool,
+}
+
+pub(super) struct Read {
+    position: String,
+    pub(super) byte: String,
 }
 
 impl Model {
@@ -93,7 +143,7 @@ impl Model {
         Ok(self.intern(bytes))
     }
 
-    fn intern(&mut self, bytes: Vec<u8>) -> usize {
+    pub(super) fn intern(&mut self, bytes: Vec<u8>) -> usize {
         *self.literals.entry(bytes).or_insert_with_key(|bytes| {
             self.bytes.push(bytes.clone());
             self.bytes.len() - 1
@@ -174,8 +224,29 @@ impl Model {
     }
 
     pub(super) fn literal_length(&self, symbol: &str) -> Option<usize> {
+        Some(self.literal_bytes(symbol)?.len())
+    }
+
+    pub(super) fn literal_bytes(&self, symbol: &str) -> Option<&[u8]> {
         let index = symbol.parse::<usize>().ok()?;
-        Some(self.bytes.get(index)?.len())
+        self.bytes.get(index).map(Vec::as_slice)
+    }
+
+    pub(super) fn read(&self, key: &(String, String)) -> Option<&Read> {
+        self.reads.get(key)
+    }
+
+    pub(super) fn record_read(
+        &mut self,
+        key: (String, String),
+        position: String,
+        byte: String,
+    ) -> Answer<()> {
+        if self.reads.len() >= 64 {
+            return Err("too many symbolic String byte reads".into());
+        }
+        self.reads.insert(key, Read { position, byte });
+        Ok(())
     }
 
     pub(super) fn length_symbol(&mut self, text: &str, fresh: impl FnOnce() -> String) -> String {
@@ -204,9 +275,6 @@ impl Model {
             .values()
             .map(|length| format!("(<= 0 {length})"))
             .collect::<Vec<_>>();
-        if self.observed_identities.is_empty() {
-            return constraints;
-        }
         let empty = self.intern(Vec::new());
         let lengths = self
             .lengths
@@ -224,6 +292,49 @@ impl Model {
             for (other, other_length) in &lengths[..index] {
                 constraints.push(format!(
                     "(=> (= {text} {other}) (= {length} {other_length}))"
+                ));
+            }
+        }
+        let reads = self.reads.iter().collect::<Vec<_>>();
+        for (i, ((subject, index), read)) in reads.iter().enumerate() {
+            if self.observed_identities.contains(subject) {
+                for (identity, literal) in self.bytes.iter().enumerate() {
+                    if let Ok(position) = read.position.parse::<usize>() {
+                        if let Some(byte) = literal.get(position) {
+                            constraints.push(format!(
+                                "(=> (= {subject} {identity}) (= {} {byte}))",
+                                read.byte
+                            ));
+                        }
+                    } else if literal.len() <= 16 {
+                        for (position, byte) in literal.iter().enumerate() {
+                            constraints.push(format!("(=> (and (= {subject} {identity}) (= {index} {position})) (= {} {byte}))", read.byte));
+                        }
+                    }
+                }
+            }
+            for ((other, other_index), earlier) in &reads[..i] {
+                if index != other_index
+                    && let (Ok(left), Ok(right)) = (
+                        read.position.parse::<BigInt>(),
+                        earlier.position.parse::<BigInt>(),
+                    )
+                    && left != right
+                {
+                    continue;
+                }
+                let condition = if subject == other {
+                    format!("(= {index} {other_index})")
+                } else if self.observed_identities.contains(subject)
+                    && self.observed_identities.contains(other)
+                {
+                    format!("(and (= {subject} {other}) (= {index} {other_index}))")
+                } else {
+                    continue;
+                };
+                constraints.push(format!(
+                    "(=> {condition} (= {} {}))",
+                    read.byte, earlier.byte
                 ));
             }
         }
@@ -255,44 +366,83 @@ impl Model {
         &'a self,
         witness: &BTreeMap<String, String>,
     ) -> Answer<Values<'a>> {
-        let mut chosen = BTreeMap::new();
+        let mut chosen = BTreeMap::<String, Vec<u8>>::new();
         let mut used = BTreeSet::new();
         let mut lengths_only = BTreeMap::new();
         let mut remaining = 1024 * 1024usize;
-        for (term, size) in &self.lengths {
-            let length = witness
-                .get(size)
-                .and_then(|size| size.parse::<usize>().ok())
-                .filter(|&size| size <= 1024 * 1024)
-                .ok_or("String proof model exceeds the byte limit")?;
-            if !self.observed_identities.contains(term) {
-                remaining = remaining
-                    .checked_sub(length)
-                    .ok_or("String proof model exceeds the byte limit")?;
-                lengths_only.insert(term.clone(), length);
+        let lengths = self
+            .lengths
+            .iter()
+            .map(|(term, size)| Ok((term.as_str(), model_size(witness, size)?)))
+            .collect::<Answer<BTreeMap<_, _>>>()?;
+        let mut fixed = BTreeMap::<&str, BTreeMap<usize, u8>>::new();
+        for ((subject, _), read) in &self.reads {
+            let position = witness.get(&read.position).unwrap_or(&read.position);
+            let Ok(position) = position.parse::<usize>() else {
+                continue;
+            };
+            if position >= lengths[subject.as_str()] {
                 continue;
             }
-            let identity = witness
-                .get(term)
-                .ok_or("missing String identity in proof model")?;
-            if let Some(known) = self.literal_length(identity) {
-                if known != length {
-                    return Err("inconsistent String literal length in proof model".into());
-                }
-                continue;
+            let key = self.model_key(witness, subject)?;
+            let byte = witness
+                .get(&read.byte)
+                .and_then(|byte| byte.parse::<u8>().ok())
+                .ok_or("invalid String byte in proof model")?;
+            if fixed
+                .entry(key)
+                .or_default()
+                .insert(position, byte)
+                .is_some_and(|previous| previous != byte)
+            {
+                return Err("inconsistent String bytes in proof model".into());
             }
-            if let Some(bytes) = chosen.get(identity) {
-                if Vec::<u8>::len(bytes) != length {
-                    return Err("inconsistent String length in proof model".into());
+        }
+        for (term, length) in lengths {
+            let key = self.model_key(witness, term)?;
+            let positions = fixed.get(key);
+            let observed = self.observed_identities.contains(term);
+            if observed {
+                if let Some(bytes) = self
+                    .literal_bytes(key)
+                    .or_else(|| chosen.get(key).map(Vec::as_slice))
+                {
+                    if bytes.len() != length
+                        || positions.is_some_and(|positions| {
+                            positions
+                                .iter()
+                                .any(|(&i, &byte)| bytes.get(i) != Some(&byte))
+                        })
+                    {
+                        return Err("inconsistent concrete String in proof model".into());
+                    }
+                    continue;
                 }
-                continue;
             }
             remaining = remaining
                 .checked_sub(length)
                 .ok_or("String proof model exceeds the byte limit")?;
             let mut candidate = vec![b' '; length];
+            if let Some(positions) = positions {
+                for (&position, &byte) in positions {
+                    *candidate
+                        .get_mut(position)
+                        .ok_or("inconsistent String lengths in proof model")? = byte;
+                }
+            }
+            if !observed {
+                lengths_only.insert(term.to_owned(), candidate);
+                continue;
+            }
             while self.literals.contains_key(&candidate) || used.contains(&candidate) {
-                let mut digits = candidate.iter_mut().rev();
+                let mut digits = candidate
+                    .iter_mut()
+                    .enumerate()
+                    .rev()
+                    .filter_map(|(i, digit)| {
+                        (!positions.is_some_and(|positions| positions.contains_key(&i)))
+                            .then_some(digit)
+                    });
                 loop {
                     let digit = digits
                         .next()
@@ -305,7 +455,7 @@ impl Model {
                 }
             }
             used.insert(candidate.clone());
-            chosen.insert(identity.clone(), candidate);
+            chosen.insert(key.to_owned(), candidate);
         }
         Ok(Values {
             model: self,
@@ -314,13 +464,36 @@ impl Model {
             lengths_only,
         })
     }
+
+    fn model_key<'a>(
+        &self,
+        witness: &'a BTreeMap<String, String>,
+        symbol: &'a str,
+    ) -> Answer<&'a str> {
+        if self.observed_identities.contains(symbol) {
+            witness
+                .get(symbol)
+                .map(String::as_str)
+                .ok_or_else(|| "missing String identity in proof model".into())
+        } else {
+            Ok(symbol)
+        }
+    }
+}
+
+fn model_size(witness: &BTreeMap<String, String>, symbol: &str) -> Answer<usize> {
+    witness
+        .get(symbol)
+        .and_then(|size| size.parse::<usize>().ok())
+        .filter(|&size| size <= 1024 * 1024)
+        .ok_or_else(|| "String proof model exceeds the byte limit".into())
 }
 
 pub(in crate::proof) struct Values<'a> {
     model: &'a Model,
     chosen: BTreeMap<String, Vec<u8>>,
     used: BTreeSet<Vec<u8>>,
-    lengths_only: BTreeMap<String, usize>,
+    lengths_only: BTreeMap<String, Vec<u8>>,
 }
 
 impl Values<'_> {
@@ -333,8 +506,8 @@ impl Values<'_> {
     }
 
     pub(super) fn identity(&self, symbol: &str, identity: &str) -> Option<String> {
-        if let Some(&length) = self.lengths_only.get(symbol) {
-            return Some(self.model.encode(&vec![b' '; length]));
+        if let Some(bytes) = self.lengths_only.get(symbol) {
+            return Some(self.model.encode(bytes));
         }
         let number = identity.parse::<BigInt>().ok()?;
         if let Some(bytes) = usize::try_from(&number)
