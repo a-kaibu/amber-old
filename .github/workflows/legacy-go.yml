@@ -6,16 +6,12 @@ on:
     paths:
       - .github/workflows/legacy-go.yml
       - bootstrap/**
-      - compiler/**
-      - examples/**
       - go.mod
       - go.sum
   pull_request:
     paths:
       - .github/workflows/legacy-go.yml
       - bootstrap/**
-      - compiler/**
-      - examples/**
       - go.mod
       - go.sum
 

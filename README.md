@@ -180,7 +180,7 @@ go test ./build/ledgerpkg
 
 旧バックエンドの再現には Go 1.27 を使います。篩型や契約を含むプログラムの検証には `z3` を PATH に置きます。
 
-旧バックエンドの検査は Amber Legacy Go で実行します。このワークフローは手動実行と、旧実装・共通コンパイラ・サンプルを変更したときの自動実行に対応します。スタンドアロン版のビルド・検証・配布は Go のセットアップなしで動きます。 [Amber Legacy Go](https://github.com/a-kaibu/amber/actions/workflows/legacy-go.yml) · [スタンドアロン版 CI](https://github.com/a-kaibu/amber/actions/workflows/ci.yml)
+旧バックエンドの検査は Amber Legacy Go で実行します。旧実装、Go モジュール設定、互換ワークフローの変更時に自動で実行します。共通コンパイラやサンプルの変更を旧バックエンドでも確認する場合は、手動で実行できます。通常のビルド・検証・配布はスタンドアロン版 CI で実行します。 [Amber Legacy Go](https://github.com/a-kaibu/amber/actions/workflows/legacy-go.yml) · [スタンドアロン版 CI](https://github.com/a-kaibu/amber/actions/workflows/ci.yml)
 
 ```sh
 go run ./bootstrap
