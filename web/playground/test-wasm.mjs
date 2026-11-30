@@ -43,9 +43,22 @@ assert.equal((await execute(ledger, 'debit(100, 25)')).output?.trim(), '75');
 assert.match((await execute(ledger, 'debit(5, 10)')).error ?? '', /violates a precondition/);
 assert.match((await execute(ledger.replace('return balance - amount;', 'return balance + amount;'), 'debit(100, 25)')).error ?? '', /contract or call obligation failed/);
 assert.equal((await execute(outcome, 'credited(issue(42))')).output?.trim(), '42');
-assert.match((await execute(ledger, '', 'compile')).output ?? '', /func a_debit\(/);
-assert.match((await execute(concurrency, '', 'compile')).output ?? '', /amber_sim\.Parallel\(/);
-assert.match((await execute(replication, '', 'compile')).output ?? '', /amber_sim\.Receive\(/);
+async function core(source) {
+  const response = await execute(source, '', 'core');
+  assert.equal(response.error, undefined);
+  return JSON.parse(response.output);
+}
+
+const ledgerCore = await core(ledger);
+if (process.argv[3]) {
+  assert.deepEqual(ledgerCore, JSON.parse(await readFile(process.argv[3], 'utf8')));
+}
+const debit = ledgerCore.functions.a_debit;
+assert.equal(debit.label, 'debit');
+assert.deepEqual(debit.requires, ['>=', ['var', 'a_balance'], ['var', 'a_amount']]);
+assert.match((await execute(ledger.replace('return balance - amount;', 'return balance + amount;'), '', 'core')).error ?? '', /contract or call obligation failed/);
+assert.deepEqual((await core(concurrency)).functions.a_racy_receipts.effects, ['Schedule', 'Storage']);
+assert.deepEqual((await core(replication)).functions.a_replication_recovers.effects, ['Network', 'Process', 'Storage']);
 const genericResult = `
 module generic layer application;
 fn unwrap<T>(input: Result<T, T>) -> T effects {} {
@@ -60,5 +73,5 @@ const manyDeclarations = [
   'module many layer application;',
   ...Array.from({ length: 320 }, (_, index) => `fn f${index}() -> Int effects {} { return ${index}; }`),
 ].join('\n');
-assert.match((await execute(manyDeclarations, '', 'compile')).output ?? '', /func a_f319\(/);
+assert.equal((await core(manyDeclarations)).functions.a_f319.label, 'f319');
 console.log('Wasm: evaluation, contracts, enums, generics, parallel and node operations passed.');

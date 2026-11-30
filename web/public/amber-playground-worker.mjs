@@ -25,9 +25,10 @@ async function initialize() {
 
 self.addEventListener('message', async ({ data }) => {
   try {
+    if (data.mode !== 'run' && data.mode !== 'core') throw new Error('未対応の操作です。');
     const compile = await (ready ??= initialize());
-    const output = await compile(data.mode === 'run' ? 'run' : 'compile', data.source, data.expression);
-    self.postMessage({ output });
+    const output = await compile(data.mode, data.source, data.expression);
+    self.postMessage({ output: data.mode === 'core' ? JSON.stringify(JSON.parse(output), null, 2) : output });
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : String(error) });
   }

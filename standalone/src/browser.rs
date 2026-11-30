@@ -56,10 +56,12 @@ impl Browser {
         let source = checked_source(source)?;
         let expression = checked_source(expression)?;
         let inputs = [source, expression];
+        let portable: [&[u8]; 2] = [source, b"portable"];
         let (entry, arguments): (&'static str, &[&[u8]]) = match mode {
             0 => ("a_main", &inputs[..1]),
             1 => ("a_playground_evaluate", &inputs),
             2 => ("a_compile_portable", &inputs[..1]),
+            4 => ("a_verified_scalar_module", &portable),
             _ => return Err("unknown Amber browser operation".into()),
         };
         if self.compiler.is_none() {

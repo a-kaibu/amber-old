@@ -16,7 +16,7 @@ const worker = import.meta.env.BASE_URL.replace(/\/$/, '') + '/amber-playground-
           <option value="outcome">列挙型とパターンマッチ</option>
         </select>
       </label>
-      <button type="button" data-command="compile">Goを生成</button>
+      <button type="button" data-command="core">検証済み IR を表示</button>
       <button type="button" data-command="run" class="primary">検証して実行</button>
       <button type="button" data-cancel hidden>中止</button>
     </div>
@@ -32,7 +32,7 @@ const worker = import.meta.env.BASE_URL.replace(/\/$/, '') + '/amber-playground-
         </label>
         <section class="result-body" aria-labelledby="output-title">
           <h2 class="panel-heading" id="output-title">結果 <small data-status role="status">未実行</small></h2>
-          <pre data-output tabindex="0">実行結果、コンパイラの診断、生成したGoコードをここに表示します。</pre>
+          <pre data-output tabindex="0"></pre>
         </section>
       </div>
     </div>

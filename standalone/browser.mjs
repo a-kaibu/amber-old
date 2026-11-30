@@ -1,4 +1,4 @@
-const operations = new Map([['compile', 0], ['run', 1], ['ir', 2], ['application', 3]]);
+const operations = new Map([['compile', 0], ['run', 1], ['ir', 2], ['application', 3], ['core', 4]]);
 
 export async function createBrowserCompiler(bytes, solve) {
   const { instance } = await WebAssembly.instantiate(bytes);

@@ -1552,7 +1552,10 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo build --manifest-path standalone/Cargo.toml --release --locked
       - run: node web/playground/build-assets.mjs
-      - run: node web/playground/test-wasm.mjs ../public/amber-playground-worker.mjs
+      - name: Compare the Playground's verified IR with native Amber
+        run: |
+          PATH= standalone/target/release/amber-standalone emit-core examples/verified/ledger.amber build/playground-ledger.json
+          node web/playground/test-wasm.mjs ../public/amber-playground-worker.mjs build/playground-ledger.json
       - name: Build the dedicated browser application runtime
         run: |
           set -eu
