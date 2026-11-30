@@ -374,6 +374,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` で `tls13_kex` を選ぶと、X25519 の `KeyShareEntry` と TLS 1.3 の SHA-256 鍵スケジュールを利用できます。`public_share(secret)` は公開鍵を含むエントリーを生成し、`handshake_secret_no_psk(secret, peer_entry)` は事前共有鍵を使わないハンドシェイク秘密を導出します。`handshake_traffic(secret, transcript_hash)` にはそのハンドシェイク秘密と ServerHello までのハッシュを渡すと、クライアント側とサーバー側のトラフィック秘密を順に返します。 [RFC 8446 §4.2.8](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.8) · [RFC 8446 §7.1](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.1)
 
+`stdlib` で `tls13_hello` を選ぶと、`client_hello(secret, random, session, host)` で X25519 と `TLS_CHACHA20_POLY1305_SHA256` を提示する初回の ClientHello を生成できます。鍵の秘密入力と random はそれぞれ32バイトです。セッション ID は最大32バイトで、host が空の場合は SNI を省きます。`client_record(hello)` は送信用のレコードヘッダーを付けます。`tls13_handshake.read_at(bytes, first, limit)` は組み立て済みのストリームからメッセージの種別・本体・終了位置を返し、続きを待つ場合は `Pending` を返します。 [RFC 8446 §4.1.2](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.1.2)
+
+`tls13_hello.negotiate(secret, client, server)` には送受信した元の Hello メッセージを渡します。事前共有鍵を使わない初回の X25519 交換で、選択された暗号スイート、セッション ID の照合、送信した鍵共有を検証し、元のバイト列からトランスクリプトハッシュと双方のハンドシェイクトラフィック秘密を導出します。接続の認証には証明書、CertificateVerify、Finished の検証も必要です。 [RFC 8446 §4.1.3](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.1.3) · [RFC 8448 §3](https://www.rfc-editor.org/rfc/rfc8448.html#section-3)
+
 `chacha20_poly1305.seal(key, nonce, aad, plaintext)` は暗号文に16バイトの認証タグを付けます。`open(key, nonce, aad, sealed)` はタグの照合に成功した場合だけ平文を返します。鍵は32バイト、ノンスは12バイトです。同じ鍵でノンスを再利用しないでください。`poly1305.tag` の32バイトの鍵も一度だけ使用します。タイミング耐性は対象の実行環境で別途検証が必要です。 [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439.html)
 
 `stdlib` で `tls13_record` を選ぶと、`TLS_CHACHA20_POLY1305_SHA256` の暗号化レコードを扱えます。`seal(key, iv, sequence, kind, content, padding)` はヘッダーを含む1件を生成し、`open(key, iv, sequence, frame)` は認証済みの種別と内容を返します。種別は 21 がアラート、22 がハンドシェイク、23 がアプリケーションデータです。`ciphertext_size(header)` は5バイトのヘッダーから暗号文の長さを取得します。接続側が送受信別に鍵・IV・連番を管理し、鍵の切り替え時は連番をゼロに戻します。 [RFC 8446 §5](https://www.rfc-editor.org/rfc/rfc8446.html#section-5)

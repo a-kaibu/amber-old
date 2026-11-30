@@ -81,3 +81,10 @@ fn decode_u64_le_at(value: String, first: Int) -> Index<18446744073709551616> ef
 {
   return decode_u32_le_at(value, first) + 4294967296 * decode_u32_le_at(value, first + 4);
 }
+
+fn decode_u16_be_at(value: String, first: Int) -> Index<65536> effects {}
+  decreases 0;
+  requires 0 <= first && first + 2 <= text.length(value);
+{
+  return text.byte(value, first) * 256 + text.byte(value, first + 1);
+}

@@ -1,0 +1,143 @@
+module tls13_extensions layer stdlib;
+
+enum Scan { Cursor(Int, String, Int), Rejected }
+
+fn words_contain(value: String, first: Int, count: Int, word: Int) -> Bool effects {}
+  decreases count + 1;
+  requires 0 <= count && 0 <= first && first + 2 * count <= text.length(value);
+{
+  let half = count / 2;
+  return if (count == 0) { false }
+  else { if (count == 1) { byteorder.decode_u16_be_at(value, first) == word }
+    else { words_contain(value, first, half, word)
+      || words_contain(value, first + 2 * half, count - half, word) } };
+}
+
+private fn versions(body: String) -> Bool effects {}
+  decreases text.length(body) + 2;
+{
+  let size = text.length(body) - 1;
+  return size >= 2 && size <= 254 && size % 2 == 0 && text.byte(body, 0) == size
+  && words_contain(body, 1, size / 2, 772);
+}
+
+private fn word_list(body: String) -> Bool effects {}
+  decreases 1;
+{
+  let size = text.length(body) - 2;
+  return size >= 2 && size % 2 == 0 && size == byteorder.decode_u16_be_at(body, 0);
+}
+
+private fn groups(body: String) -> Bool effects {}
+  decreases text.length(body) + 2;
+{
+  let size = text.length(body) - 2;
+  return word_list(body) && size >= 2 && words_contain(body, 2, size / 2, 29);
+}
+
+private fn count_offer(kind: Int, body: String, share: String) -> Int effects {}
+  decreases text.length(body) + 3;
+{
+  return if (kind == 41) { -1 }
+  else { if (kind == 43) { if (versions(body)) { 1 } else { -1 } }
+    else { if (kind == 10) { if (groups(body)) { 1 } else { -1 } }
+      else { if (kind == 13) { if (word_list(body)) { 1 } else { -1 } }
+        else { if (kind == 51) { if (body == "\x00\x24" + share) { 1 } else { -1 } }
+          else { 0 }
+  } } } };
+}
+
+private fn mark(seen: String, kind: Index<65536>) -> Option<String> effects {}
+  decreases 0;
+  requires text.length(seen) == 8192;
+  ensures match (result) { Some(bitmap) => text.length(bitmap) == 8192, None => true, };
+{
+  let position = kind / 8;
+  let old = text.byte(seen, position);
+  let bit = text.byte("\x01\x02\x04\x08\x10\x20\x40\x80", kind % 8);
+  return if (bit <= 0 || (old / bit) % 2 != 0) { Option::<String>.None }
+  else { Option::<String>.Some(text.slice(seen, 0, position) + bytes.from_byte((old + bit) % 256)
+      + text.slice(seen, position + 1, 8192)) };
+}
+
+private fn advance(value: String, first: Int, next: Int, seen: String, count: Int, kind: Index<65536>, share: String) -> Scan effects {}
+  decreases next - first + 4;
+  requires 0 <= first && first <= next && next <= text.length(value) && text.length(seen) == 8192;
+  ensures match (result) { Cursor(end, bitmap, total) => end == next && text.length(bitmap) == 8192, Rejected => true, };
+{
+  let contribution = count_offer(kind, text.slice(value, first, next), share);
+  return if (contribution < 0) { Scan.Rejected }
+  else { match (mark(seen, kind)) {
+      Some(bitmap) => Scan.Cursor(next, bitmap, count + contribution),
+      None => Scan.Rejected,
+  } };
+}
+
+private fn read_one(value: String, first: Int, limit: Int, seen: String, count: Int, share: String) -> Scan effects {}
+  decreases limit - first + 5;
+  requires 0 <= first && first <= limit && limit <= text.length(value) && text.length(seen) == 8192;
+  ensures match (result) {
+  Cursor(next, bitmap, total) => first <= next && next <= limit && text.length(bitmap) == 8192,
+  Rejected => true,
+};
+{
+  return if (first + 4 > limit) { Scan.Rejected }
+  else { read_known(value, first, limit, seen, count, share) };
+}
+
+private fn read_known(value: String, first: Int, limit: Int, seen: String, count: Int, share: String) -> Scan effects {}
+  decreases limit - first + 4;
+  requires 0 <= first && first + 4 <= limit && limit <= text.length(value) && text.length(seen) == 8192;
+  ensures match (result) {
+  Cursor(next, bitmap, total) => first + 4 <= next && next <= limit && text.length(bitmap) == 8192,
+  Rejected => true,
+};
+{
+  let next = first + 4 + byteorder.decode_u16_be_at(value, first + 2);
+  return if (next > limit) { Scan.Rejected }
+  else { advance(value, first + 4, next, seen, count, byteorder.decode_u16_be_at(value, first), share) };
+}
+
+// Split the number of remaining headers to keep the parse stack logarithmic.
+private fn scan(value: String, first: Int, limit: Int, seen: String, count: Int, share: String, budget: Int) -> Scan effects {}
+  decreases limit - first + budget + 5;
+  requires 0 <= first && first <= limit && limit <= text.length(value) && text.length(seen) == 8192 && budget >= 0;
+  ensures match (result) {
+  Cursor(next, bitmap, total) => first <= next && next <= limit && text.length(bitmap) == 8192,
+  Rejected => true,
+};
+{
+  let half = budget / 2;
+  return if (first == limit || budget == 0) { Scan.Cursor(first, seen, count) }
+  else { if (budget == 1) { read_one(value, first, limit, seen, count, share) }
+    else { match (scan(value, first, limit, seen, count, share, half)) {
+        Cursor(next, bitmap, total) => scan(value, next, limit, bitmap, total, share, budget - half),
+        Rejected => Scan.Rejected,
+  } } };
+}
+
+private fn zero_bitmap() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 8192;
+{
+  let two = "\x00\x00";
+  let four = two + two;
+  let eight = four + four;
+  let sixteen = eight + eight;
+  let thirty_two = sixteen + sixteen;
+  let sixty_four = thirty_two + thirty_two;
+  let block = sixty_four + sixty_four;
+  let quarter = block + block + block + block;
+  let page = quarter + quarter + quarter + quarter + quarter + quarter + quarter + quarter;
+  return page + page;
+}
+
+fn offers(extensions: String, share: String) -> Bool effects {}
+  decreases 2 * text.length(extensions) + 6;
+{
+  let size = text.length(extensions);
+  return match (scan(extensions, 0, size, zero_bitmap(), 0, share, size / 4)) {
+    Cursor(next, bitmap, count) => next == size && count == 4,
+    Rejected => false,
+  };
+}

@@ -1,0 +1,259 @@
+module tls13_hello layer stdlib;
+
+enum Server { Selected(Int, String, String, String) }
+enum Handshake { Negotiated(Int, String, String, String, String) }
+
+private fn alpha(code: Int) -> Bool effects {}
+  decreases 0;
+{
+  return (65 <= code && code <= 90) || (97 <= code && code <= 122);
+}
+
+private fn labels(host: String, first: Int, label: Int, hyphen: Bool, letter: Bool) -> Bool effects {}
+  decreases text.length(host) - first + 1;
+  requires 0 <= first && first <= text.length(host);
+{
+  let code = text.byte(host, first);
+  let is_alpha = alpha(code);
+  let is_hyphen = code == 45;
+  return if (first == text.length(host)) { letter && label > 0 && !hyphen }
+  else { if (code == 46) {
+      label > 0 && !hyphen && labels(host, first + 1, 0, false, letter)
+    } else {
+      label < 63 && (is_alpha || (48 <= code && code <= 57) || (is_hyphen && label > 0))
+      && labels(host, first + 1, label + 1, is_hyphen, letter || is_alpha)
+  } };
+}
+
+private fn server_name(host: String) -> String effects {}
+  decreases 0;
+  requires text.length(host) <= 253;
+  ensures text.length(result) <= 262;
+{
+  let size = text.length(host);
+  return if (size == 0) { "" }
+  else { "\x00\x00" + bytes.encode_u16_be(size + 5) + bytes.encode_u16_be(size + 3)
+    + "\x00" + bytes.encode_u16_be(size) + host };
+}
+
+private fn write_client(random: String, session: String, host: String, share: String) -> Option<String> effects {}
+  decreases 2;
+  requires text.length(random) == 32 && text.length(session) <= 32;
+  requires text.length(host) <= 253 && text.length(share) == 36;
+{
+  let extensions = server_name(host)
+  + "\x00\x2b\x00\x03\x02\x03\x04"
+  + "\x00\x0a\x00\x04\x00\x02\x00\x1d"
+  + "\x00\x0d\x00\x0a\x00\x08\x08\x04\x04\x03\x08\x07\x08\x09"
+  + "\x00\x33\x00\x26\x00\x24" + share;
+  let body = "\x03\x03" + random + bytes.from_byte(text.length(session)) + session
+  + "\x00\x02\x13\x03\x01\x00" + bytes.encode_u16_be(text.length(extensions)) + extensions;
+  return tls13_handshake.encode(1, body);
+}
+
+// Build a first ClientHello for X25519 and TLS_CHACHA20_POLY1305_SHA256.
+fn client_hello(secret: String, random: String, session: String, host: String) -> Option<String> effects {}
+  decreases 617;
+{
+  return if (text.length(random) != 32 || text.length(session) > 32 || text.length(host) > 253
+    || (text.length(host) != 0 && !labels(host, 0, 0, false, false))) {
+    Option::<String>.None
+  } else { match (tls13_kex.public_share(secret)) {
+      Some(share) => write_client(random, session, host, share),
+      None => Option::<String>.None,
+  } };
+}
+
+fn client_record(hello: String) -> Option<String> effects {}
+  decreases 3;
+  ensures match (result) { Some(record) => text.length(record) == text.length(hello) + 5, None => true, };
+{
+  let size = text.length(hello);
+  return if (size > 16384) { Option::<String>.None }
+  else { match (tls13_handshake.read_at(hello, 0, size)) {
+      Message(kind, body, next) => if (kind == 1 && next == size) {
+        Option::<String>.Some("\x16\x03\x01" + bytes.encode_u16_be(size) + hello)
+      } else { Option::<String>.None },
+      Pending => Option::<String>.None,
+      Malformed => Option::<String>.None,
+  } };
+}
+
+private fn server_share(extensions: String, first: Int) -> Option<String> effects {}
+  decreases 1;
+  requires 0 <= first && first + 40 <= text.length(extensions);
+  ensures match (result) { Some(share) => text.length(share) == 36, None => true, };
+{
+  let share = text.slice(extensions, first + 4, first + 40);
+  return if (text.slice(extensions, first, first + 4) != "\x00\x33\x00\x24") { Option::<String>.None }
+  else { match (tls13_kex.read_share(share)) {
+      Some(key) => Option::<String>.Some(share),
+      None => Option::<String>.None,
+  } };
+}
+
+private fn server_extensions(extensions: String) -> Option<String> effects {}
+  decreases 2;
+  requires text.length(extensions) == 46;
+  ensures match (result) { Some(share) => text.length(share) == 36, None => true, };
+{
+  let version = "\x00\x2b\x00\x02\x03\x04";
+  return if (text.slice(extensions, 0, 6) == version) { server_share(extensions, 6) }
+  else { if (text.slice(extensions, 40, 46) == version) { server_share(extensions, 0) }
+    else { Option::<String>.None } };
+}
+
+private fn server_fields(body: String, session_size: Int) -> Option<Server> effects {}
+  decreases 3;
+  requires 0 <= session_size && session_size <= 32 && text.length(body) == 86 + session_size;
+  ensures match (result) {
+  Some(selection) => match (selection) {
+    Selected(suite, session, random, share) => (suite == 4865 || suite == 4867)
+    && text.length(session) == session_size && text.length(random) == 32 && text.length(share) == 36,
+  },
+  None => true,
+};
+{
+  let first = 35 + session_size;
+  let suite = byteorder.decode_u16_be_at(body, first);
+  let size = byteorder.decode_u16_be_at(body, first + 3);
+  return if ((suite != 4865 && suite != 4867) || text.byte(body, first + 2) != 0 || size != 46) {
+    Option::<Server>.None
+  } else { match (server_extensions(text.slice(body, first + 5, first + 51))) {
+      Some(share) => Option::<Server>.Some(Server.Selected(suite, text.slice(body, 35, first), text.slice(body, 2, 34), share)),
+      None => Option::<Server>.None,
+  } };
+}
+
+private fn server_prefix(body: String) -> Bool effects {}
+  decreases 1;
+  requires text.length(body) >= 35;
+{
+  let retry = "\xcf\x21\xad\x74\xe5\x9a\x61\x11\xbe\x1d\x8c\x02\x1e\x65\xb8\x91"
+  + "\xc2\xa2\x11\x16\x7a\xbb\x8c\x5e\x07\x9e\x09\xe2\xc8\xa8\x33\x9c";
+  return byteorder.decode_u16_be_at(body, 0) == 771 && text.slice(body, 2, 34) != retry;
+}
+
+private fn server_body(body: String) -> Option<Server> effects {}
+  decreases 4;
+  ensures match (result) {
+  Some(selection) => match (selection) {
+    Selected(suite, session, random, share) => (suite == 4865 || suite == 4867)
+    && text.length(session) <= 32 && text.length(random) == 32 && text.length(share) == 36,
+  },
+  None => true,
+};
+{
+  let session_size = text.byte(body, 34);
+  return if (session_size < 0 || session_size > 32 || text.length(body) != 86 + session_size
+    || !server_prefix(body)) {
+    Option::<Server>.None
+  } else { server_fields(body, session_size) };
+}
+
+// Parse one non-retry ServerHello for X25519 and a SHA-256 cipher suite.
+fn read_server(hello: String) -> Option<Server> effects {}
+  decreases 5;
+  ensures match (result) {
+  Some(selection) => match (selection) {
+    Selected(suite, session, random, share) => (suite == 4865 || suite == 4867)
+    && text.length(session) <= 32 && text.length(random) == 32 && text.length(share) == 36,
+  },
+  None => true,
+};
+{
+  let size = text.length(hello);
+  return match (tls13_handshake.read_at(hello, 0, size)) {
+    Message(kind, body, next) => if (kind == 2 && next == size) { server_body(body) } else { Option::<Server>.None },
+    Pending => Option::<Server>.None,
+    Malformed => Option::<Server>.None,
+  };
+}
+
+private fn offer_extensions(body: String, first: Int, share: String) -> Bool effects {}
+  decreases 2 * text.length(body) + 7;
+  requires 0 <= first && first + 4 <= text.length(body);
+{
+  let end = text.length(body);
+  return text.byte(body, first) == 1 && text.byte(body, first + 1) == 0
+  && byteorder.decode_u16_be_at(body, first + 2) == end - first - 4
+  && tls13_extensions.offers(text.slice(body, first + 4, end), share);
+}
+
+private fn offer_suites(body: String, first: Int, suite: Int, share: String) -> Bool effects {}
+  decreases 2 * text.length(body) + 8;
+  requires 0 <= first && first + 2 <= text.length(body);
+{
+  let size = byteorder.decode_u16_be_at(body, first);
+  let end = first + 2 + size;
+  return size >= 2 && size % 2 == 0 && end + 4 <= text.length(body)
+  && tls13_extensions.words_contain(body, first + 2, size / 2, suite)
+  && offer_extensions(body, end, share);
+}
+
+private fn session_equal(body: String, session: String) -> Bool effects {}
+  decreases 0;
+  requires 35 + text.length(session) <= text.length(body);
+{
+  return text.slice(body, 35, 35 + text.length(session)) == session;
+}
+
+private fn offer_session(body: String, session: String, suite: Int, share: String) -> Bool effects {}
+  decreases 2 * text.length(body) + 9;
+{
+  let size = text.length(session);
+  let next = 35 + size;
+  return size <= 32 && next + 2 <= text.length(body)
+  && byteorder.decode_u16_be_at(body, 0) == 771 && text.byte(body, 34) == size
+  && session_equal(body, session) && offer_suites(body, next, suite, share);
+}
+
+private fn client_offered(hello: String, session: String, suite: Int, share: String) -> Bool effects {}
+  decreases 2 * text.length(hello) + 10;
+{
+  let size = text.length(hello);
+  return match (tls13_handshake.read_at(hello, 0, size)) {
+    Message(kind, body, next) => kind == 1 && next == size && offer_session(body, session, suite, share),
+    Pending => false,
+    Malformed => false,
+  };
+}
+
+private fn derive_traffic(secret: String, client: String, server: String, suite: Int, peer_share: String) -> Option<Handshake> effects {}
+  decreases 2 * text.length(client) + 2 * text.length(server) + 16005;
+{
+  let transcript = sha256.digest(client + server);
+  return match (tls13_kex.handshake_secret_no_psk(secret, peer_share)) {
+    Some(handshake) => match (tls13_kex.handshake_traffic(handshake, transcript)) {
+      Some(traffic) => match (traffic) {
+        Secrets(client_secret, server_secret) => Option::<Handshake>.Some(Handshake.Negotiated(
+            suite, transcript, handshake, client_secret, server_secret)),
+      },
+      None => Option::<Handshake>.None,
+    },
+    None => Option::<Handshake>.None,
+  };
+}
+
+private fn confirm_offer(secret: String, client: String, server: String, suite: Int, session: String, peer_share: String) -> Option<Handshake> effects {}
+  decreases 2 * text.length(client) + 2 * text.length(server) + 16006;
+{
+  return match (tls13_kex.public_share(secret)) {
+    Some(share) => if (client_offered(client, session, suite, share)) {
+      derive_traffic(secret, client, server, suite, peer_share)
+    } else { Option::<Handshake>.None },
+    None => Option::<Handshake>.None,
+  };
+}
+
+// Hash the original wire messages after validating the server selection against the client offer.
+fn negotiate(secret: String, client: String, server: String) -> Option<Handshake> effects {}
+  decreases 2 * text.length(client) + 2 * text.length(server) + 16007;
+{
+  return match (read_server(server)) {
+    Some(selection) => match (selection) {
+      Selected(suite, session, random, share) => confirm_offer(secret, client, server, suite, session, share),
+    },
+    None => Option::<Handshake>.None,
+  };
+}

@@ -1,0 +1,56 @@
+module tls13_handshake layer stdlib;
+
+enum Frame { Message(Int, String, Int), Pending, Malformed }
+
+private fn length_at(value: String, first: Int) -> Index<16777216> effects {}
+  decreases 0;
+  requires 0 <= first && first + 3 <= text.length(value);
+{
+  return text.byte(value, first) * 65536 + text.byte(value, first + 1) * 256 + text.byte(value, first + 2);
+}
+
+private fn read_complete(value: String, first: Int, limit: Int) -> Frame effects {}
+  decreases 1;
+  requires 0 <= first && first + 4 <= limit && limit <= text.length(value);
+  ensures match (result) {
+  Message(kind, body, next) => 0 <= kind && kind < 256 && first + 4 <= next && next <= limit
+  && text.length(body) == next - first - 4,
+  Pending => true,
+  Malformed => true,
+};
+{
+  let body = first + 4;
+  let end = body + length_at(value, first + 1);
+  return if (end > limit) { Frame.Pending }
+  else { Frame.Message(text.byte(value, first), text.slice(value, body, end), end) };
+}
+
+// Read one handshake message from a window in a reassembled byte stream.
+fn read_at(value: String, first: Int, limit: Int) -> Frame effects {}
+  decreases 2;
+  ensures match (result) {
+  Message(kind, body, next) => 0 <= kind && kind < 256 && 0 <= first && first + 4 <= next
+  && next <= limit && limit <= text.length(value) && text.length(body) == next - first - 4,
+  Pending => true,
+  Malformed => true,
+};
+{
+  return if (first < 0 || first > limit || limit > text.length(value)) { Frame.Malformed }
+  else { if (first + 4 > limit) { Frame.Pending } else { read_complete(value, first, limit) } };
+}
+
+private fn encode_known(kind: Index<256>, body: String, size: Index<16777216>) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == text.length(body) + 4;
+{
+  return bytes.from_byte(kind) + bytes.from_byte(size / 65536) + bytes.encode_u16_be(size % 65536) + body;
+}
+
+fn encode(kind: Int, body: String) -> Option<String> effects {}
+  decreases 1;
+  ensures match (result) { Some(message) => text.length(message) == text.length(body) + 4, None => true, };
+{
+  let size = text.length(body);
+  return if (kind < 0 || kind >= 256 || size >= 16777216) { Option::<String>.None }
+  else { Option::<String>.Some(encode_known(kind, body, size)) };
+}

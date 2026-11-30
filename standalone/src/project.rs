@@ -270,6 +270,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("deflate_huffman") {
         names.insert("zstd_bits");
     }
+    if names.contains("tls13_hello") {
+        names.insert("tls13_extensions");
+        names.insert("tls13_handshake");
+        names.insert("tls13_kex");
+    }
     if names.contains("tls13_kex") {
         names.insert("tls13_kdf");
         names.insert("x25519");
@@ -300,6 +305,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("x25519") {
         names.insert("byteorder");
     }
+    if names.contains("tls13_extensions") {
+        names.insert("byteorder");
+    }
     if names.contains("byteorder") {
         names.insert("bytes");
     }
@@ -308,6 +316,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         || names.contains("deflate_write")
         || names.contains("http")
         || names.contains("sha256")
+        || names.contains("tls13_handshake")
         || names.contains("utf8")
         || names.contains("zstd")
     {
@@ -379,6 +388,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "poly1305" => Ok(include_bytes!("../../stdlib/poly1305.amber").as_slice()),
             "sha256" => Ok(include_bytes!("../../stdlib/sha256.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
+            "tls13_extensions" => {
+                Ok(include_bytes!("../../stdlib/tls13_extensions.amber").as_slice())
+            }
+            "tls13_handshake" => Ok(include_bytes!("../../stdlib/tls13_handshake.amber").as_slice()),
+            "tls13_hello" => Ok(include_bytes!("../../stdlib/tls13_hello.amber").as_slice()),
             "tls13_kdf" => Ok(include_bytes!("../../stdlib/tls13_kdf.amber").as_slice()),
             "tls13_kex" => Ok(include_bytes!("../../stdlib/tls13_kex.amber").as_slice()),
             "tls13_record" => Ok(include_bytes!("../../stdlib/tls13_record.amber").as_slice()),
