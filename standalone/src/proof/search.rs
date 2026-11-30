@@ -23,6 +23,7 @@ enum Order<'a> {
     Sparse,
     Division(DivisionRecovery<'a>),
     Integer,
+    EqualityPivots,
 }
 
 trait Projection {
@@ -161,14 +162,16 @@ pub fn prove(query: &Query) -> Answer<Evidence> {
     };
     linear.or_else(|error| {
         if error == INTEGER_WITNESS || error == ELIMINATION_LIMIT {
-            prove_integer(query, budget).or(Err(error))
+            prove_integer(query, budget, &Order::Integer)
+                .or_else(|_| prove_integer(query, budget, &Order::EqualityPivots))
+                .or(Err(error))
         } else {
             Err(error)
         }
     })
 }
 
-fn prove_integer(query: &Query, mut budget: usize) -> Answer<Evidence> {
+fn prove_integer(query: &Query, mut budget: usize, order: &Order<'_>) -> Answer<Evidence> {
     let mut contradictions = Vec::with_capacity(query.branches.len());
     let mut limitation = None;
     for branch in &query.branches {
@@ -180,7 +183,7 @@ fn prove_integer(query: &Query, mut budget: usize) -> Answer<Evidence> {
             branch,
             query.variables.keys(),
             &mut budget,
-            &Order::Integer,
+            order,
             &mut projection,
         ) {
             Ok(Outcome::Contradiction(index)) => contradictions.push(projection.proof(index)),
@@ -262,10 +265,49 @@ fn eliminate<'a, P: Projection>(
         .collect();
     let mut trace = Vec::new();
     let mut remaining = variables.collect::<VecDeque<_>>();
-    while let Some(name) = next_variable(&mut remaining, &rows, order) {
+    while !remaining.is_empty() {
         if let Some(proof) = contradiction(&rows) {
             return Ok(Outcome::Contradiction(proof));
         }
+        if matches!(order, Order::EqualityPivots)
+            && let Some((variable, equality)) = equality_pivot(&remaining, &rows)
+        {
+            let name = remaining
+                .remove(variable)
+                .expect("selected equality variable");
+            let opposite = equality.scaled(&(-BigInt::one()));
+            let positive = rows[&equality].clone();
+            let negative = rows[&opposite].clone();
+            let mut substituted = BTreeMap::new();
+            for (row, reference) in rows {
+                let Some(coefficient) = row.coefficients.get(name) else {
+                    substituted.entry(row).or_insert(reference);
+                    continue;
+                };
+                if row == equality || row == opposite {
+                    continue;
+                }
+                *budget = budget.checked_sub(1).ok_or(ELIMINATION_LIMIT)?;
+                let (pivot, premise) = if coefficient.is_positive() {
+                    (&opposite, &negative)
+                } else {
+                    (&equality, &positive)
+                };
+                let scale = coefficient.abs();
+                let rewritten = projection.normalize(row.add(pivot, &scale));
+                if !rewritten.coefficients.is_empty() || rewritten.bound.is_negative() {
+                    substituted.entry(rewritten).or_insert_with(|| {
+                        projection.add(&reference, premise, &BigInt::one(), &scale)
+                    });
+                }
+            }
+            // A unit coefficient determines an integer for every assignment
+            // of the remaining variables. Retain its equation for the model.
+            trace.push((name, vec![equality, opposite]));
+            rows = substituted;
+            continue;
+        }
+        let name = next_variable(&mut remaining, &rows, order).expect("nonempty variable list");
         let mut neutral = BTreeMap::new();
         let mut upper = Vec::new();
         let mut lower = Vec::new();
@@ -307,6 +349,44 @@ fn eliminate<'a, P: Projection>(
     model(trace, order).map(Outcome::Witness)
 }
 
+fn equality_pivot<T>(
+    remaining: &VecDeque<&String>,
+    rows: &BTreeMap<Row, T>,
+) -> Option<(usize, Row)> {
+    let mut occurrences = BTreeMap::<&str, usize>::new();
+    for row in rows.keys() {
+        for name in row.coefficients.keys() {
+            *occurrences.entry(name).or_default() += 1;
+        }
+    }
+    let indexes = remaining
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.as_str(), index))
+        .collect::<BTreeMap<_, _>>();
+    let minus_one = -BigInt::one();
+    rows.keys()
+        .filter(|row| {
+            row.coefficients.values().any(BigInt::is_one)
+                && rows.contains_key(&row.scaled(&minus_one))
+        })
+        .flat_map(|row| {
+            let occurrences = &occurrences;
+            let indexes = &indexes;
+            row.coefficients
+                .iter()
+                .filter_map(move |(name, coefficient)| {
+                    let index = *indexes.get(name.as_str())?;
+                    coefficient.is_one().then(|| {
+                        let cost = (row.coefficients.len() - 1) * occurrences[name.as_str()];
+                        (cost, index, row)
+                    })
+                })
+        })
+        .min_by_key(|(cost, index, _)| (*cost, *index))
+        .map(|(_, index, row)| (index, row.clone()))
+}
+
 fn next_variable<'a, T>(
     variables: &mut VecDeque<&'a String>,
     rows: &BTreeMap<Row, T>,
@@ -316,7 +396,7 @@ fn next_variable<'a, T>(
         return variables.pop_front();
     }
     let mut counts = BTreeMap::<&str, (usize, usize, bool, bool)>::new();
-    let integer = matches!(order, Order::Integer);
+    let integer = matches!(order, Order::Integer | Order::EqualityPivots);
     let minus_one = -BigInt::one();
     for row in rows.keys() {
         for (name, coefficient) in &row.coefficients {
