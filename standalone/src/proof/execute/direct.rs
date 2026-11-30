@@ -75,7 +75,11 @@ impl Executable {
             .iter()
             .map(|parameter| parameter.name.as_str())
             .collect::<Vec<_>>();
-        let requirement = integer_condition(&main.requires, &names)?;
+        let requirement = if reads_storage(&main.requires) {
+            argument_guard(&main.requires, &names)
+        } else {
+            integer_condition(&main.requires, &names)?
+        };
         let predicate = format!("(and {} {requirement})", main.domain);
         let guard = IntegerGuard::compile(&names, &predicate)?;
         let (program, imports) = Lower::new(&self.0, entry, true).program()?;
@@ -102,6 +106,25 @@ impl Executable {
             .program()
             .map(|(program, _)| program)
     }
+}
+
+// The entry thunk can reject input using only the argument portion of a
+// stateful precondition. The callee evaluates the complete expression in order.
+fn argument_guard(value: &Json, names: &[&str]) -> String {
+    if let Some([operator, left, right]) = value.as_array().map(Vec::as_slice)
+        && let Some(connective) = match operator.as_str() {
+            Some("&&") => Some("and"),
+            Some("||") => Some("or"),
+            _ => None,
+        }
+    {
+        return format!(
+            "({connective} {} {})",
+            argument_guard(left, names),
+            argument_guard(right, names),
+        );
+    }
+    integer_condition(value, names).unwrap_or_else(|_| "true".into())
 }
 
 fn integer_condition(value: &Json, names: &[&str]) -> Answer<String> {
@@ -183,11 +206,16 @@ impl<'a> Lower<'a> {
         for import in &self.imports {
             // Program's typed call representation gives each import a signature.
             // The command backend keeps these calls opaque and binds native code.
+            let argument_kind = if *import == CommandImport::Require {
+                "Bool"
+            } else {
+                "Int"
+            };
             let parameters = (0..import.arguments())
-                .map(|index| json!([format!("argument{index}"), "Int"]))
+                .map(|index| json!([format!("argument{index}"), argument_kind]))
                 .collect::<Vec<_>>();
             let (output, stub) = match import {
-                CommandImport::Save => ("Bool", json!(false)),
+                CommandImport::Save | CommandImport::Require => ("Bool", json!(false)),
                 _ => ("Int", integer(0)),
             };
             self.declarations.push(json!([
@@ -224,9 +252,6 @@ impl<'a> Lower<'a> {
         {
             return Err("unsupported effects in a direct verified build".into());
         }
-        if reads_storage(&function.requires) {
-            return Err("storage-dependent preconditions require the verified runtime".into());
-        }
         let mut scope = Scope::new();
         let mut parameters = Vec::new();
         for parameter in &function.parameters {
@@ -237,11 +262,26 @@ impl<'a> Lower<'a> {
             );
             parameters.push(json!([parameter.name, kind]));
         }
+        let mut body = Vec::new();
+        if reads_storage(&function.requires) {
+            if !self.simulated {
+                return Err("storage-dependent preconditions require a JSON command".into());
+            }
+            let condition = self.expression(&function.requires, &scope, Some(&bool_layout()))?;
+            let require = CommandImport::Require;
+            self.imports.insert(require);
+            body.push(json!([
+                "let",
+                "$aot.requires",
+                ["call", ["get", require.symbol()], condition.code]
+            ]));
+        }
         let (bindings, result) = self.body(&function.body, &mut scope, Some(&function.layout))?;
-        let mut body = bindings
-            .iter()
-            .map(|binding| json!(["let", binding[0], binding[1]]))
-            .collect::<Vec<_>>();
+        body.extend(
+            bindings
+                .iter()
+                .map(|binding| json!(["let", binding[0], binding[1]])),
+        );
         body.push(json!(["return", result.code]));
         Ok(json!([
             "fn",
@@ -359,6 +399,15 @@ impl<'a> Lower<'a> {
                 })
             }
             ("call", [name, args @ ..]) => self.call(string(name)?, args, scope),
+            ("state" | "old_state", [key]) if self.simulated => {
+                let key = self.expression(key, scope, Some(&int_layout()))?;
+                let state = CommandImport::State;
+                self.imports.insert(state);
+                Ok(typed(
+                    &int_layout(),
+                    json!(["call", ["get", state.symbol()], key.code]),
+                ))
+            }
             ("effect", [effect, arguments @ ..]) if self.simulated => {
                 let import = match string(effect)? {
                     "sim.now" => CommandImport::Clock,

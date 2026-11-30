@@ -20,6 +20,8 @@ pub(crate) enum CommandImport {
     Random,
     Load,
     Save,
+    State,
+    Require,
 }
 
 impl CommandImport {
@@ -29,13 +31,15 @@ impl CommandImport {
             Self::Random => "__amber_aot_random",
             Self::Load => "__amber_aot_load",
             Self::Save => "__amber_aot_save",
+            Self::State => "__amber_aot_state",
+            Self::Require => "__amber_aot_require",
         }
     }
 
     pub(crate) fn arguments(self) -> usize {
         match self {
             Self::Clock | Self::Random => 0,
-            Self::Load => 1,
+            Self::Load | Self::State | Self::Require => 1,
             Self::Save => 2,
         }
     }

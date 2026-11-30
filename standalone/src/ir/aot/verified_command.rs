@@ -93,6 +93,8 @@ fn append_import(prefix: &mut Vec<u8>, import: CommandImport) {
         CommandImport::Random => 8,
         CommandImport::Load => 16,
         CommandImport::Save => 24,
+        CommandImport::State => 32,
+        CommandImport::Require => 40,
     };
     prefix.extend([0x41, 0xff, 0x54, 0x24, offset, 0xc9, 0xc3]); // call [r12 + offset]; leave; ret
 }

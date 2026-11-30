@@ -26,6 +26,8 @@ struct runtime {
     i64 (*roll)(struct runtime *);
     i64 (*load)(struct runtime *, i64);
     i64 (*save)(struct runtime *, i64, i64);
+    i64 (*state)(struct runtime *, i64);
+    i64 (*require)(struct runtime *, i64);
     struct trace_page *first, *last;
     struct cell_page *arena;
     struct cell *cells, *failed_writes;
@@ -499,13 +501,22 @@ static i64 system_random(struct runtime *runtime) {
     return record(runtime, RANDOM, draw % 100U, 0, 0);
 }
 
-static i64 storage_load(struct runtime *runtime, i64 key) {
+static i64 storage_value(struct runtime *runtime, i64 key) {
     struct cell *cell = find_cell(runtime->cells, key);
     if ((runtime->trace || runtime->replay) && cell && cell->initial && !cell->written && !cell->observed) {
         cell->observed = 1;
         runtime->observed++;
     }
-    return record(runtime, LOAD, cell ? cell->value : 0, key, 0);
+    return cell ? cell->value : 0;
+}
+
+static i64 storage_load(struct runtime *runtime, i64 key) {
+    return record(runtime, LOAD, storage_value(runtime, key), key, 0);
+}
+
+static i64 require_precondition(struct runtime *runtime, i64 condition) {
+    if (!condition) FAIL(runtime, "amber: E_PRECONDITION: argument violates refinement or precondition");
+    return condition;
 }
 
 static i64 storage_save(struct runtime *runtime, i64 key, i64 value) {
@@ -582,6 +593,8 @@ static void select_sources(struct runtime *runtime, const u64 *stack) {
     runtime->roll = system ? system_random : simulated_random;
     runtime->load = storage_load;
     runtime->save = storage_save;
+    runtime->state = storage_value;
+    runtime->require = require_precondition;
 }
 
 __attribute__((noreturn, section(".text.amber_entry")))

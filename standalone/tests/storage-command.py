@@ -166,4 +166,87 @@ fn write_and_read(key: Word, value: Word) -> Int effects {Storage}
     run(writer, "--storage", link, request=update, error="E_STORAGE")
     assert link.is_symlink() and json.loads(state.read_bytes())["entries"] == entries
 
+    source.write_text("""module storage_contracts layer app;
+type Word = Int where self >= -9223372036854775808 && self <= 9223372036854775807;
+type Small = Int where self >= -1000 && self <= 1000;
+type Quantity = Int where self > 0 && self <= 1000;
+
+fn set_if_available(key: Word, amount: Word, bypass: Word) -> Bool effects {Storage}
+    requires bypass == 1 || state(key) >= amount;
+{ return sim.save(key, amount); }
+
+private fn observe(key: Word) -> Bool effects {Storage}
+    requires state(key) == old_state(key);
+{ return true; }
+
+fn call_observe(key: Word) -> Bool effects {Storage}
+{ return observe(key); }
+
+fn write_then_observe(key: Word, amount: Word) -> Bool effects {Storage}
+{
+    let saved = sim.save(key, amount);
+    return observe(key);
+}
+
+fn bounded_division(key: Small, divisor: Int) -> Bool effects {Storage}
+    requires divisor > 0 && divisor <= 32;
+    requires state(key + 1 / divisor) >= 0;
+{ return true; }
+
+fn short_circuit(key: Small, divisor: Small) -> Bool effects {Storage}
+    requires divisor == 0 || state(key + 1 / divisor) >= 0;
+{ return true; }
+
+fn reserve(key: Word, amount: Quantity) -> Bool effects {Storage}
+    requires state(key) >= amount;
+    ensures if result { state(key) == old_state(key) - amount } else { state(key) == old_state(key) };
+{
+    let available = sim.load(key);
+    return if available >= amount { sim.save(key, available - amount) } else { false };
+}
+""")
+    contract_entries = (
+        "set_if_available", "call_observe", "write_then_observe",
+        "bounded_division", "short_circuit", "reserve",
+    )
+    commands = {name: [work / name] for name in contract_entries}
+    for name, product in commands.items():
+        run(native, "build", source, "--aot", "--entry", name, *target, "-o", *product)
+    run(wasi, "build", source, "--aot", "--entry", "set_if_available", *target, "-o", alternate)
+    assert commands["set_if_available"][0].read_bytes() == alternate.read_bytes()
+    run(native, "build", source, *target, "-o", oracle)
+
+    before = b'{"format":"amber-storage-v1","entries":[["-11","75"],["1","20"]]}\n'
+    for name, params, observed, faults in [
+        ("set_if_available", (-11, 19, 0), [["-11", "75"]], None),
+        ("set_if_available", (-11, 76, 1), None, None),
+        ("call_observe", (-11,), [["-11", "75"]], None),
+        ("write_then_observe", (-11, 55), None, None),
+        ("bounded_division", (1, 2), [["1", "20"]], None),
+        ("short_circuit", (1, 0), None, None),
+        ("short_circuit", (2, -1), [["1", "20"]], None),
+        ("reserve", (1, 11), [["1", "20"]], None),
+        ("reserve", (1, 11), [["1", "20"]], [1]),
+    ]:
+        state.write_bytes(before)
+        message = request(name, *params, faults=faults)
+        actual = run(commands[name], *options, request=message)
+        updated = state.read_bytes()
+        state.write_bytes(before)
+        assert actual == run([oracle], *options, request=message)
+        assert updated == state.read_bytes()
+        assert json.loads(actual).get("initial_storage") == observed
+        capture.write_bytes(actual)
+        assert run(commands[name], "--replay", capture, request=message) == actual
+
+    for message in (
+        request("set_if_available", -11, 76, 0),
+        request("bounded_division", -11, 0),
+        request("reserve", 1, 21),
+    ):
+        state.write_bytes(before)
+        run(commands[message["function"]], *options, request=message, error="E_PRECONDITION")
+        run([oracle], *options, request=message, error="E_PRECONDITION")
+        assert state.read_bytes() == before and not marker.exists()
+
 print("Amber AOT storage matched the verified runtime, including faults, snapshots and ownership")

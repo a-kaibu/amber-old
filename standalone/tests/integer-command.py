@@ -167,6 +167,15 @@ fn main(value: Signed, divisor: Int) -> Int effects {}
             assert invoke([machine], request=for_arguments(value, divisor)).stdout == f"{expected}\n".encode()
     assert b"E_PRECONDITION" in invoke([machine], request=for_arguments(1, 0), success=False).stderr
 
+    source.write_text("""module underflow layer app;
+type Signed = Int where self >= -9223372036854775808 && self <= 9223372036854775807;
+fn main(value: Signed) -> Int effects {} {
+    return if value >= 0 { 0 } else { value - 1 };
+}
+""")
+    denied = invoke(native, "build", source, "--aot", *options, "-o", work / "underflow", success=False)
+    assert b"E_AOT_RANGE" in denied.stderr and not (work / "underflow").exists()
+
     names = [f"value{index}" for index in range(17)]
     parameters = ", ".join(f"{name}: Bit" for name in names)
     values = " + ".join(f"{name} * {index + 1}" for index, name in enumerate(names))

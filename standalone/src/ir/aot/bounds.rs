@@ -6,6 +6,9 @@ use num_traits::{One, Signed, Zero};
 use ssa::{Block, Exit, Function, Id, Instruction};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod branches;
+use branches::Predicate;
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Range {
     low: BigInt,
@@ -169,8 +172,9 @@ impl Bounds<'_> {
             let (low, high) = match import {
                 CommandImport::Clock => (1_700_000_000, i64::MAX),
                 CommandImport::Random => (0, 99),
-                CommandImport::Load => (i64::MIN, i64::MAX),
+                CommandImport::Load | CommandImport::State => (i64::MIN, i64::MAX),
                 CommandImport::Save => (0, 1),
+                CommandImport::Require => (1, 1),
             };
             let range = Range {
                 low: low.into(),
@@ -202,6 +206,7 @@ impl Bounds<'_> {
         let mut frame = Frame {
             function,
             values,
+            predicates: vec![None; function.values.len()],
             returned: None,
             depth,
         };
@@ -267,6 +272,7 @@ impl Bounds<'_> {
                     }
                     self.required = bits.max(self.required);
                     frame.values[*id] = Some(range);
+                    frame.predicates[*id] = Predicate::from_primitive(*operation, arguments);
                 }
                 Instruction::Call(ids, callee, arguments) => {
                     let returned =
@@ -279,20 +285,35 @@ impl Bounds<'_> {
                     no,
                     result,
                 } => {
-                    let condition = frame.value(*condition)?;
+                    let possible = frame.value(*condition)?;
                     let mut yielded = None;
                     let mut continues = false;
-                    for (possible, branch) in [
-                        (condition.high.is_one(), yes),
-                        (condition.low.is_zero(), no),
+                    for (enabled, truth, branch) in [
+                        (possible.high.is_one(), true, yes),
+                        (possible.low.is_zero(), false, no),
                     ] {
-                        if !possible {
+                        if !enabled {
                             continue;
                         }
-                        match self.block(branch, frame)? {
-                            Outcome::Continue => continues = true,
-                            Outcome::Yield(ranges) => join(&mut yielded, ranges),
-                            Outcome::Finished => {}
+                        for refinement in frame.branch_ranges(*condition, truth)? {
+                            let previous = refinement.map(|(ids, ranges)| {
+                                let [left, right] = ids;
+                                let [lo, hi] = ranges;
+                                let saved_left = frame.values[left].replace(lo);
+                                let saved_right = frame.values[right].replace(hi);
+                                [(left, saved_left), (right, saved_right)]
+                            });
+                            let outcome = self.block(branch, frame);
+                            if let Some(previous) = previous {
+                                for (id, range) in previous.into_iter().rev() {
+                                    frame.values[id] = range;
+                                }
+                            }
+                            match outcome? {
+                                Outcome::Continue => continues = true,
+                                Outcome::Yield(ranges) => join(&mut yielded, ranges),
+                                Outcome::Finished => {}
+                            }
                         }
                     }
                     if let Some(ids) = result {
@@ -319,11 +340,37 @@ impl Bounds<'_> {
 struct Frame<'a> {
     function: &'a Function,
     values: Vec<Option<Range>>,
+    predicates: Vec<Option<Predicate>>,
     returned: Option<Vec<Range>>,
     depth: usize,
 }
 
+type RefinedBranch = Option<([Id; 2], [Range; 2])>;
+
 impl Frame<'_> {
+    fn branch_ranges(&self, mut condition: Id, mut truth: bool) -> Answer<Vec<RefinedBranch>> {
+        loop {
+            match self.predicates[condition] {
+                Some(Predicate::Negate(source)) => {
+                    condition = source;
+                    truth = !truth;
+                }
+                Some(Predicate::Compare(operation, ids @ [left, right])) => {
+                    return Ok(branches::restrict(
+                        operation,
+                        [self.value(left)?, self.value(right)?],
+                        left == right,
+                        truth,
+                    )
+                    .into_iter()
+                    .map(|ranges| (left != right).then_some((ids, ranges)))
+                    .collect());
+                }
+                None => return Ok(vec![None]),
+            }
+        }
+    }
+
     fn value(&self, id: Id) -> Answer<Range> {
         match &self.function.values[id].constant {
             Some(Value::Bool(value)) => Ok(Range::exact(BigInt::from(u8::from(*value)))),
