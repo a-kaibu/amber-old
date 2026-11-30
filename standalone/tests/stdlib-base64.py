@@ -67,12 +67,14 @@ fn decode(value: String) -> Option<String> effects {} {
 }
 fn roundtrip(value: String) -> Option<String> effects {}
     requires text.length(value) <= 3;
+    ensures result == Option::<String>.Some(value);
 {
     return base64.decode_block(base64.encode_block(value));
 }
 """, encoding="utf-8")
     certificate = work / "codec.proof"
-    invoke(native, "certify", project, certificate)
+    certified = json.loads(invoke(native, "certify", project, certificate).stdout)["proved"]
+    assert certified > 0
     invoke(wasi, "audit", project, certificate)
 
     executable = work / f"codec{suffix}"
@@ -137,6 +139,28 @@ fn roundtrip(value: String) -> Option<String> effects {}
         diagnostic, = json.loads(rejected.stdout)["diagnostics"]
         assert "obligation failed for base64.unpack" in diagnostic["message"], diagnostic
         assert {"a_a", "a_b"} <= diagnostic["counterexample"].keys(), diagnostic
+
+    # An incorrect inverse alphabet must still expose an input that fails roundtrip.
+    (altered / "policy.json").write_text(json.dumps({
+        "stdlib": ["bytes"],
+        "layers": {"app": {"depends_on": ["stdlib"], "effects": []},
+                   "stdlib": {"depends_on": [], "effects": []}},
+    }), encoding="utf-8")
+    (altered / "codec.amber").write_bytes((project / "codec.amber").read_bytes())
+    first_digits = r"\x00\x01\x02\x03"
+    assert source.count(first_digits) == 1
+    (altered / "base64.amber").write_text(
+        source.replace(first_digits, r"\x01\x01\x02\x03"), encoding="utf-8",
+    )
+    invalid_proof = work / "invalid.proof"
+    for compiler in (native, wasi):
+        rejected = invoke(compiler, "check", altered, "--json", fails=True)
+        diagnostic, = json.loads(rejected.stdout)["diagnostics"]
+        assert "obligation failed for codec.roundtrip" in diagnostic["message"], diagnostic
+        assert isinstance(diagnostic["counterexample"]["a_value"], str), diagnostic
+        invoke(compiler, "certify", altered, invalid_proof, fails=True)
+        invoke(compiler, "audit", altered, certificate, fails=True)
+    assert not invalid_proof.exists()
 
     # The range of the outer remainder cannot make evaluation of the dividend safe.
     composition = project / "codec.amber"

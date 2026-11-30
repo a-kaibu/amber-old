@@ -297,6 +297,10 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
             }
             reduce::lower(input, names, reduce::Mode::SharedTerms)
                 .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                .or_else(|_| {
+                    reduce::lower(input, names, reduce::Mode::FusedTables)
+                        .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                })
                 .or(Err(original))
         })
 }

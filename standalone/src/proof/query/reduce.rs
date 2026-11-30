@@ -220,11 +220,12 @@ pub(super) enum Mode {
     AffineTables,
     BoundedText,
     SharedTerms,
+    FusedTables,
 }
 
 impl Mode {
     fn bounded_text(&self) -> bool {
-        matches!(self, Self::BoundedText | Self::SharedTerms)
+        matches!(self, Self::BoundedText | Self::SharedTerms | Self::FusedTables)
     }
 
     fn piecewise_tables(&self) -> bool {
@@ -236,7 +237,7 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
     let text = std::str::from_utf8(input).map_err(|_| "SMT input is not UTF-8")?;
     let mut parser = Tokens { remainder: text }.peekable();
     let mut forms = Vec::new();
-    let use_sharing = mode == Mode::SharedTerms;
+    let use_sharing = matches!(mode, Mode::SharedTerms | Mode::FusedTables);
     let mut lists = use_sharing.then(shared::Lists::default);
     while parser.peek().is_some() {
         forms.push(parse_expression(&mut parser, 0, &mut lists)?);
@@ -473,6 +474,21 @@ impl<'a> Lowering<'a> {
             let Value::Text(subject) = self.term(subject, scope, depth)? else {
                 return Err("expected a String operand for byte extraction".into());
             };
+            if self.mode == Mode::FusedTables
+                && let Some((inner, position)) = text::byte_arguments(index)
+                && let Some(table) = self.text.literal_bytes(&subject.code)
+            {
+                // The inner lookup returns either a byte or -1, so only the
+                // first 256 entries can participate in the composition.
+                let table = table[..table.len().min(256)].to_vec();
+                let Value::Text(inner) = self.term(inner, scope, depth)? else {
+                    return Err("expected a String operand for byte extraction".into());
+                };
+                let position = self.term(position, scope, depth)?.of_sort(Sort::Int)?;
+                return self
+                    .read_byte(&inner.code, position, depth, Some(&table))
+                    .map(Value::Scalar);
+            }
             let index = self.term(index, scope, depth)?.of_sort(Sort::Int)?;
             return self
                 .text_byte(&subject.code, index, depth)

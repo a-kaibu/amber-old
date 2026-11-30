@@ -252,21 +252,51 @@ impl Lowering<'_> {
         index: Scalar,
         depth: usize,
     ) -> Answer<Scalar> {
+        self.read_byte(subject, index, depth, None)
+    }
+
+    pub(super) fn read_byte(
+        &mut self,
+        subject: &str,
+        index: Scalar,
+        depth: usize,
+        table: Option<&[u8]>,
+    ) -> Answer<Scalar> {
         self.step(depth)?;
         let fixed = constant_integer(&parse_term(&index.code)?);
         if fixed.as_ref().is_some_and(BigInt::is_negative) {
             return Ok(number("(- 1)"));
         }
         if let Some(bytes) = self.text.literal_bytes(subject) {
+            let lookup = |byte: u8| match table {
+                Some(entries) => entries
+                    .get(usize::from(byte))
+                    .map_or(-1, |&entry| i16::from(entry)),
+                None => i16::from(byte),
+            };
             if let Some(fixed) = fixed {
                 let value = usize::try_from(&fixed)
                     .ok()
-                    .and_then(|index| bytes.get(index));
-                return Ok(number(value.map_or("(- 1)".into(), u8::to_string)));
+                    .and_then(|index| bytes.get(index))
+                    .copied()
+                    .map_or(-1, lookup);
+                return Ok(byte_number(value));
             }
             if self.mode.piecewise_tables() {
                 let within = self.literal_index_in_range(&index.code, bytes.len());
-                if let Some(byte) = piecewise_literal_byte(bytes, &index, within) {
+                if table.is_some()
+                    && within
+                    && bytes
+                        .iter()
+                        .copied()
+                        .map(lookup)
+                        .enumerate()
+                        .all(|(offset, byte)| usize::try_from(byte) == Ok(offset))
+                {
+                    self.compact = true;
+                    return Ok(index);
+                }
+                if let Some(byte) = piecewise_literal_byte(bytes, &index, within, lookup) {
                     self.compact = true;
                     return Ok(byte);
                 }
@@ -274,16 +304,16 @@ impl Lowering<'_> {
             if bytes.len() > 128 {
                 self.compact = true;
                 let within = self.literal_index_in_range(&index.code, bytes.len());
-                return affine_literal_byte(bytes, &index, within).ok_or_else(|| {
+                let byte = if table.is_some() {
+                    None
+                } else {
+                    affine_literal_byte(bytes, &index, within)
+                };
+                return byte.ok_or_else(|| {
                     "symbolic byte lookup in a literal exceeds the proof limit".into()
                 });
             }
-            let mut result = number("(- 1)");
-            for (position, byte) in bytes.iter().enumerate().rev() {
-                let condition = boolean(format!("(= {} {position})", index.code));
-                result = choose_scalar(&condition, &number(byte.to_string()), &result);
-            }
-            return Ok(result);
+            return Ok(exact_literal_byte(bytes, &index, lookup));
         }
         if let Some(view) = View::parse(subject) {
             if self.mode.bounded_text() {
@@ -296,7 +326,7 @@ impl Lowering<'_> {
                 if lower == Some(false) || upper == Some(false) {
                     return Ok(number("(- 1)"));
                 }
-                let byte = self.text_byte(&view.subject, offset.clone(), depth + 1)?;
+                let byte = self.read_byte(&view.subject, offset.clone(), depth + 1, table)?;
                 if fixed.is_some() && lower == Some(true) && upper == Some(true) {
                     return Ok(byte);
                 }
@@ -313,7 +343,7 @@ impl Lowering<'_> {
                 {
                     return Ok(number("(- 1)"));
                 }
-                let byte = self.text_byte(&view.subject, number(view.first), depth + 1)?;
+                let byte = self.read_byte(&view.subject, number(view.first), depth + 1, table)?;
                 let at_start = equality(&index, &number("0"));
                 return Ok(choose_scalar(&at_start, &byte, &number("(- 1)")));
             }
@@ -323,15 +353,15 @@ impl Lowering<'_> {
                 index.code, valid_length.code
             ));
             let offset = self.add_byte_offsets(&view.first, &index.code)?;
-            let byte = self.text_byte(&view.subject, offset, depth + 1)?;
+            let byte = self.read_byte(&view.subject, offset, depth + 1, table)?;
             return Ok(choose_scalar(&condition, &byte, &number("(- 1)")));
         }
         if let Ok(term) = parse_term(subject)
             && let Ok(("ite", [condition, yes, no])) = term.prefix()
         {
             let unchanged = BTreeMap::new();
-            let yes = self.text_byte(&yes.instantiate(&unchanged), index.clone(), depth + 1)?;
-            let no = self.text_byte(&no.instantiate(&unchanged), index, depth + 1)?;
+            let yes = self.read_byte(&yes.instantiate(&unchanged), index.clone(), depth + 1, table)?;
+            let no = self.read_byte(&no.instantiate(&unchanged), index, depth + 1, table)?;
             return Ok(choose_scalar(
                 &boolean(condition.instantiate(&unchanged)),
                 &yes,
@@ -347,10 +377,10 @@ impl Lowering<'_> {
             for part in &parts[..parts.len() - 1] {
                 let length = self.text_length(part, depth + 1)?;
                 let condition = boolean(format!("(< {} {})", offset.code, length.code));
-                segments.push((condition, self.text_byte(part, offset.clone(), depth + 1)?));
+                segments.push((condition, self.read_byte(part, offset.clone(), depth + 1, table)?));
                 offset = number(format!("(- {} {})", offset.code, length.code));
             }
-            let mut result = self.text_byte(last, offset, depth + 1)?;
+            let mut result = self.read_byte(last, offset, depth + 1, table)?;
             for (condition, byte) in segments.into_iter().rev() {
                 result = choose_scalar(&condition, &byte, &result);
             }
@@ -389,11 +419,24 @@ impl Lowering<'_> {
             self.text.record_read(key, position, byte.code.clone())?;
             byte
         };
-        if self.mode != Mode::Plain {
-            Ok(byte)
+        let byte = if self.mode != Mode::Plain {
+            byte
         } else {
-            Ok(choose_scalar(&valid, &byte, &number("(- 1)")))
+            choose_scalar(&valid, &byte, &number("(- 1)"))
+        };
+        if let Some(table) = table {
+            self.compact = true;
+            if let Some(mapped) = piecewise_literal_byte(table, &byte, false, i16::from) {
+                return Ok(mapped);
+            }
+            if table.len() > 128 {
+                return affine_literal_byte(table, &byte, false).ok_or_else(|| {
+                    "symbolic byte lookup in a literal exceeds the proof limit".into()
+                });
+            }
+            return Ok(exact_literal_byte(table, &byte, i16::from));
         }
+        Ok(byte)
     }
 
     fn one_byte_literal_size(&self, subject: &str) -> Option<usize> {
@@ -447,7 +490,28 @@ impl Lowering<'_> {
     }
 }
 
-fn piecewise_literal_byte(bytes: &[u8], index: &Scalar, within: bool) -> Option<Scalar> {
+fn exact_literal_byte(table: &[u8], index: &Scalar, lookup: impl Fn(u8) -> i16) -> Scalar {
+    let mut result = number("(- 1)");
+    for (position, &byte) in table.iter().enumerate().rev() {
+        let condition = boolean(format!("(= {} {position})", index.code));
+        result = choose_scalar(&condition, &byte_number(lookup(byte)), &result);
+    }
+    result
+}
+
+fn byte_number(value: i16) -> Scalar {
+    if value < 0 {
+        return number(format!("(- {})", -value));
+    }
+    number(value.to_string())
+}
+
+fn piecewise_literal_byte(
+    bytes: &[u8],
+    index: &Scalar,
+    within: bool,
+    lookup: impl Fn(u8) -> i16,
+) -> Option<Scalar> {
     const MAX_RUNS: usize = 8;
     let position = &index.code;
     let mut runs = Vec::new();
@@ -456,23 +520,26 @@ fn piecewise_literal_byte(bytes: &[u8], index: &Scalar, within: bool) -> Option<
         if runs.len() == MAX_RUNS {
             return None;
         }
-        let base = i16::from(bytes[start]);
+        let base = lookup(bytes[start]);
         let step = bytes
             .get(start + 1)
-            .map_or(0, |&next| i16::from(next) - base);
+            .map_or(0, |&next| lookup(next) - base);
         let mut end = (start + 2).min(bytes.len());
-        while end < bytes.len() && i16::from(bytes[end]) - i16::from(bytes[end - 1]) == step {
+        while end < bytes.len() && lookup(bytes[end]) - lookup(bytes[end - 1]) == step {
             end += 1;
         }
         let formula = if step == 0 {
-            number(base.to_string())
+            byte_number(base)
         } else {
             let slope = if step < 0 {
                 format!("(- {})", -step)
             } else {
                 step.to_string()
             };
-            number(format!("(+ {base} (* {slope} (- {position} {start})))"))
+            number(format!(
+                "(+ {} (* {slope} (- {position} {start})))",
+                byte_number(base).code
+            ))
         };
         runs.push((end, formula));
         start = end;
