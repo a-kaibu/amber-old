@@ -801,24 +801,19 @@ impl Program {
         target: &str,
         encoder: &aot::Encoder<'_, '_>,
     ) -> Answer<Vec<u8>> {
-        if module.imports.values().any(|import| {
-            matches!(
-                import,
-                CommandImport::FileRead
-                    | CommandImport::FileWrite
-                    | CommandImport::FileReadAt
-                    | CommandImport::FileStage
-                    | CommandImport::FileCommit
-                    | CommandImport::FileDiscard
-            )
-        }) && !matches!(
-            target,
-            "x86_64-windows"
-                | "aarch64-windows"
-                | "wasm32-wasip3"
-                | "wasm32-wasi"
-                | "wasm32-browser"
-        ) {
+        if target == "aarch64-macos"
+            && module.imports.values().any(|import| {
+                matches!(
+                    import,
+                    CommandImport::FileRead
+                        | CommandImport::FileWrite
+                        | CommandImport::FileReadAt
+                        | CommandImport::FileStage
+                        | CommandImport::FileCommit
+                        | CommandImport::FileDiscard
+                )
+            })
+        {
             return Err(format!(
                 "E_AOT_ENTRY: {target} has no AOT file effect runtime"
             ));

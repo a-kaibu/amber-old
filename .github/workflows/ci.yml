@@ -27,6 +27,8 @@ jobs:
           curl -fsSL --retry 3 https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz -o build/wasmtime.tar.xz
           tar -xJf build/wasmtime.tar.xz -C build
           mv build/wasmtime-v51.0.0-x86_64-linux/wasmtime build/wasmtime
+      - name: Verify binary file reads and writes with cross-host replay
+        run: python3 standalone/tests/file-effects.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Compare self-compilation with no toolchain on PATH
         run: |
           set -eu
@@ -150,8 +152,6 @@ jobs:
         run: python3 standalone/tests/stdlib-json.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify portable and Windows paths on native, Preview 3 and browser targets
         run: python3 standalone/tests/stdlib-path.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
-      - name: Verify binary file reads and writes with cross-host replay
-        run: python3 standalone/tests/file-effects.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify byte construction and binary integer codecs
         run: python3 standalone/tests/stdlib-bytes.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Verify Base64 blocks, multi-block inputs and canonical padding
@@ -1729,6 +1729,8 @@ jobs:
           CARGO_TARGET_DIR=build/arm-template sh standalone/build-compiler-template.sh aarch64-linux build/compiler-template
           python3 standalone/tests/compiler-native.py \
             standalone/target/aarch64-unknown-linux-musl/release/amber-standalone build/compiler-template aarch64-linux
+      - name: Verify file effects with static ARM64 Linux AOT code
+        run: python3 standalone/tests/file-effects.py standalone/target/aarch64-unknown-linux-musl/release/amber-standalone --native-only aarch64-linux
       - uses: actions/upload-artifact@v4
         with:
           name: amber-application-runtime-linux-arm

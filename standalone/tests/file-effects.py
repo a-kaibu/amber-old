@@ -1,3 +1,4 @@
+import argparse
 import hashlib
 import json
 import os
@@ -8,14 +9,31 @@ import sys
 import tempfile
 
 
-amber, wasmtime, component, node = (str(Path(value).resolve()) for value in sys.argv[1:5])
-native = [amber]
-wasi = [wasmtime, "run", "--dir", ".", component]
+parser = argparse.ArgumentParser()
+parser.add_argument("amber", type=Path)
+parser.add_argument("wasmtime", type=Path, nargs="?")
+parser.add_argument("component", type=Path, nargs="?")
+parser.add_argument("node", type=Path, nargs="?")
+parser.add_argument("--native-only", metavar="TARGET")
+options = parser.parse_args()
+native = [str(options.amber.resolve())]
+cross_host = (options.wasmtime, options.component, options.node)
+if options.native_only:
+    if any(cross_host):
+        parser.error("--native-only takes the compiler path and native target")
+    wasi = None
+else:
+    if not all(cross_host):
+        parser.error("expected the Wasmtime, Preview 3 compiler, and Node paths")
+    wasmtime, component, node = (str(path.resolve()) for path in cross_host)
+    wasi = [wasmtime, "run", "--dir", ".", component]
 windows = sys.platform == "win32"
 machine = os.environ.get("PROCESSOR_ARCHITEW6432", platform.machine()).lower()
 target = "x86_64-linux"
 if windows:
     target = "aarch64-windows" if machine in ("arm64", "aarch64") else "x86_64-windows"
+if options.native_only:
+    target = options.native_only
 environment = {**os.environ, "PATH": ""}
 
 
@@ -121,23 +139,25 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
 
     proof = work / "proof.json"
     obligations = invoke(native, "certify", project, proof)["proved"]
-    assert obligations > 0 and invoke(wasi, "audit", project, proof)["certified"] == obligations
+    assert obligations > 0 and invoke(wasi or native, "audit", project, proof)["certified"] == obligations
     invoke(native, "emit-go", project, work / "legacy.go", error="E_GO_EFFECT")
     invoke(native, "package", project, "legacy", work / "legacy.go", error="E_GO_EFFECT")
 
     exe = work / ("reader.exe" if windows else "reader")
-    p3 = work / "reader.component.wasm"
-    browser = work / "reader.wasm"
-    invoke(native, "build", project, *(["--aot"] if windows else []), "--target", target, "-o", exe)
-    invoke(wasi, "build", project, "--aot", "--target", "wasm32-wasip3", "-o", p3)
-    invoke(native, "build", project, "--aot", "--target", "wasm32-browser", "-o", browser)
-    hosts = (
+    invoke(native, "build", project, "--aot", "--target", target, "-o", exe)
+    hosts = [
         [*native, "run", project.as_posix()],
-        [*wasi, "run", project.as_posix()],
         [str(exe.resolve())],
-        [wasmtime, "run", "--dir", ".", str(p3.resolve())],
-    )
-    browser_command = [node, "standalone/tests/browser-command.mjs", str(browser.resolve())]
+    ]
+    browser_command = None
+    if wasi:
+        p3 = work / "reader.component.wasm"
+        browser = work / "reader.wasm"
+        invoke(wasi, "build", project, "--aot", "--target", "wasm32-wasip3", "-o", p3)
+        invoke(native, "build", project, "--aot", "--target", "wasm32-browser", "-o", browser)
+        hosts += [[*wasi, "run", project.as_posix()], [wasmtime, "run", "--dir", ".", str(p3.resolve())]]
+        browser_command = [node, "standalone/tests/browser-command.mjs", str(browser.resolve())]
+    replay_host = browser_command or hosts[-1]
     expected = {
         "asset": some({"bytes": "ff4100"}),
         "missing": "None",
@@ -158,8 +178,9 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
         assert invoke(host, "--files", fixture, request=request("asset", "inputs.size"))["result"] == 3
         assert invoke(host, "--files", fixture, request=request({"bytes": "ff"}))["result"] == "None"
         assert invoke(host, request=request("asset"))["result"] == "None"
-    assert invoke(browser_command, request=request("asset"))["result"] == "None"
-    assert invoke(browser_command, request=request("output", "inputs.write_file", "text"))["result"] is False
+    if browser_command:
+        assert invoke(browser_command, request=request("asset"))["result"] == "None"
+        assert invoke(browser_command, request=request("output", "inputs.write_file", "text"))["result"] is False
 
     ranges = (
         ("asset", 0, 1, some({"bytes": "ff"})),
@@ -223,10 +244,11 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
         assert invoke(host, "--replay", write_trace, request=update_request) == written
         assert updated.read_bytes() == b""
         invoke(host, "--replay", write_trace, request=request("update", "inputs.write_read", "x"), error="E_REPLAY_FILES")
-    assert invoke(browser_command, "--replay", write_trace, request=update_request) == written
+    if browser_command:
+        assert invoke(browser_command, "--replay", write_trace, request=update_request) == written
     write_event["value"] = "true"
     write_trace.write_text(json.dumps(written), encoding="utf-8")
-    invoke(browser_command, "--replay", write_trace, request=update_request, error="E_REPLAY_FILES")
+    invoke(replay_host, "--replay", write_trace, request=update_request, error="E_REPLAY_FILES")
 
     def chunk_event(chunk):
         return {
@@ -265,12 +287,13 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
                       request=request("asset", "inputs.publish_chunks", "forbidden", "data"))["result"] is False
         assert invoke(host, "--replay", chunk_trace, request=chunk_request) == chunk_record
         assert updated.read_bytes() == b"stable"
-    assert invoke(browser_command, "--replay", chunk_trace, request=chunk_request) == chunk_record
-    invoke(browser_command, "--replay", chunk_trace,
+    if browser_command:
+        assert invoke(browser_command, "--replay", chunk_trace, request=chunk_request) == chunk_record
+    invoke(replay_host, "--replay", chunk_trace,
            request=request("update", "inputs.publish_chunks", {"bytes": "ff01"}, "雪"), error="E_REPLAY_FILES")
     chunk_record["trace"] = chunk_record["trace"][-1:]
     chunk_trace.write_text(json.dumps(chunk_record), encoding="utf-8")
-    invoke(browser_command, "--replay", chunk_trace, request=request("update", "inputs.commit_only"),
+    invoke(replay_host, "--replay", chunk_trace, request=request("update", "inputs.commit_only"),
            error="E_REPLAY_FILES")
 
     trace = work / "trace.json"
@@ -280,21 +303,22 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
         assert invoke(host, "--replay", trace, request=request("asset")) == first
         invoke(host, "--replay", trace, request=request("unicode"), error="E_REPLAY_FILES")
         invoke(host, "--files", fixture, "--replay", trace, request=request("asset"), error="E_FILES")
-    assert invoke(browser_command, "--replay", trace, request=request("asset")) == first
-    for host in (*hosts, browser_command):
+    if browser_command:
+        assert invoke(browser_command, "--replay", trace, request=request("asset")) == first
+    for host in hosts + ([browser_command] if browser_command else []):
         assert invoke(host, "--replay", range_trace, request=range_request) == ranged
         invoke(host, "--replay", range_trace, request=request("asset", "inputs.read_range", 0, 2),
                error="E_REPLAY_FILES")
     ranged["trace"][0]["value"] = some("oversized")
     range_trace.write_text(json.dumps(ranged), encoding="utf-8")
-    invoke(browser_command, "--replay", range_trace, request=range_request, error="E_REPLAY_FILES")
+    invoke(replay_host, "--replay", range_trace, request=range_request, error="E_REPLAY_FILES")
     ranged["trace"][0].update(arguments=["asset", -1, 1], value=some(""))
     range_trace.write_text(json.dumps(ranged), encoding="utf-8")
-    invoke(browser_command, "--replay", range_trace,
+    invoke(replay_host, "--replay", range_trace,
            request=request("asset", "inputs.read_range", -1, 1), error="E_REPLAY_FILES")
     first["trace"][0]["value"] = some({"bytes": "xyz1"})
     trace.write_text(json.dumps(first), encoding="utf-8")
-    invoke(browser_command, "--replay", trace, request=request("asset"), error="E_REPLAY_FILES")
+    invoke(replay_host, "--replay", trace, request=request("asset"), error="E_REPLAY_FILES")
 
     bad_manifest = work / "bad-grants.json"
     bad_manifest.write_text('{"asset":{"text":"first"},"asset":{"text":"second"}}', encoding="utf-8")
@@ -314,4 +338,5 @@ fn implicit_write(key: String) -> Bool effects {} {
 """, encoding="utf-8")
     invoke(native, "check", project, error="operation requires the FileSystem effect")
 
-print("File ranges, staged writes, certificate audit and replay agree on native, Preview 3 and browser AOT")
+tested = target if options.native_only else f"{target}, Preview 3 and browser"
+print(f"File ranges, staged writes, certificate audit and replay agree on {tested} AOT")

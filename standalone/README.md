@@ -140,7 +140,7 @@ printf '%s\n' '{"function":"main","args":[100,25]}' | build/command
 printf '%s\n' '{"function":"main","args":[100,25]}' | wasmtime run build/command.wasm
 ```
 
-x86-64 Linux の小型ランナーは `sh standalone/src/ir/aot/verified_command/rebuild.sh` で更新します。ネットワークとノードを扱う Linux と macOS のランナーは `sh standalone/src/ir/aot/native_command/rebuild.sh <x86_64-linux|aarch64-linux|aarch64-macos>`、WASI Preview 3 のランナーは `sh standalone/src/ir/aot/wasi_command/rebuild.sh` で更新します。Windows のランナーは `./standalone/build-windows-template.ps1 x86_64-windows standalone/src/ir/aot/native_command/runner-x86_64.exe -CommandRuntime` を使います。ARM64 の場合はターゲットを `aarch64-windows`、出力ファイル名を `runner-aarch64.exe` にします。ランナーの再生成には各ターゲットの開発用ツールチェーンを使います。
+x86-64 Linux の小型ランナーは `sh standalone/src/ir/aot/verified_command/rebuild.sh` で更新します。ネットワークとノードを扱う Linux と macOS のランナーは `sh standalone/src/ir/aot/native_command/rebuild.sh <x86_64-linux|aarch64-linux|aarch64-macos>`、WASI Preview 3 のランナーは `sh standalone/src/ir/aot/wasi_command/rebuild.sh` で更新します。Windows のランナーは `./standalone/build-windows-template.ps1 x86_64-windows standalone/src/ir/aot/native_command/runner-x86_64.exe -CommandRuntime` を使います。ARM64 の場合はターゲットを `aarch64-windows`、出力ファイル名を `runner-aarch64.exe` にします。ランナーの再生成には各ターゲットの開発用ツールチェーンを使います。CI の Native command runners ワークフローは Linux と macOS のネイティブランナーを生成し、成果物として保存します。
 
 Windows の PowerShell から Preview 3 のランナーを更新するには `./standalone/build-wasm-template.ps1 wasm32-wasip3 standalone/src/ir/aot/wasi_command/runner.wasm -CommandRuntime` を実行します。UDP 対応版は出力先を `standalone/src/ir/aot/wasi_command/network.wasm` にして `-Network` を追加します。ブラウザー版は `wasm32-browser` と `-CommandRuntime` を指定し、`standalone/src/ir/aot/wasi_command/browser.wasm` に出力します。
 
@@ -256,11 +256,11 @@ fn count(n: Int, acc: Int) -> Int effects {}
 }
 ```
 
-`file` の相対パスはマニフェストのあるディレクトリを基準に解決します。Preview 3 では Wasmtime の `--dir` で対象を公開します。`text` と `bytes` は固定入力を提供します。トレースは読み取りの名前と結果を保持し、`--replay` はその読み取りをディスクにアクセスせず再現します。Windows（x86-64・ARM64）と Preview 3 の AOT 成果物はマニフェストから読み取れます。ブラウザー AOT はトレースを再生できます。
+`file` の相対パスはマニフェストのあるディレクトリを基準に解決します。Preview 3 では Wasmtime の `--dir` で対象を公開します。`text` と `bytes` は固定入力を提供します。トレースは読み取りの名前と結果を保持し、`--replay` はその読み取りをディスクにアクセスせず再現します。Linux と Windows（それぞれ x86-64・ARM64）および Preview 3 の AOT 成果物はマニフェストから読み取れます。ブラウザー AOT はトレースを再生できます。
 
 `fs.read_at(name, offset, limit)` は同じ読み取り許可を使い、`offset` バイト目から最大 `limit` バイトを読みます。成功時の長さが上限以下であることを契約で検証できます。終端を越えた分は返さず、終端以降や上限がゼロの場合は空の `String` を含む `Some` になります。負の位置・上限や、許可またはファイルがない場合は `None` になります。UTF-8 文字の途中もバイト単位で読み取れます。トレースには位置と上限も残り、再生時は引数と返るバイト数を照合します。
 
-`fs.write(name, data)` は `FileSystem` エフェクトを使い、`output` と `update` で許可した通常ファイルを作成または全体置換します。相対パスは `file` と同じ基準で解決します。バイナリや空の `String` もそのまま書き込めます。成功時は `true`、有効な書き込み許可がなければ `false`、OS が書き込みを拒否すると `E_FILES` になります。`update` は `fs.read` でも使えます。データは同じディレクトリの一時ファイルに書いてから移動します。トレースに名前・データ・結果が残り、再生時は記録と照合して同じ結果を返します。再生はファイルを変更しません。書き込みも通常実行と Windows（x86-64・ARM64）・Preview 3 の AOT で使えます。ブラウザー AOT は記録を再生できます。
+`fs.write(name, data)` は `FileSystem` エフェクトを使い、`output` と `update` で許可した通常ファイルを作成または全体置換します。相対パスは `file` と同じ基準で解決します。バイナリや空の `String` もそのまま書き込めます。成功時は `true`、有効な書き込み許可がなければ `false`、OS が書き込みを拒否すると `E_FILES` になります。`update` は `fs.read` でも使えます。データは同じディレクトリの一時ファイルに書いてから移動します。トレースに名前・データ・結果が残り、再生時は記録と照合して同じ結果を返します。再生はファイルを変更しません。書き込みも通常実行と Linux・Windows・Preview 3 の AOT で使えます。ブラウザー AOT は記録を再生できます。
 
 分割出力では `fs.stage(name, chunk)` を呼ぶたびに、その実行で同じ名前に対応する一時ファイルへバイトを追記します。`fs.commit(name)` で同期して出力先を置き換え、`fs.discard(name)` で途中の出力を破棄できます。通常終了時や実行エラー時には、処理系が未確定の出力を破棄します。確定まで `fs.read` は既存の出力を参照し、同じ名前を確定後に再度使うと新しい一時ファイルを作ります。書き込み許可がない場合や確定・破棄する出力がない場合は `false`、OS のエラーは `E_FILES` になります。各チャンクはトレースにバイト数と SHA-256 を残し、再生時に内容と操作順を照合します。
 
