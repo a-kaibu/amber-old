@@ -1421,14 +1421,12 @@ jobs:
       - name: Rebuild and run in an environment without language toolchains
         run: |
           set -eu
-          work="$PWD/build/toolchain-free"
-          mkdir -p "$work/amber-runtimes"
+          work="$(mktemp -d "$PWD/build/toolchain-free.XXXXXX")"
           cp -R compiler examples/billing examples/indexed examples/linear examples/certified "$work"
           cp standalone/tests/gate.sh "$work/"
           install standalone/target/x86_64-unknown-linux-musl/release/amber-standalone "$work/amber"
           install build/wasmtime "$work/wasmtime"
           cp standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$work/amber.wasm"
-          cp build/app-bundle/* "$work/amber-runtimes/"
           docker pull ubuntu:24.04
           docker run --rm -i --network none --user "$(id -u):$(id -g)" \
             --env HOME=/workspace --env XDG_CACHE_HOME=/workspace/.cache \
@@ -1449,8 +1447,12 @@ jobs:
           PATH= ./amber-next build billing --target wasm32-wasi -o billing-from-native.wasm
           PATH= ./wasmtime run --dir . amber-next.wasm build billing -o billing.wasm
           cmp billing-from-native.wasm billing.wasm
-          test "$(stat -c %s billing-native)" -eq "$(stat -c %s amber-runtimes/x86_64-linux)"
-          test "$(stat -c %s billing.wasm)" -eq "$(stat -c %s amber-runtimes/wasm32-wasip3.wasm)"
+          for artifact in billing-native billing.wasm; do
+            if LC_ALL=C grep -aFq 'amber-application-v1' "$artifact"; then
+              printf 'Expected direct AOT output for %s\n' "$artifact" >&2
+              exit 1
+            fi
+          done
           request='{"function":"adapter.count_flags","args":[18446744073709551615],"trace":true}'
           printf '%s' "$request" | PATH= ./billing-native > billing-native.json
           printf '%s' "$request" | PATH= ./wasmtime run billing.wasm > billing-wasi.json
