@@ -42,7 +42,7 @@ impl Row {
         result
     }
 
-    fn tighten(mut self) -> Self {
+    pub(super) fn tighten(mut self) -> Self {
         let divisor = self
             .coefficients
             .values()

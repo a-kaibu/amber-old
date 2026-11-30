@@ -1123,6 +1123,8 @@ jobs:
           grep -q 'contract or call obligation failed for invalid' build/division-error
       - name: Prove variable division and signed Euclidean remainders
         run: python3 standalone/tests/dynamic-division.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Verify integer cuts and independent certificate rejection
+        run: python3 standalone/tests/integer-cuts.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Generate bounded dynamic division on native and WebAssembly targets
         run: |
           set -eu

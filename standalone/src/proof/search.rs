@@ -1,10 +1,10 @@
 use super::query::DivisionRecovery;
-use super::{Evidence, Query, Row};
+use super::{Evidence, Query, Row, cuts};
 use crate::ir::Answer;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const PAIR_LIMIT: usize = 8192;
 const DIVISION_PAIR_LIMIT: usize = 32_768;
@@ -13,8 +13,8 @@ const INTEGER_WITNESS: &str =
     "proof search could not find an integer witness or a linear contradiction";
 type Weights = BTreeMap<usize, BigInt>;
 
-enum Outcome {
-    Contradiction(Weights),
+enum Outcome<T> {
+    Contradiction(T),
     Witness(BTreeMap<String, BigInt>),
 }
 
@@ -22,6 +22,119 @@ enum Order<'a> {
     Declared,
     Sparse,
     Division(DivisionRecovery<'a>),
+    Integer,
+}
+
+trait Projection {
+    type Reference: Clone;
+
+    fn source(&self, index: usize) -> Self::Reference;
+
+    fn normalize(&self, row: Row) -> Row {
+        row
+    }
+
+    fn add(
+        &mut self,
+        upper: &Self::Reference,
+        lower: &Self::Reference,
+        upper_scale: &BigInt,
+        lower_scale: &BigInt,
+    ) -> Self::Reference;
+}
+
+struct Linear;
+
+impl Projection for Linear {
+    type Reference = Weights;
+
+    fn source(&self, index: usize) -> Weights {
+        BTreeMap::from([(index, BigInt::one())])
+    }
+
+    fn add(
+        &mut self,
+        upper: &Weights,
+        lower: &Weights,
+        upper_scale: &BigInt,
+        lower_scale: &BigInt,
+    ) -> Weights {
+        let mut result = upper
+            .iter()
+            .map(|(&index, weight)| (index, weight * upper_scale))
+            .collect::<Weights>();
+        for (&index, weight) in lower {
+            *result.entry(index).or_default() += weight * lower_scale;
+        }
+        result
+    }
+}
+
+struct IntegerProjection {
+    inputs: usize,
+    steps: Vec<cuts::Step>,
+}
+
+impl Projection for IntegerProjection {
+    type Reference = usize;
+
+    fn source(&self, index: usize) -> usize {
+        index
+    }
+
+    fn normalize(&self, row: Row) -> Row {
+        row.tighten()
+    }
+
+    fn add(
+        &mut self,
+        upper: &usize,
+        lower: &usize,
+        upper_scale: &BigInt,
+        lower_scale: &BigInt,
+    ) -> usize {
+        let index = self.inputs + self.steps.len();
+        self.steps.push([
+            (*upper, upper_scale.to_string()),
+            (*lower, lower_scale.to_string()),
+        ]);
+        index
+    }
+}
+
+impl IntegerProjection {
+    fn proof(self, contradiction: usize) -> cuts::Proof {
+        let mut pending = vec![contradiction];
+        let mut used = BTreeSet::new();
+        while let Some(index) = pending.pop() {
+            if index >= self.inputs && used.insert(index) {
+                pending.extend(
+                    self.steps[index - self.inputs]
+                        .iter()
+                        .map(|(index, _)| *index),
+                );
+            }
+        }
+        let renumbered = used
+            .iter()
+            .enumerate()
+            .map(|(index, &original)| (original, self.inputs + index))
+            .collect::<BTreeMap<_, _>>();
+        let number = |index| renumbered.get(&index).copied().unwrap_or(index);
+        let steps = self
+            .steps
+            .into_iter()
+            .enumerate()
+            .filter_map(|(offset, step)| {
+                used.contains(&(self.inputs + offset))
+                    .then(|| step.map(|(index, weight)| (number(index), weight)))
+            })
+            .collect();
+        cuts::Proof {
+            steps,
+            contradiction: number(contradiction),
+        }
+    }
 }
 
 pub fn prove(query: &Query) -> Answer<Evidence> {
@@ -36,22 +149,67 @@ pub fn prove(query: &Query) -> Answer<Evidence> {
         }
         result => result,
     };
-    match first {
+    let linear = match first {
         Err(error) if error == INTEGER_WITNESS || error == ELIMINATION_LIMIT => {
-            let Some(recovery) = query.division_recovery() else {
-                return Err(error);
-            };
-            prove_with_order(query, budget, &Order::Division(recovery)).or(Err(error))
+            if let Some(recovery) = query.division_recovery() {
+                prove_with_order(query, budget, &Order::Division(recovery)).or(Err(error))
+            } else {
+                Err(error)
+            }
         }
         result => result,
+    };
+    linear.or_else(|error| {
+        if error == INTEGER_WITNESS || error == ELIMINATION_LIMIT {
+            prove_integer(query, budget).or(Err(error))
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn prove_integer(query: &Query, mut budget: usize) -> Answer<Evidence> {
+    let mut contradictions = Vec::with_capacity(query.branches.len());
+    let mut limitation = None;
+    for branch in &query.branches {
+        let mut projection = IntegerProjection {
+            inputs: branch.len(),
+            steps: Vec::new(),
+        };
+        match eliminate(
+            branch,
+            query.variables.keys(),
+            &mut budget,
+            &Order::Integer,
+            &mut projection,
+        ) {
+            Ok(Outcome::Contradiction(index)) => contradictions.push(projection.proof(index)),
+            Ok(Outcome::Witness(mut model)) => {
+                if query.complete(&mut model) && query.admits(&model) {
+                    return Ok(witness(model));
+                }
+                limitation = Some(INTEGER_WITNESS.into());
+            }
+            Err(error) => limitation = Some(error),
+        }
     }
+    if let Some(error) = limitation {
+        return Err(error);
+    }
+    Ok(Evidence::IntegerUnsat { contradictions })
 }
 
 fn prove_with_order(query: &Query, mut budget: usize, order: &Order<'_>) -> Answer<Evidence> {
     let mut contradictions = Vec::new();
     let mut limitation = None;
     for branch in &query.branches {
-        match eliminate(branch, query.variables.keys(), &mut budget, order) {
+        match eliminate(
+            branch,
+            query.variables.keys(),
+            &mut budget,
+            order,
+            &mut Linear,
+        ) {
             Ok(Outcome::Contradiction(weights)) => {
                 contradictions.push(
                     weights
@@ -69,12 +227,7 @@ fn prove_with_order(query: &Query, mut budget: usize, order: &Order<'_>) -> Answ
                     );
                     continue;
                 }
-                return Ok(Evidence::Sat {
-                    witness: model
-                        .into_iter()
-                        .map(|(symbol, value)| (symbol, value.to_string()))
-                        .collect(),
-                });
+                return Ok(witness(model));
             }
             Err(error) => limitation = Some(error),
         }
@@ -85,17 +238,27 @@ fn prove_with_order(query: &Query, mut budget: usize, order: &Order<'_>) -> Answ
     Ok(Evidence::Unsat { contradictions })
 }
 
-fn eliminate<'a>(
+fn witness(values: BTreeMap<String, BigInt>) -> Evidence {
+    Evidence::Sat {
+        witness: values
+            .into_iter()
+            .map(|(symbol, value)| (symbol, value.to_string()))
+            .collect(),
+    }
+}
+
+fn eliminate<'a, P: Projection>(
     branch: &[Row],
     variables: impl Iterator<Item = &'a String>,
     budget: &mut usize,
     order: &Order<'_>,
-) -> Answer<Outcome> {
+    projection: &mut P,
+) -> Answer<Outcome<P::Reference>> {
     let mut rows: BTreeMap<_, _> = branch
         .iter()
         .cloned()
         .enumerate()
-        .map(|(index, row)| (row, BTreeMap::from([(index, BigInt::one())])))
+        .map(|(index, row)| (row, projection.source(index)))
         .collect();
     let mut trace = Vec::new();
     let mut remaining = variables.collect::<VecDeque<_>>();
@@ -124,10 +287,10 @@ fn eliminate<'a>(
             for (negative, right_weights) in &lower {
                 let left = -&negative.coefficients[name];
                 let right = &positive.coefficients[name];
-                let row = positive.scaled(&left).add(negative, right);
+                let row = projection.normalize(positive.scaled(&left).add(negative, right));
                 neutral
                     .entry(row)
-                    .or_insert_with(|| combine(left_weights, right_weights, &left, right));
+                    .or_insert_with(|| projection.add(left_weights, right_weights, &left, right));
             }
         }
         let constraints = upper
@@ -144,22 +307,26 @@ fn eliminate<'a>(
     model(trace, order).map(Outcome::Witness)
 }
 
-fn next_variable<'a>(
+fn next_variable<'a, T>(
     variables: &mut VecDeque<&'a String>,
-    rows: &BTreeMap<Row, Weights>,
+    rows: &BTreeMap<Row, T>,
     order: &Order<'_>,
 ) -> Option<&'a String> {
     if matches!(order, Order::Declared) {
         return variables.pop_front();
     }
-    let mut counts = BTreeMap::<&str, (usize, usize)>::new();
+    let mut counts = BTreeMap::<&str, (usize, usize, bool, bool)>::new();
+    let integer = matches!(order, Order::Integer);
+    let minus_one = -BigInt::one();
     for row in rows.keys() {
         for (name, coefficient) in &row.coefficients {
             let entry = counts.entry(name).or_default();
             if coefficient.is_positive() {
                 entry.0 += 1;
+                entry.2 |= integer && coefficient.is_one();
             } else {
                 entry.1 += 1;
+                entry.3 |= integer && coefficient == &minus_one;
             }
         }
     }
@@ -167,31 +334,17 @@ fn next_variable<'a>(
         // Eliminating quotient and remainder variables first leaves their
         // inputs available earlier when constructing a model in reverse.
         let other = matches!(order, Order::Division(recovery) if !recovery.is_result(name));
-        (
-            other,
-            counts
-                .get(name.as_str())
-                .map_or(0, |(upper, lower)| upper * lower),
-        )
+        let (upper, lower, upper_unit, lower_unit) =
+            counts.get(name.as_str()).copied().unwrap_or_default();
+        (other, integer && !(upper_unit && lower_unit), upper * lower)
     })?;
     variables.remove(index)
 }
 
-fn contradiction(rows: &BTreeMap<Row, Weights>) -> Option<Weights> {
+fn contradiction<T: Clone>(rows: &BTreeMap<Row, T>) -> Option<T> {
     rows.iter().find_map(|(row, weights)| {
         (row.coefficients.is_empty() && row.bound.is_negative()).then(|| weights.clone())
     })
-}
-
-fn combine(left: &Weights, right: &Weights, left_scale: &BigInt, right_scale: &BigInt) -> Weights {
-    let mut result: Weights = left
-        .iter()
-        .map(|(&index, weight)| (index, weight * left_scale))
-        .collect();
-    for (&index, weight) in right {
-        *result.entry(index).or_default() += weight * right_scale;
-    }
-    result
 }
 
 fn model(trace: Vec<(&String, Vec<Row>)>, order: &Order<'_>) -> Answer<BTreeMap<String, BigInt>> {

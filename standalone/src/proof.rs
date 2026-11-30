@@ -1,5 +1,6 @@
 #[cfg(feature = "compiler-runtime")]
 pub(crate) use execute::{LinkedCompiler, call_linked_compiler, linked_compiler};
+mod cuts;
 mod execute;
 #[cfg(not(target_family = "wasm"))]
 mod project_build;
@@ -61,6 +62,10 @@ enum Evidence {
     Unsat {
         contradictions: Vec<Vec<(usize, String)>>,
     },
+    #[serde(rename = "integer_unsat")]
+    IntegerUnsat {
+        contradictions: Vec<cuts::Proof>,
+    },
 }
 
 pub struct Result {
@@ -98,14 +103,21 @@ impl SessionProofs {
         }
         let evidence = search::prove(&query)?;
         let answer = check(&query, &evidence)?;
-        if let Evidence::Unsat { contradictions } = &evidence
-            && contradictions
-                .iter()
-                .flat_map(|branch| branch.iter())
-                .map(|(_, weight)| weight.len().saturating_add(32))
-                .sum::<usize>()
-                <= 16 * 1024
-        {
+        let cacheable = match &evidence {
+            Evidence::Sat { .. } => false,
+            Evidence::Unsat { contradictions } => {
+                contradictions
+                    .iter()
+                    .flat_map(|branch| branch.iter())
+                    .map(|(_, weight)| weight.len().saturating_add(32))
+                    .sum::<usize>()
+                    <= 16 * 1024
+            }
+            Evidence::IntegerUnsat { .. } => {
+                serde_json::to_vec(&evidence).is_ok_and(|bytes| bytes.len() <= 16 * 1024)
+            }
+        };
+        if cacheable {
             if self.checked.len() >= 512 {
                 self.checked.clear();
             }
@@ -441,6 +453,9 @@ fn check(query: &Query, evidence: &Evidence) -> Answer<Vec<u8>> {
             Ok(b"sat\n".to_vec())
         }
         Evidence::Unsat { contradictions } if check_contradictions(query, contradictions) => {
+            Ok(b"unsat\n".to_vec())
+        }
+        Evidence::IntegerUnsat { contradictions } if cuts::check(query, contradictions) => {
             Ok(b"unsat\n".to_vec())
         }
         _ => Err("E_CERTIFICATE: independent proof checker rejected the evidence".into()),
