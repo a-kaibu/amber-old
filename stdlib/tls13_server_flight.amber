@@ -1,0 +1,243 @@
+module tls13_server_flight layer stdlib;
+
+enum Flight { Pending, Rejected, Messages(String, String, String, String, Int, Int) }
+enum Entry { Certificate(Int, Int, Int) }
+enum Extension { Offer(Int, Int, Int) }
+enum Verified { Keys(String, String, String) }
+enum Progress { Waiting, Failed, Accepted(String, String, String) }
+
+private fn expected(data: String, first: Int, kind: Int, maximum: Int) -> tls13_handshake.Frame effects {}
+  decreases 3;
+{
+  let end = text.length(data);
+  return if (first < 0 || first > end) { tls13_handshake.Frame.Malformed }
+  else { if (first == end) { tls13_handshake.Frame.Pending }
+    else { if (text.byte(data, first) != kind) { tls13_handshake.Frame.Malformed }
+      else { if (first + 4 > end) { tls13_handshake.Frame.Pending }
+        else { if (tls13_handshake.length_at(data, first + 1) > maximum) { tls13_handshake.Frame.Malformed }
+          else { tls13_handshake.read_at(data, first, end) }
+  } } } };
+}
+
+private fn finished(data: String, first: Int, ee: String, cert: String, proof: String, cert_end: Int) -> Flight effects {}
+  decreases 4;
+{
+  let end = text.length(data);
+  return match (expected(data, first, 20, 32)) {
+    Message(kind, body, next) => if (kind == 20 && next == end) {
+      Flight.Messages(ee, cert, proof, body, cert_end, first)
+    } else { Flight.Rejected },
+    Pending => Flight.Pending,
+    Malformed => Flight.Rejected,
+  };
+}
+
+private fn certificate_verify(data: String, first: Int, ee: String, cert: String) -> Flight effects {}
+  decreases 5;
+{
+  return match (expected(data, first, 15, 1028)) {
+    Message(kind, body, next) => if (kind == 15) { finished(data, next, ee, cert, body, first) }
+    else { Flight.Rejected },
+    Pending => Flight.Pending,
+    Malformed => Flight.Rejected,
+  };
+}
+
+private fn certificate(data: String, first: Int, ee: String) -> Flight effects {}
+  decreases 6;
+{
+  return match (expected(data, first, 11, 16777215)) {
+    Message(kind, body, next) => if (kind == 11) { certificate_verify(data, next, ee, body) } else { Flight.Rejected },
+    Pending => Flight.Pending,
+    Malformed => Flight.Rejected,
+  };
+}
+
+fn read(data: String) -> Flight effects {}
+  decreases 7;
+{
+  return match (expected(data, 0, 8, 65537)) {
+    Message(kind, body, next) => if (kind == 8) { certificate(data, next, body) } else { Flight.Rejected },
+    Pending => Flight.Pending,
+    Malformed => Flight.Rejected,
+  };
+}
+
+private fn extension(data: String, first: Int) -> Option<Extension> effects {}
+  decreases 1;
+  requires 0 <= first && first + 4 <= text.length(data);
+  ensures match (result) {
+  Some(ext) => match (ext) { Offer(kind, start, next) => start == first + 4 && start <= next && next <= text.length(data), },
+  None => true,
+};
+{
+  let start = first + 4;
+  let next = start + byteorder.decode_u16_be_at(data, first + 2);
+  return if (next > text.length(data)) { Option::<Extension>.None }
+  else { Option::<Extension>.Some(Extension.Offer(byteorder.decode_u16_be_at(data, first), start, next)) };
+}
+
+private fn groups(data: String, start: Int, end: Int) -> Bool effects {}
+  decreases 1;
+  requires 0 <= start && start <= end && end <= text.length(data);
+{
+  let size = end - start - 2;
+  return size >= 2 && size % 2 == 0 && byteorder.decode_u16_be_at(data, start) == size;
+}
+
+private fn extensions(data: String, first: Int, sni: Bool, allow_groups: Bool, left: Int) -> Bool effects {}
+  decreases 2 * left + 3;
+  requires 0 <= first && first <= text.length(data) && 0 <= left;
+{
+  return if (first == text.length(data)) { true }
+  else { if (left == 0 || first + 4 > text.length(data)) { false }
+    else { match (extension(data, first)) {
+        Some(ext) => match (ext) {
+          Offer(kind, start, next) => extension_value(data, kind, start, next, sni, allow_groups, left),
+        },
+        None => false,
+  } } };
+}
+
+private fn extension_value(data: String, kind: Int, start: Int, next: Int, sni: Bool, allow_groups: Bool, left: Int) -> Bool effects {}
+  decreases 2 * left + 2;
+  requires 0 <= start && start <= next && next <= text.length(data) && 0 < left;
+{
+  return if (kind == 0 && sni && start == next) { extensions(data, next, false, allow_groups, left - 1) }
+  else { kind == 10 && allow_groups && groups(data, start, next)
+    && extensions(data, next, sni, false, left - 1) };
+}
+
+private fn valid_extensions(body: String, sni: Bool) -> Bool effects {}
+  decreases 8;
+{
+  let size = text.length(body);
+  return size >= 2 && byteorder.decode_u16_be_at(body, 0) == size - 2 && extensions(body, 2, sni, true, 2);
+}
+
+private fn entry(data: String, first: Int) -> Option<Entry> effects {}
+  decreases 1;
+  requires 0 <= first && first + 6 <= text.length(data);
+  ensures match (result) {
+  Some(item) => match (item) { Certificate(start, end, next) => start == first + 3 && start < end && next == end + 2 && next <= text.length(data), },
+  None => true,
+};
+{
+  let start = first + 3;
+  let end = start + tls13_handshake.length_at(data, first);
+  return if (start == end || end + 2 > text.length(data) || byteorder.decode_u16_be_at(data, end) != 0) {
+    Option::<Entry>.None
+  } else { Option::<Entry>.Some(Entry.Certificate(start, end, end + 2)) };
+}
+
+// Each entry needs at least six bytes. Split the budget to bound recursion depth.
+private fn skip_entries(data: String, first: Int, budget: Int) -> Int effects {}
+  decreases 2 * budget + 1;
+  requires 0 <= first && first <= text.length(data) && 0 <= budget;
+  ensures result == -1 || (first <= result && result <= text.length(data));
+{
+  let half = budget / 2;
+  return if (first == text.length(data) || budget == 0) { first }
+  else { if (budget == 1) {
+      if (first + 6 > text.length(data)) { -1 }
+      else { match (entry(data, first)) {
+          Some(item) => match (item) { Certificate(start, end, next) => next, },
+          None => -1,
+      } }
+    } else { skip_after_half(data, skip_entries(data, first, half), budget - half) } };
+}
+
+private fn skip_after_half(data: String, next: Int, count: Int) -> Int effects {}
+  decreases 2 * count + 2;
+  requires 0 <= count;
+  ensures result == -1 || (0 <= next && next <= result && result <= text.length(data));
+{
+  return if (next < 0 || next > text.length(data)) { -1 }
+  else { skip_entries(data, next, count) };
+}
+
+private fn leaf(data: String) -> Option<String> effects {}
+  decreases text.length(data) + 5;
+  ensures match (result) { Some(der) => text.length(der) <= text.length(data), None => true, };
+{
+  let size = text.length(data);
+  return if (size < 10 || text.byte(data, 0) != 0 || tls13_handshake.length_at(data, 1) != size - 4) {
+    Option::<String>.None
+  } else { match (entry(data, 4)) {
+      Some(item) => match (item) {
+        Certificate(start, end, next) => if (skip_entries(data, next, (size - next) / 6) == size) {
+          Option::<String>.Some(text.slice(data, start, end))
+        } else { Option::<String>.None },
+      },
+      None => Option::<String>.None,
+  } };
+}
+
+private fn approved_certificate(body: String, pin: String) -> Option<String> effects {}
+  decreases 2 * text.length(body) + 167;
+  ensures match (result) { Some(cert) => text.length(cert) <= text.length(body), None => true, };
+{
+  return match (leaf(body)) {
+    Some(cert) => if (sha256.digest(cert) == pin) { Option::<String>.Some(cert) } else { Option::<String>.None },
+    None => Option::<String>.None,
+  };
+}
+
+private fn client_response(handshake: String, client_secret: String, hash: String) -> Option<Verified> effects {}
+  decreases 16005;
+{
+  return match (tls13_kdf.finished_data(client_secret, hash)) {
+    Some(body) => match (tls13_traffic.application(handshake, hash)) {
+      Some(secrets) => match (secrets) {
+        Secrets(client, server) => Option::<Verified>.Some(Verified.Keys("\x14\x00\x00\x20" + body, client, server)),
+      },
+      None => Option::<Verified>.None,
+    },
+    None => Option::<Verified>.None,
+  };
+}
+
+private fn finish_response(handshake: String, client_secret: String, server_secret: String,
+  prefix: String, data: String, verify_end: Int, verify_data: String) -> Option<Verified> effects {}
+  decreases 2 * text.length(prefix) + 2 * text.length(data) + 16020;
+  requires 0 <= verify_end && verify_end <= text.length(data);
+{
+  let context = sha256.update(sha256.init(), prefix + text.slice(data, 0, verify_end));
+  return if (tls13_traffic.verify_finished(server_secret, sha256.finish(context), verify_data)) {
+    client_response(handshake, client_secret, sha256.finish(sha256.update(context, text.slice(data, verify_end, text.length(data)))))
+  } else { Option::<Verified>.None };
+}
+
+private fn verify(prefix: String, data: String, pin: String, sni: Bool, handshake: String, client_secret: String,
+  server_secret: String, ee: String, certificate_body: String, signature: String, verify_data: String,
+  cert_end: Int, verify_end: Int) -> Option<Verified> effects {}
+  decreases 2 * text.length(prefix) + 2 * text.length(data) + 2 * text.length(certificate_body)
++ text.length(signature) + 4294968702;
+{
+  return if (cert_end < 0 || verify_end < cert_end || verify_end > text.length(data) || !valid_extensions(ee, sni)) {
+    Option::<Verified>.None
+  } else { match (approved_certificate(certificate_body, pin)) {
+      Some(cert) => if (tls13_auth.verify_rsae_sha256(cert, sha256.digest(prefix + text.slice(data, 0, cert_end)), signature, true)) {
+        finish_response(handshake, client_secret, server_secret, prefix, data, verify_end, verify_data)
+      } else { Option::<Verified>.None },
+      None => Option::<Verified>.None,
+  } };
+}
+
+fn process(prefix: String, data: String, pin: String, sni: Bool, handshake: String,
+  client_secret: String, server_secret: String) -> Progress effects {}
+  decreases 2 * text.length(prefix) + 6 * text.length(data) + 4294968703;
+{
+  return match (read(data)) {
+    Pending => Progress.Waiting,
+    Rejected => Progress.Failed,
+    Messages(ee, certificate_body, signature, verify_data, cert_end, verify_end) => if (
+      text.length(certificate_body) <= text.length(data) && text.length(signature) <= text.length(data)) {
+      match (verify(prefix, data, pin, sni, handshake, client_secret, server_secret,
+          ee, certificate_body, signature, verify_data, cert_end, verify_end)) {
+        Some(output) => match (output) { Keys(response, client, server) => Progress.Accepted(response, client, server), },
+        None => Progress.Failed,
+      }
+    } else { Progress.Failed },
+  };
+}

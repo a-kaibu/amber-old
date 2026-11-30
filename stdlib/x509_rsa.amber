@@ -222,9 +222,15 @@ private fn key_from_tbs(value: String) -> Option<Key> effects {}
   };
 }
 
-fn read_certificate_key(certificate: String) -> Option<Key> effects {} {
+fn read_certificate_key(certificate: String) -> Option<Key> effects {}
+  decreases 2 * text.length(certificate) + 29;
+{
   return match (x509.read_envelope(certificate)) {
-    Some(parsed) => match (parsed) { Signed(tbs, algorithm, unused, signature) => key_from_tbs(tbs), },
+    Some(parsed) => match (parsed) {
+      Signed(tbs, algorithm, unused, signature) => if (text.length(tbs) <= text.length(certificate)) {
+        key_from_tbs(tbs)
+      } else { Option::<Key>.None },
+    },
     None => Option::<Key>.None,
   };
 }

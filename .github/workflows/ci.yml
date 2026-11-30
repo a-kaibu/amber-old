@@ -49,6 +49,8 @@ jobs:
         run: python3 standalone/tests/stdlib-der.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Check RSA, X.509 certificate signatures and TLS CertificateVerify on three backends
         run: python3 standalone/tests/stdlib-rsa.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
+      - name: Exchange data with a pinned TLS 1.3 peer on three backends
+        run: python3 standalone/tests/stdlib-tls13-session.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Check gzip and DEFLATE interoperability on three backends
         run: python3 standalone/tests/stdlib-gzip.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Check Zstandard frame interoperability on three backends

@@ -1,0 +1,70 @@
+module tls13_traffic layer stdlib;
+
+enum Keys { Material(String, String) }
+enum Application { Secrets(String, String) }
+
+fn keys(secret: String) -> Option<Keys> effects {}
+  decreases 16001;
+  ensures match (result) {
+  Some(keys) => match (keys) { Material(key, iv) => text.length(key) == 32 && text.length(iv) == 12, },
+  None => true,
+};
+{
+  return match (tls13_kdf.expand_label(secret, "key", "", 32)) {
+    Some(key) => match (tls13_kdf.expand_label(secret, "iv", "", 12)) {
+      Some(iv) => Option::<Keys>.Some(Keys.Material(key, iv)),
+      None => Option::<Keys>.None,
+    },
+    None => Option::<Keys>.None,
+  };
+}
+
+private fn master(handshake: String) -> Option<String> effects {}
+  decreases 16003;
+  ensures match (result) { Some(secret) => text.length(secret) == 32, None => true, };
+{
+  let zero = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  + "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+  return match (tls13_kdf.derive_secret(handshake, "derived", sha256.digest(""))) {
+    Some(salt) => Option::<String>.Some(hkdf_sha256.extract(salt, zero)),
+    None => Option::<String>.None,
+  };
+}
+
+private fn application_secrets(secret: String, transcript_hash: String) -> Option<Application> effects {}
+  decreases 16002;
+{
+  return match (tls13_kdf.derive_secret(secret, "c ap traffic", transcript_hash)) {
+    Some(client) => match (tls13_kdf.derive_secret(secret, "s ap traffic", transcript_hash)) {
+      Some(server) => Option::<Application>.Some(Application.Secrets(client, server)),
+      None => Option::<Application>.None,
+    },
+    None => Option::<Application>.None,
+  };
+}
+
+fn application(handshake: String, transcript_hash: String) -> Option<Application> effects {}
+  decreases 16004;
+{
+  return match (master(handshake)) {
+    Some(secret) => application_secrets(secret, transcript_hash),
+    None => Option::<Application>.None,
+  };
+}
+
+private fn difference(expected: String, claimed: String, count: Int) -> Int effects {}
+  decreases count;
+  requires 0 <= count && count <= text.length(expected) && count <= text.length(claimed);
+{
+  let delta = text.byte(expected, count - 1) - text.byte(claimed, count - 1);
+  return if (count == 0) { 0 } else { delta * delta + difference(expected, claimed, count - 1) };
+}
+
+fn verify_finished(secret: String, transcript_hash: String, claimed: String) -> Bool effects {}
+  decreases 16002;
+{
+  return text.length(claimed) == 32 && match (tls13_kdf.finished_data(secret, transcript_hash)) {
+    Some(expected) => difference(expected, claimed, 32) == 0,
+    None => false,
+  };
+}

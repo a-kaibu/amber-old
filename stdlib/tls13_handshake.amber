@@ -2,7 +2,7 @@ module tls13_handshake layer stdlib;
 
 enum Frame { Message(Int, String, Int), Pending, Malformed }
 
-private fn length_at(value: String, first: Int) -> Index<16777216> effects {}
+fn length_at(value: String, first: Int) -> Index<16777216> effects {}
   decreases 0;
   requires 0 <= first && first + 3 <= text.length(value);
 {

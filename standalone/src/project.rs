@@ -270,6 +270,20 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("deflate_huffman") {
         names.insert("zstd_bits");
     }
+    if names.contains("tls13_session") {
+        names.insert("tls13_hello");
+        names.insert("tls13_record");
+        names.insert("tls13_server_flight");
+    }
+    if names.contains("tls13_server_flight") {
+        names.insert("byteorder");
+        names.insert("tls13_auth");
+        names.insert("tls13_handshake");
+        names.insert("tls13_traffic");
+    }
+    if names.contains("tls13_traffic") {
+        names.insert("tls13_kdf");
+    }
     if names.contains("tls13_auth") {
         names.insert("byteorder");
         names.insert("x509_rsa");
@@ -410,6 +424,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "tls13_kdf" => Ok(include_bytes!("../../stdlib/tls13_kdf.amber").as_slice()),
             "tls13_kex" => Ok(include_bytes!("../../stdlib/tls13_kex.amber").as_slice()),
             "tls13_record" => Ok(include_bytes!("../../stdlib/tls13_record.amber").as_slice()),
+            "tls13_server_flight" => {
+                Ok(include_bytes!("../../stdlib/tls13_server_flight.amber").as_slice())
+            }
+            "tls13_session" => Ok(include_bytes!("../../stdlib/tls13_session.amber").as_slice()),
+            "tls13_traffic" => Ok(include_bytes!("../../stdlib/tls13_traffic.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
             "word32" => Ok(include_bytes!("../../stdlib/word32.amber").as_slice()),

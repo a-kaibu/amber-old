@@ -398,6 +398,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` で `tls13_auth` を選ぶと、`verify_rsae_sha256(certificate, transcript_hash, body, server)` で TLS 1.3 の `rsa_pss_rsae_sha256` を検証できます。接続側が承認した相手証明書、CertificateVerify 直前までの SHA-256 トランスクリプトハッシュ、CertificateVerify の本体を渡します。最後の引数は署名者がサーバーの場合に `true` です。 [RFC 8446 §4.4.3](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.3)
 
+`stdlib` で `tls13_session` を選ぶと、証明書を固定した TLS 1.3 クライアントを組み立てられます。`start(secret, random, id, host, pin)` に新しい X25519 秘密入力と乱数、セッション ID、SNI、事前に取得した相手の DER 証明書の SHA-256 を渡します。`Initial(client, record)` のレコードを送信し、受信した各レコードを `handshake_step(client, record)` に渡します。`Reading(client)` で返る新しい状態を次の呼び出しに使い、`Connected(connection, record)` に達したら返されたクライアント側の Finished を送信してからアプリケーションデータへ進みます。
+
+`read_record(bytes, first, limit)` は TCP などで受け取ったバイト列から1件を切り出します。`send(connection, content)` と `receive(connection, record)` は線形の接続状態を受け取り、次に使う状態を返します。レコードは最大16,384バイトの平文を送れます。`Control(connection)` はチケット処理後の状態を返し、`Closed(record)` は相手の close_notify を受け取ったときに返信用のレコードを返します。`close(connection)` からも終了通知を生成できます。現在の接続プロファイルは X25519、ChaCha20-Poly1305、RSA-PSS/SHA-256、証明書の固定を使う初回クライアント接続です。 [RFC 8446 §4.4.4](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.4) · [RFC 8446 §6.1](https://www.rfc-editor.org/rfc/rfc8446.html#section-6.1)
+
 `xxhash.xxh64(value)` と `xxhash.xxh64_seed(value, seed)` はバイト列の XXH64 を返します。seed を省略する場合は 0 です。`Word` は 0 以上 2⁶⁴ 未満の整数です。 [xxHash の XXH64 仕様](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md#xxh64-algorithm-description)
 
 `stdlib` で `gzip` を選ぶと、`gzip.compress(value)` でバイナリを含む `String` を単一の gzip メンバーに符号化できます。LZ77 の一致を固定 Huffman ブロックとして符号化し、出力が小さくなる場合に採用します。ほかの入力には非圧縮 DEFLATE ブロックを使います。`gzip.decompress(input, limit)` は非圧縮ブロック、固定および動的 Huffman ブロックを展開し、同じメンバー内ではブロックをまたぐ最大32 KiB の履歴参照を処理します。連結メンバーは順に展開し、出力全体に上限を適用します。gzip ヘッダーの補助フィールドとヘッダー CRC、各メンバーの CRC-32 と ISIZE も検査します。 [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html) [RFC 1952](https://www.rfc-editor.org/rfc/rfc1952.html)

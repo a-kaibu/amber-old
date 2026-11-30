@@ -1,0 +1,280 @@
+module tls13_session layer stdlib;
+
+linear enum Client {
+  ServerHello(String, String, Bool, String, String),
+  ServerFlight(String, Bool, String, String, String, String, String, String, Int, String)
+}
+linear enum Connection { Traffic(String, String, String, String, Int, Int, String) }
+linear enum Start { Initial(Client, String), Invalid }
+linear enum Step { Reading(Client), Connected(Connection, String), Rejected }
+linear enum Write { Sent(Connection, String), Failed }
+linear enum Read { Data(Connection, String), Control(Connection), Closed(String), Failed }
+enum Wire { Frame(String, Int), Pending, Invalid }
+enum HandshakeValue {
+  WaitingHello(String, String, Bool, String, String),
+  WaitingFlight(String, Bool, String, String, String, String, String, String, Int, String),
+  Ready(String, String, String, String, String),
+  Rejected
+}
+
+private fn read_frame(data: String, first: Int, limit: Int) -> Wire effects {}
+  decreases 1;
+  requires 0 <= first && first + 5 <= limit && limit <= text.length(data);
+  ensures match (result) {
+  Frame(record, end) => first + 5 <= end && end <= limit && text.length(record) == end - first,
+  Pending => true,
+  Invalid => true,
+};
+{
+  let size = byteorder.decode_u16_be_at(data, first + 3);
+  let end = first + 5 + size;
+  return if (size > 16640) { Wire.Invalid }
+  else { if (end > limit) { Wire.Pending } else { Wire.Frame(text.slice(data, first, end), end) } };
+}
+
+// Read one complete record from a stream window, including its wire header.
+fn read_record(data: String, first: Int, limit: Int) -> Wire effects {}
+  decreases 2;
+  ensures match (result) {
+  Frame(record, end) => 0 <= first && first + 5 <= end && end <= limit && limit <= text.length(data)
+  && text.length(record) == end - first,
+  Pending => true,
+  Invalid => true,
+};
+{
+  return if (first < 0 || first > limit || limit > text.length(data)) { Wire.Invalid }
+  else { if (first + 5 > limit) { Wire.Pending } else { read_frame(data, first, limit) } };
+}
+
+// The pin is the SHA-256 hash of the peer leaf certificate's complete DER.
+fn start(secret: String, random: String, id: String, host: String, pin: String) -> Start effects {} {
+  return if (text.length(pin) != 32) { Start.Invalid }
+  else { match (tls13_hello.client_hello(secret, random, id, host)) {
+      Some(hello) => match (tls13_hello.client_record(hello)) {
+        Some(record) => Start.Initial(Client.ServerHello(secret, pin, text.length(host) != 0, hello, ""), record),
+        None => Start.Invalid,
+      },
+      None => Start.Invalid,
+  } };
+}
+
+private fn selected(secret: String, pin: String, sni: Bool, hello: String, server: String) -> HandshakeValue effects {}
+  decreases 2 * text.length(hello) + 2 * text.length(server) + 16008;
+{
+  return match (tls13_hello.negotiate(secret, hello, server)) {
+    Some(selection) => match (selection) {
+      Negotiated(suite, transcript, handshake, client_secret, server_secret) => if (suite == 4867) {
+        match (tls13_traffic.keys(server_secret)) {
+          Some(keys) => match (keys) {
+            Material(key, iv) => HandshakeValue.WaitingFlight(pin, sni, hello + server, handshake,
+              client_secret, server_secret, key, iv, 0, ""),
+          },
+          None => HandshakeValue.Rejected,
+        }
+      } else { HandshakeValue.Rejected },
+    },
+    None => HandshakeValue.Rejected,
+  };
+}
+
+private fn receive_hello(secret: String, pin: String, sni: Bool, hello: String, buffered: String, record: String) -> HandshakeValue effects {}
+  decreases 2 * text.length(hello) + 2 * text.length(buffered) + 2 * text.length(record) + 16010;
+{
+  let size = text.length(record);
+  return if (record == "\x14\x03\x03\x00\x01\x01") { HandshakeValue.WaitingHello(secret, pin, sni, hello, buffered) }
+  else { if (size <= 5 || size > 16389) { HandshakeValue.Rejected }
+    else { match (read_record(record, 0, size)) {
+        Frame(wire, end) => if (end == size && text.byte(wire, 0) == 22 && text.byte(wire, 1) == 3 && text.byte(wire, 2) == 3) {
+          hello_message(secret, pin, sni, hello, buffered + text.slice(wire, 5, end))
+        } else { HandshakeValue.Rejected },
+        Pending => HandshakeValue.Rejected,
+        Invalid => HandshakeValue.Rejected,
+  } } };
+}
+
+private fn hello_message(secret: String, pin: String, sni: Bool, hello: String, server: String) -> HandshakeValue effects {}
+  decreases 2 * text.length(hello) + 2 * text.length(server) + 16009;
+{
+  let size = text.length(server);
+  return if (size > 122) { HandshakeValue.Rejected }
+  else { match (tls13_handshake.read_at(server, 0, size)) {
+      Message(kind, body, next) => if (kind == 2 && next == size) { selected(secret, pin, sni, hello, server) } else { HandshakeValue.Rejected },
+      Pending => HandshakeValue.WaitingHello(secret, pin, sni, hello, server),
+      Malformed => HandshakeValue.Rejected,
+  } };
+}
+
+private fn connect(client: String, server: String, wire: String) -> HandshakeValue effects {}
+  decreases 16002;
+{
+  return match (tls13_traffic.keys(client)) {
+    Some(client_keys) => match (client_keys) {
+      Material(send_key, send_iv) => match (tls13_traffic.keys(server)) {
+        Some(server_keys) => match (server_keys) {
+          Material(receive_key, receive_iv) => HandshakeValue.Ready(send_key, send_iv, receive_key, receive_iv, wire),
+        },
+        None => HandshakeValue.Rejected,
+      },
+    },
+    None => HandshakeValue.Rejected,
+  };
+}
+
+private fn send_finished(secret: String, message: String, client: String, server: String) -> HandshakeValue effects {}
+  decreases text.length(message) + 16502;
+{
+  return match (tls13_traffic.keys(secret)) {
+    Some(keys) => match (keys) {
+      Material(key, iv) => match (tls13_record.seal(key, iv, 0, 22, message, 0)) {
+        Some(wire) => connect(client, server, wire),
+        None => HandshakeValue.Rejected,
+      },
+    },
+    None => HandshakeValue.Rejected,
+  };
+}
+
+private fn flight_fragment(pin: String, sni: Bool, prefix: String, handshake: String, client: String,
+  server: String, key: String, iv: String, sequence: Int, messages: String) -> HandshakeValue effects {}
+  decreases 2 * text.length(prefix) + 7 * text.length(messages) + 4294968800;
+{
+  return match (tls13_server_flight.process(prefix, messages, pin, sni, handshake, client, server)) {
+    Waiting => HandshakeValue.WaitingFlight(pin, sni, prefix, handshake, client, server, key, iv, sequence, messages),
+    Failed => HandshakeValue.Rejected,
+    Accepted(response, client_app, server_app) => if (text.length(response) == 36) {
+      send_finished(client, response, client_app, server_app)
+    } else { HandshakeValue.Rejected },
+  };
+}
+
+private fn receive_flight(pin: String, sni: Bool, prefix: String, handshake: String, client: String,
+  server: String, key: String, iv: String, sequence: Int, messages: String, record: String) -> HandshakeValue effects {}
+  decreases 2 * text.length(prefix) + 7 * text.length(messages) + 7 * text.length(record) + 4294968801;
+{
+  return if (record == "\x14\x03\x03\x00\x01\x01") {
+    HandshakeValue.WaitingFlight(pin, sni, prefix, handshake, client, server, key, iv, sequence, messages)
+  } else { match (tls13_record.open(key, iv, sequence, record)) {
+      Some(value) => match (value) {
+        Fragment(kind, bytes) => if (kind == 22 && text.length(bytes) <= text.length(record)) {
+          flight_fragment(pin, sni, prefix, handshake, client, server, key, iv, sequence + 1, messages + bytes)
+        } else { HandshakeValue.Rejected },
+      },
+      None => HandshakeValue.Rejected,
+  } };
+}
+
+fn handshake_step(client: Client, record: String) -> Step effects {} {
+  let next = match (client) {
+    ServerHello(secret, pin, sni, hello, buffered) => receive_hello(secret, pin, sni, hello, buffered, record),
+    ServerFlight(pin, sni, prefix, handshake, outgoing, incoming, key, iv, sequence, messages) =>
+    receive_flight(pin, sni, prefix, handshake, outgoing, incoming, key, iv, sequence, messages, record),
+  };
+  return match (next) {
+    WaitingHello(secret, pin, sni, hello, buffered) => Step.Reading(Client.ServerHello(secret, pin, sni, hello, buffered)),
+    WaitingFlight(pin, sni, prefix, handshake, outgoing, incoming, key, iv, sequence, messages) =>
+    Step.Reading(Client.ServerFlight(pin, sni, prefix, handshake, outgoing, incoming, key, iv, sequence, messages)),
+    Ready(send_key, send_iv, receive_key, receive_iv, wire) =>
+    Step.Connected(Connection.Traffic(send_key, send_iv, receive_key, receive_iv, 0, 0, ""), wire),
+    Rejected => Step.Rejected,
+  };
+}
+
+private fn seal_application(send_key: String, send_iv: String, receive_key: String, receive_iv: String,
+  sent: Int, received: Int, pending: String, content: String) -> Write effects {}
+{
+  return match (tls13_record.seal(send_key, send_iv, sent, 23, content, 0)) {
+    Some(record) => Write.Sent(Connection.Traffic(send_key, send_iv, receive_key, receive_iv, sent + 1, received, pending), record),
+    None => Write.Failed,
+  };
+}
+
+fn send(connection: Connection, content: String) -> Write effects {} {
+  return match (connection) {
+    Traffic(send_key, send_iv, receive_key, receive_iv, sent, received, pending) =>
+    seal_application(send_key, send_iv, receive_key, receive_iv, sent, received, pending, content),
+  };
+}
+
+private fn valid_ticket_tail(data: String, limit: Int, first: Int) -> Bool effects {}
+  decreases 1;
+  requires 0 <= first && first + 2 <= limit && limit == text.length(data);
+{
+  let size = byteorder.decode_u16_be_at(data, first);
+  let next = first + 2 + size;
+  return size > 0 && next + 2 <= limit && byteorder.decode_u16_be_at(data, next) == limit - next - 2;
+}
+
+private fn valid_ticket(data: String) -> Bool effects {}
+  decreases 2;
+{
+  let limit = text.length(data);
+  let nonce = text.byte(data, 8);
+  return limit >= 14 && nonce >= 0 && 11 + nonce <= limit && valid_ticket_tail(data, limit, 9 + nonce);
+}
+
+// Tickets are ignored, while preserving post-handshake message framing.
+private fn tickets(data: String, first: Int) -> Option<String> effects {}
+  decreases text.length(data) - first + 3;
+  requires 0 <= first && first <= text.length(data);
+{
+  let limit = text.length(data);
+  return if (first < limit && text.byte(data, first) != 4) { Option::<String>.None }
+  else { match (tls13_handshake.read_at(data, first, limit)) {
+      Pending => Option::<String>.Some(text.slice(data, first, limit)),
+      Malformed => Option::<String>.None,
+      Message(kind, body, next) => if (kind == 4 && valid_ticket(body)) { tickets(data, next) } else { Option::<String>.None },
+  } };
+}
+
+private fn receive_message(send_key: String, send_iv: String, receive_key: String, receive_iv: String,
+  sent: Int, received: Int, pending: String, kind: Int, content: String) -> Read effects {}
+{
+  return if (kind == 22) {
+    match (tickets(pending + content, 0)) {
+      Some(rest) => Read.Control(Connection.Traffic(send_key, send_iv, receive_key, receive_iv, sent, received + 1, rest)),
+      None => Read.Failed,
+    }
+  } else { if (text.length(pending) != 0) { Read.Failed }
+    else { if (kind == 23) {
+        Read.Data(Connection.Traffic(send_key, send_iv, receive_key, receive_iv, sent, received + 1, ""), content)
+      } else { if (kind == 21 && text.length(content) == 2 && text.byte(content, 1) == 0) {
+          match (tls13_record.seal(send_key, send_iv, sent, 21, "\x01\x00", 0)) {
+            Some(response) => Read.Closed(response),
+            None => Read.Failed,
+          }
+        }
+        else { Read.Failed }
+  } } };
+}
+
+private fn open_application(send_key: String, send_iv: String, receive_key: String, receive_iv: String,
+  sent: Int, received: Int, pending: String, record: String) -> Read effects {}
+{
+  return match (tls13_record.open(receive_key, receive_iv, received, record)) {
+    Some(value) => match (value) {
+      Fragment(kind, content) => receive_message(send_key, send_iv, receive_key, receive_iv, sent, received, pending, kind, content),
+    },
+    None => Read.Failed,
+  };
+}
+
+fn receive(connection: Connection, record: String) -> Read effects {} {
+  return match (connection) {
+    Traffic(send_key, send_iv, receive_key, receive_iv, sent, received, pending) =>
+    open_application(send_key, send_iv, receive_key, receive_iv, sent, received, pending, record),
+  };
+}
+
+fn close(connection: Connection) -> Option<String> effects {} {
+  return match (connection) {
+    Traffic(key, iv, receive_key, receive_iv, sent, received, pending) =>
+    tls13_record.seal(key, iv, sent, 21, "\x01\x00", 0),
+  };
+}
+
+fn abandon(client: Client) -> Bool effects {} {
+  return match (client) {
+    ServerHello(secret, pin, sni, hello, buffered) => true,
+    ServerFlight(pin, sni, prefix, handshake, outgoing, incoming, key, iv, sequence, messages) => true,
+  };
+}

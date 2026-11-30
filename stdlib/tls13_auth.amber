@@ -1,19 +1,27 @@
 module tls13_auth layer stdlib;
 
-private fn signed_content(transcript_hash: String, server: Bool) -> String effects {} {
+private fn signed_content(transcript_hash: String, server: Bool) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == text.length(transcript_hash) + 98;
+{
   let spaces = "                                ";
   let context = if (server) { "TLS 1.3, server CertificateVerify" } else { "TLS 1.3, client CertificateVerify" };
   return spaces + spaces + context + "\x00" + transcript_hash;
 }
 
-private fn verify_signature(certificate: String, content: String, signature: String) -> Bool effects {} {
+private fn verify_signature(certificate: String, content: String, signature: String) -> Bool effects {}
+  decreases 2 * text.length(certificate) + 2 * text.length(content) + text.length(signature) + 4294968400;
+{
   return match (x509_rsa.read_certificate_key(certificate)) {
-    Some(key) => match (key) { Public(modulus, exponent) => rsa.verify_pss_sha256(modulus, exponent, content, signature), },
+    Some(key) => match (key) {
+      Public(modulus, exponent) => text.length(modulus) <= 1024 && rsa.verify_pss_sha256(modulus, exponent, content, signature),
+    },
     None => false,
   };
 }
 
 private fn verify_body(certificate: String, content: String, body: String) -> Bool effects {}
+  decreases 2 * text.length(certificate) + 2 * text.length(content) + text.length(body) + 4294968401;
   requires 4 <= text.length(body);
 {
   let limit = text.length(body);
@@ -24,7 +32,9 @@ private fn verify_body(certificate: String, content: String, body: String) -> Bo
 }
 
 // The caller supplies the peer certificate approved by its trust policy.
-fn verify_rsae_sha256(certificate: String, transcript_hash: String, body: String, server: Bool) -> Bool effects {} {
+fn verify_rsae_sha256(certificate: String, transcript_hash: String, body: String, server: Bool) -> Bool effects {}
+  decreases 2 * text.length(certificate) + text.length(body) + 4294968700;
+{
   return text.length(transcript_hash) == 32 && text.length(body) >= 4
   && verify_body(certificate, signed_content(transcript_hash, server), body);
 }
