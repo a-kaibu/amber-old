@@ -44,18 +44,18 @@ with (
     source.write_text(source.read_text().replace("private fn checkout(", "fn checkout("))
     alternate = work / "alternate"
     machine = work / "checkout"
-    oracle = work / "oracle"
+    inventory_oracle = work / "inventory-oracle"
     entry = ("--aot", "--entry", "inventory.checkout", *target)
     run(native, "build", inventory, *entry, "-o", machine)
     run(wasi, "build", inventory, *entry, "-o", alternate)
     assert machine.read_bytes() == alternate.read_bytes()
     assert b"amber-application-v1" not in machine.read_bytes()
-    run(native, "build", inventory, *target, "-o", oracle)
+    run(native, "build", inventory, *target, "-o", inventory_oracle)
     for plan, outcome, writes in [(None, True, 2), ([1], False, 1), ({"write": [2]}, True, 3),
                                   ([3, 2], False, 3), ({"write": [4294967295]}, True, 2)]:
         message = request("inventory.checkout", faults=plan)
         answer = run([machine], request=message)
-        assert answer == run([oracle], request=message)
+        assert answer == run([inventory_oracle], request=message)
         record = json.loads(answer)
         assert record["result"] is outcome and len(record["trace"]) == writes
 
@@ -77,6 +77,7 @@ fn write_and_read(key: Word, value: Word) -> Int effects {Storage}
     products = {name: [work / name] for name in ("read", "write", "write_and_read")}
     for name, product in products.items():
         run(native, "build", source, "--aot", "--entry", name, *target, "-o", *product)
+    oracle = work / "oracle"
     run(native, "build", source, *target, "-o", oracle)
     reader, writer, guaranteed = (products[name] for name in ("read", "write", "write_and_read"))
     state = Path(state_directory) / "state.json"
@@ -94,7 +95,30 @@ fn write_and_read(key: Word, value: Word) -> Int effects {Storage}
     capture = work / "capture.json"
     capture.write_bytes(recorded)
     assert run([oracle], "--replay", capture, request=notice) == recorded
+    assert run(reader, "--replay", capture, request=notice) == recorded
+    run(reader, *options, "--replay", capture, request=notice, error="E_STORAGE")
+    run(reader, "--replay", capture, request=request("read", 11), error="E_REPLAY_MISMATCH")
+    bumped = json.loads(recorded)
+    bumped["initial_storage"].append(["0", "99"])
+    capture.write_text(json.dumps(bumped))
+    run(reader, "--replay", capture, request=notice, error="E_REPLAY_MISMATCH")
+    bumped = json.loads(recorded)
+    bumped["initial_storage"][0][1] = "35"
+    capture.write_text(json.dumps(bumped))
+    run(reader, "--replay", capture, request=notice, error="E_REPLAY_MISMATCH")
     assert state.read_bytes() == raw
+
+    retry = request("inventory.checkout", faults=[2])
+    failure = run([inventory_oracle], request=retry)
+    capture.write_bytes(failure)
+    assert run([machine], "--replay", capture, request=request("inventory.checkout")) == failure
+    assert run([machine], "--replay", capture, request=retry) == failure
+    run([machine], "--replay", capture, request=request("inventory.checkout", faults=[]),
+        error="E_REPLAY_MISMATCH")
+    bumped = json.loads(failure)
+    bumped["trace"][1]["arguments"][1] += 1
+    capture.write_text(json.dumps(bumped))
+    run([machine], "--replay", capture, request=retry, error="E_REPLAY_MISMATCH")
 
     inode = state.stat().st_ino
     run(writer, *options, request=request("write", -11, 34))

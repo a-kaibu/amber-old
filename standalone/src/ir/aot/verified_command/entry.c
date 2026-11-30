@@ -6,6 +6,7 @@ typedef long i64;
 struct cell;
 struct cell_page;
 struct trace_page;
+struct replay;
 struct snapshot {
     char *bytes;
     u64 length;
@@ -28,6 +29,8 @@ struct runtime {
     struct trace_page *first, *last;
     struct cell_page *arena;
     struct cell *cells, *failed_writes;
+    const char *replay_path;
+    struct replay *replay;
     struct storage_file storage;
     u64 time, writes, observed, changed;
     unsigned random;
@@ -99,19 +102,25 @@ __attribute__((noreturn)) static void input_error(void) {
     finish(1);
 }
 
+enum stream_mode { REQUEST, FAULT_PLAN, SNAPSHOT, REPLAY, REPLAY_RESULT };
+
 struct stream {
     char bytes[256];
     const char *memory;
     u64 position, length;
     struct runtime *runtime;
-    int fault;
+    enum stream_mode mode;
 };
 
 __attribute__((noreturn)) static void stream_error(struct stream *stream) {
-    if (stream->memory) {
+    if (stream->mode == SNAPSHOT) {
         FAIL(stream->runtime, "amber: E_STORAGE: expected an amber-storage-v1 snapshot with signed 64-bit entries");
     }
-    if (stream->fault) FAIL(stream->runtime, "amber: E_FAULT_PLAN: expected distinct positive 32-bit write numbers");
+    if (stream->mode == FAULT_PLAN) {
+        FAIL(stream->runtime, "amber: E_FAULT_PLAN: expected distinct positive 32-bit write numbers");
+    }
+    if (stream->mode == REPLAY) FAIL(stream->runtime, "amber: E_REPLAY: invalid or unsupported recording");
+    if (stream->mode == REPLAY_RESULT) FAIL(stream->runtime, "amber: E_REPLAY_MISMATCH: result differs");
     input_error();
 }
 
@@ -236,15 +245,14 @@ static void word(struct stream *stream, const char *expected) {
 
 struct request {
     u64 seed;
-    int trace;
+    int trace, explicit_seed, explicit_faults;
 };
 
-static void read_faults(struct stream *stream);
+static struct cell *read_faults(struct stream *stream);
 
 static void request(struct stream *stream, const char *name, i64 *inputs, u64 arity, struct request *call) {
     int seen = 0;
-    call->seed = 1;
-    call->trace = 0;
+    *call = (struct request){.seed = 1};
     expect(stream, '{');
     do {
         int field = key(stream);
@@ -268,12 +276,14 @@ static void request(struct stream *stream, const char *name, i64 *inputs, u64 ar
                 i64 seed = integer(stream);
                 if (seed > 0xffffffffL) stream_error(stream);
                 call->seed = (u64)seed;
+                call->explicit_seed = 1;
             }
         } else if (field == 8) {
             call->trace = space(stream) == 't';
             word(stream, call->trace ? "true" : "false");
         } else {
-            read_faults(stream);
+            call->explicit_faults = space(stream) != 'n';
+            stream->runtime->failed_writes = read_faults(stream);
         }
         if (space(stream) == '}') break;
         expect(stream, ',');
@@ -300,6 +310,7 @@ static void print_integer(i64 number) {
 }
 
 #include "storage.inc"
+#include "replay_json.inc"
 
 static unsigned shape_count(const unsigned char **descriptor) {
     const unsigned char *p = *descriptor;
@@ -307,12 +318,15 @@ static unsigned shape_count(const unsigned char **descriptor) {
     return (unsigned)p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24;
 }
 
-static const unsigned char *print_value(const unsigned char *descriptor, const i64 *values,
-                                         u64 *position, int active) {
+static const unsigned char *render_result(const unsigned char *descriptor, const i64 *values,
+                                           u64 *position, int active, struct stream *expected) {
     unsigned kind = *descriptor++;
     if (kind == 0 || kind == 1) {
         if (active) {
-            if (kind == 0) print_integer(values[*position]);
+            if (expected) {
+                i64 value = kind == 0 ? integer(expected) : boolean(expected);
+                if (value != values[*position]) stream_error(expected);
+            } else if (kind == 0) print_integer(values[*position]);
             else if (values[*position]) PRINT("true");
             else PRINT("false");
         }
@@ -323,18 +337,28 @@ static const unsigned char *print_value(const unsigned char *descriptor, const i
     if (kind == 2) {
         if (!active || count == 0) {
             u64 stride = 0;
-            if (active) PRINT("\"Items\"");
-            descriptor = print_value(descriptor, values, &stride, 0);
+            if (active) {
+                if (expected) result_tag(expected, "\"Items\"", 7);
+                else PRINT("\"Items\"");
+            }
+            descriptor = render_result(descriptor, values, &stride, 0, 0);
             *position += stride * count;
             return descriptor;
         }
-        PRINT("{\"tag\":\"Items\",\"values\":[");
+        struct stream fields;
+        if (expected) fields = result_fields(expected, "\"Items\"", 7);
+        else PRINT("{\"tag\":\"Items\",\"values\":[");
         const unsigned char *next = descriptor;
         for (unsigned i = 0; i < count; i++) {
-            if (i) PRINT(",");
-            next = print_value(descriptor, values, position, 1);
+            if (i) {
+                if (expected) expect(&fields, ','); else PRINT(",");
+            }
+            next = render_result(descriptor, values, position, 1, expected ? &fields : 0);
         }
-        PRINT("]}");
+        if (expected) {
+            expect(&fields, ']');
+            if (space(&fields) != -1) stream_error(&fields);
+        } else PRINT("]}");
         return next;
     }
     i64 tag = active ? values[*position] : -1;
@@ -346,16 +370,30 @@ static const unsigned char *print_value(const unsigned char *descriptor, const i
         u64 length = 0;
         while (*descriptor++) length++;
         int selected = active && tag == i;
+        struct stream payload;
         if (selected) {
-            if (fields) PRINT("{\"tag\":");
-            write_stdout(name, length);
-            if (fields) PRINT(",\"values\":[");
+            if (expected) {
+                if (fields) payload = result_fields(expected, name, length);
+                else result_tag(expected, name, length);
+            } else {
+                if (fields) PRINT("{\"tag\":");
+                write_stdout(name, length);
+                if (fields) PRINT(",\"values\":[");
+            }
         }
         for (unsigned field = 0; field < fields; field++) {
-            if (selected && field) PRINT(",");
-            descriptor = print_value(descriptor, values, position, selected);
+            if (selected && field) {
+                if (expected) expect(&payload, ','); else PRINT(",");
+            }
+            descriptor = render_result(descriptor, values, position, selected,
+                                       selected && expected ? &payload : 0);
         }
-        if (selected && fields) PRINT("]}");
+        if (selected && fields) {
+            if (expected) {
+                expect(&payload, ']');
+                if (space(&payload) != -1) stream_error(&payload);
+            } else PRINT("]}");
+        }
     }
     return descriptor;
 }
@@ -373,9 +411,11 @@ struct trace_page {
     struct event events[120];
 };
 
-static i64 record(struct runtime *runtime, enum effect effect, i64 value, i64 key, i64 argument) {
+#include "replay.inc"
+
+static i64 append_event(struct runtime *runtime, struct event event) {
     _Static_assert(sizeof(struct trace_page) <= 4096, "trace page exceeds allocation");
-    if (!runtime->trace) return value;
+    if (!runtime->trace) return event.value;
     struct trace_page *last = runtime->last;
     if (!last || last->length == sizeof(last->events) / sizeof(last->events[0])) {
         struct trace_page *next = allocate(runtime, 4096);
@@ -383,8 +423,17 @@ static i64 record(struct runtime *runtime, enum effect effect, i64 value, i64 ke
         else runtime->first = next;
         runtime->last = last = next;
     }
-    last->events[last->length++] = (struct event){effect, value, key, argument};
-    return value;
+    last->events[last->length++] = event;
+    return event.value;
+}
+
+static i64 record(struct runtime *runtime, enum effect effect, i64 value, i64 key, i64 argument) {
+    if (runtime->replay) {
+        const struct event expected = next_event(runtime);
+        if (expected.effect != effect || expected.value != value ||
+            expected.key != key || expected.argument != argument) replay_mismatch(runtime);
+    }
+    return append_event(runtime, (struct event){effect, value, key, argument});
 }
 
 static i64 simulated_clock(struct runtime *runtime) {
@@ -400,6 +449,13 @@ static i64 simulated_random(struct runtime *runtime) {
 }
 
 static i64 wall_clock(struct runtime *runtime) {
+    if (runtime->replay) {
+        const struct event event = next_event(runtime);
+        if (event.effect != CLOCK || event.value < (i64)CLOCK_EPOCH) {
+            FAIL(runtime, "amber: E_REPLAY_CLOCK: missing or invalid wall-clock reading");
+        }
+        return append_event(runtime, event);
+    }
     i64 timestamp[2];
     const i64 status = io(228, 0, (const char *)timestamp, 0); /* clock_gettime(CLOCK_REALTIME) */
     if (status || timestamp[0] < 0) {
@@ -429,6 +485,13 @@ static unsigned random_word(struct runtime *runtime) {
 }
 
 static i64 system_random(struct runtime *runtime) {
+    if (runtime->replay) {
+        const struct event event = next_event(runtime);
+        if (event.effect != RANDOM || event.value < 0 || event.value >= 100) {
+            FAIL(runtime, "amber: E_REPLAY_RANDOM: missing or invalid system random draw");
+        }
+        return append_event(runtime, event);
+    }
     unsigned draw;
     do {
         draw = random_word(runtime);
@@ -438,7 +501,7 @@ static i64 system_random(struct runtime *runtime) {
 
 static i64 storage_load(struct runtime *runtime, i64 key) {
     struct cell *cell = find_cell(runtime->cells, key);
-    if (runtime->trace && cell && cell->initial && !cell->written && !cell->observed) {
+    if ((runtime->trace || runtime->replay) && cell && cell->initial && !cell->written && !cell->observed) {
         cell->observed = 1;
         runtime->observed++;
     }
@@ -504,11 +567,16 @@ static void select_sources(struct runtime *runtime, const u64 *stack) {
             const u64 size = string_length(path);
             if (!size || path[size - 1] == '/') FAIL(runtime, "amber: E_STORAGE: expected a state file path");
             runtime->storage.path = path;
+        } else if (!runtime->replay_path && equal(option, length, "--replay") && index + 1 < argc) {
+            runtime->replay_path = (const char *)stack[++index + 1];
         } else {
             static const char message[] = "amber: E_INPUT: unexpected runtime option\n";
             output(2, message, sizeof(message) - 1);
             finish(1);
         }
+    }
+    if (runtime->storage.path && runtime->replay_path) {
+        FAIL(runtime, "amber: E_STORAGE: --storage and --replay cannot be combined");
     }
     runtime->clock = wall ? wall_clock : simulated_clock;
     runtime->roll = system ? system_random : simulated_random;
@@ -527,10 +595,16 @@ void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *sta
     stream.position = stream.length = 0;
     stream.memory = 0;
     stream.runtime = &runtime;
-    stream.fault = 0;
+    stream.mode = REQUEST;
     i64 inputs[arity ? arity : 1];
     struct request call;
     request(&stream, name, inputs, arity, &call);
+    struct replay replay = {0};
+    if (runtime.replay_path) {
+        load_replay(&runtime, &replay, &call);
+        runtime.clock = replay.wall ? wall_clock : simulated_clock;
+        runtime.roll = replay.system ? system_random : simulated_random;
+    }
     runtime.random = (unsigned)call.seed;
     runtime.trace = call.trace;
     if (runtime.failed_writes && !*layout) {
@@ -541,11 +615,12 @@ void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *sta
     if (!checked(inputs, result, &runtime)) {
         FAIL(&runtime, "amber: E_PRECONDITION: arguments violate the verified input contract");
     }
+    if (runtime.replay) validate_replay(&runtime, call.seed, layout + 1, result);
     if (runtime.storage.path && runtime.changed) storage_commit(&runtime);
     storage_release(&runtime);
     u64 position = 0;
     if (call.trace) PRINT("{\"result\":");
-    print_value(layout + 1, result, &position, 1);
+    render_result(layout + 1, result, &position, 1, 0);
     if (call.trace) {
         PRINT(",\"seed\":");
         print_integer((i64)call.seed);

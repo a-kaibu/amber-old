@@ -226,6 +226,52 @@ fn accept(balance: ledger.Balance, amount: ledger.Amount) -> Bool effects {}
     recording = work / "recording.json"
     recording.write_bytes(live)
     assert invoke([fallback], "--replay", recording, request=request).stdout == live
+    assert invoke([machine], "--replay", recording, request=request).stdout == live
+    reference = invoke([fallback], "--wall-clock", "--system-random", request=request).stdout
+    recording.write_bytes(reference)
+    inherited_seed = b'{"function":"command.attempt","args":[100,25],"trace":true}'
+    assert invoke([machine], "--replay", recording, request=inherited_seed).stdout == reference
+    without_trace = b'{"function":"command.attempt","args":[100,25]}'
+    result_only = invoke([machine], "--replay", recording, request=without_trace).stdout
+    assert json.loads(result_only) == json.loads(reference)["result"]
+    altered_seed = b'{"function":"command.attempt","args":[100,25],"seed":8,"trace":true}'
+    assert b"E_REPLAY_MISMATCH" in invoke(
+        [machine], "--replay", recording, request=altered_seed, success=False,
+    ).stderr
+
+    def reordered(value):
+        if isinstance(value, dict):
+            return {k: reordered(v) for k, v in reversed(list(value.items()))}
+        if isinstance(value, list):
+            return [reordered(v) for v in value]
+        return value
+
+    alternate_encoding = json.dumps(reordered(json.loads(reference)), indent=2)
+    recording.write_text(alternate_encoding.replace('"Paid"', '"Pa\\u0069d"'))
+    assert invoke([machine], "--replay", recording, request=inherited_seed).stdout == reference
+    events = json.loads(reference)["trace"]
+    for path, replacement, error in [
+        (("result", "values", 0, "values", 0), 74, b"E_REPLAY_MISMATCH"),
+        (("trace", 0, "value"), 1, b"E_REPLAY_CLOCK"),
+        (("trace", 1, "value"), 100, b"E_REPLAY_RANDOM"),
+        (("trace",), events[::-1], b"E_REPLAY_CLOCK"),
+        (("trace",), [*events, events[0]], b"E_REPLAY_MISMATCH"),
+        (("trace",), events[:-1], b"E_REPLAY_MISMATCH"),
+        (("result", "values", 0, "tag"), "Declined", b"E_REPLAY_MISMATCH"),
+        (("unsupported",), 1, b"E_REPLAY"),
+    ]:
+        tampered = json.loads(reference)
+        owner = tampered
+        for field in path[:-1]:
+            owner = owner[field]
+        owner[path[-1]] = replacement
+        recording.write_text(json.dumps(tampered))
+        refused = invoke([machine], "--replay", recording, request=inherited_seed, success=False)
+        assert error in refused.stderr and not refused.stdout, refused
+    simulated = invoke([fallback], request=request).stdout
+    recording.write_bytes(simulated)
+    assert invoke([machine], "--replay", recording, "--wall-clock", "--system-random",
+                  request=inherited_seed).stdout == simulated
     invoke(native, "build", billing, "--aot", "--entry", "command.accept", *options, "-o", cross)
     assert invoke([cross], request=b'{"function":"command.accept","args":[100,25]}').stdout == b"true\n"
     invoke(native, "build", billing, "--aot", *entry, *options, "-o", cross)
@@ -246,10 +292,20 @@ fn main() -> Vector<Flag, 2> effects {} {
     invoke(native, "build", source, *options, "-o", fallback)
     request = b'{"function":"main","args":[]}'
     assert invoke([machine], request=request).stdout == invoke([fallback], request=request).stdout
+    request = b'{"function":"main","args":[],"trace":true}'
+    vector = invoke([fallback], request=request).stdout
+    recording.write_bytes(vector)
+    assert invoke([machine], "--replay", recording, request=request).stdout == vector
+    wrong_vector = json.loads(vector)
+    wrong_vector["result"]["values"][1]["values"] = [False]
+    recording.write_text(json.dumps(wrong_vector))
+    refused = invoke([machine], "--replay", recording, request=request, success=False)
+    assert b"E_REPLAY_MISMATCH" in refused.stderr and not refused.stdout
     source.write_text("""module emptyvec layer app;
 fn main() -> Vector<Int, 0> effects {} { return Vector::<Int, 0>.Items(); }
 """)
     invoke(native, "build", source, "--aot", *options, "-o", machine)
+    request = b'{"function":"main","args":[]}'
     assert invoke([machine], request=request).stdout == b'"Items"\n'
 
     effects = "\n".join(f"let seen{index} = sim.now();" for index in range(251))
@@ -265,5 +321,7 @@ fn main() -> Int effects {{Clock, Random}} {{
     expected = invoke([fallback], request=request).stdout
     assert len(json.loads(expected)["trace"]) == 252
     assert invoke([machine], request=request).stdout == expected
+    recording.write_bytes(expected)
+    assert invoke([machine], "--replay", recording, request=request).stdout == expected
 
 print("Amber linked and executed verified JSON commands without embedded IR")

@@ -72,8 +72,10 @@ static struct cell *insert_cell(struct runtime *runtime, struct cell *root, i64 
     return rotate_cell(root, direction);
 }
 
-static void read_faults(struct stream *stream) {
-    stream->fault = 1;
+static struct cell *read_faults(struct stream *stream) {
+    struct cell *faults = 0;
+    const enum stream_mode mode = stream->mode;
+    if (mode == REQUEST) stream->mode = FAULT_PLAN;
     const int first = space(stream);
     if (first == 'n') {
         word(stream, "null");
@@ -91,11 +93,11 @@ static void read_faults(struct stream *stream) {
                 for (;;) {
                     if (!digit(space(stream))) stream_error(stream);
                     const i64 number = integer(stream);
-                    if (number <= 0 || number > 0xffffffffL || find_cell(runtime->failed_writes, number)) {
+                    if (number <= 0 || number > 0xffffffffL || find_cell(faults, number)) {
                         stream_error(stream);
                     }
                     struct cell *cell;
-                    runtime->failed_writes = insert_cell(runtime, runtime->failed_writes, number, &cell);
+                    faults = insert_cell(runtime, faults, number, &cell);
                     if (space(stream) == ']') break;
                     expect(stream, ',');
                 }
@@ -104,7 +106,8 @@ static void read_faults(struct stream *stream) {
         }
         if (object) expect(stream, '}');
     }
-    stream->fault = 0;
+    stream->mode = mode;
+    return faults;
 }
 
 static i64 open_file(const char *path, unsigned flags, unsigned mode) {
@@ -188,25 +191,30 @@ static void storage_lock(struct runtime *runtime) {
     file->pending_owned = 0;
 }
 
-static unsigned file_mode(struct runtime *runtime, i64 fd) {
+__attribute__((noreturn)) static void file_error(struct runtime *runtime, int recording) {
+    if (recording) FAIL(runtime, "amber: E_REPLAY: cannot read a regular recording file");
+    FAIL(runtime, "amber: E_STORAGE: cannot read a regular snapshot file");
+}
+
+static unsigned file_mode(struct runtime *runtime, i64 fd, int recording) {
     /* x86-64 Linux fstat returns st_mode in the low half of the fourth word. */
     u64 status[18];
-    if (syscall3(SYS_FSTAT, (u64)fd, (u64)status, 0) < 0) FAIL(runtime, "amber: E_STORAGE: cannot inspect snapshot");
+    if (syscall3(SYS_FSTAT, (u64)fd, (u64)status, 0) < 0) file_error(runtime, recording);
     const unsigned mode = (unsigned)status[3];
-    if ((mode & 0170000) != 0100000) FAIL(runtime, "amber: E_STORAGE: expected a regular snapshot file");
+    if ((mode & 0170000) != 0100000) file_error(runtime, recording);
     return mode & 07777;
 }
 
-static struct snapshot read_snapshot(struct runtime *runtime) {
-    const i64 fd = open_file(runtime->storage.path, O_NOFOLLOW | O_NONBLOCK, 0);
-    if (fd == -2) return (struct snapshot){0};
-    if (fd < 0) FAIL(runtime, "amber: E_STORAGE: cannot open snapshot");
-    const unsigned mode = file_mode(runtime, fd);
+static struct snapshot read_regular(struct runtime *runtime, const char *path, int recording) {
+    const i64 fd = open_file(path, (recording ? 0 : O_NOFOLLOW) | O_NONBLOCK, 0);
+    if (fd == -2 && !recording) return (struct snapshot){0};
+    if (fd < 0) file_error(runtime, recording);
+    const unsigned mode = file_mode(runtime, fd, recording);
     u64 used = 0, capacity = 4096;
     char *bytes = allocate(runtime, capacity);
     for (;;) {
         if (used == capacity) {
-            if (capacity > (~0UL >> 1)) FAIL(runtime, "amber: E_STORAGE: snapshot is too large");
+            if (capacity > (~0UL >> 1)) file_error(runtime, recording);
             char *more = allocate(runtime, capacity * 2);
             for (u64 i = 0; i < used; i++) more[i] = bytes[i];
             syscall3(SYS_MUNMAP, (u64)bytes, capacity, 0);
@@ -215,7 +223,7 @@ static struct snapshot read_snapshot(struct runtime *runtime) {
         }
         const i64 read = io(0, fd, bytes + used, capacity - used);
         if (read == -4) continue;
-        if (read < 0) FAIL(runtime, "amber: E_STORAGE: cannot read snapshot");
+        if (read < 0) file_error(runtime, recording);
         if (read == 0) break;
         used += (u64)read;
     }
@@ -226,7 +234,8 @@ static struct snapshot read_snapshot(struct runtime *runtime) {
 static i64 snapshot_integer(struct stream *stream) {
     char digits[20];
     const unsigned length = name_token(stream, digits, sizeof(digits));
-    struct stream number = {.memory = digits, .length = length, .runtime = stream->runtime};
+    struct stream number = {.memory = digits, .length = length, .runtime = stream->runtime,
+                            .mode = stream->mode};
     const i64 value = integer(&number);
     char canonical[21];
     char *end = canonical + sizeof(canonical);
@@ -238,8 +247,9 @@ static i64 snapshot_integer(struct stream *stream) {
     return value;
 }
 
-static void parse_entries(struct stream *stream) {
+static u64 parse_entries(struct stream *stream) {
     struct runtime *runtime = stream->runtime;
+    u64 nonzero = 0;
     expect(stream, '[');
     if (space(stream) != ']') {
         for (;;) {
@@ -252,19 +262,22 @@ static void parse_entries(struct stream *stream) {
             struct cell *cell;
             runtime->cells = insert_cell(runtime, runtime->cells, key, &cell);
             cell->initial = cell->value = value;
+            nonzero += value != 0;
             if (space(stream) == ']') break;
             expect(stream, ',');
         }
     }
     expect(stream, ']');
+    return nonzero;
 }
 
 static void storage_open(struct runtime *runtime) {
     storage_lock(runtime);
-    struct snapshot contents = read_snapshot(runtime);
+    struct snapshot contents = read_regular(runtime, runtime->storage.path, 0);
     runtime->storage.original = contents;
     if (!contents.bytes) return;
-    struct stream source = {.memory = contents.bytes, .length = contents.length, .runtime = runtime};
+    struct stream source = {.memory = contents.bytes, .length = contents.length, .runtime = runtime,
+                            .mode = SNAPSHOT};
     int seen = 0;
     expect(&source, '{');
     for (;;) {
@@ -360,7 +373,7 @@ static void storage_commit(struct runtime *runtime) {
     do { synced = syscall3(SYS_FSYNC, (u64)fd, 0, 0); } while (synced == -4);
     if (synced < 0) FAIL(runtime, "amber: E_STORAGE: cannot sync snapshot");
     close_file(fd);
-    const struct snapshot latest = read_snapshot(runtime);
+    const struct snapshot latest = read_regular(runtime, file->path, 0);
     if (!snapshots_match(file->original, latest)) FAIL(runtime, "amber: E_CONCURRENT: storage changed during execution");
     if (syscall3(SYS_RENAME, (u64)file->temporary, (u64)file->path, 0) < 0) {
         FAIL(runtime, "amber: E_STORAGE: cannot replace snapshot");
