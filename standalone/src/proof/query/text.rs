@@ -338,7 +338,62 @@ impl Model {
                 ));
             }
         }
+        if !reads.is_empty() {
+            self.constrain_complete_reads(&lengths, &mut constraints);
+        }
         constraints
+    }
+
+    fn constrain_complete_reads(
+        &self,
+        lengths: &[(&String, &String)],
+        constraints: &mut Vec<String>,
+    ) {
+        let mut positions = BTreeMap::<&str, BTreeMap<usize, &str>>::new();
+        for ((subject, _), read) in &self.reads {
+            if self.observed_identities.contains(subject)
+                && let Ok(position) = read.position.parse::<usize>()
+            {
+                positions
+                    .entry(subject)
+                    .or_default()
+                    .insert(position, &read.byte);
+            }
+        }
+        let prefixes = lengths
+            .iter()
+            .filter_map(|&(name, length)| {
+                let positions = positions.get(name.as_str())?;
+                let bytes = (0..)
+                    .map_while(|position| positions.get(&position).copied())
+                    .collect::<Vec<_>>();
+                (!bytes.is_empty()).then_some((name, length, bytes))
+            })
+            .collect::<Vec<_>>();
+        // A complete sequence of byte reads determines a String's identity.
+        for (i, (name, length, reads)) in prefixes.iter().enumerate() {
+            for (identity, literal) in self.bytes.iter().enumerate() {
+                let size = literal.len();
+                if size == 0 || size > reads.len() {
+                    continue;
+                }
+                let mut equal = format!("(= {length} {size})");
+                for (read, byte) in reads.iter().zip(literal) {
+                    write!(equal, " (= {read} {byte})").expect("writing to String");
+                }
+                constraints.push(format!("(=> (and {equal}) (= {name} {identity}))"));
+            }
+            for (other, other_length, earlier) in &prefixes[..i] {
+                let mut equal = String::new();
+                for (position, (read, previous)) in reads.iter().zip(earlier).enumerate() {
+                    let size = position + 1;
+                    write!(equal, " (= {read} {previous})").expect("writing to String");
+                    constraints.push(format!(
+                        "(=> (and (= {length} {size}) (= {other_length} {size}){equal}) (= {name} {other}))"
+                    ));
+                }
+            }
+        }
     }
 
     fn word(&mut self, parts: Vec<String>) -> String {
@@ -434,7 +489,16 @@ impl Model {
                 lengths_only.insert(term.to_owned(), candidate);
                 continue;
             }
-            while self.literals.contains_key(&candidate) || used.contains(&candidate) {
+            let conflicts =
+                |bytes: &[u8]| self.literals.contains_key(bytes) || used.contains(bytes);
+            if conflicts(&candidate) {
+                for (i, digit) in candidate.iter_mut().enumerate() {
+                    if !positions.is_some_and(|positions| positions.contains_key(&i)) {
+                        *digit = 0;
+                    }
+                }
+            }
+            while conflicts(&candidate) {
                 let mut digits = candidate
                     .iter_mut()
                     .enumerate()
@@ -447,11 +511,11 @@ impl Model {
                     let digit = digits
                         .next()
                         .ok_or("cannot realize String lengths in proof model")?;
-                    if *digit != b'~' {
+                    if *digit != u8::MAX {
                         *digit += 1;
                         break;
                     }
-                    *digit = b' ';
+                    *digit = 0;
                 }
             }
             used.insert(candidate.clone());

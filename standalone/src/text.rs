@@ -1,5 +1,43 @@
+use serde_json::{Value as Json, json};
 use std::fmt::Write;
 use unicode_general_category::{GeneralCategory, get_general_category};
+
+pub(crate) fn from_json(input: Json) -> crate::ir::Answer<Vec<u8>> {
+    let hex = match input {
+        Json::String(value) => return Ok(value.into_bytes()),
+        Json::Object(mut fields) if fields.len() == 1 => match fields.remove("bytes") {
+            Some(Json::String(hex)) => hex,
+            _ => return Err("expected a String or a hexadecimal bytes object".into()),
+        },
+        _ => return Err("expected a String or a hexadecimal bytes object".into()),
+    };
+    let mut pairs = hex.as_bytes().chunks_exact(2);
+    if !pairs.remainder().is_empty() {
+        return Err("expected pairs of hexadecimal digits for String bytes".into());
+    }
+    pairs
+        .by_ref()
+        .map(|pair| {
+            let mut part = pair;
+            read_digits(&mut part, 2, 16)
+                .map(|byte| byte as u8)
+                .ok_or_else(|| "invalid hexadecimal digit in String bytes".into())
+        })
+        .collect()
+}
+
+pub(crate) fn to_json(bytes: &[u8]) -> Json {
+    if let Ok(value) = str::from_utf8(bytes) {
+        return Json::String(value.to_owned());
+    }
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        hex.push(char::from(DIGITS[(byte >> 4) as usize]));
+        hex.push(char::from(DIGITS[(byte & 15) as usize]));
+    }
+    json!({"bytes": hex})
+}
 
 pub fn unquote(bytes: &[u8]) -> Option<Vec<u8>> {
     let body = bytes.strip_prefix(b"\"")?.strip_suffix(b"\"")?;

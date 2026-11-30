@@ -158,6 +158,8 @@ jobs:
         run: |
           set -eu
           python3 standalone/tests/text-length.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Round-trip binary Strings across JSON, proofs and replay
+        run: python3 standalone/tests/binary-json.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Record and replay platform clock and random effects across hosts
         run: |
           set -eu
@@ -807,6 +809,7 @@ jobs:
             PATH= "$amber" build --aot --target "$target" standalone/tests/text.amber -o "build/targets/text-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/text-length.amber -o "build/targets/text-length-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/text-access.amber -o "build/targets/text-access-$name"
+            PATH= "$amber" build --aot --target "$target" standalone/tests/binary-json.amber -o "build/targets/binary-json-$name"
             PATH= "$amber" build --aot --target "$target" standalone/tests/native_division.amber -o "build/targets/division-$name"
           done
           PATH= "$amber" build --target wasm32-wasi "$source" -o build/targets/wasi.wasm
@@ -1581,6 +1584,7 @@ jobs:
           codesign --verify --strict --verbose=2 build/targets/text-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/text-length-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/text-access-aarch64-macos
+          codesign --verify --strict --verbose=2 build/targets/binary-json-aarch64-macos
           codesign --verify --strict --verbose=2 build/targets/division-aarch64-macos
       - name: Run the native executable with no toolchain on PATH
         if: runner.os != 'Windows'
@@ -1600,6 +1604,9 @@ jobs:
           chmod +x "$output"
           test "$(printf '%s' '{"function":"take","args":["AB",1,2]}' | PATH= "$output")" = '"B"'
           test "$(printf '%s' '{"function":"limited","args":[64]}' | PATH= "$output")" = 64
+          output="build/targets/binary-json-${{ matrix.artifact }}"
+          chmod +x "$output"
+          test "$(printf '%s' '{"function":"identity","args":[{"bytes":"80FF00"}]}' | PATH= "$output")" = '{"bytes":"80ff00"}'
       - name: Run the Windows executable with no toolchain on PATH
         if: runner.os == 'Windows'
         shell: pwsh
@@ -1619,6 +1626,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $value -ne '"B"') { exit 1 }
           $value = '{"function":"limited","args":[64]}' | & $output
           if ($LASTEXITCODE -ne 0 -or $value -ne '64') { exit 1 }
+          $output = Join-Path $PWD "build/targets/binary-json-${{ matrix.artifact }}"
+          $value = '{"function":"identity","args":[{"bytes":"80FF00"}]}' | & $output
+          if ($LASTEXITCODE -ne 0 -or $value -ne '{"bytes":"80ff00"}') { exit 1 }
 
   standalone-browser:
     runs-on: ubuntu-latest
@@ -1658,7 +1668,8 @@ jobs:
           PATH= "$amber" link-compiler build/browser-test/compiler.amber "$browser" build/browser-test/linked.wasm --aot
           cmp "$browser" build/browser-test/linked.wasm
           PATH= "$amber" link-compiler standalone/tests/browser-solver.amber "$browser" build/browser-test/solver.wasm --aot
-          PATH= "$host" standalone/tests/browser.mjs build/browser-test/linked.wasm build/browser-test/compiler.amber build/browser-test/native.ir build/browser-test/solver.wasm
+          PATH= "$amber" build --aot --target wasm32-browser standalone/tests/binary-json.amber -o build/browser-test/binary-json.wasm
+          PATH= "$host" standalone/tests/browser.mjs build/browser-test/linked.wasm build/browser-test/compiler.amber build/browser-test/native.ir build/browser-test/solver.wasm build/browser-test/binary-json.wasm
           PATH= "$amber" self-compile build/browser-test/compiler.amber build/browser-test/compiler-aot.wasm --aot --target wasm32-browser
           PATH= "$host" standalone/tests/browser-command.mjs build/browser-test/compiler-aot.wasm <build/browser-test/compiler.amber >build/browser-test/direct.ir
           cmp build/browser-test/native.ir build/browser-test/direct.ir

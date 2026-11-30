@@ -483,7 +483,7 @@ fn decode(input: Json, layout: &Layout) -> Answer<Value> {
                 .map(Value::Int)
                 .map_err(|_| "expected an Int".into()),
             (Json::Bool(value), "Bool") => Ok(Value::Bool(value)),
-            (Json::String(value), "String") => Ok(Value::Text(value.into_bytes().into())),
+            (value, "String") => Ok(Value::Text(crate::text::from_json(value)?.into())),
             _ => Err(format!("expected {sort}")),
         },
         Layout::Enum { variants } => {
@@ -544,9 +544,7 @@ fn encode(value: Value, layout: &Layout) -> Answer<Json> {
             serde_json::from_str(&value.to_string()).map_err(|error| error.to_string())
         }
         (Value::Text(value), Layout::Scalar(sort)) if sort == "String" => {
-            let value =
-                str::from_utf8(&value).map_err(|_| "String result is not valid UTF-8 JSON")?;
-            Ok(Json::String(value.to_owned()))
+            Ok(crate::text::to_json(&value))
         }
         (Value::Variant(symbol, fields), Layout::Enum { variants }) => {
             let (tag, constructor) = variants

@@ -64,7 +64,7 @@ func executeSimulation(fn SimulationEntry, args Arguments, seed uint32, faults *
 }
 
 func makeRecording(result any, seed uint32, sim *Simulation) simulationRecordingValue {
-	return simulationRecordingValue{result, seed, sim.Trace(), sim.faults}
+	return simulationRecordingValue{jsonText(result), seed, sim.Trace(), sim.faults}
 }
 
 func NewSimulation(seed uint32) *Simulation {

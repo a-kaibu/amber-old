@@ -1,0 +1,50 @@
+module byte_json layer app;
+
+enum Envelope {
+    Packet(Pair<String, Vector<Option<String>, 2>>),
+    Empty,
+}
+
+fn identity(value: String) -> String effects {}
+    ensures result == value;
+{
+    return value;
+}
+
+fn fragment(value: String, count: Int) -> String effects {}
+    requires count >= 0 && count <= text.length(value);
+    ensures text.length(result) == count;
+{
+    return text.slice(value, 0, count);
+}
+
+fn packet(value: String, remainder: String) -> Envelope effects {} {
+    let entries = Vector::<Option<String>, 2>.Items(Option::<String>.Some(remainder), Option::<String>.None);
+    return Envelope.Packet(Pair::<String, Vector<Option<String>, 2>>.Both(value, entries));
+}
+
+fn forward(value: Envelope) -> Envelope effects {}
+    ensures result == value;
+{
+    return value;
+}
+
+fn restricted(value: String) -> Int effects {}
+    requires value == "\x80\xff\x00";
+    ensures result >= 0;
+{
+    return 0;
+}
+
+fn several_results() -> String effects {}
+    ensures text.length(result) == 1 && text.byte(result, 0) >= 128;
+{
+    return "\xff";
+}
+
+fn one_byte_equal(left: String, right: String) -> Bool effects {}
+    requires text.length(left) == 1 && text.length(right) == 1;
+    ensures result == (text.byte(left, 0) == text.byte(right, 0));
+{
+    return left == right;
+}

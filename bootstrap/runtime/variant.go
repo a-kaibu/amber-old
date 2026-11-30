@@ -62,10 +62,14 @@ func (v Variant) MarshalJSON() ([]byte, error) {
 	if len(v.fields) == 0 {
 		return json.Marshal(v.tag)
 	}
+	fields := make([]any, len(v.fields))
+	for i, field := range v.fields {
+		fields[i] = jsonText(field)
+	}
 	return json.Marshal(struct {
 		Tag    string `json:"tag"`
 		Values []any  `json:"values"`
-	}{v.tag, v.fields})
+	}{v.tag, fields})
 }
 
 func ReadVariant(values Arguments, index int, kind string, decode func(string, Arguments) Variant) Variant {

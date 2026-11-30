@@ -83,7 +83,11 @@ fn model_text(source: String, at: Int) -> ModelValue effects {} {
     if size >= 2 && text.byte(atom.json, 0) == 34 && text.byte(atom.json, size - 1) == 34 && text.byte(atom.json, 1) != 64 {
         let pairs = binary_division(size - 2, 2, 1);
         if pairs.remainder != 0 { return new ModelValue(text.fail("invalid Amber String in solver model"), atom.next_offset); }
-        let spelling = text.quote(model_text_bytes(atom.json, 1, pairs.quotient));
+        let bytes = model_text_bytes(atom.json, 1, pairs.quotient);
+        let spelling = text.quote(bytes);
+        if model_has_binary_escape(spelling, 1) {
+            return new ModelValue(model_json_bytes(bytes), atom.next_offset);
+        }
         return new ModelValue(three("\"", model_json_text(spelling, 1), "\""), atom.next_offset);
     }
     if size < 7 || !same(text.slice(atom.json, 0, 2), "\"@") || text.byte(atom.json, size - 1) != 34 {
@@ -94,7 +98,31 @@ fn model_text(source: String, at: Int) -> ModelValue effects {} {
         return new ModelValue(text.fail("invalid Amber String in solver model"), atom.next_offset);
     }
     let spelling = smt_text_unhex(atom.json, 2, pairs.quotient);
+    if model_has_binary_escape(spelling, 1) {
+        let encoded = proof_text_bytes(spelling, 1, text.length(spelling) - 1);
+        let count = binary_division(text.length(encoded), 2, 1).quotient;
+        return new ModelValue(model_json_bytes(model_text_bytes(encoded, 0, count)), atom.next_offset);
+    }
     return new ModelValue(three("\"", model_json_text(spelling, 1), "\""), atom.next_offset);
+}
+
+fn model_json_bytes(bytes: String) -> String effects {} {
+    return three("{\"bytes\":\"", smt_text_hex(bytes, 0, text.length(bytes)), "\"}");
+}
+
+fn model_has_binary_escape(spelling: String, at: Int) -> Bool effects {} {
+    let escape = until_byte(spelling, at, 92);
+    if escape >= text.length(spelling) - 1 { return false; }
+    let kind = text.byte(spelling, escape + 1);
+    // The canonical literal writes invalid UTF-8 bytes as \x escapes above 127.
+    if kind == 120 {
+        if model_hex_number(spelling, escape + 2, 2) >= 128 { return true; }
+        return model_has_binary_escape(spelling, escape + 4);
+    }
+    if kind == 117 || kind == 85 {
+        return model_has_binary_escape(spelling, escape + 2 + proof_text_escape_width(kind));
+    }
+    return model_has_binary_escape(spelling, escape + 2);
 }
 
 fn model_text_bytes(data: String, at: Int, length: Int) -> String effects {} {
@@ -138,8 +166,6 @@ fn model_json_escape(spelling: String, at: Int, escape: Int) -> String effects {
     if escape == 97 { return pair("\\u0007", model_json_text(spelling, at + 2)); }
     if escape == 118 { return pair("\\u000b", model_json_text(spelling, at + 2)); }
     if escape == 120 {
-        let byte = model_hex_number(spelling, at + 2, 2);
-        if byte >= 128 { return text.fail("solver model String is not valid UTF-8 JSON"); }
         return three("\\u00", text.slice(spelling, at + 2, at + 4), model_json_text(spelling, at + 4));
     }
     if escape == 117 { return pair(text.slice(spelling, at, at + 6), model_json_text(spelling, at + 6)); }

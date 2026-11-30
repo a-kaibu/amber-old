@@ -350,12 +350,10 @@ pub fn counterexample(message: &str) -> Option<BTreeMap<&str, serde_json::Value>
                 serde_json::from_str(&number.to_string()).ok()?
             }
             ("String", Expr::Atom(token)) => {
-                let Some(value) =
-                    query::text::decode(token).and_then(|bytes| String::from_utf8(bytes).ok())
-                else {
+                let Some(value) = query::text::decode(token) else {
                     continue;
                 };
-                serde_json::Value::String(value)
+                crate::text::to_json(&value)
             }
             _ => continue,
         };

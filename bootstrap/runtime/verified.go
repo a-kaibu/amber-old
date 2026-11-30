@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 type CheckedEntry func([]json.RawMessage) any
@@ -152,8 +154,26 @@ func ReadBool(values Arguments, index int) Bool {
 func ReadString(values Arguments, index int) String {
 	raw := bytes.TrimSpace(values[index])
 	var value string
-	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &value) != nil {
-		Fail(fmt.Sprintf("argument %d must be String", index+1))
+	if len(raw) != 0 && raw[0] == '"' && json.Unmarshal(raw, &value) == nil {
+		return value
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil && len(fields) == 1 {
+		encoded := bytes.TrimSpace(fields["bytes"])
+		if len(encoded) != 0 && encoded[0] == '"' && json.Unmarshal(encoded, &value) == nil {
+			if decoded, err := hex.DecodeString(value); err == nil {
+				return string(decoded)
+			}
+		}
+	}
+	return Fail(fmt.Sprintf("argument %d must be a String or a hexadecimal bytes object", index+1))
+}
+
+func jsonText(value any) any {
+	if text, ok := value.(String); ok && !utf8.ValidString(text) {
+		return struct {
+			Bytes string `json:"bytes"`
+		}{hex.EncodeToString([]byte(text))}
 	}
 	return value
 }
@@ -221,7 +241,7 @@ func runSimulationMain(program simulationProgram) {
 }
 
 func simulationJSON(result any) string {
-	value, err := json.Marshal(result)
+	value, err := json.Marshal(jsonText(result))
 	if err != nil {
 		return Fail(fmt.Sprintf("could not encode result: %v", err))
 	}

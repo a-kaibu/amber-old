@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createBrowserCompiler } from '../browser.mjs';
 
-const [wasm, source, expected, solverFixture] = process.argv.slice(2);
+const [wasm, source, expected, solverFixture, binaryFixture] = process.argv.slice(2);
 const [module, program, reference] = await Promise.all([
   readFile(wasm),
   readFile(source, 'utf8'),
@@ -41,4 +41,17 @@ if (solverFixture) {
   assert.equal(calls, 4);
   const withoutSolver = await createBrowserCompiler(fixture);
   await assert.rejects(withoutSolver('compile', 'source'), /SMT solver is unavailable/);
+}
+
+if (binaryFixture) {
+  const run = await createBrowserCompiler(await readFile(binaryFixture));
+  const request = JSON.stringify({
+    function: 'identity', args: [{ bytes: '80FF00' }], trace: true,
+  });
+  const recording = await run('application', request);
+  assert.deepEqual(JSON.parse(recording).result, { bytes: '80ff00' });
+  assert.deepEqual(JSON.parse(await run('application', request, recording)), JSON.parse(recording));
+  assert.deepEqual(JSON.parse(await run('application', JSON.stringify({
+    function: 'fragment', args: ['雪', 1],
+  }))), { bytes: 'e9' });
 }
