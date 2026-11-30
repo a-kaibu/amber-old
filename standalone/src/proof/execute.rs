@@ -23,7 +23,7 @@ pub(crate) use command_runtime::run as run_aot_command;
     target_os = "unknown"
 ))]
 pub(crate) use command_runtime::run_browser as run_browser_command;
-pub(crate) use direct::{VerifiedApplication, VerifiedCommand};
+pub(crate) use direct::{STATUS_COMMAND, VerifiedApplication, VerifiedCommand};
 pub use simulation::{Clock, EffectSources, FaultPlan, Random, Recording, Storage};
 pub use tests::{TestRecording, TestReport};
 

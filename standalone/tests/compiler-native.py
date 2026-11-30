@@ -124,4 +124,10 @@ fn main(balance: Amount, amount: Amount, label: String) -> Payment effects {Rand
     assert run(payment, data=b'{"function":"ledger.debit","args":[100,25]}') == b"75\n"
     assert run(payment, "--replay", record, data=data) == trace
 
+    aggregate.write_text("""module status layer app;
+fn main() -> Bool effects {Storage} requires state(1) == 0;
+{ return sim.save(1, 75); }
+""")
+    assert run(build(aggregate)) == b""
+
 print(f"{target} compiler self-linked and matched proof checking, replay and application code generation")

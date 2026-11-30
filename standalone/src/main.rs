@@ -39,7 +39,7 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     #[cfg(feature = "command-runtime")]
-    let outcome = proof::run_aot_command().map(|()| true);
+    let outcome = proof::run_aot_command();
     #[cfg(not(feature = "command-runtime"))]
     let outcome = seed::embedded().and_then(|bytes| {
         if application::is_application(bytes) {

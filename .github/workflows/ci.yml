@@ -949,6 +949,11 @@ jobs:
           python3 standalone/tests/application-commands.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Run effectful AOT status entries and enforce their contracts
+        run: |
+          python3 standalone/tests/status-command.py \
+            standalone/target/release/amber-standalone \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Replay native and WASI Preview 3 AOT scheduling
         run: |
           python3 standalone/tests/schedule-command.py \

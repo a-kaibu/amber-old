@@ -174,9 +174,19 @@ fn run_command(mode: u32, input: &[u8], replay: &[u8]) -> Answer<Value> {
     if mode != 3 {
         return Err("this Amber runtime only runs linked applications".into());
     }
-    let bytes = crate::proof::run_browser_command(input, replay)?;
-    let output = String::from_utf8(bytes).map_err(|_| "Amber application output is not UTF-8")?;
+    let execution = crate::proof::run_browser_command(input, replay)?;
+    if !execution.success {
+        return Err("Amber application returned false".into());
+    }
+    let output =
+        String::from_utf8(execution.output).map_err(|_| "Amber application output is not UTF-8")?;
     Ok(json!({ "output": output }))
+}
+
+#[cfg(feature = "command-runtime")]
+#[unsafe(no_mangle)]
+extern "C" fn amber_browser_status() -> i32 {
+    i32::from(crate::proof::run_browser_command(&[], &[]).is_ok_and(|execution| execution.success))
 }
 
 fn response(result: Answer<Value>) -> u64 {

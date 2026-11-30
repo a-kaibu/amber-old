@@ -18,7 +18,7 @@ pub use execute::{
     Clock, EffectSources, Executable, FaultPlan, Random, Recording, Run, Storage, TestRecording,
     TestReport,
 };
-pub(crate) use execute::{VerifiedApplication, VerifiedCommand};
+pub(crate) use execute::{STATUS_COMMAND, VerifiedApplication, VerifiedCommand};
 pub(crate) use query::text::encode as text_literal;
 
 use crate::ir::{Answer, Program};

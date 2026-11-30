@@ -1,6 +1,8 @@
 use super::direct::ForeignCall;
 #[cfg(feature = "command-runtime")]
-use super::direct::{APPLICATION_COMMANDS, ApplicationDescriptor, CommandDescriptor};
+use super::direct::{
+    APPLICATION_COMMANDS, ApplicationDescriptor, CommandDescriptor, STATUS_COMMAND,
+};
 use foreign::Pending;
 mod bytes;
 #[cfg(feature = "compiler-runtime")]
@@ -15,7 +17,7 @@ use super::simulation::{EffectSources, FaultPlan, Simulation, Storage};
 #[cfg(feature = "command-runtime")]
 use super::{Json, decode, encode, evaluate, parse_term};
 #[cfg(feature = "command-runtime")]
-use crate::application::{Options, Request};
+use crate::application::{Execution, Options, Request};
 use crate::ir::command_arithmetic::Arithmetic;
 #[cfg(feature = "command-runtime")]
 use crate::ir::command_text::BYTE_COMMAND;
@@ -46,14 +48,17 @@ fn metadata() -> Vec<u8> {
 }
 
 #[cfg(feature = "command-runtime")]
-pub(crate) fn run() -> Answer<()> {
+pub(crate) fn run() -> Answer<bool> {
     let bytes = metadata();
-    let output = if let Some(bytes) = bytes.strip_prefix(BYTE_COMMAND) {
+    let execution = if let Some(bytes) = bytes.strip_prefix(BYTE_COMMAND) {
         if std::env::args_os().len() != 1 {
             return Err("byte commands take input from stdin".into());
         }
         let descriptor = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-        bytes::run(descriptor, &read_input()?)?
+        Execution {
+            output: bytes::run(descriptor, &read_input()?)?,
+            success: true,
+        }
     } else {
         let options = std::env::args_os()
             .skip(1)
@@ -63,9 +68,12 @@ pub(crate) fn run() -> Answer<()> {
         if options.storage.is_some() && options.replay.is_some() {
             return Err("E_STORAGE: --storage and --replay cannot be combined".into());
         }
-        let input = read_input()?;
-        let request = request(&input)?;
-        run_json(&bytes, request, options, || {
+        let input = if bytes.starts_with(STATUS_COMMAND) {
+            Vec::new()
+        } else {
+            read_input()?
+        };
+        run_command(&bytes, &input, options, || {
             options
                 .replay
                 .map(|path| Recording::parse(&crate::read(path)?))
@@ -73,8 +81,9 @@ pub(crate) fn run() -> Answer<()> {
         })?
     };
     io::stdout()
-        .write_all(&output)
-        .map_err(|error| error.to_string())
+        .write_all(&execution.output)
+        .map_err(|error| error.to_string())?;
+    Ok(execution.success)
 }
 
 #[cfg(all(
@@ -82,17 +91,19 @@ pub(crate) fn run() -> Answer<()> {
     feature = "browser",
     target_os = "unknown"
 ))]
-pub(crate) fn run_browser(input: &[u8], replay: &[u8]) -> Answer<Vec<u8>> {
+pub(crate) fn run_browser(input: &[u8], replay: &[u8]) -> Answer<Execution> {
     let bytes = metadata();
     if let Some(body) = bytes.strip_prefix(BYTE_COMMAND) {
         if !replay.is_empty() {
             return Err("E_REPLAY: byte commands do not use recordings".into());
         }
         let descriptor = serde_json::from_slice(body).map_err(|error| error.to_string())?;
-        return bytes::run(descriptor, input);
+        return Ok(Execution {
+            output: bytes::run(descriptor, input)?,
+            success: true,
+        });
     }
-    let request = request(input)?;
-    run_json(&bytes, request, Options::default(), || {
+    run_command(&bytes, input, Options::default(), || {
         (!replay.is_empty())
             .then(|| Recording::parse(replay))
             .transpose()
@@ -106,24 +117,44 @@ fn request(input: &[u8]) -> Answer<Request> {
 }
 
 #[cfg(feature = "command-runtime")]
-fn run_json(
+fn run_command(
     descriptor: &[u8],
-    request: Request,
+    input: &[u8],
     options: Options<'_>,
     load_replay: impl FnOnce() -> Answer<Option<Recording>>,
-) -> Answer<Vec<u8>> {
-    let descriptor: CommandDescriptor =
-        if let Some(bytes) = descriptor.strip_prefix(APPLICATION_COMMANDS) {
-            let application: ApplicationDescriptor =
-                serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-            application.select(request.function.clone())?
+) -> Answer<Execution> {
+    let (descriptor, request): (CommandDescriptor, Option<Request>) =
+        if let Some(body) = descriptor.strip_prefix(STATUS_COMMAND) {
+            (
+                serde_json::from_slice(body).map_err(|error| error.to_string())?,
+                None,
+            )
         } else {
-            serde_json::from_slice(descriptor).map_err(|error| error.to_string())?
+            let request = request(input)?;
+            let descriptor = if let Some(bytes) = descriptor.strip_prefix(APPLICATION_COMMANDS) {
+                let application: ApplicationDescriptor =
+                    serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+                application.select(request.function.clone())?
+            } else {
+                serde_json::from_slice(descriptor).map_err(|error| error.to_string())?
+            };
+            if request.function != descriptor.name {
+                return Err(format!("E_INPUT: expected the command {}", descriptor.name));
+            }
+            (descriptor, Some(request))
         };
-    if request.function != descriptor.name {
-        return Err(format!("E_INPUT: expected the command {}", descriptor.name));
-    }
-    let arguments = request.args.unwrap_or_default();
+    let status = request.is_none();
+    let (arguments, seed, faults, trace) = request.map_or_else(
+        || (Vec::new(), None, None, false),
+        |request| {
+            (
+                request.args.unwrap_or_default(),
+                request.seed,
+                request.faults,
+                request.trace,
+            )
+        },
+    );
     if arguments.len() != descriptor.arity {
         return Err(format!("E_INPUT: expected {} arguments", descriptor.arity));
     }
@@ -151,12 +182,10 @@ fn run_json(
             .collect::<Answer<Vec<_>>>()?
     };
     let replay = load_replay()?;
-    let seed = request
-        .seed
+    let seed = seed
         .or_else(|| replay.as_ref().map(|record| record.seed))
         .unwrap_or(1);
-    let faults = request
-        .faults
+    let faults = faults
         .map(FaultPlan::parse)
         .transpose()?
         .or_else(|| replay.as_ref().map(|record| record.faults.clone()))
@@ -180,14 +209,27 @@ fn run_json(
     } else {
         execute(Storage::default())?.0
     };
-    let mut bytes = if request.trace {
+    if status {
+        let success = recording
+            .result()
+            .as_bool()
+            .ok_or("expected a Bool application status")?;
+        return Ok(Execution {
+            output: Vec::new(),
+            success,
+        });
+    }
+    let mut bytes = if trace {
         serde_json::to_vec(&recording)
     } else {
         serde_json::to_vec(recording.result())
     }
     .map_err(|error| error.to_string())?;
     bytes.push(b'\n');
-    Ok(bytes)
+    Ok(Execution {
+        output: bytes,
+        success: true,
+    })
 }
 
 #[cfg(feature = "command-runtime")]

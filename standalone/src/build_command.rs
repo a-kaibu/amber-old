@@ -243,17 +243,18 @@ impl Codegen<'_> {
         let direct = || match image {
             Image::Basic(executable) => executable.emit_aot(target, compiler, artifacts.as_ref()),
             Image::Verified(executable) => {
+                if self.entry.is_none()
+                    && let Some(artifact) =
+                        executable.verified_status(target, compiler, artifacts.as_ref())?
+                {
+                    return Ok(artifact);
+                }
                 let artifact = if self.aot_only {
                     executable.verified_command(target, self.entry, compiler, artifacts.as_ref())
                 } else {
                     executable.verified_application(target, compiler, artifacts.as_ref())
                 }?;
-                if let Some(artifact) = artifact {
-                    return Ok(artifact);
-                }
-                executable
-                    .direct_program()?
-                    .emit_aot(target, compiler, artifacts.as_ref())
+                artifact.ok_or_else(|| "E_AOT_ENTRY: no runnable public functions".into())
             }
         };
         let artifact = match (&artifacts, self.template) {

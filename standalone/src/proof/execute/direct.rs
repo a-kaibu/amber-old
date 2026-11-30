@@ -21,6 +21,7 @@ pub(super) use foreign::ForeignCall;
 mod parallel;
 
 pub(super) const APPLICATION_COMMANDS: &[u8] = b"amber-compiled-commands-v1\n";
+pub(crate) const STATUS_COMMAND: &[u8] = b"amber-status-command-v1\n";
 
 pub(crate) struct VerifiedApplication {
     pub imports: BTreeSet<CommandImport>,
@@ -122,6 +123,7 @@ pub(crate) struct VerifiedCommand<'a> {
     precise_inputs: Option<Vec<Layout>>,
     input_domain: Option<InputDomain>,
     foreign: Vec<ForeignCall>,
+    status: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -157,32 +159,66 @@ impl VerifiedCommand<'_> {
         integer_constants: Option<&[String]>,
         text_constants: &[Vec<u8>],
     ) -> Answer<Vec<u8>> {
-        serde_json::to_vec(&CommandDescriptor {
-            name: self.name.to_owned(),
-            arity: self.arity,
-            words,
-            output: self.layout.clone(),
-            guard: self.guard.as_ref().map(|guard| {
-                guard
-                    .branches
-                    .iter()
-                    .map(|branch| branch.rows.clone())
-                    .collect()
-            }),
-            fault_safe: self.fault_safe,
-            integer_constants: integer_constants.map(<[String]>::to_vec),
-            text_constants: text_constants.to_vec(),
-            precise_inputs: self.precise_inputs.clone(),
-            input_domain: self.input_domain.clone(),
-            foreign: self.foreign.clone(),
-            #[cfg(feature = "command-runtime")]
-            dispatch: None,
-        })
-        .map_err(|error| error.to_string())
+        let mut bytes = if self.status {
+            STATUS_COMMAND.to_vec()
+        } else {
+            Vec::new()
+        };
+        serde_json::to_writer(
+            &mut bytes,
+            &CommandDescriptor {
+                name: self.name.to_owned(),
+                arity: self.arity,
+                words,
+                output: self.layout.clone(),
+                guard: self.guard.as_ref().map(|guard| {
+                    guard
+                        .branches
+                        .iter()
+                        .map(|branch| branch.rows.clone())
+                        .collect()
+                }),
+                fault_safe: self.fault_safe,
+                integer_constants: integer_constants.map(<[String]>::to_vec),
+                text_constants: text_constants.to_vec(),
+                precise_inputs: self.precise_inputs.clone(),
+                input_domain: self.input_domain.clone(),
+                foreign: self.foreign.clone(),
+                #[cfg(feature = "command-runtime")]
+                dispatch: None,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(bytes)
     }
 }
 
 impl Executable {
+    pub(crate) fn verified_status(
+        &self,
+        target: &str,
+        compiler: &Program,
+        cache: Option<&Cache<'_>>,
+    ) -> Answer<Option<Vec<u8>>> {
+        let Some((entry, main)) = self.main_function().ok().flatten() else {
+            return Ok(None);
+        };
+        if !main.parameters.is_empty() || main.layout != bool_layout() {
+            return Ok(None);
+        }
+        if main.effects.is_empty()
+            && main.domain == "true"
+            && main.requires == Json::Bool(true)
+            && let Ok(artifact) = Lower::new(&self.0, entry, None, false)
+                .program()
+                .and_then(|lowered| lowered.program.emit_aot(target, compiler, cache))
+        {
+            return Ok(Some(artifact));
+        }
+        self.compile_command((entry, main), target, true, compiler, cache)
+            .map(Some)
+    }
+
     pub(crate) fn verified_application(
         &self,
         target: &str,
@@ -276,15 +312,6 @@ impl Executable {
         let Some((entry, main)) = choice else {
             return self.verified_application(target, compiler, cache);
         };
-        let has_foreign =
-            main.foreign.is_some() || main.effects.iter().any(|effect| effect == "Foreign");
-        if !has_foreign
-            && selected.is_none()
-            && main.parameters.is_empty()
-            && main.layout == bool_layout()
-        {
-            return Ok(None);
-        }
         let name = main.label.as_deref().ok_or("missing command name")?;
         if selected.is_none()
             && self
@@ -296,12 +323,28 @@ impl Executable {
         {
             return self.verified_application(target, compiler, cache);
         }
+        self.compile_command((entry, main), target, false, compiler, cache)
+            .map(Some)
+    }
+
+    fn compile_command(
+        &self,
+        (entry, main): (&str, &Function),
+        target: &str,
+        status: bool,
+        compiler: &Program,
+        cache: Option<&Cache<'_>>,
+    ) -> Answer<Vec<u8>> {
+        let name = main.label.as_deref().ok_or("missing command name")?;
+        let has_foreign =
+            main.foreign.is_some() || main.effects.iter().any(|effect| effect == "Foreign");
         let inputs = main
             .parameters
             .iter()
             .map(|parameter| parameter.layout.clone())
             .collect::<Vec<_>>();
-        let mut precise = target == "wasm32-browser"
+        let mut precise = status
+            || target == "wasm32-browser"
             || has_foreign
             || inputs.iter().any(|layout| *layout != int_layout())
             || uses_text(&main.requires);
@@ -344,22 +387,9 @@ impl Executable {
             precise_inputs: precise.then_some(inputs),
             input_domain: precise.then(|| InputDomain::for_function(main)),
             foreign,
+            status,
         };
-        program
-            .emit_verified_command(target, &command, compiler, cache)
-            .map(Some)
-    }
-
-    pub fn direct_program(&self) -> Answer<Program> {
-        let (entry, main) = self
-            .main_function()?
-            .ok_or("a verified AOT project needs a public main() -> Bool")?;
-        if !main.parameters.is_empty() || main.layout != bool_layout() {
-            return Err("a verified AOT project needs a public main() -> Bool".into());
-        }
-        Lower::new(&self.0, entry, None, false)
-            .program()
-            .map(|lowered| lowered.program)
+        program.emit_verified_command(target, &command, compiler, cache)
     }
 }
 

@@ -1,5 +1,6 @@
 use super::{Answer, Encoder, sleb, ssa, uleb, wasm_code};
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD, CommandImport};
+use crate::proof::STATUS_COMMAND;
 use crate::wasm_format::{section, unsigned};
 use std::collections::BTreeMap;
 
@@ -31,6 +32,11 @@ pub(in crate::ir) fn emit_browser(
         return Err("the standalone browser command runner must have no imports".into());
     }
     let exports = exports(contents(&core, 7))?;
+    if descriptor.starts_with(STATUS_COMMAND)
+        && !exports.contains_key(b"amber_browser_status".as_slice())
+    {
+        return Err("the browser command runner has no status entry".into());
+    }
     let invoke = *exports
         .get(b"amber_invoke".as_slice())
         .ok_or("the browser command runner has no Amber link slots")?;
@@ -216,7 +222,9 @@ fn link(
                 output.extend([0x7f, 1, 0x41, 0, 0x0b]); // mutable i32 context pointer
                 output
             }
-            7 if exports.contains_key(b"amber_browser_start".as_slice()) => browser_exports(bytes)?,
+            7 if exports.contains_key(b"amber_browser_start".as_slice()) => {
+                browser_exports(bytes, descriptor.starts_with(STATUS_COMMAND))?
+            }
             10 => {
                 write_section(&mut output, 12, &data_count_section);
                 write_section(&mut output, 10, &code);
@@ -383,21 +391,31 @@ fn imported_functions(bytes: &[u8]) -> Answer<usize> {
     Ok(count)
 }
 
-fn browser_exports(bytes: &[u8]) -> Answer<Vec<u8>> {
+fn browser_exports(bytes: &[u8], status: bool) -> Answer<Vec<u8>> {
     let (count, mut remaining) = vector(bytes)?;
     let mut public = Vec::new();
     let mut kept = 0;
     for _ in 0..count {
         let entry = remaining;
         let name = sized(&mut remaining)?;
+        let payload = remaining;
         remaining = remaining.get(1..).ok_or("missing Wasm export kind")?;
         unsigned(&mut remaining).ok_or("invalid Wasm export index")?;
-        if !matches!(
-            name,
-            b"amber_invoke" | b"amber_metadata" | b"amber_command_effect"
-        ) {
-            public.extend(&entry[..entry.len() - remaining.len()]);
-            kept += 1;
+        match name {
+            b"amber_browser_status" if status => {
+                write_entry(&mut public, b"main");
+                public.extend(&payload[..payload.len() - remaining.len()]);
+                kept += 1;
+            }
+            b"main"
+            | b"amber_browser_status"
+            | b"amber_invoke"
+            | b"amber_metadata"
+            | b"amber_command_effect" => {}
+            _ => {
+                public.extend(&entry[..entry.len() - remaining.len()]);
+                kept += 1;
+            }
         }
     }
     if !remaining.is_empty() {
