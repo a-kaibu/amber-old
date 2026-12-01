@@ -239,6 +239,10 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 ネイティブの `parallel` は、外部状態を使わないレーンを複数の CPU で実行できます。シードから計算する実行順序を記録するため、WASI Preview 3 の逐次実行でも同じトレースを再生できます。
 
+`stdlib` の `channel` は、`Storage` 上の固定容量 FIFO で任意精度整数を受け渡します。呼び出し元のレイヤーは `stdlib_io` に依存し、`Storage` を許可します。`channel.open(base, capacity)` は容量を設定します。`base` から `base + capacity` までのキーはそのチャネル専用にし、複数のチャネルを作る場合は範囲を重ねません。`try_send` と `try_receive` は待機せず、送受信の結果、満杯・空、閉鎖、書き込み失敗などを列挙型で返します。`close` 後もキューに残っている値は到着順に取り出せます。
+
+`parallel` の各レーンでチャネル操作を1文で呼ぶと、操作全体が同じスケジューラーステップに入ります。送信は値を書いてから管理情報を確定します。確定時に障害が起きた場合、その値はキューに現れず、次の送信で同じスロットを再利用できます。受信の確定に失敗した場合は、同じ値を再試行できます。`--storage` を指定するとキューは呼び出し間で保持され、エフェクトの記録を `--replay` で再現できます。
+
 ```sh
 "$amber" check examples/certified
 "$amber" run examples/certified ledger.debit --args '[100,25]'

@@ -404,6 +404,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("io") || names.contains("log_io") || names.contains("trace_io") {
         io_effects.push("FileSystem");
     }
+    if names.contains("channel") {
+        io_effects.push("Storage");
+    }
     let modules = names
         .into_iter()
         .map(|name| match name {
@@ -416,6 +419,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "chacha20_poly1305" => {
                 Ok(include_bytes!("../../stdlib/chacha20_poly1305.amber").as_slice())
             }
+            "channel" => Ok(include_bytes!("../../stdlib/channel.amber").as_slice()),
             "checksum" => Ok(include_bytes!("../../stdlib/checksum.amber").as_slice()),
             "collections" => Ok(include_bytes!("../../stdlib/collections.amber").as_slice()),
             "decimal" => Ok(include_bytes!("../../stdlib/decimal.amber").as_slice()),

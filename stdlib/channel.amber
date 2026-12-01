@@ -1,0 +1,119 @@
+module channel layer stdlib_io;
+
+type Capacity = Int where 0 < self && self < 4294967296;
+
+enum Open { Created, Occupied, WriteFailed }
+enum Send { Sent, Full, Closed, Missing, Invalid, WriteFailed }
+enum Receive { Received(Int), Empty, Closed, Missing, Invalid, WriteFailed }
+enum Close { Closed, Missing, Invalid, WriteFailed }
+
+enum Header { Queue(Capacity, Index<4294967296>, Index<4294967296>, Bool), Missing, Invalid }
+
+private fn pack(capacity: Capacity, head: Index<4294967296>, count: Index<4294967296>, closed: Bool) -> Int effects {}
+  requires head < capacity && count <= capacity;
+{
+  let positions = 4294967296 * (4294967296 * capacity + head) + count;
+  return 2 * positions + (if (closed) { 3 } else { 2 });
+}
+
+private fn header(raw: Int) -> Header effects {}
+  decreases 0;
+  ensures match (result) {
+  Queue(capacity, head, count, closed) => head < capacity && count <= capacity,
+  Missing => raw == 0,
+  Invalid => raw != 0,
+};
+{
+  let positions = (raw - 2) / 2;
+  let count = positions % 4294967296;
+  let head = (positions / 4294967296) % 4294967296;
+  let capacity = positions / 18446744073709551616;
+  return if (raw == 0) { Header.Missing }
+  else {
+    if (capacity <= 0 || capacity >= 4294967296 || head >= capacity || count > capacity) { Header.Invalid }
+    else { Header.Queue(capacity, head, count, raw % 2 == 1) }
+  };
+}
+
+fn open(base: Int, capacity: Capacity) -> Open effects { Storage }
+  ensures match (result) {
+  Created => old_state(base) == 0 && state(base) != 0,
+  Occupied => old_state(base) != 0 && state(base) == old_state(base),
+  WriteFailed => state(base) == old_state(base),
+};
+{
+  return if (sim.load(base) != 0) { Open.Occupied }
+  else { if (sim.save(base, pack(capacity, 0, 0, false))) { Open.Created } else { Open.WriteFailed } };
+}
+
+private fn send_queued(base: Int, value: Int, capacity: Capacity, head: Index<4294967296>, count: Index<4294967296>)
+-> Send effects { Storage }
+  requires head < capacity && count < capacity;
+  ensures result == Send.Sent || state(base) == old_state(base);
+{
+  let position = head + count;
+  let slot = base + 1 + (if (position < capacity) { position } else { position - capacity });
+  return if (sim.save(slot, value) && sim.save(base, pack(capacity, head, count + 1, false))) { Send.Sent }
+  else { Send.WriteFailed };
+}
+
+fn try_send(base: Int, value: Int) -> Send effects { Storage }
+  ensures result == Send.Sent || state(base) == old_state(base);
+{
+  return match (header(sim.load(base))) {
+    Missing => Send.Missing,
+    Invalid => Send.Invalid,
+    Queue(capacity, head, count, closed) => if (closed) { Send.Closed }
+    else {
+      if (capacity <= count) { Send.Full }
+      else { send_queued(base, value, capacity, head, count) }
+    },
+  };
+}
+
+private fn receive_queued(base: Int, capacity: Capacity, head: Index<4294967296>, count: Index<4294967296>, closed: Bool)
+-> Receive effects { Storage }
+  requires head < capacity && 0 < count && count <= capacity;
+  ensures match (result) {
+  Received(value) => value == old_state(base + 1 + head),
+  WriteFailed => state(base) == old_state(base),
+  Empty => false,
+  Closed => false,
+  Missing => false,
+  Invalid => false,
+};
+{
+  let value = sim.load(base + 1 + head);
+  let next_head = if (capacity <= head + 1) { 0 } else { head + 1 };
+  return if (sim.save(base, pack(capacity, next_head, count - 1, closed))) { Receive.Received(value) }
+  else { Receive.WriteFailed };
+}
+
+fn try_receive(base: Int) -> Receive effects { Storage }
+  ensures match (result) {
+  Received(value) => true,
+  Empty => state(base) == old_state(base),
+  Closed => state(base) == old_state(base),
+  Missing => state(base) == old_state(base),
+  Invalid => state(base) == old_state(base),
+  WriteFailed => state(base) == old_state(base),
+};
+{
+  return match (header(sim.load(base))) {
+    Missing => Receive.Missing,
+    Invalid => Receive.Invalid,
+    Queue(capacity, head, count, closed) => if (count != 0) { receive_queued(base, capacity, head, count, closed) }
+    else { if (closed) { Receive.Closed } else { Receive.Empty } },
+  };
+}
+
+fn close(base: Int) -> Close effects { Storage }
+  ensures result == Close.Closed || state(base) == old_state(base);
+{
+  return match (header(sim.load(base))) {
+    Missing => Close.Missing,
+    Invalid => Close.Invalid,
+    Queue(capacity, head, count, closed) => if (closed || sim.save(base, pack(capacity, head, count, true))) { Close.Closed }
+    else { Close.WriteFailed },
+  };
+}
