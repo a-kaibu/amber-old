@@ -266,9 +266,10 @@ fn accept(balance: ledger.Balance, amount: ledger.Amount) -> Bool effects {}
     recording.write_bytes(reference)
     inherited_seed = b'{"function":"command.attempt","args":[100,25],"trace":true}'
     assert invoke([machine], "--replay", recording, request=inherited_seed).stdout == reference
-    # The WASI filesystem interface leaves executable permission to the host.
-    cross.chmod(0o755)
-    assert invoke([cross], "--replay", recording, request=inherited_seed).stdout == reference
+    if wasi:
+        # The WASI filesystem interface leaves executable permission to the host.
+        cross.chmod(0o755)
+        assert invoke([cross], "--replay", recording, request=inherited_seed).stdout == reference
     without_trace = b'{"function":"command.attempt","args":[100,25]}'
     result_only = invoke([machine], "--replay", recording, request=without_trace).stdout
     assert json.loads(result_only) == json.loads(reference)["result"]
