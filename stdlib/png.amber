@@ -124,63 +124,267 @@ private fn unfilter_row(value: String, start: Int, stop: Int, stride: Int, step:
   return unfilter(value, stop, stride, step, row, pixels + row);
 }
 
-// The phase tracks the optional palette and the contiguous series of IDAT chunks.
-private fn ancillary(input: String, start: Int, stop: Int, phase: Int, step: Int, payload: String) -> Result<String, Error> effects {}
-  decreases 2 * (text.length(input) - start) + 3;
-  requires 0 <= start && start + 12 <= stop && stop <= text.length(input) && 0 <= phase && phase <= 3;
+enum Transparency { Opaque, Values(String) }
+enum Chunks { ImageData(String, String, Transparency) }
+
+private fn levels(depth: Int) -> Int effects {}
+  decreases 0;
 {
-  let kind = text.slice(input, start + 4, start + 8);
-  let first = text.byte(input, start + 4);
-  return if (kind == "tRNS") { Result::<String, Error>.Err(Error.Unsupported) }
-  else { if (kind == "PLTE") {
-      if (phase != 0 || step < 3 || stop <= start + 12 || stop > start + 780 || (stop - start - 12) % 3 != 0) {
-        Result::<String, Error>.Err(Error.Malformed)
-      } else { chunks(input, stop, 3, step, payload) }
-    } else { if (97 <= first && first <= 122) { chunks(input, stop, if (phase == 1) { 2 } else { phase }, step, payload) }
-      else { Result::<String, Error>.Err(Error.Unsupported) } } };
+  return if (depth == 1) { 2 }
+  else { if (depth == 2) { 4 }
+    else { if (depth == 4) { 16 } else { 256 } } };
 }
 
-private fn next_chunk(input: String, start: Int, width: Index<4294967296>, phase: Int, step: Int, payload: String) -> Result<String, Error> effects {}
-  decreases 2 * (text.length(input) - start) + 4;
-  requires 0 <= start && start + 12 <= text.length(input) && 0 <= phase && phase <= 3;
+private fn palette_chunk(input: String, first: Int, end: Int, phase: Int, kind: Int, depth: Int, payload: String, palette: String, transparency: Transparency) -> Result<Chunks, Error> effects {}
+  decreases 2 * (text.length(input) - first) + 13;
+  requires 0 <= first && first <= end && end + 4 <= text.length(input);
 {
-  let end = start + 8 + width;
-  let stop = end + 4;
-  let kind = text.slice(input, start + 4, start + 8);
-  return if (width >= 2147483648 || stop > text.length(input)) { Result::<String, Error>.Err(Error.Malformed) }
+  let size = end - first;
+  return if (phase != 0 || kind == 0 || kind == 4 || text.length(palette) != 0 || size < 3 || size > 768 || size % 3 != 0) {
+    Result::<Chunks, Error>.Err(Error.Malformed)
+  } else { if (kind == 3 && size / 3 > levels(depth)) { Result::<Chunks, Error>.Err(Error.Malformed) }
+    else { match (transparency) {
+        Opaque => chunks(input, end + 4, phase, kind, depth, payload, text.slice(input, first, end), transparency),
+        Values(alpha) => Result::<Chunks, Error>.Err(Error.Malformed),
+  } } };
+}
+
+private fn transparency_size(kind: Int, size: Int, palette: String) -> Bool effects {}
+  decreases 0;
+{
+  return if (kind == 3) { text.length(palette) > 0 && size <= text.length(palette) / 3 }
+  else { if (kind == 0) { size == 2 }
+    else { kind == 2 && size == 6 } };
+}
+
+private fn transparency_chunk(input: String, first: Int, end: Int, phase: Int, kind: Int, depth: Int, payload: String, palette: String, transparency: Transparency) -> Result<Chunks, Error> effects {}
+  decreases 2 * (text.length(input) - first) + 13;
+  requires 0 <= first && first <= end && end + 4 <= text.length(input);
+{
+  return if (phase != 0 || !transparency_size(kind, end - first, palette)) { Result::<Chunks, Error>.Err(Error.Malformed) }
+  else { match (transparency) {
+      Opaque => chunks(input, end + 4, phase, kind, depth, payload, palette, Transparency.Values(text.slice(input, first, end))),
+      Values(alpha) => Result::<Chunks, Error>.Err(Error.Malformed),
+  } };
+}
+
+private fn ancillary(input: String, first: Int, end: Int, tag: String, phase: Int, kind: Int, depth: Int, payload: String, palette: String, transparency: Transparency) -> Result<Chunks, Error> effects {}
+  decreases 2 * (text.length(input) - first) + 14;
+  requires 4 <= first && first <= end && end + 4 <= text.length(input);
+{
+  let initial = text.byte(input, first - 4);
+  return if (tag == "PLTE") { palette_chunk(input, first, end, phase, kind, depth, payload, palette, transparency) }
+  else { if (tag == "tRNS") { transparency_chunk(input, first, end, phase, kind, depth, payload, palette, transparency) }
+    else { if (97 <= initial && initial <= 122) {
+        chunks(input, end + 4, if (phase == 1) { 2 } else { phase }, kind, depth, payload, palette, transparency)
+      } else { Result::<Chunks, Error>.Err(Error.Unsupported) } } };
+}
+
+private fn checked_chunk(input: String, first: Int, end: Int, tag: String, phase: Int, kind: Int, depth: Int, payload: String, palette: String, transparency: Transparency) -> Result<Chunks, Error> effects {}
+  decreases 2 * (text.length(input) - first) + 15;
+  requires 4 <= first && first <= end && end + 4 <= text.length(input);
+{
+  return if (tag == "IDAT") {
+    if (phase == 2 || (kind == 3 && text.length(palette) == 0)) { Result::<Chunks, Error>.Err(Error.Malformed) }
+    else { chunks(input, end + 4, 1, kind, depth, payload + text.slice(input, first, end), palette, transparency) }
+  } else { if (tag == "IEND") {
+      if (phase == 0 || end != first || end + 4 != text.length(input)) { Result::<Chunks, Error>.Err(Error.Malformed) }
+      else { Result::<Chunks, Error>.Ok(Chunks.ImageData(payload, palette, transparency)) }
+    } else { ancillary(input, first, end, tag, phase, kind, depth, payload, palette, transparency) } };
+}
+
+private fn next_chunk(input: String, start: Int, width: Index<4294967296>, phase: Int, kind: Int, depth: Int, payload: String, palette: String, transparency: Transparency) -> Result<Chunks, Error> effects {}
+  decreases 2 * (text.length(input) - start) + 8;
+  requires 0 <= start && start + 12 <= text.length(input);
+{
+  let first = start + 8;
+  let end = first + width;
+  return if (width >= 2147483648 || end + 4 > text.length(input)) { Result::<Chunks, Error>.Err(Error.Malformed) }
   else { if (byteorder.decode_u32_be_at(input, end) != checksum.crc32(text.slice(input, start + 4, end))) {
-      Result::<String, Error>.Err(Error.ChecksumMismatch)
-    } else { if (kind == "IDAT") {
-        if (phase == 2) { Result::<String, Error>.Err(Error.Malformed) }
-        else { chunks(input, stop, 1, step, payload + text.slice(input, start + 8, end)) }
-      } else { if (kind == "IEND") {
-          if (phase == 0 || phase == 3 || width != 0 || stop != text.length(input)) { Result::<String, Error>.Err(Error.Malformed) }
-          else { Result::<String, Error>.Ok(payload) }
-        } else { ancillary(input, start, stop, phase, step, payload) } } } };
+      Result::<Chunks, Error>.Err(Error.ChecksumMismatch)
+    } else { checked_chunk(input, first, end, text.slice(input, start + 4, first), phase, kind, depth, payload, palette, transparency) } };
 }
 
-private fn chunks(input: String, start: Int, phase: Int, step: Int, payload: String) -> Result<String, Error> effects {}
-  decreases 2 * (text.length(input) - start) + 5;
-  requires 0 <= start && start <= text.length(input) && 0 <= phase && phase <= 3;
+private fn chunks(input: String, start: Int, phase: Int, kind: Int, depth: Int, payload: String, palette: String, transparency: Transparency) -> Result<Chunks, Error> effects {}
+  decreases 2 * (text.length(input) - start) + 9;
+  requires 0 <= start && start <= text.length(input);
 {
-  return if (start + 12 > text.length(input)) { Result::<String, Error>.Err(Error.Malformed) }
-  else { next_chunk(input, start, byteorder.decode_u32_be_at(input, start), phase, step, payload) };
+  return if (start + 12 > text.length(input)) { Result::<Chunks, Error>.Err(Error.Malformed) }
+  else { next_chunk(input, start, byteorder.decode_u32_be_at(input, start), phase, kind, depth, payload, palette, transparency) };
 }
 
-private fn unpack(filtered: String, width: Int, height: Int, step: Int, stride: Int) -> Result<Image, Error> effects {}
-  decreases 2 * text.length(filtered) + 7;
-  requires stride > 0;
+enum Layout { Indexed(Int, String, Transparency), Gray(Int, Int), Rgb(String) }
+enum Samples { Data(String), Invalid }
+
+private fn high_bits(word: Int, shift: Int) -> Int effects {}
+  decreases shift;
+  requires shift >= 0;
+{
+  return if (shift == 0) { word } else { high_bits(word / 2, shift - 1) };
+}
+
+private fn field(word: Int, depth: Int, column: Int) -> Index<256> effects {}
+  decreases 8;
+{
+  return if (depth == 1) { high_bits(word, 7 - column % 8) % 2 }
+  else { if (depth == 2) { high_bits(word, 6 - 2 * (column % 4)) % 4 }
+    else { if (depth == 4) { high_bits(word, 4 - 4 * (column % 2)) % 16 }
+      else { word % 256 } } };
+}
+
+private fn sample(raw: String, row: Int, column: Int, depth: Int) -> Int effects {}
+  decreases 9;
+{
+  let index = row + (if (depth == 1) { column / 8 }
+    else { if (depth == 2) { column / 4 }
+      else { if (depth == 4) { column / 2 } else { column } } });
+  return if (index < 0 || index >= text.length(raw)) { -1 }
+  else { field(text.byte(raw, index), depth, column) };
+}
+
+private fn grayscale(value: Int, depth: Int) -> Index<256> effects {}
+  decreases 0;
+{
+  return if (depth == 1) { 255 * (value % 2) }
+  else { if (depth == 2) { 85 * (value % 4) }
+    else { if (depth == 4) { 17 * (value % 16) } else { value % 256 } } };
+}
+
+private fn key_alpha(matches: Bool) -> String effects {}
+  decreases 1;
+{
+  return if (matches) { "\x00" } else { "\xff" };
+}
+
+private fn palette_alpha(value: Int, transparency: Transparency) -> String effects {}
+  decreases 1;
+{
+  return match (transparency) {
+    Opaque => "",
+    Values(alpha) => if (value < 0 || value >= text.length(alpha)) { "\xff" }
+    else { text.slice(alpha, value, value + 1) },
+  };
+}
+
+private fn indexed_pixel(palette: String, transparency: Transparency, index: Int) -> Samples effects {}
+  decreases 2;
+{
+  let first = 3 * index;
+  return if (first < 0 || first + 3 > text.length(palette)) { Samples.Invalid }
+  else { Samples.Data(text.slice(palette, first, first + 3) + palette_alpha(index, transparency)) };
+}
+
+private fn gray_pixel(value: Int, depth: Int, key: Int) -> Samples effects {}
+  decreases 2;
+{
+  return if (value < 0) { Samples.Invalid }
+  else { Samples.Data(bytes.from_byte(grayscale(value, depth)) + (if (key < 0) { "" } else { key_alpha(value == key) })) };
+}
+
+private fn rgb_pixel(raw: String, first: Int, key: String) -> Samples effects {}
+  decreases 2;
+{
+  return if (first < 0 || first + 3 > text.length(raw)) { Samples.Invalid }
+  else { Samples.Data(text.slice(raw, first, first + 3) + key_alpha(text.slice(raw, first, first + 3) == key)) };
+}
+
+private fn pixel(raw: String, row: Int, column: Int, layout: Layout) -> Samples effects {}
+  decreases 10;
+{
+  return match (layout) {
+    Indexed(depth, palette, transparency) => indexed_pixel(palette, transparency, sample(raw, row, column, depth)),
+    Gray(depth, key) => gray_pixel(sample(raw, row, column, depth), depth, key),
+    Rgb(key) => rgb_pixel(raw, row + 3 * column, key),
+  };
+}
+
+private fn join(left: Samples, right: Samples) -> Samples effects {}
+  decreases 0;
+{
+  return match (left) {
+    Invalid => Samples.Invalid,
+    Data(prefix) => match (right) {
+      Invalid => Samples.Invalid,
+      Data(suffix) => Samples.Data(prefix + suffix),
+    },
+  };
+}
+
+private fn row_samples(raw: String, row: Int, column: Int, count: Int, layout: Layout) -> Samples effects {}
+  decreases count + 11;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { Samples.Data("") }
+  else { if (count == 1) { pixel(raw, row, column, layout) }
+    else { join(row_samples(raw, row, column, half, layout), row_samples(raw, row, column + half, count - half, layout)) } };
+}
+
+private fn row_group(raw: String, row: Int, width: Int, stride: Int, count: Int, layout: Layout) -> Samples effects {}
+  decreases width + count + 13;
+  requires width >= 0 && count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { Samples.Data("") }
+  else { if (count == 1) { row_samples(raw, row, 0, width, layout) }
+    else { join(row_group(raw, row, width, stride, half, layout),
+        row_group(raw, row + product(stride, half), width, stride, count - half, layout)) } };
+}
+
+private fn render(raw: String, width: Int, height: Int, stride: Int, channels: Int, layout: Layout) -> Result<Image, Error> effects {}
+  decreases width + height + 15;
+  requires width >= 0 && height >= 0;
+{
+  return match (row_group(raw, 0, width, stride, height, layout)) {
+    Data(pixels) => Result::<Image, Error>.Ok(Image.Pixels(width, height, channels, pixels)),
+    Invalid => Result::<Image, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn gray_key(alpha: String, depth: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (text.length(alpha) != 2) { -1 }
+  else { if (depth == 1) { text.byte(alpha, 1) % 2 }
+    else { if (depth == 2) { text.byte(alpha, 1) % 4 }
+      else { if (depth == 4) { text.byte(alpha, 1) % 16 } else { text.byte(alpha, 1) } } } };
+}
+
+private fn rgb_key(alpha: String) -> String effects {}
+  decreases 1;
+{
+  return if (text.length(alpha) != 6) { "" }
+  else { text.slice(alpha, 1, 2) + text.slice(alpha, 3, 4) + text.slice(alpha, 5, 6) };
+}
+
+private fn convert(raw: String, width: Int, height: Int, stride: Int, kind: Int, depth: Int, palette: String, transparency: Transparency) -> Result<Image, Error> effects {}
+  decreases width + height + 16;
+  requires width >= 0 && height >= 0;
+{
+  return match (transparency) {
+    Opaque => if (kind == 3) { render(raw, width, height, stride, 3, Layout.Indexed(depth, palette, transparency)) }
+    else { if (depth < 8) { render(raw, width, height, stride, 1, Layout.Gray(depth, -1)) }
+      else { Result::<Image, Error>.Ok(Image.Pixels(width, height, channels(kind), raw)) } },
+    Values(alpha) => if (kind == 3) { render(raw, width, height, stride, 4, Layout.Indexed(depth, palette, transparency)) }
+    else { if (kind == 0) { render(raw, width, height, stride, 2, Layout.Gray(depth, gray_key(alpha, depth))) }
+      else { render(raw, width, height, stride, 4, Layout.Rgb(rgb_key(alpha))) } },
+  };
+}
+
+private fn unpack(filtered: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, stride: Int, palette: String, transparency: Transparency) -> Result<Image, Error> effects {}
+  decreases 2 * text.length(filtered) + width + height + 21;
+  requires stride > 0 && width >= 0 && height >= 0;
 {
   return match (unfilter(filtered, 0, stride, step, "", "")) {
     Err(error) => Result::<Image, Error>.Err(error),
     Ok(pixels) => if (text.length(pixels) != product(height, stride)) { Result::<Image, Error>.Err(Error.Malformed) }
-    else { Result::<Image, Error>.Ok(Image.Pixels(width, height, step, pixels)) },
+    else { convert(pixels, width, height, stride, kind, depth, palette, transparency) },
   };
 }
 
-private fn inflate_pixels(payload: String, width: Int, height: Int, step: Int, stride: Int, expected: Int) -> Result<Image, Error> effects {}
-  decreases 24 * text.length(payload) + 3 * expected + 3300;
-  requires stride > 0 && expected >= 0;
+private fn inflate_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, stride: Int, expected: Int, palette: String, transparency: Transparency) -> Result<Image, Error> effects {}
+  decreases 24 * text.length(payload) + 3 * expected + width + height + 3300;
+  requires stride > 0 && expected >= 0 && width >= 0 && height >= 0;
 {
   return match (zlib.decompress(payload, expected)) {
     Err(error) => match (error) {
@@ -190,15 +394,39 @@ private fn inflate_pixels(payload: String, width: Int, height: Int, step: Int, s
       ChecksumMismatch => Result::<Image, Error>.Err(Error.ChecksumMismatch),
     },
     Ok(filtered) => if (text.length(filtered) != expected) { Result::<Image, Error>.Err(Error.Malformed) }
-    else { unpack(filtered, width, height, step, stride) },
+    else { unpack(filtered, width, height, kind, depth, step, stride, palette, transparency) },
   };
 }
 
-private fn read_pixels(payload: String, width: Int, height: Int, step: Int) -> Result<Image, Error> effects {} {
-  let stride = product(width, step);
+private fn read_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, palette: String, transparency: Transparency) -> Result<Image, Error> effects {}
+  requires width >= 0 && height >= 0;
+{
+  let step = if (kind == 3) { 1 } else { channels(kind) };
+  let stride = if (depth == 8) { product(width, step) } else { (product(width, depth) + 7) / 8 };
   let expected = product(stride + 1, height);
   return if (stride <= 0 || expected < 0) { Result::<Image, Error>.Err(Error.Malformed) }
-  else { inflate_pixels(payload, width, height, step, stride, expected) };
+  else { inflate_pixels(payload, width, height, kind, depth, step, stride, expected, palette, transparency) };
+}
+
+private fn supported(kind: Int, depth: Int) -> Bool effects {}
+  decreases 0;
+{
+  return if (kind == 0 || kind == 3) { depth == 1 || depth == 2 || depth == 4 || depth == 8 }
+  else { depth == 8 && (kind == 2 || kind == 4 || kind == 6) };
+}
+
+private fn raster(input: String, width: Int, height: Int, limit: Int, kind: Int, depth: Int) -> Result<Image, Error> effects {}
+  requires text.length(input) >= 33 && width >= 0 && height >= 0;
+{
+  return if (!supported(kind, depth) || text.slice(input, 26, 29) != "\x00\x00\x00") {
+    Result::<Image, Error>.Err(Error.Unsupported)
+  } else { if (product(width, height) > limit) { Result::<Image, Error>.Err(Error.OutputLimit) }
+    else { match (chunks(input, 33, 0, kind, depth, "", "", Transparency.Opaque)) {
+        Err(error) => Result::<Image, Error>.Err(error),
+        Ok(chunks_read) => match (chunks_read) {
+          ImageData(payload, palette, transparency) => read_pixels(payload, width, height, kind, depth, palette, transparency),
+        },
+  } } };
 }
 
 private fn image(input: String, limit: Int) -> Result<Image, Error> effects {}
@@ -206,18 +434,11 @@ private fn image(input: String, limit: Int) -> Result<Image, Error> effects {}
 {
   let width = byteorder.decode_u32_be_at(input, 16);
   let height = byteorder.decode_u32_be_at(input, 20);
-  let step = channels(text.byte(input, 25));
   return if (byteorder.decode_u32_be_at(input, 29) != checksum.crc32(text.slice(input, 12, 29))) {
     Result::<Image, Error>.Err(Error.ChecksumMismatch)
   } else { if (width <= 0 || height <= 0 || width >= 2147483648 || height >= 2147483648) {
       Result::<Image, Error>.Err(Error.Malformed)
-    } else { if (text.byte(input, 24) != 8 || step == 0 || text.slice(input, 26, 29) != "\x00\x00\x00") {
-        Result::<Image, Error>.Err(Error.Unsupported)
-      } else { if (product(width, height) > limit) { Result::<Image, Error>.Err(Error.OutputLimit) }
-        else { match (chunks(input, 33, 0, step, "")) {
-            Err(error) => Result::<Image, Error>.Err(error),
-            Ok(payload) => read_pixels(payload, width, height, step),
-  } } } } };
+    } else { raster(input, width, height, limit, text.byte(input, 25), text.byte(input, 24)) } };
 }
 
 fn decode(input: String, pixel_limit: Int) -> Result<Image, Error> effects {}

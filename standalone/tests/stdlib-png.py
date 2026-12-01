@@ -44,8 +44,12 @@ def chunk(tag, data=b""):
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
 
+def ihdr(width, height, kind, depth=8, interlace=0):
+    return chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, kind, 0, 0, interlace))
+
+
 def header(width, height, step, depth=8, interlace=0):
-    return chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, colors[step], 0, 0, interlace))
+    return ihdr(width, height, colors[step], depth, interlace)
 
 
 def filtered_rows(width, height, channels, pixels):
@@ -79,6 +83,88 @@ def read_chunks(value):
         offset += 12 + length
     assert offset == len(value)
     return chunks
+
+
+def pack_rows(rows, depth):
+    packed = bytearray()
+    fields_per_byte = 8 // depth
+    for row in rows:
+        for start in range(0, len(row), fields_per_byte):
+            fields = row[start:start + fields_per_byte]
+            # Nonzero padding catches decoders that treat padding as another pixel.
+            octet = (1 << (8 - len(fields) * depth)) - 1
+            for index, field in enumerate(fields):
+                octet |= field << (8 - (index + 1) * depth)
+            packed.append(octet)
+    return bytes(packed)
+
+
+def decoded_pixels(host, image, width, height, channels):
+    decoded = call(host, "decode", image, width * height)
+    assert decoded["tag"] == "Ok", decoded
+    pixels, = decoded["values"]
+    assert pixels["tag"] == "Pixels" and pixels["values"][:3] == [width, height, channels], pixels
+    return binary(pixels["values"][3])
+
+
+def color_tests(host):
+    width, height = 9, 6
+    end = chunk(b"IEND")
+    for depth in (1, 2, 4, 8):
+        count = 1 << depth
+        rows = [[(x * 37 + y * 91 - 1) % count for x in range(width)] for y in range(height)]
+        packed = pack_rows(rows, depth)
+        compressed = zlib.compress(filtered_rows(len(packed) // height, height, 1, packed))
+        idat = chunk(b"IDAT", compressed[:5]) + chunk(b"IDAT", compressed[5:])
+        table = [bytes((i, (i * 113) & 255, (37 - i) & 255)) for i in range(count)]
+        alpha = bytes((i * 71) & 255 for i in range(count // 2))
+        prefix = signature + ihdr(width, height, 3, depth) + chunk(b"PLTE", b"".join(table))
+        flat = [index for row in rows for index in row]
+        assert decoded_pixels(host, prefix + idat + end, width, height, 3) == b"".join(table[i] for i in flat)
+        expected = b"".join(table[i] + bytes([alpha[i] if i < len(alpha) else 255]) for i in flat)
+        image = prefix + chunk(b"tRNS", alpha) + idat + end
+        assert decoded_pixels(host, image, width, height, 4) == expected
+        assert call(host, "decode", image, width * height - 1) == error("OutputLimit")
+
+        gray_prefix = signature + ihdr(width, height, 0, depth)
+        gray = bytes(i * 255 // (count - 1) for i in flat)
+        assert decoded_pixels(host, gray_prefix + idat + end, width, height, 1) == gray
+        key = count - 1
+        gray_alpha = b"".join(bytes([scaled, 0 if value == key else 255]) for value, scaled in zip(flat, gray))
+        # tRNS sample precision is the image bit depth. A decoder masks high bits.
+        transparency = chunk(b"tRNS", struct.pack(">H", 0xA500 | (0xFF & ~key) | key))
+        assert decoded_pixels(host, gray_prefix + transparency + idat + end, width, height, 2) == gray_alpha
+
+    rgb = b"abcabdabc"
+    rgb_pixels = chunk(b"IDAT", zlib.compress(b"\0" + rgb))
+    rgb_prefix = signature + header(3, 1, 3)
+    optional_palette = chunk(b"PLTE", b"abc")
+    transparency = chunk(b"tRNS", b"\x54a\x32b\xFFc")
+    assert decoded_pixels(host, rgb_prefix + optional_palette + transparency + rgb_pixels + end, 3, 1, 4) == (
+        b"abc\0abd\xffabc\0"
+    )
+    assert call(host, "decode", rgb_prefix + transparency + optional_palette + rgb_pixels + end, 3) == error("Malformed")
+    assert call(host, "decode", rgb_prefix + chunk(b"tRNS", b"abc") + rgb_pixels + end, 3) == error("Malformed")
+
+    indexed = signature + ihdr(1, 1, 3, 1)
+    small_table = chunk(b"PLTE", b"abc")
+    stored = chunk(b"IDAT", zlib.compress(b"\0\0"))
+    missing_index = chunk(b"IDAT", zlib.compress(b"\0\x80"))
+    empty_alpha = chunk(b"tRNS")
+    assert decoded_pixels(host, indexed + small_table + empty_alpha + stored + end, 1, 1, 4) == b"abc\xff"
+    for chunks in (
+        stored,
+        chunk(b"tRNS", b"\0") + small_table + stored,
+        small_table + empty_alpha * 2 + stored,
+        small_table + chunk(b"tRNS", b"\0\xff") + stored,
+        small_table + stored + chunk(b"tRNS", b"\0"),
+        chunk(b"PLTE", b"abcdefghi") + stored,
+        small_table + missing_index,
+    ):
+        assert call(host, "decode", indexed + chunks + end, 1) == error("Malformed")
+    for kind in (4, 6):
+        prefix = signature + ihdr(1, 1, kind)
+        assert call(host, "decode", prefix + empty_alpha + stored + end, 1) == error("Malformed")
 
 
 def exercise(host):
@@ -117,12 +203,12 @@ def exercise(host):
         (prefix + chunk(b"IDAT", zlib.compress(b"\0abcd")) + end, "Malformed"),
         (prefix + pixels + chunk(b"tEXt", b"Test\0break") + chunk(b"IDAT") + end, "Malformed"),
         (prefix + chunk(b"PLTE", b"abc") * 2 + pixels + end, "Malformed"),
-        (prefix + chunk(b"tRNS", b"\0a\0b\0c") + pixels + end, "Unsupported"),
         (prefix + chunk(b"ABCD") + pixels + end, "Unsupported"),
         (signature + header(1, 1, 3, depth=16) + pixels + end, "Unsupported"),
         (signature + header(1, 1, 3, interlace=1) + pixels + end, "Unsupported"),
     ]:
         assert call(host, "decode", framed, 1) == error(expected), (framed.hex(), expected)
+    color_tests(host)
 
 
 with tempfile.TemporaryDirectory(prefix="stdlib-png-", dir="build") as scratch:
@@ -146,8 +232,9 @@ fn decode(value: String, limit: Int) -> Result<png.Image, png.Error> effects {}
     guest = work / "png.wasm"
     cache = work / "proof-cache"
     invoke(native, "build", project, "--cache", cache, "--aot", "--target", target, "-o", machine)
-    invoke(wasi, "build", project, "--cache", cache, "--aot", "--target", "wasm32-wasip3", "-o", guest)
+    invoke(wasi, "build", project.as_posix(), "--cache", cache.as_posix(),
+           "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix())
     exercise([str(machine)])
     exercise([wasmtime, "run", "--dir", ".", str(guest)])
 
-print("Amber PNG accepts external filters and writes interoperable native and Preview 3 images")
+print("Amber PNG handles external filters, packed samples and transparency on native and Preview 3")
