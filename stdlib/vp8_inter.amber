@@ -1,0 +1,269 @@
+module vp8_inter layer stdlib;
+
+enum Context { Saved(vp8_control.Memory, Entropy) }
+enum Entropy { Tables(String, String, String, String) }
+enum Config { Settings(vp8_control.Segment, vp8_control.Filter, vp8_control.Quantizer) }
+enum Modes { Probabilities(Int, Int, Int, Int, Entropy) }
+enum Action { Keep, Last, Other, Current }
+enum References { Update(Action, Action, Bool, Bool, Bool, Bool) }
+enum Buffers { Frames(String, String, String) }
+enum Header { Frame(Int, Bool, Int, vp8.Tokens, Config, References, Modes, Context, vp8_bool.Reader) }
+enum Decisions { Ready(References, vp8_bool.Reader), Invalid }
+enum Copy { Ready(Action, vp8_bool.Reader), Invalid }
+enum ModeRead { Ready(Modes, vp8_bool.Reader), Invalid }
+enum Tag { Frame(Int, Bool, Int) }
+
+private fn default_luma() -> String effects {}
+  decreases 0;
+{
+  return "\x70\x56\x8c\x25";
+}
+
+private fn default_chroma() -> String effects {}
+  decreases 0;
+{
+  return "\xa2\x65\xcc";
+}
+
+private fn from_coding(coding: vp8.Coding) -> Context effects {}
+  decreases 2;
+{
+  return match (coding) {
+    Header(clamp, segment, filter, q, refresh, coeffs, skip, cursor) => Context.Saved(
+      vp8_control.remember(segment, filter, vp8_control.defaults()),
+      Entropy.Tables(if (refresh) { coeffs } else { vp8_prob.defaults() }, default_luma(), default_chroma(), vp8_motion.defaults())),
+  };
+}
+
+fn start(header: vp8.Keyframe) -> Context effects {}
+  decreases 3;
+{
+  return match (header) {
+    Frame(width, height, version, xs, ys, show, end, partitions, coding) => from_coding(coding),
+  };
+}
+
+private fn choose_copy(code: vp8_bool.Read) -> Copy effects {}
+  decreases 0;
+{
+  return match (code) {
+    Value(value, next) => if (value == 0) { Copy.Ready(Action.Keep, next) }
+    else { if (value == 1) { Copy.Ready(Action.Last, next) }
+      else { if (value == 2) { Copy.Ready(Action.Other, next) } else { Copy.Invalid } } },
+    Invalid => Copy.Invalid,
+  };
+}
+
+private fn copy(data: String, end: Int, refresh: Bool, reader: vp8_bool.Reader) -> Copy effects {}
+  decreases 31;
+{
+  return if (refresh) { Copy.Ready(Action.Current, reader) }
+  else { choose_copy(vp8_bool.literal(data, end, reader, 2)) };
+}
+
+private fn alternate(data: String, end: Int, gold: Action, staged: Copy) -> Decisions effects {}
+  decreases 32;
+{
+  return match (staged) {
+    Ready(alt, reader) => match (vp8_bool.literal(data, end, reader, 4)) {
+      Value(flags, next) => Decisions.Ready(References.Update(gold, alt, flags / 8 % 2 != 0, flags / 4 % 2 != 0,
+          flags % 2 != 0, flags / 2 % 2 != 0), next),
+      Invalid => Decisions.Invalid,
+    },
+    Invalid => Decisions.Invalid,
+  };
+}
+
+private fn golden(data: String, end: Int, refresh_alt: Bool, staged: Copy) -> Decisions effects {}
+  decreases 33;
+{
+  return match (staged) {
+    Ready(gold, reader) => alternate(data, end, gold, copy(data, end, refresh_alt, reader)),
+    Invalid => Decisions.Invalid,
+  };
+}
+
+private fn references(data: String, end: Int, reader: vp8_bool.Reader) -> Decisions effects {}
+  decreases 34;
+{
+  return match (vp8_bool.literal(data, end, reader, 2)) {
+    Value(flags, next) => golden(data, end, flags % 2 != 0, copy(data, end, flags / 2 != 0, next)),
+    Invalid => Decisions.Invalid,
+  };
+}
+
+private fn table(data: String, end: Int, reader: vp8_bool.Reader, base: String, schema: String) -> vp8_bool.Fields effects {}
+  decreases 2 * text.length(schema) + 38;
+{
+  return match (vp8_bool.read(data, end, reader, 128)) {
+    Value(flag, next) => if (flag == 0) { vp8_bool.Fields.Values(base, next) }
+    else { vp8_bool.fields(data, end, next, schema) },
+    Invalid => vp8_bool.Fields.Invalid,
+  };
+}
+
+private fn decoded_modes(coeffs: String, luma: String, chroma: String, skip: Int, reference: String, motion: vp8_motion.Updates) -> ModeRead effects {}
+  decreases 0;
+  requires text.length(reference) == 3;
+{
+  return match (motion) {
+    Ready(updated, reader) => ModeRead.Ready(Modes.Probabilities(skip, text.byte(reference, 0), text.byte(reference, 1), text.byte(reference, 2),
+        Entropy.Tables(coeffs, luma, chroma, updated)), reader),
+    Invalid => ModeRead.Invalid,
+  };
+}
+
+private fn chroma(data: String, end: Int, coeffs: String, luma: String, mv: String, skip: Int, reference: String, decoded: vp8_bool.Fields) -> ModeRead effects {}
+  decreases 112;
+  requires text.length(reference) == 3;
+{
+  return match (decoded) {
+    Values(probs, reader) => decoded_modes(coeffs, luma, probs, skip, reference, vp8_motion.update(data, end, mv, reader)),
+    Invalid => ModeRead.Invalid,
+  };
+}
+
+private fn luma(data: String, end: Int, coeffs: String, uv: String, mv: String, skip: Int, reference: String, decoded: vp8_bool.Fields) -> ModeRead effects {}
+  decreases 113;
+  requires text.length(reference) == 3;
+{
+  return match (decoded) {
+    Values(probs, reader) => chroma(data, end, coeffs, probs, mv, skip, reference, table(data, end, reader, uv, "\x08\x08\x08")),
+    Invalid => ModeRead.Invalid,
+  };
+}
+
+private fn modes(data: String, end: Int, y: String, uv: String, mv: String, coeffs: String, skip: Int, decoded: vp8_bool.Fields) -> ModeRead effects {}
+  decreases 114;
+{
+  return match (decoded) {
+    Values(reference, reader) => if (text.length(reference) != 3 || text.length(y) != 4 || text.length(uv) != 3) { ModeRead.Invalid }
+    else { luma(data, end, coeffs, uv, mv, skip, reference, table(data, end, reader, y, "\x08\x08\x08\x08")) },
+    Invalid => ModeRead.Invalid,
+  };
+}
+
+private fn after_tokens(data: String, end: Int, y: String, uv: String, mv: String, decoded: vp8_prob.Output) -> ModeRead effects {}
+  decreases 115;
+{
+  return match (decoded) {
+    Ready(coeffs, skip, reader) => modes(data, end, y, uv, mv, coeffs, skip, vp8_bool.fields(data, end, reader, "\x08\x08\x08")),
+    Invalid => ModeRead.Invalid,
+  };
+}
+
+private fn entropy(data: String, end: Int, previous: Entropy, reader: vp8_bool.Reader) -> ModeRead effects {}
+  decreases 3205;
+{
+  return match (previous) {
+    Tables(coefficients, y, uv, mv) => after_tokens(data, end, y, uv, mv, vp8_prob.inter(data, end, reader, coefficients)),
+  };
+}
+
+private fn next_context(config: Config, policy: References, mode: Modes, previous: Context) -> Context effects {}
+  decreases 2;
+{
+  return match (config) {
+    Settings(segment, filter, q) => match (previous) {
+      Saved(memory, old_entropy) => match (policy) {
+        Update(gold, alt, bias_gold, bias_alt, refresh_last, refresh_entropy) => match (mode) {
+          Probabilities(skip, intra, last, chance, current) => Context.Saved(vp8_control.remember(segment, filter, memory),
+            if (refresh_entropy) { current } else { old_entropy }),
+        },
+      },
+    },
+  };
+}
+
+private fn completed(tag: Tag, parts: vp8.Tokens, config: Config, policy: References, previous: Context, decoded: ModeRead) -> Result<Header, vp8.Error> effects {}
+  decreases 3;
+{
+  return match (parts) {
+    Invalid => Result::<Header, vp8.Error>.Err(vp8.Error.Malformed),
+    Partitions(count, ranges) => match (tag) {
+      Frame(version, show, end) => match (decoded) {
+        Ready(mode, reader) => Result::<Header, vp8.Error>.Ok(Header.Frame(version, show, end, parts, config, policy,
+            mode, next_context(config, policy, mode, previous), reader)),
+        Invalid => Result::<Header, vp8.Error>.Err(vp8.Error.Malformed),
+      },
+    },
+  };
+}
+
+private fn finalize(data: String, tag: Tag, parts: vp8.Tokens, config: Config, previous: Context, decisions: Decisions) -> Result<Header, vp8.Error> effects {}
+  decreases 3206;
+{
+  return match (decisions) {
+    Invalid => Result::<Header, vp8.Error>.Err(vp8.Error.Malformed),
+    Ready(policy, reader) => match (previous) {
+      Saved(memory, tables) => match (tag) {
+        Frame(version, show, end) => completed(tag, parts, config, policy, previous, entropy(data, end, tables, reader)),
+      },
+    },
+  };
+}
+
+private fn with_prefix(data: String, tag: Tag, previous: Context, parsed: vp8_control.Prefix) -> Result<Header, vp8.Error> effects {}
+  decreases 3207;
+{
+  return match (parsed) {
+    Invalid => Result::<Header, vp8.Error>.Err(vp8.Error.Malformed),
+    Parsed(segment, filter, q, count, reader) => match (tag) {
+      Frame(version, show, end) => finalize(data, tag, vp8.partitions(data, end, count), Config.Settings(segment, filter, q),
+        previous, references(data, end, reader)),
+    },
+  };
+}
+
+private fn uncompressed(data: String, word: Int, previous: Context) -> Result<Header, vp8.Error> effects {}
+  decreases 3208;
+{
+  let version = word / 2 % 8;
+  let end = 3 + word / 32;
+  return if (word % 2 != 1 || version >= 4) { Result::<Header, vp8.Error>.Err(vp8.Error.Unsupported) }
+  else { if (end <= 3 || end > text.length(data)) { Result::<Header, vp8.Error>.Err(vp8.Error.Malformed) }
+    else { match (previous) {
+        Saved(memory, tables) => with_prefix(data, Tag.Frame(version, word / 16 % 2 != 0, end), previous, vp8_control.inter(data, end, memory)),
+  } } };
+}
+
+fn header(data: String, previous: Context) -> Result<Header, vp8.Error> effects {}
+  decreases 3209;
+{
+  return if (text.length(data) < 3) { Result::<Header, vp8.Error>.Err(vp8.Error.Malformed) }
+  else { uncompressed(data, vp8.le24(data, 0), previous) };
+}
+
+private fn copied(action: Action, original: String, last: String, other: String) -> String effects {}
+  decreases 0;
+{
+  return match (action) { Keep => original, Last => last, Other => other, Current => original };
+}
+
+private fn replaced(action: Action, original: String, current: String) -> String effects {}
+  decreases 0;
+{
+  return match (action) { Keep => original, Last => original, Other => original, Current => current };
+}
+
+private fn install(last: String, gold: String, alt: String, current: String, policy: References) -> Buffers effects {}
+  decreases 1;
+{
+  return match (policy) {
+    Update(gold_action, alt_action, bias_gold, bias_alt, refresh_last, refresh_entropy) => Buffers.Frames(
+      if (refresh_last) { current } else { last }, replaced(gold_action, copied(gold_action, gold, last, alt), current),
+      replaced(alt_action, alt, current)),
+  };
+}
+
+// Apply reference copies before refreshes. Golden copies observe the already copied alternate buffer.
+fn update(buffers: Buffers, current: String, policy: References) -> Buffers effects {}
+  decreases 2;
+{
+  return match (buffers) {
+    Frames(last, gold, alt) => match (policy) {
+      Update(gold_action, alt_action, bias_gold, bias_alt, refresh_last, refresh_entropy) =>
+      install(last, gold, copied(alt_action, alt, last, gold), current, policy),
+    },
+  };
+}

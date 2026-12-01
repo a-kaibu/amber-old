@@ -3,7 +3,7 @@ module vp8_prob layer stdlib;
 enum Output { Ready(String, Int, vp8_bool.Reader), Invalid }
 
 // RFC 6386 sections 13.4 and 13.5, in block type, band, context, tree-node order.
-private fn defaults() -> String effects {}
+fn defaults() -> String effects {}
   decreases 0;
   ensures text.length(result) == 1056;
 {
@@ -130,4 +130,11 @@ fn keyframe(data: String, end: Int, reader: vp8_bool.Reader) -> Output effects {
   decreases 3204;
 {
   return scan(data, end, defaults(), update_probabilities(), 0, "", reader);
+}
+
+fn inter(data: String, end: Int, reader: vp8_bool.Reader, bases: String) -> Output effects {}
+  decreases 3204;
+{
+  return if (text.length(bases) != 1056) { Output.Invalid }
+  else { scan(data, end, bases, update_probabilities(), 0, "", reader) };
 }

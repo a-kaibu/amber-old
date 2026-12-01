@@ -1,0 +1,152 @@
+module vp8_motion layer stdlib;
+
+enum Updates { Ready(String, vp8_bool.Reader), Invalid }
+enum Motion { Delta(Int, Int, vp8_bool.Reader), Invalid }
+
+fn defaults() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 38;
+{
+  return "\xa2\x80\xe1\x92\xac\x93\xd6\x27\x9c\x80\x81\x84\x4b\x91\xb2\xce\xef\xfe\xfe"
+  + "\xa4\x80\xcc\xaa\x77\xeb\x8c\xe6\xe4\x80\x82\x82\x4a\x94\xb4\xcb\xec\xfe\xfe";
+}
+
+private fn thresholds() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 38;
+{
+  return "\xed\xf6\xfd\xfd\xfe\xfe\xfe\xfe\xfe\xfe\xfe\xfe\xfe\xfe\xfa\xfa\xfc\xfe\xfe"
+  + "\xe7\xf3\xf5\xfd\xfe\xfe\xfe\xfe\xfe\xfe\xfe\xfe\xfe\xfe\xfb\xfb\xfe\xfe\xfe";
+}
+
+private fn updated(data: String, end: Int, old: Int, flag: vp8_bool.Read) -> vp8_bool.Read effects {}
+  decreases 31;
+{
+  return match (flag) {
+    Value(bit, cursor) => if (bit == 0) { vp8_bool.Read.Value(old, cursor) }
+    else { match (vp8_bool.literal(data, end, cursor, 7)) {
+        Value(value, next) => vp8_bool.Read.Value(if (value == 0) { 1 } else { 2 * value }, next),
+        Invalid => vp8_bool.Read.Invalid,
+    } },
+    Invalid => vp8_bool.Read.Invalid,
+  };
+}
+
+private fn more(data: String, end: Int, bases: String, limits: String, index: Int, prefix: String, value: vp8_bool.Read) -> Updates effects {}
+  decreases 2 * (38 - index) + 35;
+  requires text.length(bases) == 38 && text.length(limits) == 38 && 0 <= index && index <= 38;
+{
+  return match (value) {
+    Value(probability, next) => if (probability < 0 || probability > 255) { Updates.Invalid }
+    else { scan(data, end, bases, limits, index, prefix + bytes.from_byte(probability), next) },
+    Invalid => Updates.Invalid,
+  };
+}
+
+private fn scan(data: String, end: Int, bases: String, limits: String, index: Int, prefix: String, reader: vp8_bool.Reader) -> Updates effects {}
+  decreases 2 * (38 - index) + 34;
+  requires text.length(bases) == 38 && text.length(limits) == 38 && 0 <= index && index <= 38;
+{
+  return if (index == 38) { Updates.Ready(prefix, reader) }
+  else { more(data, end, bases, limits, index + 1, prefix,
+      updated(data, end, text.byte(bases, index), vp8_bool.read(data, end, reader, text.byte(limits, index)))) };
+}
+
+fn update(data: String, end: Int, bases: String, reader: vp8_bool.Reader) -> Updates effects {}
+  decreases 111;
+{
+  return if (text.length(bases) != 38) { Updates.Invalid }
+  else { scan(data, end, bases, thresholds(), 0, "", reader) };
+}
+
+private fn offset(index: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= index && index < 9;
+  ensures 0 <= result && result < 10;
+{
+  return if (index < 3) { index } else { 12 - index };
+}
+
+private fn amount(index: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= index && index < 9;
+{
+  return if (index == 3) { 512 } else { if (index == 4) { 256 }
+    else { text.byte("\x01\x02\x04\x00\x00\x80\x40\x20\x10", index) } };
+}
+
+private fn long_end(data: String, end: Int, probs: String, first: Int, magnitude: Int, reader: vp8_bool.Reader) -> vp8_bool.Read effects {}
+  decreases 12;
+  requires 0 <= first && first + 19 <= text.length(probs);
+{
+  return if (magnitude < 16) { vp8_bool.Read.Value(magnitude + 8, reader) }
+  else { match (vp8_bool.read(data, end, reader, text.byte(probs, first + 12))) {
+      Value(bit, next) => vp8_bool.Read.Value(magnitude + 8 * bit, next),
+      Invalid => vp8_bool.Read.Invalid,
+  } };
+}
+
+// Bits 0..2 are followed by bits 9..4. Bit 3 is implicit below 16.
+private fn long_bits(data: String, end: Int, probs: String, first: Int, index: Int, magnitude: Int,
+  reader: vp8_bool.Reader) -> vp8_bool.Read effects {}
+  decreases 9 - index + 13;
+  requires 0 <= index && index <= 9 && 0 <= first && first + 19 <= text.length(probs);
+{
+  return if (index == 9) { long_end(data, end, probs, first, magnitude, reader) }
+  else { match (vp8_bool.read(data, end, reader, text.byte(probs, first + 9 + offset(index)))) {
+      Value(bit, next) => long_bits(data, end, probs, first, index + 1, magnitude + (if (bit == 0) { 0 } else { amount(index) }), next),
+      Invalid => vp8_bool.Read.Invalid,
+  } };
+}
+
+private fn signed(data: String, end: Int, probability: Int, absolute: vp8_bool.Read) -> vp8_bool.Read effects {}
+  decreases 12;
+{
+  return match (absolute) {
+    Value(value, reader) => if (value == 0) { absolute }
+    else { match (vp8_bool.read(data, end, reader, probability)) {
+        Value(sign, next) => vp8_bool.Read.Value(if (sign == 0) { 2 * value } else { -2 * value }, next),
+        Invalid => vp8_bool.Read.Invalid,
+    } },
+    Invalid => vp8_bool.Read.Invalid,
+  };
+}
+
+private fn magnitude(data: String, end: Int, probs: String, first: Int, kind: vp8_bool.Read) -> vp8_bool.Read effects {}
+  decreases 62;
+  requires 0 <= first && first + 19 <= text.length(probs);
+{
+  return match (kind) {
+    Value(bit, reader) => if (bit == 0) {
+      vp8_tree.read(data, end, reader, "\x02\x08\x04\x06\x80\x81\x82\x83\x0a\x0c\x84\x85\x86\x87", probs, first + 2, 0)
+    } else { long_bits(data, end, probs, first, 0, 0, reader) },
+    Invalid => vp8_bool.Read.Invalid,
+  };
+}
+
+fn component(data: String, end: Int, probs: String, first: Int, reader: vp8_bool.Reader) -> vp8_bool.Read effects {}
+  decreases 63;
+{
+  return if (first < 0 || first + 19 > text.length(probs)) { vp8_bool.Read.Invalid }
+  else { signed(data, end, text.byte(probs, first + 1),
+      magnitude(data, end, probs, first, vp8_bool.read(data, end, reader, text.byte(probs, first)))) };
+}
+
+private fn horizontal(data: String, end: Int, probs: String, vertical: vp8_bool.Read) -> Motion effects {}
+  decreases 64;
+{
+  return match (vertical) {
+    Value(y, reader) => match (component(data, end, probs, 19, reader)) {
+      Value(x, next) => Motion.Delta(y, x, next),
+      Invalid => Motion.Invalid,
+    },
+    Invalid => Motion.Invalid,
+  };
+}
+
+// A signed pair in units of one eighth of a luma sample, vertical first.
+fn delta(data: String, end: Int, probs: String, reader: vp8_bool.Reader) -> Motion effects {}
+  decreases 65;
+{
+  return horizontal(data, end, probs, component(data, end, probs, 0, reader));
+}

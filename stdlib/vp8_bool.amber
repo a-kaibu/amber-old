@@ -101,11 +101,11 @@ private fn signed_value(data: String, end: Int, read_value: Read) -> Read effect
   };
 }
 
-private fn optional(data: String, end: Int, width: Int, signed: Bool, present: Read) -> Read effects {}
+private fn optional(data: String, end: Int, width: Int, signed: Bool, absent: Int, present: Read) -> Read effects {}
   decreases 32;
 {
   return match (present) {
-    Value(flag, reader) => if (flag == 0) { Read.Value(if (signed) { 128 } else { 255 }, reader) }
+    Value(flag, reader) => if (flag == 0) { Read.Value(absent, reader) }
     else { if (signed) { signed_value(data, end, literal(data, end, reader, width)) }
       else { literal(data, end, reader, width) } },
     Invalid => Read.Invalid,
@@ -116,8 +116,8 @@ private fn field(data: String, end: Int, reader: Reader, kind: Int) -> Read effe
   decreases 33;
 {
   return if (kind >= 1 && kind <= 8) { literal(data, end, reader, kind) }
-  else { if ((kind >= 17 && kind <= 23) || kind == 40) {
-      optional(data, end, kind % 16, kind < 32, read(data, end, reader, 128))
+  else { if ((kind >= 17 && kind <= 23) || kind == 40 || kind == 54) {
+      optional(data, end, kind % 16, kind != 40, if (kind < 32) { 128 } else { 255 }, read(data, end, reader, 128))
     } else { Read.Invalid } };
 }
 
@@ -142,6 +142,7 @@ private fn fields_from(data: String, end: Int, reader: Reader, schema: String, f
 
 // Descriptors 1..8 read literals. 16+width uses signed magnitude biased by
 // 128 and 32+width reads an optional unsigned field defaulting to 255.
+// Descriptor 54 reads a signed six-bit update with 255 for an unchanged field.
 fn fields(data: String, end: Int, reader: Reader, schema: String) -> Fields effects {}
   decreases 2 * text.length(schema) + 37;
 {

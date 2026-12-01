@@ -7,7 +7,7 @@ enum Coding { Header(Bool, vp8_control.Segment, vp8_control.Filter, vp8_control.
 enum Keyframe { Frame(Int, Int, Int, Int, Int, Bool, Int, Tokens, Coding) }
 enum FrameTag { Header(Int, Int, Bool, Int, Int) }
 
-private fn le24(data: String, first: Int) -> Int effects {}
+fn le24(data: String, first: Int) -> Int effects {}
   decreases 0;
   requires 0 <= first && first + 3 <= text.length(data);
   ensures result >= 0;
@@ -41,7 +41,7 @@ private fn spans(data: String, slot: Int, start: Int, count: Int, left: Int, pre
     else { extent(data, slot, start, count, left, prefix, le24(data, slot)) } };
 }
 
-private fn partitions(data: String, end: Int, count: Int) -> Tokens effects {}
+fn partitions(data: String, end: Int, count: Int) -> Tokens effects {}
   decreases 25;
 {
   let start = end + 3 * (count - 1);

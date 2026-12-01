@@ -174,12 +174,90 @@ def verify_pixels(command):
             assert list(struct.unpack("<16h", decoded)) == vector[algorithm], (name, algorithm)
 
 
+def table_values(table):
+    assert table["tag"] == "Tables"
+    coefficients, luma, chroma, motion = map(binary, table["values"])
+    assert (len(coefficients), len(luma), len(chroma), len(motion)) == (1056, 4, 3, 38)
+    return [hashlib.sha256(coefficients).hexdigest(), luma.hex(), chroma.hex(), motion.hex()]
+
+
+def context_values(context):
+    assert context["tag"] == "Saved"
+    memory, table = context["values"]
+    assert memory["tag"] == "Stored"
+    absolute, offsets, deltas = memory["values"]
+    return [absolute, binary(offsets).hex(), binary(deltas).hex(), *table_values(table)]
+
+
+def inter_values(frame):
+    version, show, end, tokens, settings, references, modes, following, reader = frame["values"]
+    assert tokens["tag"] == "Partitions" and settings["tag"] == "Settings" and modes["tag"] == "Probabilities"
+    count, encoded = tokens["values"]
+    ranges = [list(pair) for pair in struct.iter_unpack("<QQ", binary(encoded))]
+    assert count == len(ranges)
+    segment, filtering, quantizer = settings["values"]
+    if isinstance(segment, dict):
+        update_map, absolute, offsets, weights = segment["values"]
+        segment = {"tag": segment["tag"], "values": [update_map, absolute, binary(offsets).hex(), binary(weights).hex()]}
+    simple, level, sharpness, deltas = filtering["values"]
+    base, quantizer_adjustments = quantizer["values"]
+    return {"tag": [version, show, end], "parts": ranges, "refs": references,
+            "config": [segment, {"tag": filtering["tag"], "values": [simple, level, sharpness, binary(deltas).hex()]},
+                       {"tag": quantizer["tag"], "values": [base, binary(quantizer_adjustments).hex()]}],
+            "modes": [*modes["values"][:4], *table_values(modes["values"][4])],
+            "next": context_values(following), "cursor": reader}
+
+
+def verify_inter(command):
+    manifest = json.loads((fixtures / "inter.json").read_text())
+    # A libvpx video sequence and a hand-authored sequence exercising header
+    # inheritance, temporary entropy updates and cross-reference copies.
+    for name, frames in manifest["clips"].items():
+        container = (fixtures / name).read_bytes()
+        offset = 32
+        for index, expected in enumerate(frames):
+            size = struct.unpack_from("<I", container, offset)[0]
+            data = container[offset + 12:offset + 12 + size]
+            offset += 12 + size
+            if "key" in expected:
+                context = ok(request(command, "key_context", data), "Saved")
+                assert context_values(context) == expected["key"], name
+                assert request(command, "inter", data, context) == refused("Unsupported")
+            else:
+                frame = ok(request(command, "inter", data, context), "Frame")
+                assert inter_values(frame) == expected, (name, index)
+                context = frame["values"][7]
+                end = expected["tag"][2]
+                assert request(command, "inter", data[:end - 1], context) == refused("Malformed"), (name, index)
+        assert offset == len(container), name
+    bad_copy = bytes.fromhex(manifest["reserved_copy"])
+    assert request(command, "inter", bad_copy, context) == refused("Malformed")
+
+    vectors = manifest["motion"]
+    probabilities = {"bytes": vectors["probs"]}
+    for payload, y, x in vectors["cases"]:
+        vector = request(command, "motion", bytes.fromhex(payload), probabilities)
+        assert vector["tag"] == "Delta" and vector["values"][:2] == [y, x], (y, x, vector)
+    assert request(command, "motion", b"", probabilities) == "Invalid"
+
+    initial = {"tag": "Frames", "values": ["last", "gold", "alt"]}
+    for golden in ("Keep", "Last", "Other", "Current"):
+        for alternate in ("Keep", "Last", "Other", "Current"):
+            copied_alt = {"Keep": "alt", "Last": "last", "Other": "gold", "Current": "alt"}[alternate]
+            wanted_gold = {"Keep": "gold", "Last": "last", "Other": copied_alt, "Current": "new"}[golden]
+            wanted_alt = "new" if alternate == "Current" else copied_alt
+            for update_last in (False, True):
+                policy = {"tag": "Update", "values": [golden, alternate, False, False, update_last, False]}
+                result = request(command, "update", b"new", initial, policy)
+                assert result == {"tag": "Frames", "values": ["new" if update_last else "last", wanted_gold, wanted_alt]}, policy
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-vp8-", dir="build") as scratch:
     work = Path(scratch).resolve().relative_to(Path.cwd())
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["webp_vp8","vp8_pixels"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["webp_vp8","vp8_pixels","vp8_inter"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "video.amber").write_text("""module video layer app;
 
@@ -213,6 +291,25 @@ fn inverse(data: String, walsh: Bool) -> String effects {} {
   return if (text.length(data) != 32) { "" } else { vp8_inverse.block(data, 0, 1, 1, false, 0, walsh) };
 }
 
+fn key_context(data: String) -> Result<vp8_inter.Context, vp8.Error> effects {} {
+  return match (vp8.keyframe(data)) {
+    Ok(header) => Result::<vp8_inter.Context, vp8.Error>.Ok(vp8_inter.start(header)),
+    Err(error) => Result::<vp8_inter.Context, vp8.Error>.Err(error),
+  };
+}
+
+fn inter(data: String, previous: vp8_inter.Context) -> Result<vp8_inter.Header, vp8.Error> effects {} {
+  return vp8_inter.header(data, previous);
+}
+
+fn motion(data: String, probabilities: String) -> vp8_motion.Motion effects {} {
+  return vp8_motion.delta(data, text.length(data), probabilities, vp8_bool.begin(data, 0, text.length(data)));
+}
+
+fn update(current: String, buffers: vp8_inter.Buffers, policy: vp8_inter.References) -> vp8_inter.Buffers effects {} {
+  return vp8_inter.update(buffers, current, policy);
+}
+
 fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
   return match (vp8.keyframe(data)) {
     Ok(header) => match (header) {
@@ -232,5 +329,6 @@ fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
         verify(command)
         verify_blocks(command)
         verify_pixels(command)
+        verify_inter(command)
 
-print("Amber VP8 keyframe headers, coefficients and YUV planes before and after loop filtering match reference fixtures")
+print("Amber VP8 keyframe pixels, interframe headers, entropy state and motion deltas match reference fixtures")
