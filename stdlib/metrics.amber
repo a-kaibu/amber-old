@@ -1,0 +1,76 @@
+module metrics layer stdlib;
+
+type Count = Int where self >= 0;
+
+enum Histogram { Buckets(Int, Int, Count, Count, Count) }
+
+fn counter_add(counter: Count, increment: Count) -> Count effects {}
+  ensures result == counter + increment && result >= counter;
+{
+  return counter + increment;
+}
+
+fn histogram(lower: Int, upper: Int) -> Histogram effects {}
+  requires lower < upper;
+  ensures match (result) {
+  Buckets(first, last, below, within, above) => first == lower && last == upper && below == 0 && within == 0 && above == 0,
+};
+{
+  return Histogram.Buckets(lower, upper, 0, 0, 0);
+}
+
+fn observe(current: Histogram, value: Int) -> Histogram effects {}
+  requires match (current) { Buckets(lower, upper, below, within, above) => lower < upper, };
+  ensures match (current) {
+  Buckets(lower, upper, below, within, above) => match (result) {
+    Buckets(first, last, next_below, next_within, next_above) => first == lower && last == upper
+    && next_below == below + (if (value < lower) { 1 } else { 0 })
+    && next_within == within + (if (lower <= value && value < upper) { 1 } else { 0 })
+    && next_above == above + (if (upper <= value) { 1 } else { 0 }),
+  },
+};
+{
+  return match (current) {
+    Buckets(lower, upper, below, within, above) => if (value < lower) {
+      Histogram.Buckets(lower, upper, below + 1, within, above)
+    } else {
+      if (value < upper) { Histogram.Buckets(lower, upper, below, within + 1, above) }
+      else { Histogram.Buckets(lower, upper, below, within, above + 1) }
+    },
+  };
+}
+
+fn count(current: Histogram) -> Count effects {}
+  requires match (current) { Buckets(lower, upper, below, within, above) => lower < upper, };
+  ensures match (current) { Buckets(lower, upper, below, within, above) => result == below + within + above, };
+{
+  return match (current) { Buckets(lower, upper, below, within, above) => below + within + above, };
+}
+
+fn merge(first: Histogram, second: Histogram) -> Option<Histogram> effects {}
+  ensures match (first) {
+  Buckets(lower, upper, below, within, above) => match (second) {
+    Buckets(other_lower, other_upper, other_below, other_within, other_above) => match (result) {
+      None => lower != other_lower || upper != other_upper || lower >= upper,
+      Some(combined) => lower == other_lower && upper == other_upper && lower < upper
+      && match (combined) {
+        Buckets(first_edge, last_edge, total_below, total_within, total_above) =>
+        first_edge == lower && last_edge == upper
+        && total_below == below + other_below
+        && total_within == within + other_within
+        && total_above == above + other_above,
+      },
+    },
+  },
+};
+{
+  return match (first) {
+    Buckets(lower, upper, below, within, above) => match (second) {
+      Buckets(other_lower, other_upper, other_below, other_within, other_above) =>
+      if (lower == other_lower && upper == other_upper && lower < upper) {
+        Option::<Histogram>.Some(Histogram.Buckets(lower, upper, below + other_below,
+            within + other_within, above + other_above))
+      } else { Option::<Histogram>.None },
+    },
+  };
+}

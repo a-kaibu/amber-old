@@ -437,6 +437,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "log_io" => Ok(include_bytes!("../../stdlib/log_io.amber").as_slice()),
             "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
+            "metrics" => Ok(include_bytes!("../../stdlib/metrics.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
             "poly1305" => Ok(include_bytes!("../../stdlib/poly1305.amber").as_slice()),
             "rsa" => Ok(include_bytes!("../../stdlib/rsa.amber").as_slice()),

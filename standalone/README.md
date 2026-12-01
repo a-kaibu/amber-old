@@ -444,6 +444,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
 
+`metrics` は `counter_add` で非負の任意精度カウンターを加算します。`histogram(lower, upper)` は `lower < upper` を満たす2つの境界で、`lower` 未満、`lower` 以上 `upper` 未満、`upper` 以上の3区間を作ります。`observe` は観測値が属する区間だけを1増やし、`count` は全区間の合計を返します。`merge` は同じ境界を持つヒストグラムの区間ごとの件数を加算し、境界が異なる場合は `None` を返します。集計は純粋関数で、観測値と集計値を呼び出し元が管理します。
+
 `stdlib` で `iter` を選ぶと、`iter.range(start, stop, stride)` で整数の半開区間を作れます。`start` を含み、`stop` は含みません。刻み幅が正なら昇順、負なら降順になり、進む向きに要素がなければ空の範囲を返します。刻み幅がゼロなら `None` です。
 
 `iter.remaining` は残り件数、`iter.next` は先頭の値と残りの範囲、`iter.nth` は指定した0始まりの位置の値を返します。`next` は空の場合、`nth` は位置が範囲外の場合に `None` を返します。`iter.split_at(span, count)` は先頭から指定件数を取り出し、前半と後半の範囲を返します。分割位置は0から残り件数までです。各操作は要素を列挙せず、任意精度整数で計算します。
