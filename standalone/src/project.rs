@@ -414,6 +414,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "http_chunked" => Ok(include_bytes!("../../stdlib/http_chunked.amber").as_slice()),
             "http_head" => Ok(include_bytes!("../../stdlib/http_head.amber").as_slice()),
             "http_syntax" => Ok(include_bytes!("../../stdlib/http_syntax.amber").as_slice()),
+            "iter" => Ok(include_bytes!("../../stdlib/iter.amber").as_slice()),
             "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
             "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),

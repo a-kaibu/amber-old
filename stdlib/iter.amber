@@ -1,0 +1,85 @@
+module iter layer stdlib;
+
+type Count = Int where self >= 0;
+type Stride = Int where self != 0;
+
+enum Range { Span(Int, Stride, Count) }
+
+fn range(start: Int, stop: Int, stride: Int) -> Option<Range> effects {}
+  ensures match (result) {
+  None => stride == 0,
+  Some(span) => match (span) { Span(first, delta, count) =>
+    first == start && delta == stride
+    && count == (if (0 < stride && start < stop) { 1 + (stop - start - 1) / stride }
+      else { if (stride < 0 && stop < start) { 1 + (start - stop - 1) / -stride } else { 0 } }), },
+};
+{
+  let count = if (0 < stride && start < stop) { 1 + (stop - start - 1) / stride }
+  else {
+    if (stride < 0 && stop < start) { 1 + (start - stop - 1) / -stride }
+    else { 0 }
+  };
+  return if (stride == 0) { Option::<Range>.None }
+  else { Option::<Range>.Some(Range.Span(start, stride, count)) };
+}
+
+fn remaining(span: Range) -> Count effects {}
+  ensures match (span) { Span(first, stride, count) => result == count, };
+{
+  return match (span) { Span(first, stride, count) => count, };
+}
+
+fn next(span: Range) -> Option<Pair<Int, Range>> effects {}
+  ensures match (span) {
+  Span(first, stride, count) => match (result) {
+    None => count == 0,
+    Some(item) => match (item) {
+      Both(value, tail) => match (tail) { Span(next_value, delta, rest) =>
+        count > 0 && value == first && next_value == first + stride && delta == stride && rest == count - 1, },
+    },
+  },
+};
+{
+  return match (span) {
+    Span(first, stride, count) => if (count == 0) { Option::<Pair<Int, Range>>.None }
+    else {
+      Option::<Pair<Int, Range>>.Some(Pair::<Int, Range>.Both(first, Range.Span(first + stride, stride, count - 1)))
+    },
+  };
+}
+
+fn nth(span: Range, index: Int) -> Option<Int> effects {}
+  ensures match (span) {
+  Span(first, stride, count) => result == (if (0 <= index && index < count) {
+      Option::<Int>.Some(first + index * stride)
+    } else { Option::<Int>.None }),
+};
+{
+  return match (span) {
+    Span(first, stride, count) => if (0 <= index && index < count) {
+      Option::<Int>.Some(first + index * stride)
+    } else { Option::<Int>.None },
+  };
+}
+
+fn split_at(span: Range, prefix_count: Int) -> Pair<Range, Range> effects {}
+  requires match (span) { Span(first, stride, count) => 0 <= prefix_count && prefix_count <= count, };
+  ensures match (span) {
+  Span(first, stride, count) => match (result) {
+    Both(prefix, suffix) => match (prefix) {
+      Span(left_first, left_delta, left_count) => match (suffix) {
+        Span(right_first, right_delta, right_count) =>
+        left_first == first && left_delta == stride && left_count == prefix_count
+        && right_first == first + prefix_count * stride && right_delta == stride
+        && right_count == count - prefix_count,
+      },
+    },
+  },
+};
+{
+  return match (span) {
+    Span(first, stride, count) => Pair::<Range, Range>.Both(
+      Range.Span(first, stride, prefix_count),
+      Range.Span(first + prefix_count * stride, stride, count - prefix_count)),
+  };
+}
