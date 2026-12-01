@@ -124,7 +124,7 @@ fn main(debit: Bool, amount: Amount, exact: Bool) -> Int effects {}
         invoke(wasi, "build", source, "--aot", "--target", target, "-o", cross)
         assert cross.read_bytes() == machine.read_bytes()
     invoke(native, "build", source, *options, "-o", normal)
-    assert normal.read_bytes() == machine.read_bytes()
+    assert b"amber-application-v1" not in normal.read_bytes()
     invoke(native, "build", source, *options, "--runtime-template", amber, "-o", fallback)
     for arguments, amount in [
         ((True, 29, False), -29), ((True, 30, True), -30),
@@ -133,6 +133,7 @@ fn main(debit: Bool, amount: Amount, exact: Bool) -> Int effects {}
         request = for_arguments(*arguments)
         expected = f"{amount}\n".encode()
         assert invoke([machine], request=request).stdout == expected
+        assert invoke([normal], request=request).stdout == expected
         assert invoke([fallback], request=request).stdout == expected
     for arguments in [(True, 31, False), (False, 61, False), (False, 30, False)]:
         denied = invoke([machine], request=for_arguments(*arguments), success=False)
