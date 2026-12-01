@@ -1,0 +1,10 @@
+module log_io layer stdlib_io;
+
+enum Stage { Staged, InvalidText, DestinationUnavailable }
+
+fn stage(name: String, event: log.Event) -> Stage effects { FileSystem } {
+  return match (log.encode_line(event)) {
+    Some(line) => if (fs.stage(name, line)) { Stage.Staged } else { Stage.DestinationUnavailable },
+    None => Stage.InvalidText,
+  };
+}

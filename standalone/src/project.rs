@@ -244,6 +244,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             return Err(format!("E_POLICY: repeated standard module {name}"));
         }
     }
+    if names.contains("log_io") {
+        names.insert("log");
+    }
+    if names.contains("log") {
+        names.insert("json");
+    }
     if names.contains("cbor") || names.contains("json") {
         names.insert("utf8");
     }
@@ -392,7 +398,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("tcp_io") {
         io_effects.extend(["Entropy", "Tcp"]);
     }
-    if names.contains("io") {
+    if names.contains("io") || names.contains("log_io") {
         io_effects.push("FileSystem");
     }
     let modules = names
@@ -427,6 +433,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "io" => Ok(include_bytes!("../../stdlib/io.amber").as_slice()),
             "iter" => Ok(include_bytes!("../../stdlib/iter.amber").as_slice()),
             "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
+            "log" => Ok(include_bytes!("../../stdlib/log.amber").as_slice()),
+            "log_io" => Ok(include_bytes!("../../stdlib/log_io.amber").as_slice()),
             "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),

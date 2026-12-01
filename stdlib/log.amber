@@ -1,0 +1,36 @@
+module log layer stdlib;
+
+enum Level { Debug, Info, Warn, Error }
+enum Event { Record(Int, Level, String, String) }
+
+private fn level_name(level: Level) -> String effects {} {
+  return match (level) {
+    Debug => "\"debug\"",
+    Info => "\"info\"",
+    Warn => "\"warn\"",
+    Error => "\"error\"",
+  };
+}
+
+private fn assemble_line(timestamp: String, level: String, target: String, message: String) -> String effects {}
+  ensures text.length(result) > text.length(timestamp) + text.length(level) + text.length(target) + text.length(message);
+{
+  return "{\"timestamp\":" + timestamp + ",\"level\":" + level + ",\"target\":" + target + ",\"message\":" + message + "}\n";
+}
+
+private fn encode_record(timestamp: Int, level: Level, target: String, message: String) -> Option<String> effects {} {
+  return match (json.encode_string(target)) {
+    Some(quoted_target) => match (json.encode_string(message)) {
+      Some(quoted_message) => Option::<String>.Some(
+        assemble_line(json.encode_integer(timestamp), level_name(level), quoted_target, quoted_message)),
+      None => Option::<String>.None,
+    },
+    None => Option::<String>.None,
+  };
+}
+
+fn encode_line(event: Event) -> Option<String> effects {} {
+  return match (event) {
+    Record(timestamp, level, target, message) => encode_record(timestamp, level, target, message),
+  };
+}

@@ -280,6 +280,10 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 結果だけを返すアプリケーションの通常実行では、コピーの読み取り結果をトレースとして保持しません。`trace: true` では読み取り結果を含むトレースを生成します。`--replay` は記録ファイルを分割して読み込み、実行中のイベントごとに、解析済みの記録の該当位置と照合します。再生結果でトレースを返す場合も、同じ記録を使います。
 
+`stdlib` で `log` を選ぶと、`log.Event.Record(timestamp, level, target, message)` を `log.encode_line(event)` で JSON Lines の1行に変換できます。時刻は呼び出し元が指定する整数です。`log.Level` は `Debug`、`Info`、`Warn`、`Error` を持ちます。変換結果には LF が付き、メッセージに含まれる改行や制御文字は JSON のエスケープで保持します。`target` または `message` が不正な UTF-8 の場合は `None` になります。変換は純粋関数なので、時計やファイルへの許可は不要です。
+
+`stdlib` で `log_io` を選ぶと `log` も読み込みます。呼び出し元のレイヤーは `stdlib` と `stdlib_io` に依存し、`FileSystem` を許可します。`log_io.stage(name, event)` は1行を未確定出力へ追記し、`Staged`、`InvalidText`、`DestinationUnavailable` のいずれかを返します。複数行をまとめて公開するには `fs.begin(name)` で出力を確保し、各行の `Staged` を確認して `fs.commit(name)` を呼びます。中断時は `fs.discard(name)` で破棄できます。書き込みはネイティブ版と Preview 3 で実行でき、記録はブラウザー版でも再生できます。
+
 ネイティブ版のパッチ・整形・永続ストレージは OS のファイルロックを使い、中断されたネイティブ書き込みのマーカーを次回に回収します。ネイティブ版は、WASI 版と排他制御を共有するマーカーをハードリンクで公開します。WASI 上の中断や旧版から空のロックファイルが残った場合は、対象への書き込みをすべて停止してから、`E_CONCURRENT` が示すマーカーを削除して再実行します。WASI のマーカーには取得時刻が記録されます。
 
 `--wall-clock` を指定すると、ネイティブ実行器と Preview 3 の `Clock` はホストの Unix 時刻を秒単位で読みます。時刻の下限は既存の契約どおり 1700000000 秒です。`--replay` はトレースから時刻を復元します。
