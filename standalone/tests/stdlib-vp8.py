@@ -142,24 +142,28 @@ def verify_blocks(command):
 
 
 def verify_pixels(command):
-    # FFmpeg decodes the same keyframes with its loop filter disabled.
     headers = json.loads((fixtures / "headers.json").read_text())
-    pictures = json.loads((fixtures / "unfiltered.json").read_text())
-    for name, reference in pictures.items():
-        file = (fixtures / name).read_bytes()
-        if name in headers:
-            first, size = headers[name]["payload"]
-        else:
-            first, size = 44, int.from_bytes(file[32:36], "little")
-        coded = file[first:first + size]
-        w, h = (word & 16383 for word in struct.unpack_from("<HH", coded, 6))
-        width, height, y, u, v = ok(request(command, "image", coded, w * h), "Yuv420")["values"]
-        assert (width, height) == (w, h), name
-        planes = [binary(value) for value in (y, u, v)]
-        chroma = ((w + 1) // 2) * ((h + 1) // 2)
-        assert [len(plane) for plane in planes] == [w * h, chroma, chroma], name
-        assert [hashlib.sha256(plane).hexdigest() for plane in planes] == reference["sha256"], name
-        assert request(command, "image", coded, w * h - 1) == refused("OutputLimit")
+    # FFmpeg with -skip_loop_filter all/none. Profile 1 changes only Y in simple.ivf.
+    # The two *-tokens.ivf streams use level 52, sharpness 5 and the same samples
+    # before filtering. The second macroblock's Y2 is either 16 zero tokens or an
+    # immediate EOB. Only the coded zero tokens enable its inner-edge filtering.
+    for function, manifest in (("image", "unfiltered.json"), ("filtered", "filtered.json")):
+        pictures = json.loads((fixtures / manifest).read_text())
+        for name, reference in pictures.items():
+            file = (fixtures / name).read_bytes()
+            if name in headers:
+                first, size = headers[name]["payload"]
+            else:
+                first, size = 44, int.from_bytes(file[32:36], "little")
+            coded = file[first:first + size]
+            w, h = (word & 16383 for word in struct.unpack_from("<HH", coded, 6))
+            width, height, y, u, v = ok(request(command, function, coded, w * h), "Yuv420")["values"]
+            assert (width, height) == (w, h), (function, name)
+            planes = [binary(value) for value in (y, u, v)]
+            chroma = ((w + 1) // 2) * ((h + 1) // 2)
+            assert [len(plane) for plane in planes] == [w * h, chroma, chroma], (function, name)
+            assert [hashlib.sha256(plane).hexdigest() for plane in planes] == reference["sha256"], (function, name)
+            assert request(command, function, coded, w * h - 1) == refused("OutputLimit")
 
     # Independently computed in natural coefficient order according to RFC 6386 §14.
     zigzag = (0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15)
@@ -199,6 +203,12 @@ fn image(data: String, limit: Int) -> Result<vp8_pixels.Image, vp8_blocks.Error>
   return vp8_pixels.reconstruct(data, limit);
 }
 
+fn filtered(data: String, limit: Int) -> Result<vp8_pixels.Image, vp8_blocks.Error> effects {}
+  requires limit >= 0;
+{
+  return vp8_pixels.decode(data, limit);
+}
+
 fn inverse(data: String, walsh: Bool) -> String effects {} {
   return if (text.length(data) != 32) { "" } else { vp8_inverse.block(data, 0, 1, 1, false, 0, walsh) };
 }
@@ -223,4 +233,4 @@ fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
         verify_blocks(command)
         verify_pixels(command)
 
-print("Amber VP8 keyframe headers, coefficients and unfiltered YUV planes match reference fixtures")
+print("Amber VP8 keyframe headers, coefficients and YUV planes before and after loop filtering match reference fixtures")

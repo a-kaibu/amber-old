@@ -1,0 +1,213 @@
+module vp8_filter_edge layer stdlib;
+
+enum Limits { Values(Bool, Int, Int, Int) }
+enum Pair { Updated(String, String) }
+enum Window { Samples(Int, Int, Int, Int, Int, Int, Int, Int) }
+
+private fn absolute(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { -value } else { value };
+}
+
+private fn signed_clip(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < -128) { -128 } else { if (value > 127) { 127 } else { value } };
+}
+
+fn limits(simple: Bool, level: Int, sharpness: Int) -> Limits effects {}
+  decreases 0;
+{
+  let reduced = if (sharpness > 4) { level / 4 } else { if (sharpness > 0) { level / 2 } else { level } };
+  let limited = if (sharpness > 0 && reduced > 9 - sharpness) { 9 - sharpness } else { reduced };
+  let interior = if (limited < 1) { 1 } else { limited };
+  let variance = if (level >= 40) { 2 } else { if (level >= 15) { 1 } else { 0 } };
+  return Limits.Values(simple, level, interior, variance);
+}
+
+private fn pixels(a: Int, b: Int, c: Int, d: Int) -> String effects {}
+  decreases 1;
+{
+  return bytes.from_byte(vp8_predict.clip(a)) + bytes.from_byte(vp8_predict.clip(b))
+  + bytes.from_byte(vp8_predict.clip(c)) + bytes.from_byte(vp8_predict.clip(d));
+}
+
+private fn strong(tap: Int, p3: Int, p2: Int, p1: Int, p0: Int, q0: Int, q1: Int, q2: Int, q3: Int) -> Pair effects {}
+  decreases 2;
+{
+  let a = (27 * tap + 63) / 128;
+  let b = (18 * tap + 63) / 128;
+  let c = (9 * tap + 63) / 128;
+  return Pair.Updated(pixels(p3, p2 + c, p1 + b, p0 + a), pixels(q0 - a, q1 - b, q2 - c, q3));
+}
+
+private fn weak(tap: Int, spread: Bool, p3: Int, p2: Int, p1: Int, p0: Int, q0: Int, q1: Int, q2: Int, q3: Int) -> Pair effects {}
+  decreases 2;
+{
+  let q_adjust = signed_clip(tap + 4) / 8;
+  let p_adjust = signed_clip(tap + 3) / 8;
+  let edge = if (spread) { (q_adjust + 1) / 2 } else { 0 };
+  return Pair.Updated(pixels(p3, p2, p1 + edge, p0 + p_adjust), pixels(q0 - q_adjust, q1 - edge, q2, q3));
+}
+
+private fn smooth(window: Window, simple: Bool, outer: Bool, high: Bool, tap: Int) -> Pair effects {}
+  decreases 3;
+{
+  return match (window) {
+    Samples(p3, p2, p1, p0, q0, q1, q2, q3) => if (outer && !high && !simple) { strong(tap, p3, p2, p1, p0, q0, q1, q2, q3) }
+    else { weak(tap, !simple && !high, p3, p2, p1, p0, q0, q1, q2, q3) },
+  };
+}
+
+private fn filter_samples(left: String, right: String, simple: Bool, outer: Bool, level: Int, interior: Int, variance: Int,
+  p3: Int, p2: Int, p1: Int, p0: Int, q0: Int, q1: Int, q2: Int, q3: Int) -> Pair effects {}
+  decreases 4;
+{
+  let edge = 2 * absolute(p0 - q0) + absolute(p1 - q1) / 2;
+  let threshold = 2 * level + interior + (if (outer) { 4 } else { 0 });
+  let p = absolute(p1 - p0);
+  let q = absolute(q1 - q0);
+  let high = p > variance || q > variance;
+  return if (edge > threshold || (!simple && (p > interior || q > interior
+        || absolute(p3 - p2) > interior || absolute(p2 - p1) > interior
+        || absolute(q2 - q1) > interior || absolute(q3 - q2) > interior))) { Pair.Updated(left, right) }
+  else { smooth(Window.Samples(p3, p2, p1, p0, q0, q1, q2, q3), simple, outer, high,
+      signed_clip((if (simple || outer || high) { signed_clip(p1 - q1) } else { 0 }) + 3 * (q0 - p0))) };
+}
+
+private fn filtered(left: String, right: String, limit: Limits, outer: Bool, window: Window) -> Pair effects {}
+  decreases 5;
+{
+  return match (limit) {
+    Values(simple, level, interior, variance) => match (window) {
+      Samples(p3, p2, p1, p0, q0, q1, q2, q3) => filter_samples(left, right, simple, outer,
+        level, interior, variance, p3, p2, p1, p0, q0, q1, q2, q3),
+    },
+  };
+}
+
+fn span(data: String, first: Int, count: Int) -> String effects {}
+  decreases 0;
+{
+  return if (first < 0 || count < 0 || first + count > text.length(data)) { "" } else { text.slice(data, first, first + count) };
+}
+
+private fn scanline(left: String, right: String, start: Int, limit: Limits, outer: Bool) -> Pair effects {}
+  decreases 6;
+{
+  return if (text.length(left) < start + 4 || text.length(right) < start + 4 || start < 0) { Pair.Updated("", "") }
+  else { filtered(span(left, start, 4), span(right, start, 4), limit, outer,
+      Window.Samples(text.byte(left, start), text.byte(left, start + 1), text.byte(left, start + 2), text.byte(left, start + 3),
+        text.byte(right, start), text.byte(right, start + 1), text.byte(right, start + 2), text.byte(right, start + 3))) };
+}
+
+private fn append(first: Pair, second: Pair) -> Pair effects {}
+  decreases 0;
+{
+  return match (first) {
+    Updated(a, b) => match (second) { Updated(c, d) => Pair.Updated(a + c, b + d) },
+  };
+}
+
+private fn boundary(left: String, right: String, limit: Limits, outer: Bool) -> Pair effects {}
+  decreases 7;
+{
+  return append(append(scanline(left, right, 0, limit, outer), scanline(left, right, 4, limit, outer)),
+    append(scanline(left, right, 8, limit, outer), scanline(left, right, 12, limit, outer)));
+}
+
+private fn advance(limit: Limits, first: Pair, next: String) -> Pair effects {}
+  decreases 8;
+{
+  return match (first) {
+    Updated(prefix, last) => append(Pair.Updated(prefix, ""), boundary(last, next, limit, false)),
+  };
+}
+
+private fn flatten(parts: Pair) -> String effects {}
+  decreases 0;
+{
+  return match (parts) { Updated(first, last) => first + last };
+}
+
+private fn internal(head: String, stripe: String, wide: Bool, limit: Limits) -> String effects {}
+  decreases 9;
+{
+  let first = boundary(head, span(stripe, 16, 16), limit, false);
+  return if (wide) {
+    flatten(advance(limit, advance(limit, first, span(stripe, 32, 16)), span(stripe, 48, 16)))
+  }
+  else { flatten(first) };
+}
+
+private fn across(left: String, head: String, width: Int, limit: Limits) -> Pair effects {}
+  decreases 8;
+{
+  return if (left == "") { Pair.Updated("", head) }
+  else { append(Pair.Updated(span(left, 0, width - 16), ""), boundary(span(left, width - 16, 16), head, limit, true)) };
+}
+
+private fn stripe(left: String, current: String, wide: Bool, subdivisions: Bool, limit: Limits) -> Pair effects {}
+  decreases 10;
+{
+  let width = if (wide) { 64 } else { 32 };
+  return match (across(left, span(current, 0, 16), width, limit)) {
+    Updated(previous, head) => Pair.Updated(previous,
+      if (subdivisions) { internal(head, current, wide, limit) } else { head + span(current, 16, width - 16) }),
+  };
+}
+
+private fn stripe_at(left: String, current: String, wide: Bool, subdivisions: Bool, limit: Limits, first: Int) -> Pair effects {}
+  decreases 11;
+{
+  let width = if (wide) { 64 } else { 32 };
+  return stripe(span(left, first, width), span(current, first, width), wide, subdivisions, limit);
+}
+
+fn vertical(left: String, current: String, wide: Bool, subdivisions: Bool, limit: Limits) -> Pair effects {}
+  decreases 12;
+{
+  return if (wide) {
+    append(append(stripe_at(left, current, true, subdivisions, limit, 0), stripe_at(left, current, true, subdivisions, limit, 64)),
+      append(stripe_at(left, current, true, subdivisions, limit, 128), stripe_at(left, current, true, subdivisions, limit, 192)))
+  }
+  else { append(stripe_at(left, current, false, subdivisions, limit, 0), stripe_at(left, current, false, subdivisions, limit, 32)) };
+}
+
+private fn column(data: String, first: Int) -> String effects {}
+  decreases 1;
+{
+  return span(data, first, 1) + span(data, first + 4, 1) + span(data, first + 8, 1) + span(data, first + 12, 1);
+}
+
+private fn transpose_tile(data: String, first: Int) -> String effects {}
+  decreases 2;
+{
+  return column(data, first) + column(data, first + 1) + column(data, first + 2) + column(data, first + 3);
+}
+
+private fn transpose_stripe(data: String, first: Int, wide: Bool) -> String effects {}
+  decreases 3;
+{
+  return if (wide) { transpose_tile(data, first) + transpose_tile(data, first + 64)
+    + transpose_tile(data, first + 128) + transpose_tile(data, first + 192) }
+  else { transpose_tile(data, first) + transpose_tile(data, first + 32) };
+}
+
+// Transpose both the tile grid and each 4x4 tile so horizontal edges have the same layout as vertical edges.
+private fn transpose(data: String, wide: Bool) -> String effects {}
+  decreases 4;
+{
+  return if (data == "") { "" }
+  else { transpose_stripe(data, 0, wide) + transpose_stripe(data, 16, wide)
+    + (if (wide) { transpose_stripe(data, 32, true) + transpose_stripe(data, 48, true) } else { "" }) };
+}
+
+fn horizontal(above: String, current: String, wide: Bool, subdivisions: Bool, limit: Limits) -> Pair effects {}
+  decreases 13;
+{
+  return match (vertical(transpose(above, wide), transpose(current, wide), wide, subdivisions, limit)) {
+    Updated(a, c) => Pair.Updated(transpose(a, wide), transpose(c, wide)),
+  };
+}

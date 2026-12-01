@@ -1,0 +1,199 @@
+module vp8_filter layer stdlib;
+
+enum Grid { Layout(String, String, String, Int, vp8_control.Segment, vp8_control.Filter) }
+enum Neighbors { Blocks(String, String, String) }
+enum Columns { Completed(String, String, String) }
+enum Rows { Completed(String, String) }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn clamp_level(level: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (level < 0) { 0 } else { if (level > 63) { 63 } else { level } };
+}
+
+private fn segment_level(level: Int, segment: vp8_control.Segment, id: Int) -> Int effects {}
+  decreases 1;
+{
+  return match (segment) {
+    Disabled => level,
+    Setup(update_map, absolute, offsets, probabilities) => clamp_level((if (absolute) { 0 } else { level })
+      + vp8_predict.sample(offsets, 4 + id, 128) - 128),
+  };
+}
+
+private fn across_rows(above: String, wide: Bool, internal: Bool, limit: vp8_filter_edge.Limits,
+  pair: vp8_filter_edge.Pair) -> Neighbors effects {}
+  decreases 14;
+{
+  return match (pair) {
+    Updated(left, next) => match (vp8_filter_edge.horizontal(above, next, wide, internal, limit)) {
+      Updated(previous, current) => Neighbors.Blocks(left, previous, current),
+    },
+  };
+}
+
+private fn plane(left: String, above: String, current: String, offset: Int, wide: Bool, internal: Bool,
+  limit: vp8_filter_edge.Limits) -> Neighbors effects {}
+  decreases 15;
+{
+  let count = if (wide) { 256 } else { 64 };
+  return across_rows(vp8_filter_edge.span(above, offset, count), wide, internal, limit,
+    vp8_filter_edge.vertical(vp8_filter_edge.span(left, offset, count), vp8_filter_edge.span(current, offset, count), wide, internal, limit));
+}
+
+private fn join_channels(first: Neighbors, second: Neighbors) -> Neighbors effects {}
+  decreases 0;
+{
+  return match (first) {
+    Blocks(l, a, c) => match (second) { Blocks(l2, a2, c2) => Neighbors.Blocks(l + l2, a + a2, c + c2) },
+  };
+}
+
+private fn chroma(neighbors: Neighbors) -> Neighbors effects {}
+  decreases 1;
+{
+  return match (neighbors) {
+    Blocks(left, above, current) => Neighbors.Blocks(vp8_filter_edge.span(left, 256, 128),
+      vp8_filter_edge.span(above, 256, 128), vp8_filter_edge.span(current, 256, 128)),
+  };
+}
+
+private fn apply(neighbors: Neighbors, simple: Bool, level: Int, sharpness: Int, internal: Bool) -> Neighbors effects {}
+  decreases 16;
+{
+  let limit = vp8_filter_edge.limits(simple, level, sharpness);
+  return match (neighbors) {
+    Blocks(left, above, current) => join_channels(plane(left, above, current, 0, true, internal, limit),
+      if (simple) { chroma(neighbors) } else { join_channels(plane(left, above, current, 256, false, internal, limit),
+          plane(left, above, current, 320, false, internal, limit)) }),
+  };
+}
+
+private fn filter_level(base: Int, segment: vp8_control.Segment, id: Int, deltas: String, subblocks: Bool) -> Int effects {}
+  decreases 2;
+{
+  let reference_delta = vp8_predict.sample(deltas, 0, 128) - 128;
+  let mode_delta = if (subblocks) { vp8_predict.sample(deltas, 4, 128) - 128 } else { 0 };
+  return clamp_level(segment_level(base, segment, id) + reference_delta + mode_delta);
+}
+
+private fn when_enabled(neighbors: Neighbors, simple: Bool, level: Int, sharpness: Int, subdivisions: Bool) -> Neighbors effects {}
+  decreases 17;
+{
+  return if (level == 0) { neighbors }
+  else { apply(neighbors, simple, level, sharpness, subdivisions) };
+}
+
+private fn block_filter(neighbors: Neighbors, filter: vp8_control.Filter, segment: vp8_control.Segment,
+  modes: String, flags: String, index: Int) -> Neighbors effects {}
+  decreases 18;
+{
+  let first = 20 * index;
+  let id = vp8_predict.sample(modes, first, 0);
+  let subblocks = vp8_predict.sample(modes, first + 2, 0) == 4;
+  let subdivisions = subblocks || vp8_predict.sample(flags, index, 0) != 0;
+  return match (filter) {
+    Setup(simple, base, sharpness, deltas) => when_enabled(neighbors, simple,
+      filter_level(base, segment, id, deltas, subblocks), sharpness, subdivisions),
+  };
+}
+
+private fn completed(neighbors: Neighbors) -> Columns effects {}
+  decreases 0;
+{
+  return match (neighbors) { Blocks(left, above, current) => Columns.Completed(above, left, current) };
+}
+
+private fn filter_at(tiles: String, modes: String, flags: String, segment: vp8_control.Segment,
+  filter: vp8_control.Filter, index: Int, column: Int, above: String, left: String) -> Columns effects {}
+  decreases 19;
+{
+  let neighbors = Neighbors.Blocks(left, vp8_filter_edge.span(above, 384 * column, 384),
+    vp8_filter_edge.span(tiles, 384 * index, 384));
+  return completed(block_filter(neighbors, filter, segment, modes, flags, index));
+}
+
+private fn block(grid: Grid, row: Int, column: Int, above: String, left: String) -> Columns effects {}
+  decreases 20;
+{
+  return match (grid) {
+    Layout(tiles, modes, flags, width, segment, filter) =>
+    filter_at(tiles, modes, flags, segment, filter, product(row, width) + column, column, above, left),
+  };
+}
+
+private fn join_columns(upper: String, current: String, next: Columns) -> Columns effects {}
+  decreases 0;
+{
+  return match (next) {
+    Completed(above, body, last) => Columns.Completed(upper + above, current + body, last),
+  };
+}
+
+private fn more_columns(grid: Grid, row: Int, column: Int, count: Int, above: String, previous: Columns) -> Columns effects {}
+  decreases 2 * count + 22;
+  requires 1 <= count && count <= 1024;
+{
+  return match (previous) {
+    Completed(upper, body, left) => join_columns(upper, body, columns(grid, row, column, count, above, left)),
+  };
+}
+
+// The rightmost block stays pending until its neighbor has filtered the shared edge.
+private fn columns(grid: Grid, row: Int, column: Int, count: Int, above: String, left: String) -> Columns effects {}
+  decreases 2 * count + 21;
+  requires 1 <= count && count <= 1024;
+{
+  let half = count / 2;
+  return if (count == 1) { block(grid, row, column, above, left) }
+  else { more_columns(grid, row, column + half, count - half, above, columns(grid, row, column, half, above, left)) };
+}
+
+private fn finish_row(blocks: Columns) -> Rows effects {}
+  decreases 0;
+{
+  return match (blocks) { Completed(above, body, last) => Rows.Completed(above, body + last) };
+}
+
+private fn join_rows(prefix: String, next: Rows) -> Rows effects {}
+  decreases 0;
+{
+  return match (next) { Completed(done, last) => Rows.Completed(prefix + done, last) };
+}
+
+private fn more_rows(grid: Grid, width: Int, row: Int, count: Int, previous: Rows) -> Rows effects {}
+  decreases 2 * count + 2073;
+  requires 1 <= count && count <= 1024 && 1 <= width && width <= 1024;
+{
+  return match (previous) {
+    Completed(prefix, above) => join_rows(prefix, rows(grid, width, row, count, above)),
+  };
+}
+
+private fn rows(grid: Grid, width: Int, row: Int, count: Int, above: String) -> Rows effects {}
+  decreases 2 * count + 2072;
+  requires 1 <= count && count <= 1024 && 1 <= width && width <= 1024;
+{
+  let half = count / 2;
+  return if (count == 1) { finish_row(columns(grid, row, 0, width, above, "")) }
+  else { more_rows(grid, width, row + half, count - half, rows(grid, width, row, half, above)) };
+}
+
+fn keyframe(tiles: String, modes: String, flags: String, width: Int, height: Int,
+  segment: vp8_control.Segment, filter: vp8_control.Filter) -> String effects {}
+  decreases 4121;
+  requires 1 <= width && width <= 1024 && 1 <= height && height <= 1024;
+{
+  return match (filter) {
+    Setup(simple, level, sharpness, deltas) => if (level == 0) { tiles }
+    else { match (rows(Grid.Layout(tiles, modes, flags, width, segment, filter), width, 0, height, "")) {
+        Completed(previous, last) => previous + last,
+    } },
+  };
+}

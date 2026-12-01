@@ -122,7 +122,8 @@ private fn scan(data: String, block: Block, position: Int, context: Int, after_z
   decreases 4 * (16 - position) + 66;
   requires 0 <= position && position <= 16;
 {
-  return if (position == 16) { Output.Coefficients(prefix, nonzero, reader) }
+  // Reaching the end via zero tokens still marks this block as coded.
+  return if (position == 16) { Output.Coefficients(prefix, true, reader) }
   else { match (block) {
       Coding(end, probabilities, plane) => select(data, block, position, prefix, nonzero,
         vp8_tree.read(data, end, reader, "\x8b\x02\x80\x04\x81\x06\x08\x0c\x82\x0a\x83\x84\x0e\x10\x85\x86\x12\x14\x87\x88\x89\x8a",

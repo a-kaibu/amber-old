@@ -157,48 +157,88 @@ private fn output(width: Int, height: Int, cols: Int, tiles: Tiles) -> Result<Im
   };
 }
 
-private fn recovered(q: vp8_control.Quantizer, segment: vp8_control.Segment,
-  coded: Result<vp8_blocks.Frame, vp8_blocks.Error>) -> Result<Image, vp8_blocks.Error> effects {}
+private fn filter_tiles(grid: Grid, filter: vp8_control.Filter, lines: Int, flags: String, tiles: Tiles) -> Tiles effects {}
+  decreases 4122;
+  requires 1 <= lines && lines <= 1024;
+{
+  return match (grid) {
+    Layout(coefficients, modes, cols, q, segment) => if (cols < 1 || cols > 1024) { Tiles.Invalid }
+    else { match (tiles) {
+        Invalid => Tiles.Invalid,
+        Decoded(buffer, bottom) => Tiles.Decoded(vp8_filter.keyframe(buffer, modes, flags, cols, lines, segment, filter), ""),
+    } },
+  };
+}
+
+private fn cropped(width: Int, height: Int, cols: Int, lines: Int, grid: Grid, filter: vp8_control.Filter, flags: String,
+  filtered: Bool) -> Result<Image, vp8_blocks.Error> effects {}
   decreases 18441;
+  requires 1 <= width && width <= 16383 && 1 <= height && height <= 16383;
+  requires 1 <= cols && cols <= 1024 && 1 <= lines && lines <= 1024;
+{
+  let tiles = rows(grid, cols, 0, lines, "");
+  return output(width, height, cols, if (filtered) { filter_tiles(grid, filter, lines, flags, tiles) } else { tiles });
+}
+
+private fn recovered(q: vp8_control.Quantizer, segment: vp8_control.Segment, filter: vp8_control.Filter, filtered: Bool,
+  coded: Result<vp8_blocks.Prepared, vp8_blocks.Error>) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18442;
 {
   return match (coded) {
     Err(error) => Result::<Image, vp8_blocks.Error>.Err(error),
-    Ok(frame) => match (frame) {
-      Coded(width, height, cols, lines, modes, coefficients) => if (width < 1 || width > 16383 || height < 1 || height > 16383
-        || cols < 1 || cols > 1024 || lines < 1 || lines > 1024) { Result::<Image, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed) }
-      else { output(width, height, cols, rows(Grid.Layout(coefficients, modes, cols, q, segment), cols, 0, lines, "")) },
+    Ok(prepared) => match (prepared) {
+      Data(frame, flags) => match (frame) {
+        Coded(width, height, cols, lines, modes, coefficients) => if (width < 1 || width > 16383 || height < 1 || height > 16383
+          || cols < 1 || cols > 1024 || lines < 1 || lines > 1024) { Result::<Image, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed) }
+        else { cropped(width, height, cols, lines, Grid.Layout(coefficients, modes, cols, q, segment), filter, flags, filtered) },
+      },
     },
   };
 }
 
-private fn configured(coding: vp8.Coding, frame: Result<vp8_blocks.Frame, vp8_blocks.Error>) -> Result<Image, vp8_blocks.Error> effects {}
-  decreases 18442;
+private fn configured(coding: vp8.Coding, frame: Result<vp8_blocks.Prepared, vp8_blocks.Error>, filtered: Bool) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18443;
 {
   return match (coding) {
-    Header(clamp, segments, filter, q, refresh, probabilities, skip, cursor) => recovered(q, segments, frame),
+    Header(clamp, segments, filter, q, refresh, probabilities, skip, cursor) => recovered(q, segments, filter, filtered, frame),
   };
 }
 
-private fn keyframe(data: String, header: vp8.Keyframe, limit: Int) -> Result<Image, vp8_blocks.Error> effects {}
-  decreases 18443;
+private fn keyframe(data: String, header: vp8.Keyframe, limit: Int, filtered: Bool) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18444;
   requires limit >= 0;
 {
   return match (header) {
     Frame(width, height, version, xs, ys, show, end, partitions, coding) =>
-    configured(coding, vp8_blocks.from_header(data, header, limit)),
+    configured(coding, vp8_blocks.prepare(data, header, limit), filtered),
   };
 }
 
-// Reconstruct the original Y, U and V sample grids before the in-loop filter.
-fn reconstruct(data: String, pixel_limit: Int) -> Result<Image, vp8_blocks.Error> effects {}
-  decreases 18444;
+private fn image(data: String, pixel_limit: Int, filtered: Bool) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18445;
   requires pixel_limit >= 0;
 {
   return match (vp8.keyframe(data)) {
-    Ok(header) => keyframe(data, header, pixel_limit),
+    Ok(header) => keyframe(data, header, pixel_limit, filtered),
     Err(error) => match (error) {
       Unsupported => Result::<Image, vp8_blocks.Error>.Err(vp8_blocks.Error.Unsupported),
       Malformed => Result::<Image, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed),
     },
   };
+}
+
+// Reconstruct the original Y, U and V sample grids before the in-loop filter.
+fn reconstruct(data: String, pixel_limit: Int) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18446;
+  requires pixel_limit >= 0;
+{
+  return image(data, pixel_limit, false);
+}
+
+// Decode the keyframe and apply its in-loop filter before cropping the sample grids.
+fn decode(data: String, pixel_limit: Int) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18446;
+  requires pixel_limit >= 0;
+{
+  return image(data, pixel_limit, true);
 }

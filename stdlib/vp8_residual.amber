@@ -1,6 +1,6 @@
 module vp8_residual layer stdlib;
 
-enum Macroblock { Coefficients(String, String, String, vp8_bool.Reader), Invalid }
+enum Macroblock { Coefficients(String, String, String, String, vp8_bool.Reader), Invalid }
 enum Context { Edges(String, String) }
 enum Config { Coding(Int, String, Bool, Context) }
 
@@ -66,6 +66,7 @@ private fn finish(coefficients: String, flags: String, above: String, left: Stri
   // A macroblock without a Y2 block leaves each incoming Y2 context alone.
   return if (text.length(coefficients) != 800 || text.length(flags) != 25) { Macroblock.Invalid }
   else { Macroblock.Coefficients(coefficients,
+      if (flags == "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00") { "\x00" } else { "\x01" },
       bottom(flags, if (has_y2) { text.slice(flags, 0, 1) } else { text.slice(above, 0, 1) }),
       right(flags, if (has_y2) { text.slice(flags, 0, 1) } else { text.slice(left, 0, 1) }), reader) };
 }

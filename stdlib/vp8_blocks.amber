@@ -2,10 +2,11 @@ module vp8_blocks layer stdlib;
 
 enum Error { Malformed, Unsupported, OutputLimit }
 enum Frame { Coded(Int, Int, Int, Int, String, String) }
+enum Prepared { Data(Frame, String) }
 enum Layout { Grid(Int, vp8.Tokens, String, String) }
 enum Row { Span(Int, Int, String, String) }
-enum Columns { Decoded(String, String, String, vp8_bool.Reader), Invalid }
-enum Rows { Decoded(String, String, String), Invalid }
+enum Columns { Decoded(String, String, String, String, vp8_bool.Reader), Invalid }
+enum Rows { Decoded(String, String, String, String), Invalid }
 
 private fn product(left: Int, right: Int) -> Int effects {}
   decreases 0;
@@ -84,16 +85,16 @@ private fn member(data: String, end: Int, first: Int, modes: String, probabiliti
 {
   return if (first < 0 || first + 20 > text.length(modes)) { Columns.Invalid }
   else { match (vp8_residual.read(data, end, probabilities, text.byte(modes, first + 2), text.byte(modes, first + 1), above, left, reader)) {
-      Coefficients(coefficients, lower, right, next) => Columns.Decoded(coefficients, lower, right, next),
+      Coefficients(coefficients, coded, lower, right, next) => Columns.Decoded(coefficients, coded, lower, right, next),
       Invalid => Columns.Invalid,
   } };
 }
 
-private fn combine_columns(prefix: String, below: String, right: Columns) -> Columns effects {}
+private fn combine_columns(prefix: String, flags: String, below: String, right: Columns) -> Columns effects {}
   decreases 0;
 {
   return match (right) {
-    Decoded(suffix, lower, edge, next) => Columns.Decoded(prefix + suffix, below + lower, edge, next),
+    Decoded(suffix, coded, lower, edge, next) => Columns.Decoded(prefix + suffix, flags + coded, below + lower, edge, next),
     Invalid => Columns.Invalid,
   };
 }
@@ -103,7 +104,7 @@ private fn more_columns(data: String, row: Row, above: String, column: Int, coun
   requires 1 <= count && count <= 1024;
 {
   return match (left) {
-    Decoded(prefix, below, lateral, next) => combine_columns(prefix, below, columns(data, row, above, lateral, column, count, next)),
+    Decoded(prefix, flags, below, lateral, next) => combine_columns(prefix, flags, below, columns(data, row, above, lateral, column, count, next)),
     Invalid => Columns.Invalid,
   };
 }
@@ -122,7 +123,7 @@ private fn row_output(states: String, slot: Int, decoded: Columns) -> Rows effec
   requires 0 <= slot && slot + 10 <= text.length(states);
 {
   return match (decoded) {
-    Decoded(records, below, edge, next) => Rows.Decoded(records, below,
+    Decoded(records, flags, below, edge, next) => Rows.Decoded(records, flags, below,
       text.slice(states, 0, slot) + stored(next) + text.slice(states, slot + 10, text.length(states))),
     Invalid => Rows.Invalid,
   };
@@ -153,11 +154,11 @@ private fn row(data: String, layout: Layout, part: Int, y: Int, above: String, s
   };
 }
 
-private fn combine_rows(prefix: String, right: Rows) -> Rows effects {}
+private fn combine_rows(prefix: String, flags: String, right: Rows) -> Rows effects {}
   decreases 0;
 {
   return match (right) {
-    Decoded(records, bottom, states) => Rows.Decoded(prefix + records, bottom, states),
+    Decoded(records, coded, bottom, states) => Rows.Decoded(prefix + records, flags + coded, bottom, states),
     Invalid => Rows.Invalid,
   };
 }
@@ -167,7 +168,7 @@ private fn more_rows(data: String, layout: Layout, n: Int, y: Int, count: Int, l
   requires 1 <= count && count <= 1024 && n > 0;
 {
   return match (left) {
-    Decoded(prefix, above, states) => combine_rows(prefix, rows(data, layout, n, y, count, above, states)),
+    Decoded(prefix, flags, above, states) => combine_rows(prefix, flags, rows(data, layout, n, y, count, above, states)),
     Invalid => Rows.Invalid,
   };
 }
@@ -181,42 +182,43 @@ private fn rows(data: String, layout: Layout, n: Int, y: Int, count: Int, above:
   else { more_rows(data, layout, n, y + half, count - half, rows(data, layout, n, y, half, above, states)) };
 }
 
-private fn finish(width: Int, height: Int, cols: Int, lines: Int, modes: String, decoded: Rows) -> Result<Frame, Error> effects {}
+private fn finish(width: Int, height: Int, cols: Int, lines: Int, modes: String, decoded: Rows) -> Result<Prepared, Error> effects {}
   decreases 0;
 {
   return match (decoded) {
-    Decoded(coefficients, lower, states) => Result::<Frame, Error>.Ok(Frame.Coded(width, height, cols, lines, modes, coefficients)),
-    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+    Decoded(coefficients, flags, lower, states) => Result::<Prepared, Error>.Ok(
+      Prepared.Data(Frame.Coded(width, height, cols, lines, modes, coefficients), flags)),
+    Invalid => Result::<Prepared, Error>.Err(Error.Malformed),
   };
 }
 
 private fn decode_rows(data: String, width: Int, height: Int, cols: Int, lines: Int, modes: String, n: Int,
-  layout: Layout, initial: Option<String>) -> Result<Frame, Error> effects {}
+  layout: Layout, initial: Option<String>) -> Result<Prepared, Error> effects {}
   decreases 4303;
   requires 1 <= lines && lines <= 1024 && n > 0;
 {
   return match (initial) {
     Some(states) => finish(width, height, cols, lines, modes, rows(data, layout, n, 0, lines, "", states)),
-    None => Result::<Frame, Error>.Err(Error.Malformed),
+    None => Result::<Prepared, Error>.Err(Error.Malformed),
   };
 }
 
 private fn from_modes(data: String, width: Int, height: Int, parts: vp8.Tokens, probabilities: String,
-  modes_grid: vp8_modes.Grid) -> Result<Frame, Error> effects {}
+  modes_grid: vp8_modes.Grid) -> Result<Prepared, Error> effects {}
   decreases 4304;
 {
   return match (modes_grid) {
     Blocks(cols, lines, modes) => match (parts) {
-      Partitions(n, ranges) => if (n < 1 || n > 8 || lines < 1 || lines > 1024) { Result::<Frame, Error>.Err(Error.Malformed) }
+      Partitions(n, ranges) => if (n < 1 || n > 8 || lines < 1 || lines > 1024) { Result::<Prepared, Error>.Err(Error.Malformed) }
       else { decode_rows(data, width, height, cols, lines, modes, n,
           Layout.Grid(cols, parts, modes, probabilities), readers(data, parts, 0, n)) },
-      Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+      Invalid => Result::<Prepared, Error>.Err(Error.Malformed),
     },
-    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+    Invalid => Result::<Prepared, Error>.Err(Error.Malformed),
   };
 }
 
-private fn controls(data: String, width: Int, height: Int, end: Int, parts: vp8.Tokens, coding: vp8.Coding) -> Result<Frame, Error> effects {}
+private fn controls(data: String, width: Int, height: Int, end: Int, parts: vp8.Tokens, coding: vp8.Coding) -> Result<Prepared, Error> effects {}
   decreases 4305;
 {
   return match (coding) {
@@ -225,19 +227,29 @@ private fn controls(data: String, width: Int, height: Int, end: Int, parts: vp8.
   };
 }
 
-fn from_header(data: String, header: vp8.Keyframe, pixel_limit: Int) -> Result<Frame, Error> effects {}
+fn prepare(data: String, header: vp8.Keyframe, pixel_limit: Int) -> Result<Prepared, Error> effects {}
   decreases 4306;
   requires pixel_limit >= 0;
 {
   return match (header) {
     Frame(width, height, version, xs, ys, show, end, parts, coding) => if (product(width, height) > pixel_limit) {
-      Result::<Frame, Error>.Err(Error.OutputLimit)
+      Result::<Prepared, Error>.Err(Error.OutputLimit)
     } else { controls(data, width, height, end, parts, coding) },
   };
 }
 
-fn decode(data: String, pixel_limit: Int) -> Result<Frame, Error> effects {}
+fn from_header(data: String, header: vp8.Keyframe, pixel_limit: Int) -> Result<Frame, Error> effects {}
   decreases 4307;
+  requires pixel_limit >= 0;
+{
+  return match (prepare(data, header, pixel_limit)) {
+    Err(error) => Result::<Frame, Error>.Err(error),
+    Ok(prepared) => match (prepared) { Data(frame, coded) => Result::<Frame, Error>.Ok(frame) },
+  };
+}
+
+fn decode(data: String, pixel_limit: Int) -> Result<Frame, Error> effects {}
+  decreases 4308;
   requires pixel_limit >= 0;
 {
   return match (vp8.keyframe(data)) {
