@@ -1,6 +1,7 @@
 use super::super::command_arithmetic::Arithmetic;
 use super::super::command_text::Operation;
 use super::ssa::{Block, Definition, Instruction, Module};
+use super::tail;
 use super::{Answer, Value};
 use crate::value::Kind;
 use std::collections::BTreeMap;
@@ -10,6 +11,7 @@ pub(in crate::ir) struct IntegerWords {
     pub constants: Vec<String>,
     pub text: Vec<Vec<u8>>,
     pub operations: BTreeMap<usize, (i32, usize)>,
+    pub(super) tail_groups: BTreeMap<usize, usize>,
 }
 
 // Int and byte words index invocation-owned values. Bool words carry their value.
@@ -18,6 +20,11 @@ pub(in crate::ir) fn lower(module: &mut Module, managed: bool) -> Answer<()> {
         constants: vec!["0".into()],
         text: vec![Vec::new()],
         operations: BTreeMap::new(),
+        tail_groups: if managed {
+            tail::groups(module)
+        } else {
+            BTreeMap::new()
+        },
     };
     let mut integers = BTreeMap::from([(Rc::new(0.into()), 0)]);
     let mut texts = BTreeMap::from([(Rc::<[u8]>::from([]), 0)]);
@@ -62,15 +69,7 @@ fn replace(
     let source = std::mem::take(&mut block.code);
     let count = source.len();
     for (index, mut instruction) in source.into_iter().enumerate() {
-        let returned = if index + 1 == count {
-            match &block.exit {
-                super::ssa::Exit::Return(value) => Some(value.ids.as_slice()),
-                super::ssa::Exit::Yield(value) if returned_yield => Some(value.ids.as_slice()),
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let returned = tail::returned_ids(block, index + 1 == count, returned_yield);
         match &mut instruction {
             Instruction::Primitive(output, builtin, args) => {
                 let first = definitions[args[0]].kind;
@@ -93,7 +92,10 @@ fn replace(
             Instruction::Call(results, callee, arguments)
                 if owner.is_some() && !imports.contains_key(callee) =>
             {
-                if owner == Some(*callee) && returned == Some(results.as_slice()) {
+                if returned == Some(results.as_slice())
+                    && owner.and_then(|caller| state.tail_groups.get(&caller))
+                        == state.tail_groups.get(callee)
+                {
                     for &argument in arguments.iter() {
                         let op = match definitions[argument].kind {
                             Kind::Int => Operation::RetainInteger,

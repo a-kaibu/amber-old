@@ -1,6 +1,6 @@
 use super::{
     Answer, Encoder, FAILURE_IMPORT, Value, Width, link_elf, operations::Operations, relocations,
-    ssa,
+    ssa, tail::NativeFrames,
 };
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
@@ -47,12 +47,15 @@ pub(super) fn emit_entry(
     let mut jumps = Vec::new();
 
     let mut labels = BTreeMap::new();
+    let mut restart_labels = BTreeMap::new();
+    let mut restarts = Vec::new();
+    let frames = NativeFrames::new(module);
     for (&index, function) in &module.functions {
         labels.insert(index, code.index());
-        let slots = function.slots();
+        let slots = &frames.slots[&index];
         let params = function.parameters;
         code.push(Operation::Frame);
-        reserve_frame(&mut code, slots.count);
+        reserve_frame(&mut code, frames.capacity(index));
         for local in 0..params {
             adjust(
                 &mut code,
@@ -63,12 +66,13 @@ pub(super) fn emit_entry(
             load_pair(&mut code, 0, width);
             store(&mut code, slots.get(local), width);
         }
-        let restart = code.index();
+        restart_labels.insert(index, code.index());
         let mut lowering = Lowering {
             code: &mut code,
-            restart,
             calls: &mut calls,
             jumps: &mut jumps,
+            restarts: &mut restarts,
+            frames: &frames,
             function,
             slots,
             width,
@@ -76,6 +80,11 @@ pub(super) fn emit_entry(
         };
         lowering.block(&function.body, None)?;
     }
+    jumps.extend(
+        restarts
+            .into_iter()
+            .map(|(site, callee)| (site, restart_labels[&callee], false)),
+    );
     let prologue = prologue
         .iter()
         .copied()
@@ -152,10 +161,11 @@ struct Lowering<'a> {
     code: &'a mut Encoding,
     calls: &'a mut Vec<(usize, usize)>,
     jumps: &'a mut Vec<(usize, usize, bool)>,
+    restarts: &'a mut Vec<(usize, usize)>,
     function: &'a Function,
-    slots: Slots,
+    slots: &'a Slots,
+    frames: &'a NativeFrames,
     width: Width,
-    restart: usize,
     check_failure: bool,
 }
 
@@ -240,12 +250,13 @@ impl Lowering<'_> {
                 }
                 self.code.push(Operation::Leave);
             }
-            Exit::Restart(_, arguments) => {
+            Exit::Restart(callee, arguments) => {
                 // Preserve the values first when parameter and source slots overlap.
                 for &argument in arguments {
                     self.value(argument, 0)?;
                     self.code.operand(Operation::PushArg, 0, 0, 0);
                 }
+                let target = &self.frames.slots[callee];
                 for index in 0..arguments.len() {
                     adjust(
                         self.code,
@@ -254,11 +265,11 @@ impl Lowering<'_> {
                         ((arguments.len() - 1 - index) * 16) as i32,
                     );
                     load_pair(self.code, 0, Width::Word);
-                    store(self.code, self.slots.get(index), Width::Word);
+                    store(self.code, target.get(index), Width::Word);
                 }
                 adjust(self.code, STACK, STACK, (arguments.len() * 16) as i32);
-                self.jumps
-                    .push((self.code.push(Operation::Jump), self.restart, false));
+                self.restarts
+                    .push((self.code.push(Operation::Jump), *callee));
             }
             Exit::Unreachable => {
                 self.code.push(Operation::Trap);

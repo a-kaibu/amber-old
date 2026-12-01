@@ -10,6 +10,7 @@ pub(super) mod native_command;
 mod operations;
 pub(in crate::ir) mod pe;
 mod relocations;
+mod tail;
 pub(super) mod verified_command;
 pub(super) mod wasi_command;
 mod wasm_code;

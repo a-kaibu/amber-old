@@ -1069,6 +1069,10 @@ jobs:
           python3 standalone/tests/integer-command.py \
             standalone/target/release/amber-standalone \
             build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Reuse AOT frames across mutually tail-recursive functions
+        run: |
+          python3 standalone/tests/aot-tail.py standalone/target/release/amber-standalone x86_64-linux \
+            build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Compare native AOT storage with the verified runtime
         run: |
           python3 standalone/tests/storage-command.py \
@@ -1760,6 +1764,7 @@ jobs:
             sh standalone/build-compiler-template.sh aarch64-macos build/compiler-template
           python3 standalone/tests/compiler-native.py \
             standalone/target/release/amber-standalone build/compiler-template aarch64-macos
+          python3 standalone/tests/aot-tail.py standalone/target/release/amber-standalone aarch64-macos
       - uses: actions/upload-artifact@v4
         with:
           name: amber-application-runtime-macos
@@ -1803,6 +1808,8 @@ jobs:
           CARGO_TARGET_DIR=build/arm-template sh standalone/build-compiler-template.sh aarch64-linux build/compiler-template
           python3 standalone/tests/compiler-native.py \
             standalone/target/aarch64-unknown-linux-musl/release/amber-standalone build/compiler-template aarch64-linux
+          python3 standalone/tests/aot-tail.py \
+            standalone/target/aarch64-unknown-linux-musl/release/amber-standalone aarch64-linux
       - name: Verify file effects with static ARM64 Linux AOT code
         run: python3 standalone/tests/file-effects.py standalone/target/aarch64-unknown-linux-musl/release/amber-standalone --native-only aarch64-linux
       - uses: actions/upload-artifact@v4
@@ -1977,7 +1984,10 @@ jobs:
       - name: Exercise AOT proof checking, commands and replay on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python standalone/tests/compiler-native.py build/bootstrap/amber-standalone.exe build/compiler-template.exe '${{ matrix.aot_target }}'
+        run: |
+          python standalone/tests/compiler-native.py build/bootstrap/amber-standalone.exe build/compiler-template.exe '${{ matrix.aot_target }}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python standalone/tests/aot-tail.py build/bootstrap/amber-standalone.exe '${{ matrix.aot_target }}'
       - name: Self-compile with bundled runtimes and build all seven targets
         shell: pwsh
         run: |

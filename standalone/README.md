@@ -106,6 +106,8 @@ Linux ELF、Windows PE、macOS Mach-O、ブラウザ用 Wasm、WASI Preview 3 Co
 
 `Vector<Option<Int>, 256>` のようにタグ付きの要素を持つベクターも直接生成できます。AOT で展開できるレコードは最大2,048スカラーフィールドです。検証済みプログラムを WASI Preview 3 またはブラウザ向けに生成するときは、展開後の引数と戻り値がそれぞれ1,000ワード以内なら Wasm の関数シグネチャで直接渡し、それを超える場合は線形メモリを介して渡します。線形メモリを使う自己末尾呼び出しは入力領域を再利用します。
 
+型付きコマンドの AOT では、自己末尾再帰に加え、展開後の引数のワード数と戻り値のワード列が一致する相互末尾再帰でもフレームを再利用します。線形メモリ経由で引数を渡す Wasm でも、同じ条件で入力領域を再利用します。
+
 ```sh
 "$amber" build --target x86_64-linux standalone/tests/truth.amber -o build/truth
 "$amber" build --target aarch64-windows standalone/tests/truth.amber -o build/truth.exe

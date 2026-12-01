@@ -1,5 +1,6 @@
 use super::{
     Answer, Encoder, FAILURE_IMPORT, Value, Width, operations::Operations, relocations, ssa,
+    tail::NativeFrames,
 };
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
@@ -32,11 +33,14 @@ pub(super) fn emit_entry(
     let mut calls = vec![(code.push(Operation::Call), module.entry)];
     let mut jumps = Vec::new();
     let mut labels = BTreeMap::new();
+    let mut restart_labels = BTreeMap::new();
+    let mut restarts = Vec::new();
+    let frames = NativeFrames::new(module);
     for (&index, function) in &module.functions {
         labels.insert(index, code.index());
-        let slots = function.slots();
+        let slots = &frames.slots[&index];
         code.push(Operation::Frame);
-        reserve_frame(&mut code, slots.count * width.bytes());
+        reserve_frame(&mut code, frames.capacity(index) * width.bytes());
         for local in 0..function.parameters {
             let offset = (16 + (function.parameters - 1 - local) * width.bytes()) as i32;
             access(&mut code, Operation::ReadFrame, 0, offset);
@@ -45,12 +49,13 @@ pub(super) fn emit_entry(
             }
             store(&mut code, slots.get(local), width);
         }
-        let restart = code.index();
+        restart_labels.insert(index, code.index());
         let mut lowering = Lowering {
             code: &mut code,
-            restart,
             calls: &mut calls,
             jumps: &mut jumps,
+            restarts: &mut restarts,
+            frames: &frames,
             function,
             slots,
             width,
@@ -58,6 +63,11 @@ pub(super) fn emit_entry(
         };
         lowering.block(&function.body, None)?;
     }
+    jumps.extend(
+        restarts
+            .into_iter()
+            .map(|(site, callee)| (site, restart_labels[&callee])),
+    );
     let (mut bytes, regions) = code.finish(
         encoder,
         "a_encode_x86_operations",
@@ -131,11 +141,12 @@ struct Lowering<'a> {
     code: &'a mut Encoding,
     calls: &'a mut Vec<(usize, usize)>,
     jumps: &'a mut Vec<(usize, usize)>,
+    restarts: &'a mut Vec<(usize, usize)>,
     function: &'a Function,
-    slots: Slots,
+    slots: &'a Slots,
+    frames: &'a NativeFrames,
     width: Width,
     check_failure: bool,
-    restart: usize,
 }
 
 impl Lowering<'_> {
@@ -228,21 +239,22 @@ impl Lowering<'_> {
                 }
                 self.code.push(Operation::Leave);
             }
-            Exit::Restart(_, arguments) => {
+            Exit::Restart(callee, arguments) => {
                 // Snapshot the arguments first because their source slots can
                 // overlap the parameter slots overwritten for the next turn.
                 for &argument in arguments {
                     self.value(argument, 0)?;
                     self.code.push(Operation::PushLow);
                 }
+                let target = &self.frames.slots[callee];
                 for index in 0..arguments.len() {
                     let offset = ((arguments.len() - 1 - index) * 8) as i32;
                     access(self.code, Operation::ReadStack, 0, offset);
-                    store(self.code, self.slots.get(index), Width::Word);
+                    store(self.code, target.get(index), Width::Word);
                 }
                 stack_adjust(self.code, Operation::StackFree, arguments.len() * 8);
-                self.jumps
-                    .push((self.code.push(Operation::Jump), self.restart));
+                self.restarts
+                    .push((self.code.push(Operation::Jump), *callee));
             }
             Exit::Unreachable => {
                 self.code.push(Operation::Trap);
