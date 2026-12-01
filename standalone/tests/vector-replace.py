@@ -61,6 +61,14 @@ fn wide_lookup(values: Vector<Int, 256>, position: Index<256>) -> Int effects {}
   return at(values, position);
 }
 
+fn guarded_at(values: Vector<Int, 3>, position: Int, expected: Int) -> Int effects {}
+  requires 0 <= position && position < 3;
+  requires at(values, position) == expected;
+  ensures result == at(values, position);
+{
+  return at(values, position);
+}
+
 fn wide_refined(values: Vector<Index<10>, 256>, position: Index<256>,
     value: Index<10>) -> Vector<Index<10>, 256> effects {} {
   return Vector.replace_at(values, position, value);
@@ -144,6 +152,10 @@ with tempfile.TemporaryDirectory(prefix="vector-replace-", dir="build") as direc
             updated[index] = -5
             assert call(host, "replace", initial, index, -5) == tag("Items", *updated)
             assert call(host, "retains_original", initial, index, -5)
+            assert call(host, "guarded_at", initial, index, 11 * (index + 1)) == 11 * (index + 1)
+        call(host, "guarded_at", initial, -1, 11, error=b"E_PRECONDITION")
+        call(host, "guarded_at", initial, 3, 33, error=b"E_PRECONDITION")
+        call(host, "guarded_at", initial, 2, 11, error=b"E_PRECONDITION")
         assert call(host, "text_at", tag("Items", "first", "last"), 1, {"bytes": "ff00"}) == tag(
             "Items", "first", {"bytes": "ff00"}
         )
@@ -256,6 +268,13 @@ fn timed(values: Vector<Pair<Int, Pair<Int, Int>>, 256>, remaining: Int) -> Int 
 
     negative = work / "negative.amber"
     for case, error in (
+        ("""fn bad(values: Vector<Int, 2>, index: Int) -> Bool effects {}
+          requires index >= 0;
+          requires at(values, index) == 0;
+        { return true; }""", b"E_CONTRACT_SAFETY"),
+        ("""fn bad(values: Vector<Int, 2>, index: Int) -> Bool effects {}
+          ensures at(values, index) == 0;
+        { return true; }""", b"E_CONTRACT_SAFETY"),
         ("""fn bad(values: Vector<Int, 256>, index: Int) -> Vector<Int, 256> effects {}
           requires index >= 0;
         { return Vector.replace_at(values, index, 0); }""", b"contract or call obligation failed"),

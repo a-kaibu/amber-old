@@ -430,6 +430,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
 
+`stdlib` で `sort` を選ぶと、`sort.int2`、`sort.int3`、`sort.int4` で固定長の整数ベクターを昇順に並べられます。`sort.indices2`、`sort.indices3`、`sort.indices4` は、整列後の各位置に対応する元の添字を返します。添字の範囲と重複がないこと、値の昇順、同値の要素が元の順に並ぶことを契約で検証します。ベクターの `at(values, index)` は事前条件と事後条件でも使えます。検証器は、その式を評価する経路で添字が範囲内にあることを確認します。
+
 `strings` は空文字を判定する `is_empty`、空文字に既定値を使う `or_else`、真偽値を変換する `bool_text` と `parse_bool` を提供します。`parse_bool` が受け付ける表記は `"true"` と `"false"` です。
 
 `strings.first_byte` は `Option<Index<256>>` を返します。空の列なら `None`、それ以外なら先頭のバイト値が `Some` に入ります。`strings.split_at(value, cut)` は 0 からバイト長までの位置で列を分けます。返した二つの列の長さと、連結すると元に戻ることを契約で検証します。

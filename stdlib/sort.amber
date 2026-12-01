@@ -1,0 +1,99 @@
+module sort layer stdlib;
+
+fn indices2(values: Vector<Int, 2>) -> Vector<Index<2>, 2> effects {}
+  ensures match (result) { Items(i, j) =>
+  i != j && at(values, i) <= at(values, j) && (at(values, i) < at(values, j) || i < j), };
+{
+  return if (at(values, 0) <= at(values, 1)) { Vector::<Index<2>, 2>.Items(0, 1) }
+  else { Vector::<Index<2>, 2>.Items(1, 0) };
+}
+
+fn indices3(values: Vector<Int, 3>) -> Vector<Index<3>, 3> effects {}
+  ensures match (result) { Items(i, j, k) => i != j && i != k && j != k, };
+  ensures match (result) { Items(i, j, k) =>
+  at(values, i) <= at(values, j) && at(values, j) <= at(values, k), };
+  ensures match (result) { Items(i, j, k) =>
+  (at(values, i) < at(values, j) || i < j)
+  && (at(values, j) < at(values, k) || j < k), };
+{
+  let a = at(values, 0);
+  let b = at(values, 1);
+  let c = at(values, 2);
+  return if (a <= b) {
+    if (b <= c) { Vector::<Index<3>, 3>.Items(0, 1, 2) }
+    else {
+      if (a <= c) { Vector::<Index<3>, 3>.Items(0, 2, 1) }
+      else { Vector::<Index<3>, 3>.Items(2, 0, 1) }
+    }
+  } else {
+    if (a <= c) { Vector::<Index<3>, 3>.Items(1, 0, 2) }
+    else {
+      if (b <= c) { Vector::<Index<3>, 3>.Items(1, 2, 0) }
+      else { Vector::<Index<3>, 3>.Items(2, 1, 0) }
+    }
+  };
+}
+
+private fn merge4(a: Int, b: Int, c: Int, d: Int, i: Index<4>, j: Index<4>,
+  k: Index<4>, l: Index<4>) -> Vector<Index<4>, 4> effects {}
+  requires a <= b && c <= d;
+{
+  // The left pair comes from earlier input positions, so ties go left.
+  return if (a <= c) {
+    if (b <= c) { Vector::<Index<4>, 4>.Items(i, j, k, l) }
+    else {
+      if (b <= d) { Vector::<Index<4>, 4>.Items(i, k, j, l) }
+      else { Vector::<Index<4>, 4>.Items(i, k, l, j) }
+    }
+  } else {
+    if (a <= d) {
+      if (b <= d) { Vector::<Index<4>, 4>.Items(k, i, j, l) }
+      else { Vector::<Index<4>, 4>.Items(k, i, l, j) }
+    } else { Vector::<Index<4>, 4>.Items(k, l, i, j) }
+  };
+}
+
+fn indices4(values: Vector<Int, 4>) -> Vector<Index<4>, 4> effects {}
+  ensures match (result) { Items(i, j, k, l) => i != j && i != k && i != l && j != k && j != l && k != l, };
+  ensures match (result) { Items(i, j, k, l) =>
+  at(values, i) <= at(values, j) && at(values, j) <= at(values, k) && at(values, k) <= at(values, l), };
+  ensures match (result) { Items(i, j, k, l) =>
+  (at(values, i) < at(values, j) || i < j) && (at(values, j) < at(values, k) || j < k)
+  && (at(values, k) < at(values, l) || k < l), };
+{
+  let a = at(values, 0);
+  let b = at(values, 1);
+  let c = at(values, 2);
+  let d = at(values, 3);
+  return if (a <= b) {
+    if (c <= d) { merge4(a, b, c, d, 0, 1, 2, 3) }
+    else { merge4(a, b, d, c, 0, 1, 3, 2) }
+  } else {
+    if (c <= d) { merge4(b, a, c, d, 1, 0, 2, 3) }
+    else { merge4(b, a, d, c, 1, 0, 3, 2) }
+  };
+}
+
+fn int2(values: Vector<Int, 2>) -> Vector<Int, 2> effects {}
+  ensures match (result) { Items(a, b) => a <= b, };
+{
+  return match (indices2(values)) {
+    Items(i, j) => Vector::<Int, 2>.Items(at(values, i), at(values, j)),
+  };
+}
+
+fn int3(values: Vector<Int, 3>) -> Vector<Int, 3> effects {}
+  ensures match (result) { Items(a, b, c) => a <= b && b <= c, };
+{
+  return match (indices3(values)) {
+    Items(i, j, k) => Vector::<Int, 3>.Items(at(values, i), at(values, j), at(values, k)),
+  };
+}
+
+fn int4(values: Vector<Int, 4>) -> Vector<Int, 4> effects {}
+  ensures match (result) { Items(a, b, c, d) => a <= b && b <= c && c <= d, };
+{
+  return match (indices4(values)) {
+    Items(i, j, k, l) => Vector::<Int, 4>.Items(at(values, i), at(values, j), at(values, k), at(values, l)),
+  };
+}

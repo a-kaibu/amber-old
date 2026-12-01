@@ -271,12 +271,13 @@ fn vector_replace_at(ctx: Core, name: Token, at: Token) -> Term effects {} {
 }
 
 fn vector_operation(ctx: Core, name: Token, at: Token) -> Term effects {} {
-    if !ctx.calls { let issue = error_at(name.start, "E_SPEC_CALL: vector operation requires an implementation"); }
+    let read = same(name.spelling, "at");
+    if (!ctx.calls && !read) { let issue = error_at(name.start, "E_SPEC_CALL: vector operation requires an implementation"); }
     let first = core_expression(ctx, at, 1);
     if !is_vector(first.kind) { let issue = error_at(name.start, "E_TYPE: vector operation requires a Vector"); }
     let after = after_term(ctx, first);
     let next = take(ctx.source, first.next, ",");
-    if same(name.spelling, "at") {
+    if (read) {
         return vector_at(ctx, name, first, core_expression_as(after, next, 1, "Int"));
     }
     let second = core_expression(after, next, 1);

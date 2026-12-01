@@ -37,6 +37,8 @@ jobs:
         run: python3 standalone/tests/stdlib-time.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify fixed-length vector replacement and Go equivalence
         run: python3 standalone/tests/vector-replace.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
+      - name: Audit and run stable integer vector sorting on three backends
+        run: python3 standalone/tests/stdlib-sort.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify wide Boolean domains and reconstruct counterexamples
         run: python3 standalone/tests/proof-boolean-domain.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Verify SHA-256 and incremental hashing on three backends
