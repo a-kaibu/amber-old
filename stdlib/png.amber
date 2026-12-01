@@ -2,6 +2,7 @@ module png layer stdlib;
 
 enum Error { Malformed, Unsupported, OutputLimit, ChecksumMismatch }
 enum Image { Pixels(Int, Int, Int, String) }
+enum Raster { Native(Int, Int, Int, Int, String) }
 
 private fn color(channels: Int) -> Index<256> effects {}
   decreases 0;
@@ -35,10 +36,11 @@ private fn scanlines(pixels: String, start: Int, stride: Int) -> String effects 
   else { "\x00" + text.slice(pixels, start, start + stride) + scanlines(pixels, start + stride, stride) };
 }
 
-private fn file(width: Index<2147483648>, height: Index<2147483648>, components: Int, data: String) -> Result<String, Error> effects {}
+private fn file(width: Index<2147483648>, height: Index<2147483648>, components: Int, sixteen: Bool, data: String) -> Result<String, Error> effects {}
   decreases text.length(data) + 32;
 {
-  let header = byteorder.encode_u32_be(width) + byteorder.encode_u32_be(height) + "\x08"
+  let depth = if (sixteen) { "\x10" } else { "\x08" };
+  let header = byteorder.encode_u32_be(width) + byteorder.encode_u32_be(height) + depth
   + bytes.from_byte(color(components)) + "\x00\x00\x00";
   return if (text.length(data) >= 2147483648) { Result::<String, Error>.Err(Error.OutputLimit) }
   else { Result::<String, Error>.Ok("\x89PNG\x0d\x0a\x1a\x0a" + chunk("IHDR", header)
@@ -51,12 +53,21 @@ private fn product(left: Int, right: Int) -> Int effects {}
   return left * right;
 }
 
-fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {
-  let stride = product(width, components);
+private fn encode_samples(width: Int, height: Int, components: Int, pixels: String, sixteen: Bool) -> Result<String, Error> effects {} {
+  let row_samples = product(width, components);
+  let stride = if (sixteen) { 2 * row_samples } else { row_samples };
   return if (width <= 0 || height <= 0 || width >= 2147483648 || height >= 2147483648
     || components < 1 || components > 4 || stride <= 0 || text.length(pixels) != product(height, stride)) {
     Result::<String, Error>.Err(Error.Malformed)
-  } else { file(width, height, components, zlib.compress(scanlines(pixels, 0, stride))) };
+  } else { file(width, height, components, sixteen, zlib.compress(scanlines(pixels, 0, stride))) };
+}
+
+fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {
+  return encode_samples(width, height, components, pixels, false);
+}
+
+fn encode16(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {
+  return encode_samples(width, height, components, pixels, true);
 }
 
 private fn magnitude(value: Int) -> Int effects {}
@@ -213,7 +224,7 @@ private fn chunks(input: String, start: Int, phase: Int, kind: Int, depth: Int, 
   else { next_chunk(input, start, byteorder.decode_u32_be_at(input, start), phase, kind, depth, payload, palette, transparency) };
 }
 
-enum Layout { Indexed(Int, String, Transparency), Gray(Int, Int), Rgb(String) }
+enum Layout { Indexed(Int, String, Transparency), Gray(Int, Int), Gray16(String), Rgb(Int, String) }
 enum Samples { Data(String), Invalid }
 
 private fn high_bits(word: Int, shift: Int) -> Int effects {}
@@ -250,10 +261,11 @@ private fn grayscale(value: Int, depth: Int) -> Index<256> effects {}
     else { if (depth == 4) { 17 * (value % 16) } else { value % 256 } } };
 }
 
-private fn key_alpha(matches: Bool) -> String effects {}
+private fn key_alpha(matches: Bool, depth: Int) -> String effects {}
   decreases 1;
 {
-  return if (matches) { "\x00" } else { "\xff" };
+  return if (depth == 16) { if (matches) { "\x00\x00" } else { "\xff\xff" } }
+  else { if (matches) { "\x00" } else { "\xff" } };
 }
 
 private fn palette_alpha(value: Int, transparency: Transparency) -> String effects {}
@@ -278,14 +290,20 @@ private fn gray_pixel(value: Int, depth: Int, key: Int) -> Samples effects {}
   decreases 2;
 {
   return if (value < 0) { Samples.Invalid }
-  else { Samples.Data(bytes.from_byte(grayscale(value, depth)) + (if (key < 0) { "" } else { key_alpha(value == key) })) };
+  else { Samples.Data(bytes.from_byte(grayscale(value, depth)) + (if (key < 0) { "" } else { key_alpha(value == key, 8) })) };
 }
 
-private fn rgb_pixel(raw: String, first: Int, key: String) -> Samples effects {}
+private fn keyed_pixel(raw: String, first: Int, size: Int, depth: Int, key: String) -> Samples effects {}
+  decreases 3;
+{
+  return if (first < 0 || size <= 0 || first + size > text.length(raw)) { Samples.Invalid }
+  else { with_key(text.slice(raw, first, first + size), depth, key) };
+}
+
+private fn with_key(pixel: String, depth: Int, key: String) -> Samples effects {}
   decreases 2;
 {
-  return if (first < 0 || first + 3 > text.length(raw)) { Samples.Invalid }
-  else { Samples.Data(text.slice(raw, first, first + 3) + key_alpha(text.slice(raw, first, first + 3) == key)) };
+  return Samples.Data(pixel + key_alpha(pixel == key, depth));
 }
 
 private fn pixel(raw: String, row: Int, column: Int, layout: Layout) -> Samples effects {}
@@ -294,7 +312,9 @@ private fn pixel(raw: String, row: Int, column: Int, layout: Layout) -> Samples 
   return match (layout) {
     Indexed(depth, palette, transparency) => indexed_pixel(palette, transparency, sample(raw, row, column, depth)),
     Gray(depth, key) => gray_pixel(sample(raw, row, column, depth), depth, key),
-    Rgb(key) => rgb_pixel(raw, row + 3 * column, key),
+    Gray16(key) => keyed_pixel(raw, row + 2 * column, 2, 16, key),
+    Rgb(depth, key) => if (depth == 16) { keyed_pixel(raw, row + 6 * column, 6, 16, key) }
+    else { keyed_pixel(raw, row + 3 * column, 3, 8, key) },
   };
 }
 
@@ -331,13 +351,13 @@ private fn row_group(raw: String, row: Int, width: Int, stride: Int, count: Int,
         row_group(raw, row + product(stride, half), width, stride, count - half, layout)) } };
 }
 
-private fn render(raw: String, width: Int, height: Int, stride: Int, channels: Int, layout: Layout) -> Result<Image, Error> effects {}
+private fn render(raw: String, width: Int, height: Int, stride: Int, channels: Int, depth: Int, layout: Layout) -> Result<Raster, Error> effects {}
   decreases width + height + 15;
   requires width >= 0 && height >= 0;
 {
   return match (row_group(raw, 0, width, stride, height, layout)) {
-    Data(pixels) => Result::<Image, Error>.Ok(Image.Pixels(width, height, channels, pixels)),
-    Invalid => Result::<Image, Error>.Err(Error.Malformed),
+    Data(pixels) => Result::<Raster, Error>.Ok(Raster.Native(width, height, channels, depth, pixels)),
+    Invalid => Result::<Raster, Error>.Err(Error.Malformed),
   };
 }
 
@@ -350,101 +370,144 @@ private fn gray_key(alpha: String, depth: Int) -> Int effects {}
       else { if (depth == 4) { text.byte(alpha, 1) % 16 } else { text.byte(alpha, 1) } } } };
 }
 
-private fn rgb_key(alpha: String) -> String effects {}
+private fn rgb_key(alpha: String, depth: Int) -> String effects {}
   decreases 1;
 {
   return if (text.length(alpha) != 6) { "" }
-  else { text.slice(alpha, 1, 2) + text.slice(alpha, 3, 4) + text.slice(alpha, 5, 6) };
+  else { if (depth == 16) { alpha }
+    else { text.slice(alpha, 1, 2) + text.slice(alpha, 3, 4) + text.slice(alpha, 5, 6) } };
 }
 
-private fn convert(raw: String, width: Int, height: Int, stride: Int, kind: Int, depth: Int, palette: String, transparency: Transparency) -> Result<Image, Error> effects {}
+private fn convert(raw: String, width: Int, height: Int, stride: Int, kind: Int, depth: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
   decreases width + height + 16;
   requires width >= 0 && height >= 0;
 {
   return match (transparency) {
-    Opaque => if (kind == 3) { render(raw, width, height, stride, 3, Layout.Indexed(depth, palette, transparency)) }
-    else { if (depth < 8) { render(raw, width, height, stride, 1, Layout.Gray(depth, -1)) }
-      else { Result::<Image, Error>.Ok(Image.Pixels(width, height, channels(kind), raw)) } },
-    Values(alpha) => if (kind == 3) { render(raw, width, height, stride, 4, Layout.Indexed(depth, palette, transparency)) }
-    else { if (kind == 0) { render(raw, width, height, stride, 2, Layout.Gray(depth, gray_key(alpha, depth))) }
-      else { render(raw, width, height, stride, 4, Layout.Rgb(rgb_key(alpha))) } },
+    Opaque => if (kind == 3) { render(raw, width, height, stride, 3, 8, Layout.Indexed(depth, palette, transparency)) }
+    else { if (depth < 8) { render(raw, width, height, stride, 1, 8, Layout.Gray(depth, -1)) }
+      else { Result::<Raster, Error>.Ok(Raster.Native(width, height, channels(kind), depth, raw)) } },
+    Values(alpha) => if (kind == 3) { render(raw, width, height, stride, 4, 8, Layout.Indexed(depth, palette, transparency)) }
+    else { if (kind == 0) {
+        if (depth == 16) { render(raw, width, height, stride, 2, 16, Layout.Gray16(alpha)) }
+        else { render(raw, width, height, stride, 2, 8, Layout.Gray(depth, gray_key(alpha, depth))) }
+      } else { render(raw, width, height, stride, 4, depth, Layout.Rgb(depth, rgb_key(alpha, depth))) } },
   };
 }
 
-private fn unpack(filtered: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, stride: Int, palette: String, transparency: Transparency) -> Result<Image, Error> effects {}
+private fn unpack(filtered: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, stride: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
   decreases 2 * text.length(filtered) + width + height + 21;
   requires stride > 0 && width >= 0 && height >= 0;
 {
   return match (unfilter(filtered, 0, stride, step, "", "")) {
-    Err(error) => Result::<Image, Error>.Err(error),
-    Ok(pixels) => if (text.length(pixels) != product(height, stride)) { Result::<Image, Error>.Err(Error.Malformed) }
+    Err(error) => Result::<Raster, Error>.Err(error),
+    Ok(pixels) => if (text.length(pixels) != product(height, stride)) { Result::<Raster, Error>.Err(Error.Malformed) }
     else { convert(pixels, width, height, stride, kind, depth, palette, transparency) },
   };
 }
 
-private fn inflate_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, stride: Int, expected: Int, palette: String, transparency: Transparency) -> Result<Image, Error> effects {}
+private fn inflate_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, stride: Int, expected: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
   decreases 24 * text.length(payload) + 3 * expected + width + height + 3300;
   requires stride > 0 && expected >= 0 && width >= 0 && height >= 0;
 {
   return match (zlib.decompress(payload, expected)) {
     Err(error) => match (error) {
-      Malformed => Result::<Image, Error>.Err(Error.Malformed),
-      Dictionary => Result::<Image, Error>.Err(Error.Malformed),
-      OutputLimit => Result::<Image, Error>.Err(Error.Malformed),
-      ChecksumMismatch => Result::<Image, Error>.Err(Error.ChecksumMismatch),
+      Malformed => Result::<Raster, Error>.Err(Error.Malformed),
+      Dictionary => Result::<Raster, Error>.Err(Error.Malformed),
+      OutputLimit => Result::<Raster, Error>.Err(Error.Malformed),
+      ChecksumMismatch => Result::<Raster, Error>.Err(Error.ChecksumMismatch),
     },
-    Ok(filtered) => if (text.length(filtered) != expected) { Result::<Image, Error>.Err(Error.Malformed) }
+    Ok(filtered) => if (text.length(filtered) != expected) { Result::<Raster, Error>.Err(Error.Malformed) }
     else { unpack(filtered, width, height, kind, depth, step, stride, palette, transparency) },
   };
 }
 
-private fn read_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, palette: String, transparency: Transparency) -> Result<Image, Error> effects {}
+private fn read_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
   requires width >= 0 && height >= 0;
 {
-  let step = if (kind == 3) { 1 } else { channels(kind) };
-  let stride = if (depth == 8) { product(width, step) } else { (product(width, depth) + 7) / 8 };
+  let components = if (kind == 3) { 1 } else { channels(kind) };
+  let step = if (depth == 16) { 2 * components } else { components };
+  let stride = if (depth >= 8) { product(width, step) } else { (product(width, depth) + 7) / 8 };
   let expected = product(stride + 1, height);
-  return if (stride <= 0 || expected < 0) { Result::<Image, Error>.Err(Error.Malformed) }
+  return if (stride <= 0 || expected < 0) { Result::<Raster, Error>.Err(Error.Malformed) }
   else { inflate_pixels(payload, width, height, kind, depth, step, stride, expected, palette, transparency) };
 }
 
 private fn supported(kind: Int, depth: Int) -> Bool effects {}
   decreases 0;
 {
-  return if (kind == 0 || kind == 3) { depth == 1 || depth == 2 || depth == 4 || depth == 8 }
-  else { depth == 8 && (kind == 2 || kind == 4 || kind == 6) };
+  return if (kind == 3) { depth == 1 || depth == 2 || depth == 4 || depth == 8 }
+  else { if (kind == 0) { depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16 }
+    else { (depth == 8 || depth == 16) && (kind == 2 || kind == 4 || kind == 6) } };
 }
 
-private fn raster(input: String, width: Int, height: Int, limit: Int, kind: Int, depth: Int) -> Result<Image, Error> effects {}
+private fn raster(input: String, width: Int, height: Int, limit: Int, kind: Int, depth: Int) -> Result<Raster, Error> effects {}
   requires text.length(input) >= 33 && width >= 0 && height >= 0;
 {
   return if (!supported(kind, depth) || text.slice(input, 26, 29) != "\x00\x00\x00") {
-    Result::<Image, Error>.Err(Error.Unsupported)
-  } else { if (product(width, height) > limit) { Result::<Image, Error>.Err(Error.OutputLimit) }
+    Result::<Raster, Error>.Err(Error.Unsupported)
+  } else { if (product(width, height) > limit) { Result::<Raster, Error>.Err(Error.OutputLimit) }
     else { match (chunks(input, 33, 0, kind, depth, "", "", Transparency.Opaque)) {
-        Err(error) => Result::<Image, Error>.Err(error),
+        Err(error) => Result::<Raster, Error>.Err(error),
         Ok(chunks_read) => match (chunks_read) {
           ImageData(payload, palette, transparency) => read_pixels(payload, width, height, kind, depth, palette, transparency),
         },
   } } };
 }
 
-private fn image(input: String, limit: Int) -> Result<Image, Error> effects {}
+private fn image(input: String, limit: Int) -> Result<Raster, Error> effects {}
   requires text.length(input) >= 33;
 {
   let width = byteorder.decode_u32_be_at(input, 16);
   let height = byteorder.decode_u32_be_at(input, 20);
   return if (byteorder.decode_u32_be_at(input, 29) != checksum.crc32(text.slice(input, 12, 29))) {
-    Result::<Image, Error>.Err(Error.ChecksumMismatch)
+    Result::<Raster, Error>.Err(Error.ChecksumMismatch)
   } else { if (width <= 0 || height <= 0 || width >= 2147483648 || height >= 2147483648) {
-      Result::<Image, Error>.Err(Error.Malformed)
+      Result::<Raster, Error>.Err(Error.Malformed)
     } else { raster(input, width, height, limit, text.byte(input, 25), text.byte(input, 24)) } };
+}
+
+fn decode_native(input: String, pixel_limit: Int) -> Result<Raster, Error> effects {}
+  requires pixel_limit >= 0;
+{
+  return if (text.length(input) < 33 || text.slice(input, 0, 16) != "\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR") {
+    Result::<Raster, Error>.Err(Error.Malformed)
+  } else { image(input, pixel_limit) };
+}
+
+private fn downsample_value(raw: String, first: Int) -> String effects {}
+  decreases 1;
+{
+  return if (first < 0 || first + 2 > text.length(raw)) { "" }
+  else { bytes.from_byte((byteorder.decode_u16_be_at(raw, first) + 128) / 257) };
+}
+
+private fn downsample(raw: String, first: Int, count: Int) -> String effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { downsample_value(raw, first) }
+    else { downsample(raw, first, half) + downsample(raw, first + 2 * half, count - half) } };
+}
+
+// PNG limits each dimension to 2^31 - 1 and each pixel to four samples.
+private fn preview(value: Result<Raster, Error>) -> Result<Image, Error> effects {}
+  decreases 4 * 2147483647 * 2147483647 + 3;
+{
+  return match (value) {
+    Err(error) => Result::<Image, Error>.Err(error),
+    Ok(native) => match (native) {
+      Native(width, height, channels, depth, pixels) => if (depth != 16) {
+        Result::<Image, Error>.Ok(Image.Pixels(width, height, channels, pixels))
+      } else { if (text.length(pixels) > 8 * 2147483647 * 2147483647) { Result::<Image, Error>.Err(Error.Malformed) }
+        else { Result::<Image, Error>.Ok(Image.Pixels(width, height, channels, downsample(pixels, 0, text.length(pixels) / 2))) } },
+    },
+  };
 }
 
 fn decode(input: String, pixel_limit: Int) -> Result<Image, Error> effects {}
   requires pixel_limit >= 0;
 {
-  return if (text.length(input) < 33 || text.slice(input, 0, 16) != "\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR") {
-    Result::<Image, Error>.Err(Error.Malformed)
-  } else { image(input, pixel_limit) };
+  return preview(decode_native(input, pixel_limit));
 }

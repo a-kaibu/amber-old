@@ -167,6 +167,58 @@ def color_tests(host):
         assert call(host, "decode", prefix + empty_alpha + stored + end, 1) == error("Malformed")
 
 
+def word_bytes(values):
+    return struct.pack(f">{len(values)}H", *values)
+
+
+def word_preview(data):
+    words = struct.unpack(f">{len(data) // 2}H", data)
+    return bytes((sample + 128) // 257 for sample in words)
+
+
+def precision_tests(host):
+    width, height = 7, 6
+    end = chunk(b"IEND")
+    for channels in range(1, 5):
+        words = [(i * 3597 + i // channels * 237) & 65535 for i in range(width * height * channels)]
+        pixels = word_bytes(words)
+        scanlines = filtered_rows(width, height, channels * 2, pixels)
+        data = signature + header(width, height, channels, depth=16) + chunk(b"IDAT", zlib.compress(scanlines)) + end
+        native = call(host, "decode_native", data, width * height)
+        assert native["tag"] == "Ok", native
+        field, = native["values"]
+        assert field["tag"] == "Native"
+        assert field["values"][:4] == [width, height, channels, 16] and binary(field["values"][4]) == pixels
+        assert decoded_pixels(host, data, width, height, channels) == word_preview(pixels)
+
+        encoded = call(host, "encode16", width, height, channels, pixels)
+        assert encoded["tag"] == "Ok", encoded
+        chunks = read_chunks(binary(encoded["values"][0]))
+        assert [tag for tag, _ in chunks] == [b"IHDR", b"IDAT", b"IEND"]
+        assert chunks[0][1] == struct.pack(">IIBBBBB", width, height, 16, colors[channels], 0, 0, 0)
+        stride = width * channels * 2
+        expected = b"".join(b"\0" + pixels[i:i + stride] for i in range(0, len(pixels), stride))
+        assert zlib.decompress(chunks[1][1]) == expected
+
+    # Both source pixels reduce to the same 8-bit color. Transparency compares all 16 bits first.
+    for first, second in (((0x2030,), (0x2031,)), ((0x1122, 0x2030, 0x3344), (0x1122, 0x2031, 0x3344))):
+        components = len(first)
+        stream = chunk(b"IDAT", zlib.compress(b"\0" + word_bytes(first + second)))
+        data = signature + header(2, 1, components, depth=16) + chunk(b"tRNS", word_bytes(first)) + stream + end
+        exp = word_bytes((*first, 0, *second, 65535))
+        fields = call(host, "decode_native", data, 2)["values"][0]["values"]
+        assert fields[:4] == [2, 1, components + 1, 16] and binary(fields[4]) == exp
+        assert decoded_pixels(host, data, 2, 1, components + 1) == word_preview(exp)
+
+    assert call(host, "encode16", 1, 1, 3, b"abcde") == error("Malformed")
+    invalid = signature + header(1, 1, 3, depth=16) + chunk(b"IDAT", zlib.compress(b"\0abc")) + end
+    assert call(host, "decode_native", invalid, 1) == error("Malformed")
+    u8 = signature + header(1, 1, 1) + chunk(b"IDAT", zlib.compress(b"\0z")) + end
+    assert call(host, "decode_native", u8, 1) == {
+        "tag": "Ok", "values": [{"tag": "Native", "values": [1, 1, 1, 8, "z"]}]
+    }
+
+
 def exercise(host):
     width, height = 7, 6
     for channels in range(1, 5):
@@ -204,11 +256,11 @@ def exercise(host):
         (prefix + pixels + chunk(b"tEXt", b"Test\0break") + chunk(b"IDAT") + end, "Malformed"),
         (prefix + chunk(b"PLTE", b"abc") * 2 + pixels + end, "Malformed"),
         (prefix + chunk(b"ABCD") + pixels + end, "Unsupported"),
-        (signature + header(1, 1, 3, depth=16) + pixels + end, "Unsupported"),
         (signature + header(1, 1, 3, interlace=1) + pixels + end, "Unsupported"),
     ]:
         assert call(host, "decode", framed, 1) == error(expected), (framed.hex(), expected)
     color_tests(host)
+    precision_tests(host)
 
 
 with tempfile.TemporaryDirectory(prefix="stdlib-png-", dir="build") as scratch:
@@ -227,6 +279,16 @@ fn decode(value: String, limit: Int) -> Result<png.Image, png.Error> effects {}
 {
   return png.decode(value, limit);
 }
+
+fn encode16(width: Int, height: Int, channels: Int, pixels: String) -> Result<String, png.Error> effects {} {
+  return png.encode16(width, height, channels, pixels);
+}
+
+fn decode_native(value: String, limit: Int) -> Result<png.Raster, png.Error> effects {}
+  requires limit >= 0;
+{
+  return png.decode_native(value, limit);
+}
 """)
     machine = work / ("png.exe" if windows else "png")
     guest = work / "png.wasm"
@@ -237,4 +299,4 @@ fn decode(value: String, limit: Int) -> Result<png.Image, png.Error> effects {}
     exercise([str(machine)])
     exercise([wasmtime, "run", "--dir", ".", str(guest)])
 
-print("Amber PNG handles external filters, packed samples and transparency on native and Preview 3")
+print("Amber PNG handles packed and 16-bit samples, filters and transparency on native and Preview 3")
