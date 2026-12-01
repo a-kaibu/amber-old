@@ -162,7 +162,9 @@ fn main(enabled: Bool) -> Bool effects {}
 
 
     source.write_text("""module pass_through layer app;
-fn main(positive: Bool, amount: Int) -> Int effects {} {
+fn main(positive: Bool, amount: Int) -> Int effects {}
+  requires true;
+{
   return if (positive) { amount } else { -amount };
 }
 """)
