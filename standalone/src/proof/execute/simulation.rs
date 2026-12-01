@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::BufReader;
 use std::path::Path;
+use std::sync::Arc;
 
 mod files;
 mod network;
@@ -126,7 +129,7 @@ impl FaultPlan {
 pub struct Recording {
     result: Json,
     pub seed: u32,
-    trace: Vec<Event>,
+    trace: Arc<Vec<Event>>,
     #[serde(default, skip_serializing_if = "FaultPlan::is_empty")]
     pub faults: FaultPlan,
     #[serde(default, skip_serializing_if = "Storage::is_empty")]
@@ -150,8 +153,25 @@ impl Recording {
         self.result.as_bool() == Some(true)
     }
 
+    #[cfg(all(
+        feature = "command-runtime",
+        feature = "browser",
+        target_os = "unknown"
+    ))]
     pub fn parse(input: &[u8]) -> Answer<Self> {
         parse_record(input, "E_REPLAY")
+    }
+
+    pub fn read(path: &Path) -> Answer<Self> {
+        let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let json = serde_json::from_reader(BufReader::new(file)).map_err(|error| {
+            if error.is_io() {
+                format!("{}: {error}", path.display())
+            } else {
+                format!("E_REPLAY: {error}")
+            }
+        })?;
+        parse_record_value(json, "E_REPLAY")
     }
 
     pub(super) fn foreign_calls(&self) -> Vec<Event> {
@@ -164,8 +184,11 @@ impl Recording {
 }
 
 pub(super) fn parse_record<T: serde::de::DeserializeOwned>(input: &[u8], code: &str) -> Answer<T> {
-    let mut json: Json =
-        serde_json::from_slice(input).map_err(|error| format!("{code}: {error}"))?;
+    let json = serde_json::from_slice(input).map_err(|error| format!("{code}: {error}"))?;
+    parse_record_value(json, code)
+}
+
+fn parse_record_value<T: serde::de::DeserializeOwned>(mut json: Json, code: &str) -> Answer<T> {
     if let Some(raw) = json.get_mut("faults") {
         *raw = serde_json::to_value(FaultPlan::parse(raw.take())?)
             .map_err(|error| error.to_string())?;
@@ -211,6 +234,24 @@ pub(super) enum FileOutput<'a> {
     Discard,
 }
 
+enum Trace<'a> {
+    Ignore,
+    Capture(Vec<Event>),
+    Replay {
+        events: &'a Arc<Vec<Event>>,
+        next: usize,
+        matches: bool,
+    },
+}
+
+impl Trace<'_> {
+    fn enabled(&self) -> bool {
+        !matches!(self, Self::Ignore)
+    }
+}
+
+const REPLAY_MISMATCH: &str = "E_REPLAY_MISMATCH: result, seed, faults or effect trace differs";
+
 pub(super) struct Simulation<'a> {
     clock: Clock,
     random_source: Random,
@@ -224,7 +265,7 @@ pub(super) struct Simulation<'a> {
     random: u32,
     scheduler: u32,
     groups: u64,
-    trace: Option<Vec<Event>>,
+    trace: Trace<'a>,
     faults: FaultPlan,
     writes: u64,
     storage: Storage,
@@ -283,8 +324,16 @@ impl<'a> Simulation<'a> {
         }
         let storage = expected.map_or(storage, |recording| recording.initial_storage.clone());
         // Replay checks every effect in order, even for result-only requests.
-        let trace = trace || expected.is_some();
-        let overwritten = (trace && !storage.is_empty()).then(BTreeSet::new);
+        let trace = match expected {
+            Some(recording) => Trace::Replay {
+                events: &recording.trace,
+                next: 0,
+                matches: true,
+            },
+            None if trace => Trace::Capture(Vec::new()),
+            None => Trace::Ignore,
+        };
+        let overwritten = (trace.enabled() && !storage.is_empty()).then(BTreeSet::new);
         Ok(Self {
             clock: expected.map_or(sources.clock, |recording| recording.clock),
             random_source: expected.map_or(sources.random, |recording| recording.random),
@@ -303,7 +352,7 @@ impl<'a> Simulation<'a> {
             random: seed,
             scheduler: seed ^ 0x9e3779b9,
             groups: 0,
-            trace: trace.then(Vec::new),
+            trace,
             faults,
             writes: 0,
             storage,
@@ -319,10 +368,25 @@ impl<'a> Simulation<'a> {
     }
 
     pub(super) fn finish(self, seed: u32, result: Json) -> Answer<(Recording, Storage)> {
+        if let Some(replay) = self.replay {
+            if replay[self.replay_cursor..].iter().any(Event::foreign) {
+                return Err("E_FOREIGN_REPLAY: recording contains unused foreign calls".into());
+            }
+        }
+        let trace = match self.trace {
+            Trace::Ignore => Arc::default(),
+            Trace::Capture(events) => Arc::new(events),
+            Trace::Replay {
+                events,
+                next,
+                matches,
+            } if matches && next == events.len() => Arc::clone(events),
+            Trace::Replay { .. } => return Err(REPLAY_MISMATCH.into()),
+        };
         let recording = Recording {
             result,
             seed,
-            trace: self.trace.unwrap_or_default(),
+            trace,
             faults: self.faults,
             initial_storage: self.observed_storage,
             clock: self.clock,
@@ -330,13 +394,8 @@ impl<'a> Simulation<'a> {
             network: self.network,
             tcp: self.tcp.live,
         };
-        if let Some(replay) = self.replay {
-            if replay[self.replay_cursor..].iter().any(Event::foreign) {
-                return Err("E_FOREIGN_REPLAY: recording contains unused foreign calls".into());
-            }
-        }
         if self.expected.is_some_and(|expected| &recording != expected) {
-            return Err("E_REPLAY_MISMATCH: result, seed, faults or effect trace differs".into());
+            return Err(REPLAY_MISMATCH.into());
         }
         Ok((recording, self.storage))
     }
@@ -360,12 +419,23 @@ impl<'a> Simulation<'a> {
     }
 
     pub(super) fn record(&mut self, call: &str, arguments: Vec<Json>, value: Json) {
-        if let Some(trace) = &mut self.trace {
-            trace.push(Event {
+        match &mut self.trace {
+            Trace::Ignore => {}
+            Trace::Capture(events) => events.push(Event {
                 call: call.into(),
                 arguments,
                 value,
-            });
+            }),
+            Trace::Replay {
+                events,
+                next,
+                matches,
+            } => {
+                *matches &= events.get(*next).is_some_and(|event| {
+                    event.call == call && event.arguments == arguments && event.value == value
+                });
+                *next = next.saturating_add(1);
+            }
         }
     }
 
@@ -474,9 +544,11 @@ impl<'a> Simulation<'a> {
     }
 
     fn recorded_value(&self, call: &str, arguments: &[Json]) -> Option<&Json> {
-        self.expected?
-            .trace
-            .get(self.trace.as_ref()?.len())
+        let Trace::Replay { events, next, .. } = &self.trace else {
+            return None;
+        };
+        events
+            .get(*next)
             .filter(|event| event.call == call && event.arguments == arguments)
             .map(|event| &event.value)
     }
@@ -620,7 +692,7 @@ impl<'a> Simulation<'a> {
     }
 
     pub(super) fn file_read(&mut self, key: &[u8]) -> Answer<Value> {
-        let arguments = if self.trace.is_some() {
+        let arguments = if self.trace.enabled() {
             vec![crate::text::to_json(key)]
         } else {
             Vec::new()
@@ -634,7 +706,7 @@ impl<'a> Simulation<'a> {
         offset: &BigInt,
         limit: &BigInt,
     ) -> Answer<Value> {
-        let arguments = if self.trace.is_some() {
+        let arguments = if self.trace.enabled() {
             vec![
                 crate::text::to_json(key),
                 scalar_json(&Value::Int(offset.clone()))?,
@@ -692,7 +764,7 @@ impl<'a> Simulation<'a> {
             Some(value) => Value::Variant("amber_some".into(), vec![Value::Text(value.into())]),
             None => Value::Variant("amber_none".into(), Vec::new()),
         };
-        if self.trace.is_some() {
+        if self.trace.enabled() {
             self.record(effect, arguments, event_json(&result)?);
         }
         Ok(result)
@@ -700,7 +772,7 @@ impl<'a> Simulation<'a> {
 
     pub(super) fn file_write(&mut self, key: &[u8], data: &[u8]) -> Answer<Value> {
         const EFFECT: &str = "sim.file_write";
-        let arguments = if self.trace.is_some() {
+        let arguments = if self.trace.enabled() {
             vec![crate::text::to_json(key), crate::text::to_json(data)]
         } else {
             Vec::new()
@@ -723,7 +795,7 @@ impl<'a> Simulation<'a> {
             FileOutput::Commit => "sim.file_commit",
             FileOutput::Discard => "sim.file_discard",
         };
-        let arguments = if self.trace.is_some() {
+        let arguments = if self.trace.enabled() {
             let mut arguments = vec![crate::text::to_json(key)];
             if let FileOutput::Stage(data) = output {
                 arguments.push(json!({

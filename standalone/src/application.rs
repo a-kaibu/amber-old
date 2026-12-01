@@ -145,10 +145,7 @@ impl Image {
 }
 
 fn run_verified(program: &Executable, input: &[u8], options: Options<'_>) -> Answer<Execution> {
-    let replay = options
-        .replay
-        .map(|path| Recording::parse(&crate::read(path)?))
-        .transpose()?;
+    let replay = options.replay.map(Recording::read).transpose()?;
     let replay = replay.as_ref();
     let run = |entry, request| match options.storage {
         Some(path) => storage::run(program, entry, request, path),

@@ -75,10 +75,7 @@ pub(crate) fn run() -> Answer<bool> {
             read_input()?
         };
         run_command(&bytes, &input, options, || {
-            options
-                .replay
-                .map(|path| Recording::parse(&crate::read(path)?))
-                .transpose()
+            options.replay.map(Recording::read).transpose()
         })?
     };
     io::stdout()

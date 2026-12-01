@@ -72,6 +72,10 @@ fn preserve_pending(destination: String) -> Bool effects {FileSystem} {
     SourceUnavailable => false,
   };
 }
+
+fn observe_clock() -> Int effects {Clock} {
+  return sim.now();
+}
 """
 
 with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directory:
@@ -80,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
     project.mkdir()
     policy = project / "policy.json"
     policy.write_text(
-        '{"layers":{"app":{"depends_on":["stdlib_io"],"effects":["FileSystem"]}},"stdlib":["fs"]}',
+        '{"layers":{"app":{"depends_on":["stdlib_io"],"effects":["FileSystem","Clock"]}},"stdlib":["fs"]}',
         encoding="utf-8",
     )
     probe = project / "probe.amber"
@@ -228,6 +232,17 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
     call(replay_host, "probe.preserve_pending", "output", replay=busy_trace,
          trace=True, error=b"E_REPLAY_FILES")
 
+    streamed["trace"].append(streamed["trace"][-1])
+    stream_trace.write_text(json.dumps(streamed), encoding="utf-8")
+    call(replay_host, "fs.copy_stream", "input", "output", len(payload), 2,
+         replay=stream_trace, error=b"E_REPLAY_MISMATCH")
+    clock = call(live[1], "probe.observe_clock", trace=True)
+    clock["trace"][0]["value"] += 1
+    clock_trace = work / "clock.json"
+    clock_trace.write_text(json.dumps(clock), encoding="utf-8")
+    for host in (*live, replay_host):
+        call(host, "probe.observe_clock", replay=clock_trace, error=b"E_REPLAY_MISMATCH")
+
     # The source is twice the linear-memory limit of the process. Each read
     # fits, but keeping the recorded chunks would exhaust that memory.
     block = bytes(range(256)) * 4096
@@ -242,6 +257,27 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
                 files=manifest) == tag("Copied", large_size)
     with large_input.open("rb") as source_file, large_output.open("rb") as copied_file:
         assert file_digest(copied_file, "sha256").digest() == file_digest(source_file, "sha256").digest()
+
+    # Record binary data whose hexadecimal JSON representation is 32 MiB.
+    # A 48 MiB guest must be able to replay it without duplicating that buffer.
+    replay_size = 16 * len(block)
+    with large_input.open("r+b") as source_file:
+        source_file.truncate(replay_size)
+    large_trace = work / "large-copy.json"
+    request = json.dumps({
+        "function": "fs.copy_stream", "args": ["large", "large_output", replay_size, len(block)], "trace": True,
+    }).encode()
+    with large_trace.open("wb") as recording:
+        recorded = subprocess.run([str(exe.resolve()), "--files", manifest.as_posix()],
+                                  input=request, stdout=recording, stderr=subprocess.PIPE,
+                                  env=environment, timeout=180)
+    assert recorded.returncode == 0, recorded.stderr
+    assert large_trace.stat().st_size > 32 * 1024 * 1024
+    large_output.write_bytes(b"untouched by large replay")
+    limited_replay = [wasmtime, "run", "-W", "max-memory-size=50331648", "--dir", ".", str(preview3.resolve())]
+    assert call(limited_replay, "fs.copy_stream", "large", "large_output", replay_size, len(block),
+                replay=large_trace) == tag("Copied", replay_size)
+    assert large_output.read_bytes() == b"untouched by large replay"
 
     probe.write_text(source.replace("count(next, remaining - 1,", "count(next, remaining,"), encoding="utf-8")
     for host in (native, wasi):

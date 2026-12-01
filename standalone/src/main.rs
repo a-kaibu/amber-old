@@ -296,7 +296,7 @@ fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
             .next()
             .ok_or_else(|| format!("missing value for {option}"))?;
         if matches!(option, "--replay" | "--foreign-trace") {
-            replay = Some(proof::Recording::parse(&read(value)?)?);
+            replay = Some(proof::Recording::read(value)?);
             continue;
         }
         if option == "--storage" {
