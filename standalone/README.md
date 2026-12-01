@@ -249,6 +249,10 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 解放を後の呼び出しに引き継ぐ場合、`sync.defer_release(guard)` は保留中のロックに対応する回収票を返します。回収票を受け取った側が `sync.recover(ticket)` を呼びます。ロックの世代番号が一致するときだけ解放するため、以前の回収票で次の取得を解除することはありません。呼び出し元はキーを他の用途に使わず、回収票はそのロックの回収を任せる相手に渡します。
 
+`stdlib` の `task` は、`parallel` などで協調実行するタスクの進行状態を管理します。`stdlib_io` に依存し `Storage` を許可したレイヤーで、`task.start(key)` にタスク専用キーを渡して登録します。ワーカーと制御側は `Started(handle)` のハンドルを共有できます。制御側は `task.request_cancel(handle)` でキャンセルを要求し、ワーカーは処理の区切りで `task.status(handle)` を確認します。`task.finish(handle, outcome)` は成功か失敗を記録し、先にキャンセル要求が記録されていた場合は `Cancelled` になります。
+
+タスク完了後に同じキーを再利用すると、次の世代のハンドルが発行されます。古いハンドルに対し、`status` は `Stale`、更新操作は `Unchanged(Stale)` を返します。状態更新の書き込みに失敗すると `WriteFailed` が返り、次の呼び出しで再試行できます。`parallel` の競合はスケジューラーの実行順で決まり、同じ記録を各実行環境で再生できます。
+
 ```sh
 "$amber" check examples/certified
 "$amber" run examples/certified ledger.debit --args '[100,25]'

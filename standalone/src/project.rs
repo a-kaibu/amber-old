@@ -250,7 +250,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("trace_io") {
         names.insert("trace");
     }
-    if names.contains("sync") {
+    if names.contains("sync") || names.contains("task") {
         names.insert("atomic");
     }
     if names.contains("json") || names.contains("log") || names.contains("trace_io") {
@@ -458,6 +458,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "sort" => Ok(include_bytes!("../../stdlib/sort.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
             "sync" => Ok(include_bytes!("../../stdlib/sync.amber").as_slice()),
+            "task" => Ok(include_bytes!("../../stdlib/task.amber").as_slice()),
             "tcp_io" => Ok(include_bytes!("../../stdlib/tcp_io.amber").as_slice()),
             "time" => Ok(include_bytes!("../../stdlib/time.amber").as_slice()),
             "tls13_auth" => Ok(include_bytes!("../../stdlib/tls13_auth.amber").as_slice()),

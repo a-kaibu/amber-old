@@ -1,0 +1,129 @@
+module task layer stdlib_io;
+
+type Generation = Int where self > 0;
+type PhaseCode = Int where 1 <= self && self <= 5;
+
+enum Handle { Ref(Int, Generation) }
+enum Status { Running, CancellationRequested, Succeeded, Failed, Cancelled, Stale, Invalid }
+enum Outcome { Success, Failure }
+enum Start { Started(Handle), Active, Invalid, WriteFailed }
+enum Update { Recorded(Status), Unchanged(Status), WriteFailed }
+
+enum Cell { Registered(Generation, PhaseCode), Vacant, Malformed }
+enum Lookup { Current(PhaseCode), Stale, Invalid }
+
+private fn decode(raw: Int) -> Cell effects {}
+  decreases 0;
+  ensures match (result) {
+  Registered(generation, phase) => raw == 8 * generation + phase,
+  Vacant => raw == 0,
+  Malformed => raw != 0,
+};
+{
+  let generation = raw / 8;
+  let phase = raw % 8;
+  return if (raw == 0) { Cell.Vacant }
+  else {
+    if (generation < 1 || phase < 1 || 5 < phase) { Cell.Malformed }
+    else { Cell.Registered(generation, phase) }
+  };
+}
+
+private fn describe(phase: PhaseCode) -> Status effects {} {
+  return if (phase == 1) { Status.Running }
+  else {
+    if (phase == 2) { Status.CancellationRequested }
+    else {
+      if (phase == 3) { Status.Succeeded }
+      else { if (phase == 4) { Status.Failed } else { Status.Cancelled } }
+    }
+  };
+}
+
+private fn launch(key: Int, generation: Generation) -> Start effects { Storage } {
+  return if (atomic.store(key, 8 * generation + 1)) { Start.Started(Handle.Ref(key, generation)) }
+  else { Start.WriteFailed };
+}
+
+fn start(key: Int) -> Start effects { Storage }
+  ensures match (result) {
+  Started(handle) => match (handle) { Ref(task_key, generation) =>
+    task_key == key && generation == old_state(key) / 8 + 1 && state(key) == 8 * generation + 1, },
+  Active => state(key) == old_state(key),
+  Invalid => state(key) == old_state(key),
+  WriteFailed => state(key) == old_state(key),
+};
+{
+  return match (decode(atomic.load(key))) {
+    Vacant => launch(key, 1),
+    Malformed => Start.Invalid,
+    Registered(generation, phase) => if (phase <= 2) { Start.Active } else { launch(key, generation + 1) },
+  };
+}
+
+private fn lookup(key: Int, generation: Generation) -> Lookup effects { Storage } {
+  return match (decode(atomic.load(key))) {
+    Vacant => Lookup.Stale,
+    Malformed => Lookup.Invalid,
+    Registered(current, phase) => if (current == generation) { Lookup.Current(phase) } else { Lookup.Stale },
+  };
+}
+
+fn status(handle: Handle) -> Status effects { Storage }
+  ensures match (handle) { Ref(key, generation) => state(key) == old_state(key), };
+{
+  return match (handle) {
+    Ref(key, generation) => match (lookup(key, generation)) {
+      Current(phase) => describe(phase),
+      Stale => Status.Stale,
+      Invalid => Status.Invalid,
+    },
+  };
+}
+
+private fn record(key: Int, generation: Generation, phase: PhaseCode) -> Update effects { Storage } {
+  return if (atomic.store(key, 8 * generation + phase)) { Update.Recorded(describe(phase)) }
+  else { Update.WriteFailed };
+}
+
+fn request_cancel(handle: Handle) -> Update effects { Storage }
+  ensures match (handle) { Ref(key, generation) => match (result) {
+    Recorded(phase) => phase == Status.CancellationRequested
+    && old_state(key) == 8 * generation + 1 && state(key) == 8 * generation + 2,
+    Unchanged(phase) => state(key) == old_state(key),
+    WriteFailed => state(key) == old_state(key),
+  }, };
+{
+  return match (handle) {
+    Ref(key, generation) => match (lookup(key, generation)) {
+      Current(phase) => if (phase == 1) { record(key, generation, 2) } else { Update.Unchanged(describe(phase)) },
+      Stale => Update.Unchanged(Status.Stale),
+      Invalid => Update.Unchanged(Status.Invalid),
+    },
+  };
+}
+
+fn finish(handle: Handle, outcome: Outcome) -> Update effects { Storage }
+  ensures match (handle) { Ref(key, generation) => match (result) {
+    Recorded(phase) => if (old_state(key) == 8 * generation + 2) { state(key) == 8 * generation + 5 }
+    else {
+      old_state(key) == 8 * generation + 1
+      && state(key) == 8 * generation + (if (outcome == Outcome.Success) { 3 } else { 4 })
+    },
+    Unchanged(phase) => state(key) == old_state(key),
+    WriteFailed => state(key) == old_state(key),
+  }, };
+{
+  return match (handle) {
+    Ref(key, generation) => match (lookup(key, generation)) {
+      Current(phase) => if (phase == 2) { record(key, generation, 5) }
+      else {
+        if (phase == 1) {
+          match (outcome) { Success => record(key, generation, 3), Failure => record(key, generation, 4), }
+        } else { Update.Unchanged(describe(phase)) }
+      },
+      Stale => Update.Unchanged(Status.Stale),
+      Invalid => Update.Unchanged(Status.Invalid),
+    },
+  };
+}

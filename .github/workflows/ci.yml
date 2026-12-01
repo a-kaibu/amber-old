@@ -45,6 +45,8 @@ jobs:
         run: python3 standalone/tests/stdlib-atomic.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify linear mutex ownership, release retry and scheduled replay
         run: python3 standalone/tests/stdlib-sync.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
+      - name: Verify cooperative task cancellation, completion races and replay
+        run: python3 standalone/tests/stdlib-task.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Audit and run arbitrary-precision arithmetic on three backends
         run: python3 standalone/tests/stdlib-big.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Audit and run CRC-32 and Adler-32 on three backends
