@@ -1,0 +1,150 @@
+module jpeg_entropy layer stdlib;
+
+enum Writer { Pending(String, Int, Int), Failed }
+enum Block { Encoded(Writer, Int) }
+enum Magnitude { Bits(Int, Int) }
+
+private fn power(width: Int) -> Int effects {}
+  decreases width;
+  requires 0 <= width;
+  ensures result > 0;
+{
+  return if (width == 0) { 1 } else { 2 * power(width - 1) };
+}
+
+private fn octet(value: Index<256>) -> String effects {}
+  decreases 0;
+{
+  return if (value == 255) { "\xff\x00" } else { bytes.from_byte(value) };
+}
+
+private fn drain(prefix: String, value: Int, count: Int) -> Writer effects {}
+  decreases 2 * count + 2;
+  requires 0 <= count;
+{
+  return if (count < 8) { Writer.Pending(prefix, value, count) }
+  else { drain_byte(prefix, value, count, power(count - 8)) };
+}
+
+private fn drain_byte(prefix: String, value: Int, count: Int, step: Int) -> Writer effects {}
+  decreases 2 * count + 1;
+  requires count >= 8 && step > 0;
+{
+  return drain(prefix + octet((value / step) % 256), value % step, count - 8);
+}
+
+private fn write(prefix: String, pending: Int, used: Int, value: Int, width: Int) -> Writer effects {}
+  decreases 80;
+{
+  return if (used < 0 || used > 7 || pending < 0 || value < 0 || width < 0 || width > 16) {
+    Writer.Failed
+  } else { drain(prefix, jpeg_dct.mul(pending, power(width)) + value, used + width) };
+}
+
+private fn put(writer: Writer, value: Int, width: Int) -> Writer effects {}
+  decreases 81;
+{
+  return match (writer) {
+    Failed => Writer.Failed,
+    Pending(prefix, pending, used) => write(prefix, pending, used, value, width),
+  };
+}
+
+fn finish(writer: Writer) -> Option<String> effects {} {
+  return match (writer) {
+    Failed => Option::<String>.None,
+    Pending(prefix, pending, used) => if (used == 0) { Option::<String>.Some(prefix) }
+    else { if (used < 1 || used > 7 || pending < 0) { Option::<String>.None }
+      else { Option::<String>.Some(prefix + pad(pending, used)) } },
+  };
+}
+
+private fn pad(pending: Int, used: Int) -> String effects {}
+  decreases 9;
+  requires 1 <= used && used <= 7;
+{
+  let step = power(8 - used);
+  return octet((jpeg_dct.mul(pending + 1, step) - 1) % 256);
+}
+
+private fn magnitude(abs: Int, width: Int, step: Int, remaining: Int) -> Magnitude effects {}
+  decreases remaining;
+  requires remaining >= 0;
+{
+  return if (remaining == 0 || abs < step) { Magnitude.Bits(width, step) }
+  else { magnitude(abs, width + 1, 2 * step, remaining - 1) };
+}
+
+private fn sized(value: Int, step: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { step + value - 1 } else { value };
+}
+
+// The DHT segments list these categories in order. A 4-bit DC code is its
+// category. The 8-bit AC codes are EOB, ZRL, then category 1..10 for each run.
+private fn dc(writer: Writer, delta: Int) -> Writer effects {}
+  decreases 85;
+{
+  return match (magnitude(if (delta < 0) { -delta } else { delta }, 0, 1, 11)) {
+    Bits(width, step) => put(put(writer, width, 4), sized(delta, step), width),
+  };
+}
+
+private fn zrl(writer: Writer, count: Int) -> Writer effects {}
+  decreases count + 82;
+  requires 0 <= count;
+{
+  return if (count == 0) { writer }
+  else { zrl(put(writer, 1, 8), count - 1) };
+}
+
+private fn symbol(writer: Writer, run: Int, value: Int) -> Writer effects {}
+  decreases 100;
+  requires 0 <= run && run <= 64;
+{
+  return match (magnitude(if (value < 0) { -value } else { value }, 0, 1, 10)) {
+    Bits(width, step) => put(put(zrl(writer, run / 16), 10 * (run % 16) + width + 1, 8),
+      sized(value, step), width),
+  };
+}
+
+private fn coefficient(coefficients: String, quant: String, index: Index<64>) -> Int effects {}
+  decreases 3;
+  requires text.length(coefficients) == 128 && text.length(quant) == 64;
+{
+  let scale = text.byte(quant, index);
+  return if (scale == 0) { 0 } else { jpeg_dct.rounded(jpeg_dct.signed_at(coefficients, 2 * index), scale) };
+}
+
+private fn clamp(value: Int, low: Int, high: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < low) { low } else { if (value > high) { high } else { value } };
+}
+
+private fn ac(coefficients: String, quant: String, index: Int, run: Int, writer: Writer) -> Writer effects {}
+  decreases 2 * (64 - index) + 110;
+  requires text.length(coefficients) == 128 && text.length(quant) == 64;
+  requires 0 <= run && run <= index && index <= 64;
+{
+  return if (index == 64) { if (run == 0) { writer } else { put(writer, 0, 8) } }
+  else { next_ac(coefficients, quant, index, run, writer, coefficient(coefficients, quant, index)) };
+}
+
+private fn next_ac(coefficients: String, quant: String, index: Index<64>, run: Int, writer: Writer, value: Int) -> Writer effects {}
+  decreases 2 * (64 - index) + 109;
+  requires text.length(coefficients) == 128 && text.length(quant) == 64;
+  requires 0 <= run && run <= index;
+{
+  return if (value == 0) { ac(coefficients, quant, index + 1, run + 1, writer) }
+  else { ac(coefficients, quant, index + 1, 0, symbol(writer, run, clamp(value, -1023, 1023))) };
+}
+
+fn block(coefficients: String, quant: String, previous: Int, writer: Writer) -> Block effects {}
+  decreases 240;
+  requires text.length(coefficients) == 128 && text.length(quant) == 64;
+{
+  let current = clamp(coefficient(coefficients, quant, 0), -1024, 1023);
+  return Block.Encoded(ac(coefficients, quant, 1, 0, dc(writer, current - previous)), current);
+}

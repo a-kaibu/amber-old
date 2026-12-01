@@ -262,6 +262,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("gzip") {
         names.insert("strings");
     }
+    if names.contains("jpeg") {
+        names.insert("jpeg_entropy");
+    }
+    if names.contains("jpeg_entropy") {
+        names.insert("jpeg_dct");
+    }
     if names.contains("png") {
         names.insert("zlib");
     }
@@ -379,6 +385,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         || names.contains("deflate_huffman")
         || names.contains("deflate_write")
         || names.contains("http")
+        || names.contains("jpeg")
+        || names.contains("jpeg_dct")
+        || names.contains("jpeg_entropy")
         || names.contains("sha256")
         || names.contains("tls13_handshake")
         || names.contains("time")
@@ -463,6 +472,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "dns_udp" => Ok(include_bytes!("../../stdlib/dns_udp.amber").as_slice()),
             "fs" => Ok(include_bytes!("../../stdlib/fs.amber").as_slice()),
             "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
+            "jpeg" => Ok(include_bytes!("../../stdlib/jpeg.amber").as_slice()),
+            "jpeg_dct" => Ok(include_bytes!("../../stdlib/jpeg_dct.amber").as_slice()),
+            "jpeg_entropy" => Ok(include_bytes!("../../stdlib/jpeg_entropy.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),
             "hmac_sha256" => Ok(include_bytes!("../../stdlib/hmac_sha256.amber").as_slice()),
             "http" => Ok(include_bytes!("../../stdlib/http.amber").as_slice()),

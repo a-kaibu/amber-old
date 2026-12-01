@@ -1,0 +1,105 @@
+module jpeg_dct layer stdlib;
+
+fn mul(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+fn rounded(value: Int, divisor: Int) -> Int effects {}
+  decreases 1;
+  requires divisor > 0;
+{
+  return if (value < 0) { -((-value + divisor / 2) / divisor) }
+  else { (value + divisor / 2) / divisor };
+}
+
+private fn store(value: Int) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 2;
+{
+  let biased = (value + 32768) % 65536;
+  return bytes.from_byte(biased / 256) + bytes.from_byte(biased % 256);
+}
+
+fn signed_at(value: String, offset: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= offset && offset + 2 <= text.length(value);
+  ensures -32768 <= result && result <= 32767;
+{
+  return 256 * text.byte(value, offset) + text.byte(value, offset + 1) - 32768;
+}
+
+// Orthonormal cosine coefficients at scale 4096, in frequency-major order.
+private fn basis(frequency: Index<8>, position: Index<8>) -> Int effects {}
+  decreases 1;
+{
+  let table = "\x85\xa8\x85\xa8\x85\xa8\x85\xa8\x85\xa8\x85\xa8\x85\xa8\x85\xa8"
+  + "\x87\xd9\x86\xa7\x84\x72\x81\x90\x7e\x70\x7b\x8e\x79\x59\x78\x27"
+  + "\x87\x64\x83\x10\x7c\xf0\x78\x9c\x78\x9c\x7c\xf0\x83\x10\x87\x64"
+  + "\x86\xa7\x7e\x70\x78\x27\x7b\x8e\x84\x72\x87\xd9\x81\x90\x79\x59"
+  + "\x85\xa8\x7a\x58\x7a\x58\x85\xa8\x85\xa8\x7a\x58\x7a\x58\x85\xa8"
+  + "\x84\x72\x78\x27\x81\x90\x86\xa7\x79\x59\x7e\x70\x87\xd9\x7b\x8e"
+  + "\x83\x10\x78\x9c\x87\x64\x7c\xf0\x7c\xf0\x87\x64\x78\x9c\x83\x10"
+  + "\x81\x90\x7b\x8e\x86\xa7\x78\x27\x87\xd9\x79\x59\x84\x72\x7e\x70";
+  return signed_at(table, 16 * frequency + 2 * position);
+}
+
+fn zigzag(index: Index<64>) -> Index<64> effects {}
+  decreases 0;
+{
+  let order = "\x00\x01\x08\x10\x09\x02\x03\x0a\x11\x18\x20\x19\x12\x0b\x04\x05\x0c\x13\x1a\x21\x28\x30\x29\x22\x1b\x14\x0d\x06\x07\x0e\x15\x1c"
+  + "\x23\x2a\x31\x38\x39\x32\x2b\x24\x1d\x16\x0f\x17\x1e\x25\x2c\x33\x3a\x3b\x34\x2d\x26\x1f\x27\x2e\x35\x3c\x3d\x36\x2f\x37\x3e\x3f";
+  return text.byte(order, index) % 64;
+}
+
+private fn horizontal(block: String, row: Index<8>, frequency: Index<8>, x: Int, sum: Int) -> Int effects {}
+  decreases 11 - x;
+  requires text.length(block) == 64 && 0 <= x && x <= 8;
+{
+  return if (x == 8) { rounded(sum, 4096) }
+  else { horizontal(block, row, frequency, x + 1,
+      sum + mul(text.byte(block, 8 * row + x) - 128, basis(frequency, x))) };
+}
+
+private fn rows(block: String, position: Int) -> String effects {}
+  decreases 80 - position;
+  requires text.length(block) == 64 && 0 <= position && position <= 64;
+  ensures text.length(result) == 2 * (64 - position);
+{
+  return if (position == 64) { "" }
+  else { store(horizontal(block, position / 8, position % 8, 0, 0)) + rows(block, position + 1) };
+}
+
+private fn vertical(data: String, u: Index<8>, v: Index<8>, y: Int, sum: Int) -> Int effects {}
+  decreases 11 - y;
+  requires text.length(data) == 128 && 0 <= y && y <= 8;
+{
+  return if (y == 8) { rounded(sum, 4096) }
+  else { vertical(data, u, v, y + 1, sum + mul(signed_at(data, 16 * y + 2 * u), basis(v, y))) };
+}
+
+private fn columns(data: String, index: Int) -> String effects {}
+  decreases 144 - 2 * index;
+  requires text.length(data) == 128 && 0 <= index && index <= 64;
+  ensures text.length(result) == 2 * (64 - index);
+{
+  return if (index == 64) { "" }
+  else { emit_coefficient(data, index, zigzag(index)) };
+}
+
+private fn emit_coefficient(data: String, index: Index<64>, offset: Index<64>) -> String effects {}
+  decreases 143 - 2 * index;
+  requires text.length(data) == 128;
+  ensures text.length(result) == 2 * (64 - index);
+{
+  return store(vertical(data, offset % 8, offset / 8, 0, 0)) + columns(data, index + 1);
+}
+
+fn forward(block: String) -> String effects {}
+  decreases 146;
+  requires text.length(block) == 64;
+  ensures text.length(result) == 128;
+{
+  return columns(rows(block, 0), 0);
+}
