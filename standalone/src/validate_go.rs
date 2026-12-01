@@ -301,7 +301,7 @@ fn compare(
     // The compiler has already checked the source's safety. An identical
     // check in Go follows from it unless the source interpretation assumed
     // induction hypotheses, in which case we discharge that check below.
-    let candidate_safe = if candidate.safe == original.safe {
+    let candidate_safe = if terms.identical(&candidate.safe, &original.safe)? {
         "true".into()
     } else {
         candidate.safe
@@ -314,7 +314,11 @@ fn compare(
     used.merge(used_by_go)?;
     let same_trace = expected.equivalence_conditions(&proposed)?;
     let assumptions = expected.assumptions();
-    let equality = trace::equal(&candidate.term, &original.term);
+    let equality = if terms.identical(&candidate.term, &original.term)? {
+        "true".into()
+    } else {
+        trace::equal(&candidate.term, &original.term)
+    };
     obligations(
         &reference.schema,
         function,

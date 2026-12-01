@@ -1,5 +1,6 @@
 use super::Sort;
 use crate::ir::Answer;
+use crate::proof::symbolic::{TermKey, TermKeys};
 use serde::Deserialize;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -17,7 +18,8 @@ pub(super) struct Terms(Rc<RefCell<TermTable>>);
 
 #[derive(Default)]
 struct TermTable {
-    symbols: BTreeMap<(String, String), String>,
+    symbols: BTreeMap<(String, TermKey), String>,
+    keys: TermKeys,
     definitions: String,
     costs: Vec<Cost>,
 }
@@ -69,24 +71,36 @@ impl Terms {
             return Ok(expression);
         }
         let mut table = self.0.borrow_mut();
-        let key = (sort.to_owned(), expression);
+        let key = (sort.to_owned(), table.keys.key(&expression)?);
         if let Some(symbol) = table.symbols.get(&key) {
             return Ok(symbol.clone());
         }
         let name = format!("{TERM_PREFIX}{}", table.costs.len());
-        let definition = format!("(define-fun {name} () {sort} {})\n", key.1);
+        let definition = format!("(define-fun {name} () {sort} {expression})\n");
         if table.definitions.len() + definition.len() > MAX_TRACE_BYTES {
             return Err("Go trace definitions exceed the formula size limit".into());
         }
-        let cost = table.cost(&key.1);
+        let cost = table.cost(&expression);
         table.costs.push(cost);
         table.definitions.push_str(&definition);
+        table.keys.bind(name.clone(), key.1);
         table.symbols.insert(key, name.clone());
         Ok(name)
     }
 
     pub(super) fn append_to(&self, query: &mut String) {
         query.push_str(&self.0.borrow().definitions);
+    }
+
+    pub(super) fn identical(&self, left: &str, right: &str) -> Answer<bool> {
+        if left == right {
+            return Ok(true);
+        }
+        let mut table = self.0.borrow_mut();
+        if table.costs.is_empty() {
+            return Ok(false);
+        }
+        Ok(table.keys.key(left)? == table.keys.key(right)?)
     }
 
     pub(super) fn check_expansion<'a>(
@@ -243,6 +257,17 @@ struct Event {
     position: String,
     guard: String,
     arguments: Vec<String>,
+}
+
+impl Event {
+    fn key(&self, keys: &mut TermKeys) -> Answer<(&EventKind, Vec<TermKey>)> {
+        let values = [&self.position, &self.guard]
+            .into_iter()
+            .chain(&self.arguments)
+            .map(|value| keys.key(value))
+            .collect::<Answer<_>>()?;
+        Ok((&self.kind, values))
+    }
 }
 
 #[derive(Clone)]
@@ -413,11 +438,23 @@ impl Trace {
     pub(super) fn equivalence_conditions(&self, other: &Self) -> Answer<Vec<String>> {
         let mut conditions = Vec::new();
         let mut bytes = 0;
+        let mut table = self.terms().0.borrow_mut();
+        let [expected, proposed] = [self, other].map(|trace| {
+            trace
+                .events
+                .iter()
+                .map(|event| event.key(&mut table.keys))
+                .collect::<Answer<Vec<_>>>()
+        });
+        let (expected, proposed) = (expected?, proposed?);
         // Active events have unique positions. Matching in both directions
         // also detects an added or missing event on any reachable branch.
-        for (left, right) in [(self, other), (other, self)] {
-            for event in &left.events {
-                if right.events.contains(event) {
+        for (left, right, keys, candidates) in [
+            (self, other, &expected, &proposed),
+            (other, self, &proposed, &expected),
+        ] {
+            for (event, key) in left.events.iter().zip(keys) {
+                if candidates.contains(key) {
                     continue;
                 }
                 let mut any = "false".to_owned();

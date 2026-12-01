@@ -8,6 +8,7 @@ mod query;
 pub(crate) use query::text::byte_term;
 mod search;
 mod splits;
+pub(crate) mod symbolic;
 
 #[cfg(feature = "command-runtime")]
 pub(crate) use execute::run_aot_command;

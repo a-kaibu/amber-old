@@ -83,6 +83,25 @@ fn race(key: Int, value: Int) -> Pair<atomic.Exchange, atomic.Update> effects { 
 }
 """
 
+task_channel_sample = """module work layer app;
+
+fn cancel_or_finish(handle: task.Handle) -> Pair<task.Update, task.Update> effects { Schedule, Storage } {
+  return parallel {
+    return task.request_cancel(handle);
+  } and {
+    return task.finish(handle, task.Outcome.Success);
+  };
+}
+
+fn transfer(base: Int, value: Int) -> Pair<channel.Send, channel.Receive> effects { Schedule, Storage } {
+  return parallel {
+    return channel.try_send(base, value);
+  } and {
+    return channel.try_receive(base);
+  };
+}
+"""
+
 with tempfile.TemporaryDirectory(prefix="go-scheduled-values-", dir="build") as directory:
     work = Path(directory).resolve().relative_to(Path.cwd())
     amber_source = work / "values.amber"
@@ -119,10 +138,11 @@ with tempfile.TemporaryDirectory(prefix="go-scheduled-values-", dir="build") as 
 
     project = work / "stdlib-project"
     project.mkdir()
-    (project / "policy.json").write_text(json.dumps({
+    policy = {
         "stdlib": ["atomic"],
         "layers": {"app": {"depends_on": ["stdlib_io"], "effects": ["Schedule", "Storage"]}},
-    }), encoding="utf-8")
+    }
+    (project / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
     (project / "work.amber").write_text(stdlib_sample, encoding="utf-8")
     invoke(native, "emit-go", project, reference)
     code = reference.read_text(encoding="utf-8")
@@ -136,4 +156,23 @@ with tempfile.TemporaryDirectory(prefix="go-scheduled-values-", dir="build") as 
         assert any(name.endswith("work_race") for name in report["verified"])
         invoke(host, "validate-go", project, candidate, "--strict", error=b"E_GO_EQUIVALENCE")
 
-    print("typed parallel results, lane locals, nested scheduling and standard-library traces agree on native and Preview 3")
+    policy["stdlib"] = ["task", "channel"]
+    (project / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    (project / "work.amber").write_text(task_channel_sample, encoding="utf-8")
+    invoke(native, "emit-go", project, reference)
+    expected = invoke(native, "validate-go", project, reference, "--strict")
+    assert invoke(wasi, "validate-go", project, reference, "--strict") == expected
+    assert expected["unverified"] == {}
+    for suffix in ("work_cancel_or_finish", "work_transfer"):
+        assert any(name.endswith(suffix) for name in expected["verified"])
+
+    code = reference.read_text(encoding="utf-8")
+    payload = 'channel_try_send(amber_storage, a_base, a_value) }'
+    assert code.count(payload) == 1
+    candidate.write_text(
+        code.replace(payload, payload.replace("a_value", 'amber.Add(a_value, amber.Integer("1"))')),
+        encoding="utf-8",
+    )
+    invoke(native, "validate-go", project, candidate, "--strict", error=b"_work_transfer")
+
+    print("typed parallel results and atomic, task, and channel traces agree on native and Preview 3")
