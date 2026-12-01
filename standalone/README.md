@@ -294,6 +294,10 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 `--system-random` を指定すると、ネイティブ実行器と Preview 3 の `sim.roll()` はホストの乱数源から 0〜99 を一様に選びます。ほかのエフェクトと同じ順序で記録し、`--replay` で再現できます。
 
+`stdlib` の `random` は検証・シミュレーション用の疑似乱数を提供します。`random.seed(value)` は整数を32ビットの状態に正規化します。`random.next(state)` は状態を1回進め、`random.roll(state)` は既定の `sim.roll()` と同じ 0〜99 の値と次状態を `Both(value, next_state)` で返します。`random.advance(state, steps)` は二分累乗法で指定回数分だけ進めます。これらの関数は状態を明示的に受け渡し、エフェクトを使いません。
+
+`random.sample_below(state, bound, attempts)` は、1 以上 2³² 以下の `bound` を受け取ります。状態を進めながら候補を調べ、剰余ごとの候補数が等しくなる範囲だけから `0` 以上 `bound` 未満を選びます。成功時は `Draw(value, next_state)`、指定した回数内に成功しなければ `Exhausted(next_state)` を返します。どちらも返された状態から続行できます。
+
 `Entropy` を宣言した関数は `random.bytes(size)` で暗号用乱数を取得できます。プロジェクトではレイヤーの `effects` にも `Entropy` を追加します。ネイティブと Preview 3 では、`--system-random` を指定すると OS または WASI の暗号用乱数源から指定バイト数を取得します。サイズ 0 は `Some("")`、範囲外（0〜65,536 バイト）は `None` です。既定のシミュレーションとブラウザーでは、正のサイズに対して `None` が返ります。
 
 実際の乱数は既定でトレース上の `"redacted"` に置き換えられます。そのトレースを再生して乱数取得に到達すると `E_REPLAY_ENTROPY` が返ります。再現用の環境で乱数値まで記録するときは `--system-random --record-entropy` を指定します。生成済みの JSON コマンドではリクエストに `"trace":true` も含めます。その記録には鍵の生成に使ったバイトも含まれます。

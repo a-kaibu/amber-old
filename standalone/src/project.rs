@@ -444,6 +444,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "metrics" => Ok(include_bytes!("../../stdlib/metrics.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
             "poly1305" => Ok(include_bytes!("../../stdlib/poly1305.amber").as_slice()),
+            "random" => Ok(include_bytes!("../../stdlib/random.amber").as_slice()),
             "rsa" => Ok(include_bytes!("../../stdlib/rsa.amber").as_slice()),
             "sha256" => Ok(include_bytes!("../../stdlib/sha256.amber").as_slice()),
             "sort" => Ok(include_bytes!("../../stdlib/sort.amber").as_slice()),

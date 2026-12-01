@@ -1,0 +1,79 @@
+module random layer stdlib;
+
+type State = Int where 0 <= self && self < 4294967296;
+type Bound = Int where 1 <= self && self <= 4294967296;
+type Count = Int where self >= 0;
+
+enum Sample { Draw(Int, State), Exhausted(State) }
+
+fn seed(value: Int) -> State effects {}
+  ensures result == value % 4294967296;
+{
+  return value % 4294967296;
+}
+
+fn next(current: State) -> State effects {}
+  ensures result == (1664525 * current + 1013904223) % 4294967296;
+{
+  return (1664525 * current + 1013904223) % 4294967296;
+}
+
+fn roll(current: State) -> Pair<Index<100>, State> effects {}
+  ensures match (result) { Both(value, after) =>
+  after == (1664525 * current + 1013904223) % 4294967296 && value == after % 100, };
+{
+  let after = next(current);
+  return Pair::<Index<100>, State>.Both(after % 100, after);
+}
+
+private fn affine(factor: Int, value: Int, offset: Int) -> Int effects {}
+  decreases 0;
+{
+  return factor * value + offset;
+}
+
+private fn jump(current: State, steps: Count, factor: State, offset: State) -> State effects {}
+  decreases steps;
+{
+  // Squaring the transition consumes two steps at once for the next bit.
+  let after = if (steps % 2 == 0) { current } else { affine(factor, current, offset) % 4294967296 };
+  return if (steps <= 1) { after }
+  else {
+    jump(after, steps / 2, affine(factor, factor, 0) % 4294967296, affine(factor, offset, offset) % 4294967296)
+  };
+}
+
+fn advance(current: State, steps: Count) -> State effects {}
+  ensures steps != 0 || result == current;
+  ensures steps != 1 || result == (1664525 * current + 1013904223) % 4294967296;
+{
+  return if (steps == 0) { current }
+  else { if (steps == 1) { next(current) } else { jump(current, steps, 1664525, 1013904223) } };
+}
+
+private fn below(current: State, bound: Bound, attempts: Count, cutoff: Int) -> Sample effects {}
+  decreases attempts;
+  requires 0 < cutoff && cutoff <= 4294967296;
+  ensures match (result) {
+  Draw(value, after) => 0 <= value && value < bound && 0 < attempts && after < cutoff,
+  Exhausted(after) => attempts != 0 || after == current,
+};
+{
+  let after = next(current);
+  return if (attempts == 0) { Sample.Exhausted(current) }
+  else {
+    if (after < cutoff) { Sample.Draw(after % bound, after) }
+    else { below(after, bound, attempts - 1, cutoff) }
+  };
+}
+
+fn sample_below(current: State, bound: Bound, attempts: Count) -> Sample effects {}
+  ensures match (result) {
+  Draw(value, after) => 0 <= value && value < bound && 0 < attempts
+  && after < 4294967296 - 4294967296 % bound,
+  Exhausted(after) => attempts != 0 || after == current,
+};
+{
+  let cutoff = 4294967296 - 4294967296 % bound;
+  return below(current, bound, attempts, cutoff);
+}
