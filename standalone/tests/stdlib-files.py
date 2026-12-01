@@ -1,3 +1,4 @@
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -107,6 +108,8 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
         "output": {"output": "output.bin"},
         "missing": {"file": "absent.bin"},
         "empty": {"text": ""},
+        "large": {"file": "large-input.bin"},
+        "large_output": {"output": "large-output.bin"},
     }), encoding="utf-8")
     payload = bytes.fromhex("00ff41c38280")
     (work / "input.bin").write_bytes(payload)
@@ -214,6 +217,8 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
         assert call(host, "fs.copy_bounded", "input", "output", len(payload), replay=copy_trace, trace=True) == success
         assert call(host, "fs.copy_stream", "input", "output", len(payload), 2,
                     replay=stream_trace, trace=True) == streamed
+        assert call(host, "fs.copy_stream", "input", "output", len(payload), 2,
+                    replay=stream_trace) == tag("Copied", len(payload))
         assert call(host, "probe.preserve_pending", "output", replay=busy_trace, trace=True) == busy
         assert call(host, "probe.count", cursor, 20, 0, replay=scan_trace, trace=True) == scan
         assert destination.read_bytes() == b"untouched by replay"
@@ -222,6 +227,21 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
     busy_trace.write_text(json.dumps(busy), encoding="utf-8")
     call(replay_host, "probe.preserve_pending", "output", replay=busy_trace,
          trace=True, error=b"E_REPLAY_FILES")
+
+    # The source is twice the linear-memory limit of the process. Each read
+    # fits, but keeping the recorded chunks would exhaust that memory.
+    block = bytes(range(256)) * 4096
+    large_size = 64 * len(block)
+    large_input = work / "large-input.bin"
+    large_output = work / "large-output.bin"
+    with large_input.open("wb") as source_file:
+        for _ in range(64):
+            source_file.write(block)
+    constrained = [wasmtime, "run", "-W", "max-memory-size=33554432", "--dir", ".", str(preview3.resolve())]
+    assert call(constrained, "fs.copy_stream", "large", "large_output", large_size, len(block),
+                files=manifest) == tag("Copied", large_size)
+    with large_input.open("rb") as source_file, large_output.open("rb") as copied_file:
+        assert file_digest(copied_file, "sha256").digest() == file_digest(source_file, "sha256").digest()
 
     probe.write_text(source.replace("count(next, remaining - 1,", "count(next, remaining,"), encoding="utf-8")
     for host in (native, wasi):

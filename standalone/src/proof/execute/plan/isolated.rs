@@ -53,6 +53,7 @@ fn evaluate(
         None,
         Default::default(),
         Default::default(),
+        false,
     )
     .ok()?;
     let mut worker = Interpreter::new(module, &mut simulation);

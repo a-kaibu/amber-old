@@ -190,6 +190,7 @@ pub struct Run<'a> {
     pub faults: FaultPlan,
     pub replay: Option<&'a Recording>,
     pub sources: EffectSources<'a>,
+    pub trace: bool,
 }
 
 pub struct Executable(Module);
@@ -371,6 +372,7 @@ impl Executable {
                     faults: faults.clone(),
                     replay: None,
                     sources: EffectSources::default(),
+                    trace: true,
                 },
             )?;
             if !recording.passed() {
@@ -468,6 +470,7 @@ impl Executable {
             foreign,
             storage,
             run.sources,
+            run.trace,
         )?;
         let value = plan::Interpreter::new(&self.0, &mut simulation).invoke(function, args, 0)?;
         simulation.finish(run.seed, encode(value, &function.layout)?)

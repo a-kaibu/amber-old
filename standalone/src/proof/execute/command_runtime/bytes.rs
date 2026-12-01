@@ -52,6 +52,7 @@ fn invoke(
         None,
         Storage::default(),
         EffectSources::default(),
+        false,
     )?;
     let mut context = Context {
         simulation: &mut simulation,

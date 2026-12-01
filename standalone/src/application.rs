@@ -164,6 +164,7 @@ fn run_verified(program: &Executable, input: &[u8], options: Options<'_>) -> Ans
                     .map_or_else(FaultPlan::default, |recording| recording.faults.clone()),
                 replay,
                 sources: options.sources,
+                trace: false,
             },
         )?;
         return Ok(status(
@@ -191,6 +192,7 @@ fn run_verified(program: &Executable, input: &[u8], options: Options<'_>) -> Ans
                 .unwrap_or_default(),
             replay,
             sources: options.sources,
+            trace: request.trace,
         },
     )?;
     let result = if request.trace {

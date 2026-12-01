@@ -142,6 +142,7 @@ impl Executable {
             faults: record.faults.clone(),
             replay: None,
             sources: EffectSources::default(),
+            trace: true,
         };
         let (result, _) = self.execute_inner(
             function,
@@ -207,6 +208,7 @@ impl Executable {
                 faults: FaultPlan::default(),
                 replay: None,
                 sources: EffectSources::default(),
+                trace: true,
             };
             let result = self.execute(function, run)?;
             if target.kind == "property" && result.passed() {

@@ -346,6 +346,7 @@ fn run(source: &Path, entry: &Path, options: &[PathBuf]) -> Answer<()> {
         faults,
         replay: replay.as_ref(),
         sources,
+        trace: true,
     };
     let recording = match storage_file {
         Some(path) => storage::run(&program, entry, request, path)?,

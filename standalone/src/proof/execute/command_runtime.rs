@@ -203,6 +203,7 @@ fn run_command(
             replay.as_ref(),
             options.sources,
             storage,
+            trace,
         )
     };
     let recording = if let Some(path) = options.storage {
@@ -263,6 +264,7 @@ fn invoke(
     replay: Option<&Recording>,
     sources: EffectSources<'_>,
     storage: Storage,
+    trace: bool,
 ) -> Answer<(Recording, Storage)> {
     if let Some(domain) = &descriptor.input_domain {
         let bindings = domain
@@ -275,7 +277,7 @@ fn invoke(
             return Err("E_PRECONDITION: argument violates refinement or precondition".into());
         }
     }
-    let mut simulation = Simulation::new(seed, faults, replay, None, storage, sources)?;
+    let mut simulation = Simulation::new(seed, faults, replay, None, storage, sources, trace)?;
     let integers = descriptor
         .integer_constants
         .as_deref()

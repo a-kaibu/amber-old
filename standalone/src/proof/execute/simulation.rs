@@ -224,7 +224,7 @@ pub(super) struct Simulation<'a> {
     random: u32,
     scheduler: u32,
     groups: u64,
-    trace: Vec<Event>,
+    trace: Option<Vec<Event>>,
     faults: FaultPlan,
     writes: u64,
     storage: Storage,
@@ -253,6 +253,7 @@ impl<'a> Simulation<'a> {
         foreign: Option<&'a [Event]>,
         storage: Storage,
         sources: EffectSources<'_>,
+        trace: bool,
     ) -> Answer<Self> {
         if expected.is_some() && sources.udp.is_some() {
             return Err("E_NETWORK: --network and --replay cannot be combined".into());
@@ -281,7 +282,9 @@ impl<'a> Simulation<'a> {
             );
         }
         let storage = expected.map_or(storage, |recording| recording.initial_storage.clone());
-        let overwritten = (!storage.is_empty()).then(BTreeSet::new);
+        // Replay checks every effect in order, even for result-only requests.
+        let trace = trace || expected.is_some();
+        let overwritten = (trace && !storage.is_empty()).then(BTreeSet::new);
         Ok(Self {
             clock: expected.map_or(sources.clock, |recording| recording.clock),
             random_source: expected.map_or(sources.random, |recording| recording.random),
@@ -300,7 +303,7 @@ impl<'a> Simulation<'a> {
             random: seed,
             scheduler: seed ^ 0x9e3779b9,
             groups: 0,
-            trace: Vec::new(),
+            trace: trace.then(Vec::new),
             faults,
             writes: 0,
             storage,
@@ -319,7 +322,7 @@ impl<'a> Simulation<'a> {
         let recording = Recording {
             result,
             seed,
-            trace: self.trace,
+            trace: self.trace.unwrap_or_default(),
             faults: self.faults,
             initial_storage: self.observed_storage,
             clock: self.clock,
@@ -357,11 +360,13 @@ impl<'a> Simulation<'a> {
     }
 
     pub(super) fn record(&mut self, call: &str, arguments: Vec<Json>, value: Json) {
-        self.trace.push(Event {
-            call: call.into(),
-            arguments,
-            value,
-        });
+        if let Some(trace) = &mut self.trace {
+            trace.push(Event {
+                call: call.into(),
+                arguments,
+                value,
+            });
+        }
     }
 
     pub(super) fn start_group(&mut self) -> u64 {
@@ -471,7 +476,7 @@ impl<'a> Simulation<'a> {
     fn recorded_value(&self, call: &str, arguments: &[Json]) -> Option<&Json> {
         self.expected?
             .trace
-            .get(self.trace.len())
+            .get(self.trace.as_ref()?.len())
             .filter(|event| event.call == call && event.arguments == arguments)
             .map(|event| &event.value)
     }
@@ -615,12 +620,12 @@ impl<'a> Simulation<'a> {
     }
 
     pub(super) fn file_read(&mut self, key: &[u8]) -> Answer<Value> {
-        self.read_file(
-            "sim.file_read",
-            vec![crate::text::to_json(key)],
-            key,
-            Some((0, u64::MAX)),
-        )
+        let arguments = if self.trace.is_some() {
+            vec![crate::text::to_json(key)]
+        } else {
+            Vec::new()
+        };
+        self.read_file("sim.file_read", arguments, key, Some((0, u64::MAX)))
     }
 
     pub(super) fn file_read_at(
@@ -629,11 +634,15 @@ impl<'a> Simulation<'a> {
         offset: &BigInt,
         limit: &BigInt,
     ) -> Answer<Value> {
-        let arguments = vec![
-            crate::text::to_json(key),
-            scalar_json(&Value::Int(offset.clone()))?,
-            scalar_json(&Value::Int(limit.clone()))?,
-        ];
+        let arguments = if self.trace.is_some() {
+            vec![
+                crate::text::to_json(key),
+                scalar_json(&Value::Int(offset.clone()))?,
+                scalar_json(&Value::Int(limit.clone()))?,
+            ]
+        } else {
+            Vec::new()
+        };
         let bounds = nonnegative_u64(offset).zip(nonnegative_u64(limit));
         self.read_file("sim.file_read_at", arguments, key, bounds)
     }
@@ -683,13 +692,19 @@ impl<'a> Simulation<'a> {
             Some(value) => Value::Variant("amber_some".into(), vec![Value::Text(value.into())]),
             None => Value::Variant("amber_none".into(), Vec::new()),
         };
-        self.record(effect, arguments, event_json(&result)?);
+        if self.trace.is_some() {
+            self.record(effect, arguments, event_json(&result)?);
+        }
         Ok(result)
     }
 
     pub(super) fn file_write(&mut self, key: &[u8], data: &[u8]) -> Answer<Value> {
         const EFFECT: &str = "sim.file_write";
-        let arguments = vec![crate::text::to_json(key), crate::text::to_json(data)];
+        let arguments = if self.trace.is_some() {
+            vec![crate::text::to_json(key), crate::text::to_json(data)]
+        } else {
+            Vec::new()
+        };
         let wrote = if self.expected.is_some() {
             self.recorded_value(EFFECT, &arguments)
                 .and_then(Json::as_bool)
@@ -702,18 +717,23 @@ impl<'a> Simulation<'a> {
     }
 
     pub(super) fn file_output(&mut self, key: &[u8], output: FileOutput<'_>) -> Answer<Value> {
-        let mut arguments = vec![crate::text::to_json(key)];
         let call = match output {
             FileOutput::Begin => "sim.file_begin",
-            FileOutput::Stage(data) => {
+            FileOutput::Stage(_) => "sim.file_stage",
+            FileOutput::Commit => "sim.file_commit",
+            FileOutput::Discard => "sim.file_discard",
+        };
+        let arguments = if self.trace.is_some() {
+            let mut arguments = vec![crate::text::to_json(key)];
+            if let FileOutput::Stage(data) = output {
                 arguments.push(json!({
                     "length": data.len(),
                     "sha256": format!("{:x}", Sha256::digest(data)),
                 }));
-                "sim.file_stage"
             }
-            FileOutput::Commit => "sim.file_commit",
-            FileOutput::Discard => "sim.file_discard",
+            arguments
+        } else {
+            Vec::new()
         };
         let wrote = if self.expected.is_some() {
             let invalid = || format!("E_REPLAY_FILES: missing or invalid {call}");
