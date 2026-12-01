@@ -187,7 +187,7 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
             }
         };
         let mut unsupported = None;
-        for query in obligations {
+        for query in obligations.queries() {
             match solver::solve(query.as_bytes()) {
                 Ok(answer) if answer.starts_with(b"unsat\n") => {}
                 Ok(answer) if answer.starts_with(b"sat\n") => {
@@ -267,7 +267,7 @@ fn compare(
     amber: &BTreeMap<&str, syntax::Block<'_>>,
     go: &BTreeMap<&str, syntax::Block<'_>>,
     induction: &Induction,
-) -> Answer<(Vec<String>, Facts)> {
+) -> Answer<(Obligations, Facts)> {
     if function.effects.is_empty() && !function.result.is_empty() && !induction.contains(name) {
         let (value, used) = semantics::derive(name, reference, go, induction)?;
         let equality = trace::equal(&value.term, &function.result);
@@ -312,13 +312,15 @@ fn compare(
         original.safe
     };
     used.merge(used_by_go)?;
-    let same_trace = expected.equivalent(&proposed)?;
+    let same_trace = expected.equivalence_conditions(&proposed)?;
     let assumptions = expected.assumptions();
     let equality = trace::equal(&candidate.term, &original.term);
     obligations(
         &reference.schema,
         function,
-        [same_trace, original_safe, candidate_safe, equality],
+        same_trace
+            .into_iter()
+            .chain([original_safe, candidate_safe, equality]),
         Some((&assumptions, &terms)),
         induction,
         &used,
@@ -326,14 +328,27 @@ fn compare(
     .map(|queries| (queries, used))
 }
 
-fn obligations<const N: usize>(
+struct Obligations {
+    prefix: String,
+    conditions: Vec<String>,
+}
+
+impl Obligations {
+    fn queries(self) -> impl Iterator<Item = String> {
+        self.conditions
+            .into_iter()
+            .map(move |term| format!("{}{term})))\n(check-sat)\n", self.prefix))
+    }
+}
+
+fn obligations(
     schema: &str,
     function: &Function,
-    conditions: [String; N],
+    conditions: impl IntoIterator<Item = String>,
     environment: Option<(&str, &trace::Terms)>,
     induction: &Induction,
     used: &Facts,
-) -> Answer<Vec<String>> {
+) -> Answer<Obligations> {
     let mut header = format!("(set-option :timeout 5000)\n{schema}");
     header.push_str(&induction.declarations);
     if environment.is_some() {
@@ -363,18 +378,27 @@ fn obligations<const N: usize>(
         writeln!(header, "(assert {contract})").map_err(|error| error.to_string())?;
     }
     let assumptions = &function.assumptions;
-    let environment = environment.map_or("true", |(assumptions, _)| assumptions);
-    // The ordered trace, call safety and return value each have to agree.
-    // Check them separately so one large formula cannot mask a mismatch.
-    Ok(conditions
+    let surroundings = environment.map_or("true", |(assumptions, _)| assumptions);
+    // Check each trace event, call safety and return condition separately.
+    let conditions = conditions
         .into_iter()
         .filter(|term| term != "true")
-        .map(|term| {
-            format!(
-                "{header}(assert (and {assumptions} {environment} (not {term})))\n(check-sat)\n"
-            )
-        })
-        .collect())
+        .collect::<Vec<_>>();
+    if let Some((_, terms)) = environment {
+        for term in &conditions {
+            terms.check_expansion(
+                [assumptions.as_str(), surroundings, term]
+                    .into_iter()
+                    .chain(used.contracts.iter().map(String::as_str)),
+            )?;
+        }
+    }
+    write!(header, "(assert (and {assumptions} {surroundings} (not ")
+        .map_err(|error| error.to_string())?;
+    Ok(Obligations {
+        prefix: header,
+        conditions,
+    })
 }
 
 struct Layout<'a> {

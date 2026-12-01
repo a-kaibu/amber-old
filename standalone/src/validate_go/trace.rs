@@ -7,6 +7,8 @@ use std::rc::Rc;
 
 const MAX_EVENTS: usize = 64;
 const MAX_TRACE_BYTES: usize = 1_048_576;
+const MAX_PROOF_DEPTH: usize = 96;
+const TERM_PREFIX: &str = "amber_go_term_";
 pub(super) const NONE: &str = "(as amber_none (AmberOption Int))";
 pub(super) const INITIAL_STORAGE: &str = "amber_store_initial";
 
@@ -17,6 +19,48 @@ pub(super) struct Terms(Rc<RefCell<TermTable>>);
 struct TermTable {
     symbols: BTreeMap<(String, String), String>,
     definitions: String,
+    costs: Vec<Cost>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    bytes: usize,
+    depth: usize,
+}
+
+impl TermTable {
+    fn cost(&self, expression: &str) -> Cost {
+        let mut cost = Cost {
+            bytes: expression.len(),
+            depth: 0,
+        };
+        let mut depth: usize = 0;
+        let mut tokens = expression
+            .split_inclusive(|ch: char| ch.is_ascii_whitespace() || ch == '(' || ch == ')');
+        for token in &mut tokens {
+            let name = token
+                .trim_end_matches(|ch: char| ch.is_ascii_whitespace() || ch == '(' || ch == ')');
+            if let Some(index) = name
+                .strip_prefix(TERM_PREFIX)
+                .and_then(|index| index.parse::<usize>().ok())
+                && let Some(alias) = self.costs.get(index)
+            {
+                cost.depth = cost.depth.max(depth.saturating_add(alias.depth));
+                cost.bytes = cost
+                    .bytes
+                    .saturating_add(alias.bytes.saturating_sub(name.len()));
+            }
+            match token.as_bytes().last() {
+                Some(b'(') => {
+                    depth += 1;
+                    cost.depth = cost.depth.max(depth);
+                }
+                Some(b')') => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        cost
+    }
 }
 
 impl Terms {
@@ -29,11 +73,13 @@ impl Terms {
         if let Some(symbol) = table.symbols.get(&key) {
             return Ok(symbol.clone());
         }
-        let name = format!("amber_go_term_{}", table.symbols.len());
+        let name = format!("{TERM_PREFIX}{}", table.costs.len());
         let definition = format!("(define-fun {name} () {sort} {})\n", key.1);
         if table.definitions.len() + definition.len() > MAX_TRACE_BYTES {
             return Err("Go trace definitions exceed the formula size limit".into());
         }
+        let cost = table.cost(&key.1);
+        table.costs.push(cost);
         table.definitions.push_str(&definition);
         table.symbols.insert(key, name.clone());
         Ok(name)
@@ -41,6 +87,27 @@ impl Terms {
 
     pub(super) fn append_to(&self, query: &mut String) {
         query.push_str(&self.0.borrow().definitions);
+    }
+
+    pub(super) fn check_expansion<'a>(
+        &self,
+        expressions: impl IntoIterator<Item = &'a str>,
+    ) -> Answer<()> {
+        let table = self.0.borrow();
+        if table.costs.is_empty() {
+            return Ok(());
+        }
+        let mut bytes = 0usize;
+        for expression in expressions {
+            let cost = table.cost(expression);
+            bytes = bytes.saturating_add(cost.bytes);
+            // The proof normalizer can inline definitions. Bound the expanded
+            // query as well as the shared representation.
+            if cost.depth > MAX_PROOF_DEPTH || bytes > MAX_TRACE_BYTES {
+                return Err("Go trace proof exceeds the expanded formula limit".into());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -343,7 +410,7 @@ impl Trace {
         Ok(())
     }
 
-    pub(super) fn equivalent(&self, other: &Self) -> Answer<String> {
+    pub(super) fn equivalence_conditions(&self, other: &Self) -> Answer<Vec<String>> {
         let mut conditions = Vec::new();
         let mut bytes = 0;
         // Active events have unique positions. Matching in both directions
@@ -377,7 +444,7 @@ impl Trace {
                 }
             }
         }
-        Ok(conjoin(&conditions))
+        Ok(conditions)
     }
 }
 
@@ -452,4 +519,26 @@ fn advance(term: &str) -> Answer<String> {
         return Ok((index + 1).to_string());
     }
     bounded(format!("(+ {term} 1)"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Terms;
+
+    #[test]
+    fn shared_trace_still_bounds_expansion() {
+        let terms = Terms::default();
+        let mut term = format!("(and {}true)", "true ".repeat(32));
+        term = terms.share("Bool", term).unwrap();
+        assert!(terms.check_expansion([term.as_str()]).is_ok());
+        for _ in 0..6 {
+            term = terms
+                .share("Bool", format!("(and {})", vec![term; 9].join(" ")))
+                .unwrap();
+        }
+        assert_eq!(
+            terms.check_expansion([term.as_str()]).unwrap_err(),
+            "Go trace proof exceeds the expanded formula limit"
+        );
+    }
 }
