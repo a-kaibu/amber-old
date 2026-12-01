@@ -220,7 +220,7 @@ fn compare(
     amber: &BTreeMap<&str, syntax::Block<'_>>,
     go: &BTreeMap<&str, syntax::Block<'_>>,
 ) -> Answer<Vec<String>> {
-    if function.effects.is_empty() {
+    if function.effects.is_empty() && !function.result.is_empty() {
         let value = semantics::derive(name, reference, go)?;
         let equality = trace::equal(&value.term, &function.result);
         return obligations(&reference.schema, function, [value.safe, equality], None);

@@ -115,19 +115,28 @@ fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> St
     let output = recognized_type(contract_context(ctx, params.bindings, ""), take(source, params.next, "->"));
     let effects_decl = function_effects(source, output.next);
     if portable { return pair(key, portable_function(ctx, id, params, output.code, effects_decl)); }
-    if same(effects_decl.next.spelling, "decreases") { return pair(key, ":null"); }
+    if (!trace && same(effects_decl.next.spelling, "decreases")) { return pair(key, ":null"); }
     if !same(effects_decl.code, "") && (!trace || !translation_trace_effects(effects_decl.code)) { return pair(key, ":null"); }
     if !translation_comparable(ctx, output.code, trace) || !translation_inputs(ctx, params.bindings, 0, trace) { return pair(key, ":null"); }
     let scope = translation_scope(ctx, params.bindings, effects_decl.code, trace);
-    let pre = clauses(contract_context(scope, params.bindings, scope.state), effects_decl.next, "requires");
-    let body = body_expression(scope, take(source, pre.next, "{"), output.code);
-    if measured_reference(body.value.smt, 0) { return pair(key, ":null"); }
+    let pure = contract_context(scope, params.bindings, scope.state);
+    let metric = measure_clause(pure, effects_decl.next);
+    let pre = clauses(pure, metric.next, "requires");
+    let body = body_expression(measure_context(scope, metric.smt), take(source, pre.next, "{"), output.code);
+    let needs_body = measured_reference(body.value.smt, 0) || measured_reference(body.value.safe, 0);
+    if (!trace && needs_body) { return pair(key, ":null"); }
     let input = three(":{\"parameters\":[", translation_parameters(ctx, params.bindings, 0, false, trace), "]");
     let condition = three(",\"assumptions\":", text.quote(both(params.domain, pre.pre)), pair(",\"sort\":", translation_sort(ctx, output.code, trace)));
-    let formula = pair(",\"result\":", text.quote(body.value.smt));
-    let trace_body = translation_trace_body(ctx, scope, params, output.code, effects_decl.next, pre, body);
+    let formula = translation_result(body.value.smt, needs_body);
+    let trace_body = translation_trace_body(ctx, scope, params, output.code, metric.next, pre, body);
     let label = pair(trace_body, translation_visibility(ctx, id));
     return three(key, input, three(condition, formula, label));
+}
+
+fn translation_result(formula: String, needs_body: Bool) -> String effects {} {
+    // A measured application is a proof summary. Compare the actual function bodies instead.
+    if (needs_body) { return ""; }
+    return pair(",\"result\":", text.quote(formula));
 }
 
 fn translation_trace_effects(names: String) -> Bool effects {} {
