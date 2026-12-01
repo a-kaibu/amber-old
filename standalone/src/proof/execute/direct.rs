@@ -879,6 +879,9 @@ impl<'a> Lower<'a> {
                 self.construct(layout, string(symbol)?, payload, scope)
             }
             ("at", [vector, index]) => self.at(vector, index, scope),
+            ("replace-at", [vector, index, replacement]) => {
+                self.replace_at(vector, index, replacement, scope)
+            }
             ("concat", [left, right]) => self.concat(left, right, scope),
             ("match-vector", [subject, arms]) => {
                 self.match_vector(subject, array(arms)?, scope, expected)
@@ -1064,6 +1067,38 @@ impl<'a> Lower<'a> {
                 code: select(&vector.code, &index.code, 0, length),
             },
         ))
+    }
+
+    fn replace_at(
+        &mut self,
+        vector: &Json,
+        index: &Json,
+        replacement: &Json,
+        scope: &Scope,
+    ) -> Answer<Typed> {
+        let vector = self.expression(vector, scope, None)?;
+        let index = self.expression(index, scope, Some(&int_layout()))?;
+        let (length, item) = vector_layout(&vector.layout)?;
+        if length == 0 {
+            return Err("cannot lower a replacement into an empty vector".into());
+        }
+        let item = item.clone();
+        let replacement = self.expression(replacement, scope, Some(&item))?;
+        let mut bindings = Vec::new();
+        let vector = self.hold(vector, &mut bindings);
+        let index = self.hold(index, &mut bindings);
+        let replacement = self.hold(replacement, &mut bindings);
+        let values = (0..length)
+            .map(|position| {
+                json!([
+                    "choose",
+                    ["==", index.code, integer(position)],
+                    replacement.code,
+                    field(&vector.code, position)
+                ])
+            })
+            .collect();
+        Ok(with(bindings, self.make_vector(item, values)?))
     }
 
     fn concat(&mut self, left: &Json, right: &Json, scope: &Scope) -> Answer<Typed> {

@@ -17,6 +17,8 @@ pub(super) mod text;
 
 const BRANCH_LIMIT: usize = 128;
 const ROW_LIMIT: usize = 256;
+// A reconstructed vector can place a chain of pairs between two sequences of projections.
+const PARSE_DEPTH_LIMIT: usize = 320;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Row {
@@ -903,7 +905,7 @@ fn parse_expression<'a>(
     depth: usize,
     interner: &mut Option<shared::Lists<'a>>,
 ) -> Answer<Expr<'a>> {
-    check_limit(depth, 256, "SMT expression is too deeply nested")?;
+    check_limit(depth, PARSE_DEPTH_LIMIT, "SMT expression is too deeply nested")?;
     match tokens.next().ok_or("incomplete SMT expression")? {
         "(" => {
             let mut items = Vec::new();

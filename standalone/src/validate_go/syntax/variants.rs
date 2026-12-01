@@ -85,6 +85,17 @@ pub(super) fn go_vector_concat(arguments: Vec<Expression<'_>>) -> Answer<Express
     ))
 }
 
+pub(super) fn go_vector_replace_at(arguments: Vec<Expression<'_>>) -> Answer<Expression<'_>> {
+    let [vector, index, replacement] = arguments
+        .try_into()
+        .map_err(|_| "Go vector replacement needs a vector, index and replacement")?;
+    Ok(Expression::VectorReplaceAt([
+        Box::new(vector),
+        Box::new(index),
+        Box::new(replacement),
+    ]))
+}
+
 impl<'a> Parser<'a, '_> {
     pub(super) fn vector_at(&mut self, arguments: Vec<Expression<'a>>) -> Answer<Expression<'a>> {
         let [vector, index] = arguments

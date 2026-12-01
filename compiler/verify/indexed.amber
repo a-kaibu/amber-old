@@ -205,12 +205,16 @@ fn vector_smt_at(value: String, index: String, position: Int, count: Int) -> Str
     return smt_choose(selected, field, rest);
 }
 
+fn vector_index_domain(index: String, count: Int) -> String effects {} {
+  return both(smt_binary("<=", "0", index), smt_binary("<", index, num.format(count)));
+}
+
 fn vector_at(ctx: Core, at: Token, vector: Term, index: Term) -> Term effects {} {
     let count = vector_size(vector.kind);
     if count == 0 { let issue = error_at(at.start, "E_INDEX: cannot index an empty vector"); }
     if linear_type(ctx, vector.kind) { let issue = error_at(at.start, "E_LINEAR_INDEX: destructure a linear vector to consume its items"); }
     let check = coerce(ctx, index, "Int");
-    let in_range = both(smt_binary("<=", "0", index.smt), smt_binary("<", index.smt, num.format(count)));
+    let in_range = vector_index_domain(index.smt, count);
     let kind = vector_item(vector.kind);
     let args = three(vector.go_code, ", ", index.go_code);
     let legacy = three(pair("amber.VectorAt(", args), ").(amber.", pair(base(ctx, kind), ")"));
@@ -219,6 +223,38 @@ fn vector_at(ctx: Core, at: Token, vector: Term, index: Term) -> Term effects {}
     let safe = both(vector.safe, both(index.safe, in_range));
     let moves = linear_sequence(vector.moves, index.moves, at, "E_LINEAR_USED");
     return new Term(code, formula, kind, safe, take(ctx.source, index.next, ")"), state_after(after_term(ctx, vector), index), moves);
+}
+
+fn vector_smt_replace_at(value: String, index: String, replacement: String, position: Int, count: Int) -> String effects {} {
+  if (count == 0) { return value; }
+  let selected = smt_binary("=", index, num.format(position));
+  let field = smt_choose(selected, replacement, smt_unary("amber_left", value));
+  let rest = vector_smt_replace_at(smt_unary("amber_right", value), index, replacement, step(position), count - 1);
+  return smt_binary("amber_both", field, rest);
+}
+
+fn vector_replace_at(ctx: Core, name: Token, at: Token) -> Term effects {} {
+  if (!ctx.calls) { let issue = error_at(name.start, "E_SPEC_CALL: vector operation requires an implementation"); }
+  let vector = core_expression(ctx, at, 1);
+  if (!is_vector(vector.kind)) { let issue = error_at(name.start, "E_TYPE: Vector.replace_at requires a Vector"); }
+  let count = vector_size(vector.kind);
+  if (count == 0) { let issue = error_at(name.start, "E_INDEX: cannot replace an item in an empty vector"); }
+  if (linear_type(ctx, vector.kind)) { let issue = error_at(name.start, "E_LINEAR_INDEX: destructure a linear vector to consume its items"); }
+  let item = vector_item(vector.kind);
+  let after_vector = after_term(ctx, vector);
+  let index = core_expression_as(after_vector, take(ctx.source, vector.next, ","), 1, "Int");
+  let checked_index = coerce(after_vector, index, "Int");
+  let after_index = after_term(after_vector, index);
+  let replacement = core_expression_as(after_index, take(ctx.source, index.next, ","), 1, item);
+  let checked_item = coerce(after_index, replacement, item);
+  let range = vector_index_domain(index.smt, count);
+  let safe = both(vector.safe, both(index.safe, both(replacement.safe, both(range, domain(after_index, item, replacement)))));
+  let formula = vector_smt_replace_at(vector.smt, index.smt, replacement.smt, 0, count);
+  let args = join_comma(vector.go_code, join_comma(index.go_code, replacement.go_code));
+  let code = indexed_code(ctx, "replace-at", args, three("amber.VectorReplaceAt(", args, ")"));
+  let used = linear_sequence(vector.moves, index.moves, name, "E_LINEAR_USED");
+  let moves = linear_sequence(used, replacement.moves, name, "E_LINEAR_USED");
+  return new Term(code, formula, vector.kind, safe, take(ctx.source, replacement.next, ")"), state_after(after_index, replacement), moves);
 }
 
 fn vector_operation(ctx: Core, name: Token, at: Token) -> Term effects {} {

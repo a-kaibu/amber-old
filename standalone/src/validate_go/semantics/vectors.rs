@@ -16,10 +16,14 @@ pub(super) fn pack(fields: impl Iterator<Item = String>, tail: &str) -> Answer<S
 }
 
 pub(super) fn field(term: &str, index: usize) -> String {
+    format!("(amber_left {})", tail(term, index))
+}
+
+fn tail(term: &str, index: usize) -> String {
     format!(
-        "(amber_left {}{term}{}",
+        "{}{term}{}",
         "(amber_right ".repeat(index),
-        ")".repeat(index + 1)
+        ")".repeat(index)
     )
 }
 
@@ -67,12 +71,42 @@ pub(super) fn at(vector: Value, index: Value, abi: Option<&Sort>) -> Answer<Valu
     }
     term.push_str(&field(&vector.term, last));
     term.push_str(&")".repeat(last));
-    let in_range = format!("(and (<= 0 {0}) (< {0} {1}))", index.term, shape.length);
     Value::bounded(
         term,
         shape.item.clone(),
-        and(and(vector.safe, index.safe), in_range),
+        and(
+            and(vector.safe, index.safe),
+            index_domain(&index.term, shape.length),
+        ),
     )
+}
+
+pub(super) fn replace_at(vector: Value, index: Value, replacement: Value) -> Answer<Value> {
+    let shape = vector
+        .sort
+        .vector()
+        .ok_or("Go vector replacement expects a vector")?;
+    if shape.length == 0 || index.sort != Sort::Int || replacement.sort != shape.item {
+        return Err("incorrect Go vector replacement shape, index or element type".into());
+    }
+    let fields = (0..shape.length).map(|position| {
+        format!(
+            "(ite (= {} {position}) {} {})",
+            index.term,
+            replacement.term,
+            field(&vector.term, position)
+        )
+    });
+    let term = pack(fields, &tail(&vector.term, shape.length))?;
+    let safe = and(
+        and(and(vector.safe, index.safe), replacement.safe),
+        index_domain(&index.term, shape.length),
+    );
+    Value::bounded(term, vector.sort, safe)
+}
+
+fn index_domain(index: &str, length: usize) -> String {
+    format!("(and (<= 0 {index}) (< {index} {length}))")
 }
 
 fn check_size(term: &str) -> Answer<()> {

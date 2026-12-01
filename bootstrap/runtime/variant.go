@@ -154,11 +154,22 @@ func VectorDecoder[T any](kind string, count int, element func(Arguments, int) T
 	}
 }
 
-func VectorAt(vector Variant, index Int) any {
+func vectorIndex(vector Variant, index Int) uint64 {
 	if index == nil || !index.IsUint64() || index.Uint64() >= uint64(len(vector.fields)) {
 		Fail("E_INDEX: vector index is out of bounds")
 	}
-	return vector.fields[index.Uint64()]
+	return index.Uint64()
+}
+
+func VectorAt(vector Variant, index Int) any {
+	return vector.fields[vectorIndex(vector, index)]
+}
+
+func VectorReplaceAt(vector Variant, index Int, replacement any) Variant {
+	position := vectorIndex(vector, index)
+	fields := append([]any(nil), vector.fields...)
+	fields[position] = replacement
+	return Variant{kind: vector.kind, tag: vector.tag, fields: fields}
 }
 
 func ConcatVector(kind string, left, right Variant) Variant {

@@ -19,6 +19,7 @@ pub(super) enum Expression<'a> {
     Effect(Effect, Vec<Expression<'a>>),
     Construct(String, String, Vec<Expression<'a>>),
     VectorAt([Box<Expression<'a>>; 2], Option<Sort>),
+    VectorReplaceAt([Box<Expression<'a>>; 3]),
     VectorConcat(String, [Box<Expression<'a>>; 2]),
     Parallel([Vec<LaneStep<'a>>; 2]),
     VariantTest(&'a str, String, String),
@@ -135,6 +136,11 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
             ],
             None,
         ),
+        ("replace-at", [subject, index, replacement]) => Expression::VectorReplaceAt([
+            Box::new(amber_expression(subject)?),
+            Box::new(amber_expression(index)?),
+            Box::new(amber_expression(replacement)?),
+        ]),
         ("!=", [_, _]) => Expression::Not(Box::new(Expression::Intrinsic(
             "Equal",
             amber_arguments(arguments)?,
@@ -335,6 +341,7 @@ impl<'a> Parser<'a, '_> {
                     "NewVariant" => variants::go_construct(arguments),
                     "ConcatVector" => variants::go_vector_concat(arguments),
                     "VectorAt" => self.vector_at(arguments),
+                    "VectorReplaceAt" => variants::go_vector_replace_at(arguments),
                     _ => Ok(Expression::Intrinsic(name, arguments)),
                 }
             }

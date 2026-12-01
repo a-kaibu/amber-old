@@ -295,6 +295,9 @@ fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effe
     }
     let kind = local_symbol(source, prefix_token);
     if is_enum(ctx, kind) { return enum_constructor(ctx, kind, member); }
+    if (same(prefix_token.spelling, "Vector") && same(member.spelling, "replace_at")) {
+      return vector_replace_at(ctx, member, take(source, after, "("));
+    }
     if same(prefix_token.spelling, "text") && same(member.spelling, "length") {
         return verified_text_length(ctx, after);
     }

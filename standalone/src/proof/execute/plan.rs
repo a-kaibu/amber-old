@@ -311,6 +311,16 @@ impl<'a, 'replay> Interpreter<'a, 'replay> {
                     .nth(position)
                     .ok_or("vector index out of bounds")?
             }
+            ("replace-at", [subject, index, replacement]) => {
+                let mut fields = unpack_vector(self.expression(subject, scope, next)?)?;
+                let index = self.expression(index, scope, next)?.integer()?;
+                let replacement = self.expression(replacement, scope, next)?;
+                let position = usize::try_from(index).map_err(|_| "vector index out of bounds")?;
+                *fields
+                    .get_mut(position)
+                    .ok_or("vector index out of bounds")? = replacement;
+                pack_vector(fields)
+            }
             ("concat", [left, right]) => {
                 let mut fields = unpack_vector(self.expression(left, scope, next)?)?;
                 fields.extend(unpack_vector(self.expression(right, scope, next)?)?);

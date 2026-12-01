@@ -358,6 +358,12 @@ impl<'a> Candidate<'a> {
                 let index = self.expression(index, scope, depth)?;
                 vectors::at(vector, index, abi.as_ref())
             }
+            Expression::VectorReplaceAt([vector, index, replacement]) => {
+                let vector = self.expression(vector, scope, depth)?;
+                let index = self.expression(index, scope, depth)?;
+                let replacement = self.expression(replacement, scope, depth)?;
+                vectors::replace_at(vector, index, replacement)
+            }
             Expression::VectorConcat(kind, [left, right]) => {
                 let left = self.expression(left, scope, depth)?;
                 let right = self.expression(right, scope, depth)?;

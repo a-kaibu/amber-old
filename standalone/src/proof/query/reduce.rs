@@ -521,6 +521,11 @@ impl<'a> Lowering<'a> {
         if let (op @ ("exists" | "forall"), [Expr::List(binders), body]) = (operator, operands) {
             return self.quantifier(op, binders, body, scope, depth);
         }
+        if let ("amber_right", [subject]) = (operator, operands)
+            && self.data.selector("amber_right").is_some()
+        {
+            return self.pair_tail(subject, scope, depth);
+        }
         if let ("div", [encoded, Expr::Atom("2")]) = (operator, operands)
             && let Ok(("str.len", [value])) = encoded.prefix()
         {
@@ -619,6 +624,30 @@ impl<'a> Lowering<'a> {
             }
             _ => self.application(operator, args, depth),
         }
+    }
+
+    fn pair_tail(
+        &mut self,
+        mut subject: &Expr<'a>,
+        scope: &Scope<'a>,
+        depth: usize,
+    ) -> Answer<Value> {
+        // Vectors store their elements along a right-associated pair spine.
+        // Normalize the subject once and walk that spine without stack growth.
+        let mut length = 1;
+        while let Ok(("amber_right", [next])) = subject.prefix() {
+            self.step(depth)?;
+            length += 1;
+            subject = next;
+        }
+        let mut tail = self.term(subject, scope, depth)?;
+        for _ in 0..length {
+            tail = match tail {
+                Value::Data(record) => self.project_field("amber_right", &record, depth)?,
+                other => self.application("amber_right", vec![other], depth)?,
+            };
+        }
+        Ok(tail)
     }
 
     fn reconstruction_test(
