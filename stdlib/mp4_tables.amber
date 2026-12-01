@@ -1,0 +1,148 @@
+module mp4_tables layer stdlib;
+
+enum Table { Rows(Int, Int, Int), Missing, Invalid }
+enum Sizes { Layout(Int, Int, Int, Int), Invalid }
+enum Time { Ticks(Int, Int), Invalid }
+enum Sync { Key(Bool), Invalid }
+
+private fn rows(data: String, first: Int, end: Int, stride: Int) -> Table effects {}
+  decreases 2;
+  requires 0 <= first && first <= end && end <= text.length(data) && stride > 0;
+  ensures match (result) { Rows(start, last, count) => first <= start && start <= last && last <= end && count >= 0, Missing => true, Invalid => true, };
+{
+  return if (first + 8 > end) { Table.Invalid }
+  else { if (byteorder.decode_u32_be_at(data, first) != 0) { Table.Invalid }
+    else { row_count(data, first + 8, end, stride, byteorder.decode_u32_be_at(data, first + 4)) } };
+}
+
+private fn row_count(data: String, first: Int, end: Int, stride: Int, count: Int) -> Table effects {}
+  decreases 1;
+  ensures match (result) { Rows(start, last, number) => first <= start && start <= last && last <= end && number >= 0, Missing => true, Invalid => true, };
+{
+  return if (first > end || count < 0 || bmff.mul(count, stride) != end - first) { Table.Invalid }
+  else { Table.Rows(first, end, count) };
+}
+
+fn table(data: String, first: Int, end: Int, tag: String, stride: Int) -> Table effects {}
+  decreases text.length(data) + 16;
+  requires 0 <= first && first <= end && end <= text.length(data) && stride > 0;
+  ensures match (result) { Rows(start, last, count) => first <= start && start <= last && last <= end && count >= 0, Missing => true, Invalid => true, };
+{
+  return match (bmff.find(data, first, end, tag)) {
+    Contents(kind, start, last) => rows(data, start, last, stride),
+    End => Table.Missing,
+    Invalid => Table.Invalid,
+  };
+}
+
+private fn size_layout(data: String, first: Int, end: Int, size: Int, count: Int) -> Sizes effects {}
+  decreases 0;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  ensures match (result) { Layout(number, fixed, start, last) => count == number && size == fixed && first <= start && start <= last && last <= end, Invalid => true, };
+{
+  return if (size < 0 || count < 0) { Sizes.Invalid }
+  else { if (size == 0) {
+      if ((end - first) % 4 != 0 || (end - first) / 4 != count) { Sizes.Invalid } else { Sizes.Layout(count, size, first, end) }
+    } else { if (first != end) { Sizes.Invalid } else { Sizes.Layout(count, size, first, end) } } };
+}
+
+private fn size_box(data: String, first: Int, end: Int) -> Sizes effects {}
+  decreases 1;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  ensures match (result) { Layout(number, fixed, start, last) => first <= start && start <= last && last <= end, Invalid => true, };
+{
+  return if (first + 12 > end) { Sizes.Invalid }
+  else { if (byteorder.decode_u32_be_at(data, first) != 0) { Sizes.Invalid }
+    else { size_layout(data, first + 12, end, byteorder.decode_u32_be_at(data, first + 4), byteorder.decode_u32_be_at(data, first + 8)) } };
+}
+
+fn sizes(data: String, first: Int, end: Int) -> Sizes effects {}
+  decreases text.length(data) + 16;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  ensures match (result) { Layout(number, fixed, start, last) => first <= start && start <= last && last <= end, Invalid => true, };
+{
+  return match (bmff.find(data, first, end, "stsz")) {
+    Contents(kind, start, last) => size_box(data, start, last),
+    End => Sizes.Invalid,
+    Invalid => Sizes.Invalid,
+  };
+}
+
+private fn signed32(value: Int, signed_values: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (signed_values && value >= 2147483648) { value - 4294967296 } else { value };
+}
+
+private fn ticks(value: Int, elapsed: Int, sample: Int, composition: Bool, signed_values: Bool) -> Time effects {}
+  decreases 1;
+{
+  return if (composition) { Time.Ticks(signed32(value, signed_values), 0) }
+  else { Time.Ticks(elapsed + bmff.mul(sample, value), value) };
+}
+
+private fn scan_time(data: String, cursor: Int, end: Int, sample: Int, elapsed: Int, composition: Bool, signed_values: Bool) -> Time effects {}
+  decreases end - cursor + 10;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires sample >= 0;
+{
+  return if (cursor + 8 > end) { Time.Invalid }
+  else { time_row(data, cursor, end, sample, elapsed, composition, signed_values, byteorder.decode_u32_be_at(data, cursor), byteorder.decode_u32_be_at(data, cursor + 4)) };
+}
+
+private fn time_row(data: String, cursor: Int, end: Int, sample: Int, elapsed: Int, composition: Bool, signed_values: Bool, count: Int, value: Int) -> Time effects {}
+  decreases end - cursor + 9;
+  requires 0 <= cursor && cursor + 8 <= end && end <= text.length(data);
+  requires sample >= 0;
+{
+  return if (count <= 0) { Time.Invalid }
+  else { if (sample < count) { ticks(value, elapsed, sample, composition, signed_values) }
+    else { scan_time(data, cursor + 8, end, sample - count, elapsed + (if (composition) { 0 } else { bmff.mul(count, value) }), composition, signed_values) } };
+}
+
+private fn time_box(data: String, first: Int, end: Int, sample: Int, composition: Bool, flags: Int) -> Time effects {}
+  decreases text.length(data) + 12;
+  requires 0 <= first && first + 8 <= end && end <= text.length(data);
+  requires sample >= 0;
+{
+  let count = byteorder.decode_u32_be_at(data, first + 4);
+  return if ((end - first - 8) % 8 != 0 || (end - first - 8) / 8 != count) { Time.Invalid }
+  else { if (flags == 0) { scan_time(data, first + 8, end, sample, 0, composition, false) }
+    else { if (flags == 16777216 && composition) { scan_time(data, first + 8, end, sample, 0, true, true) }
+      else { Time.Invalid } } };
+}
+
+fn time(data: String, first: Int, end: Int, sample: Int, composition: Bool) -> Time effects {}
+  decreases text.length(data) + 18;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires sample >= 0;
+{
+  let tag = if (composition) { "ctts" } else { "stts" };
+  return match (bmff.find(data, first, end, tag)) {
+    Contents(kind, start, last) => if (start + 8 > last) { Time.Invalid }
+    else { time_box(data, start, last, sample, composition, byteorder.decode_u32_be_at(data, start)) },
+    End => if (composition) { Time.Ticks(0, 0) } else { Time.Invalid },
+    Invalid => Time.Invalid,
+  };
+}
+
+private fn sync_rows(data: String, cursor: Int, end: Int, one_based: Int) -> Sync effects {}
+  decreases end - cursor + 4;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+{
+  return if (cursor == end) { Sync.Key(false) }
+  else { if (cursor + 4 > end) { Sync.Invalid }
+    else { if (byteorder.decode_u32_be_at(data, cursor) == one_based) { Sync.Key(true) }
+      else { sync_rows(data, cursor + 4, end, one_based) } } };
+}
+
+fn sync(data: String, first: Int, end: Int, sample: Int) -> Sync effects {}
+  decreases text.length(data) + 18;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (table(data, first, end, "stss", 4)) {
+    Rows(start, last, count) => sync_rows(data, start, last, sample + 1),
+    Missing => Sync.Key(true),
+    Invalid => Sync.Invalid,
+  };
+}

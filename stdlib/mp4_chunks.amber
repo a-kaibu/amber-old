@@ -1,0 +1,140 @@
+module mp4_chunks layer stdlib;
+
+enum Chunk { At(Int, Int), Invalid, Unsupported }
+enum Bytes { Data(String), Invalid, OutputLimit, Unsupported }
+
+private fn selected(first: Int, initial_sample: Int, sample: Int, per_chunk: Int) -> Chunk effects {}
+  decreases 2;
+  requires first > 0 && initial_sample >= sample && sample >= 0 && per_chunk > 0;
+{
+  let chunk = first + sample / per_chunk;
+  return Chunk.At(chunk - 1, initial_sample - sample % per_chunk);
+}
+
+private fn map_row(data: String, cursor: Int, end: Int, total: Int, sample: Int, initial_sample: Int, first: Int, per_chunk: Int, description: Int, next: Int) -> Chunk effects {}
+  decreases end - cursor + 8;
+  requires 0 <= cursor && cursor + 12 <= end && end <= text.length(data);
+  requires initial_sample >= sample && sample >= 0;
+{
+  let span = bmff.mul(next - first, per_chunk);
+  return if (first < 1 || first >= next || next > total + 1 || per_chunk <= 0 || span <= 0 || description <= 0) { Chunk.Invalid }
+  else { if (description != 1) { Chunk.Unsupported }
+    else { if (sample < span) { selected(first, initial_sample, sample, per_chunk) }
+      else { map_chunk(data, cursor + 12, end, total, sample - span, initial_sample, next) } } };
+}
+
+private fn map_chunk(data: String, cursor: Int, end: Int, total: Int, sample: Int, initial_sample: Int, expected_first: Int) -> Chunk effects {}
+  decreases end - cursor + 10;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires initial_sample >= sample && sample >= 0;
+{
+  return if (cursor + 12 > end) { Chunk.Invalid }
+  else { map_start(data, cursor, end, total, sample, initial_sample, expected_first, byteorder.decode_u32_be_at(data, cursor)) };
+}
+
+private fn map_start(data: String, cursor: Int, end: Int, total: Int, sample: Int, initial_sample: Int, expected_first: Int, first: Int) -> Chunk effects {}
+  decreases end - cursor + 9;
+  requires 0 <= cursor && cursor + 12 <= end && end <= text.length(data);
+  requires initial_sample >= sample && sample >= 0;
+{
+  return if (first != expected_first) { Chunk.Invalid }
+  else { map_row(data, cursor, end, total, sample, initial_sample, first, byteorder.decode_u32_be_at(data, cursor + 4), byteorder.decode_u32_be_at(data, cursor + 8),
+      if (cursor + 12 == end) { total + 1 }
+      else { if (cursor + 24 > end) { 0 } else { byteorder.decode_u32_be_at(data, cursor + 12) } }) };
+}
+
+private fn copy_sample(data: String, origin: Int, start: Int, size: Int, limit: Int) -> Bytes effects {}
+  decreases text.length(data) + 17;
+{
+  return if (size <= 0 || origin < 0 || start < origin || start + size > text.length(data)) { Bytes.Invalid }
+  else { if (!bmff.media_range(data, origin, start + size - origin)) { Bytes.Invalid }
+    else { if (size > limit) { Bytes.OutputLimit }
+      else { Bytes.Data(text.slice(data, start, start + size)) } } };
+}
+
+private fn variable_sample(data: String, cursor: Int, target_byte: Int, end: Int, origin: Int, offset: Int, limit: Int) -> Bytes effects {}
+  decreases text.length(data) + end - cursor + 18;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+{
+  return if (cursor + 4 > end || cursor > target_byte) { Bytes.Invalid }
+  else { if (cursor == target_byte) { copy_sample(data, origin, offset, byteorder.decode_u32_be_at(data, cursor), limit) }
+    else { variable_sample(data, cursor + 4, target_byte, end, origin, offset + byteorder.decode_u32_be_at(data, cursor), limit) } };
+}
+
+private fn within_chunk(data: String, offset: Int, first_sample: Int, sample: Int, fixed: Int, cursor: Int, end: Int, limit: Int) -> Bytes effects {}
+  decreases 2 * text.length(data) + 20;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires 0 <= first_sample && first_sample <= sample;
+{
+  let first = cursor + 4 * first_sample;
+  return if (fixed < 0) { Bytes.Invalid }
+  else { if (fixed != 0) { copy_sample(data, offset, offset + bmff.mul(sample - first_sample, fixed), fixed, limit) }
+    else { if (first > end) { Bytes.Invalid }
+      else { variable_sample(data, first, cursor + 4 * sample, end, offset, offset, limit) } } };
+}
+
+private fn read_chunk(data: String, chunk_first: Int, chunk_end: Int, width: Int, number: Int, first_sample: Int, sample: Int, fixed: Int, size_first: Int, size_end: Int, limit: Int) -> Bytes effects {}
+  decreases 2 * text.length(data) + 21;
+  requires 0 <= chunk_first && chunk_first <= chunk_end && chunk_end <= text.length(data);
+  requires 0 <= size_first && size_first <= size_end && size_end <= text.length(data);
+  requires 0 <= first_sample && first_sample <= sample && (width == 4 || width == 8);
+{
+  let position = chunk_first + (if (width == 4) { 4 * number } else { 8 * number });
+  return if (position < chunk_first || position + width > chunk_end) { Bytes.Invalid }
+  else { within_chunk(data, bmff.uint(data, position, width), first_sample, sample, fixed, size_first, size_end, limit) };
+}
+
+private fn sample_map(data: String, first: Int, end: Int, chunk_first: Int, chunk_end: Int, width: Int, chunk_count: Int, sample: Int, fixed: Int, size_first: Int, size_end: Int, limit: Int) -> Bytes effects {}
+  decreases 2 * text.length(data) + 23;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= chunk_first && chunk_first <= chunk_end && chunk_end <= text.length(data);
+  requires 0 <= size_first && size_first <= size_end && size_end <= text.length(data);
+  requires sample >= 0 && (width == 4 || width == 8);
+{
+  return match (mp4_tables.table(data, first, end, "stsc", 12)) {
+    Rows(cursor, last, count) => chunk_for_sample(data, cursor, last, chunk_first, chunk_end, width, chunk_count, sample, fixed, size_first, size_end, limit),
+    Missing => Bytes.Invalid,
+    Invalid => Bytes.Invalid,
+  };
+}
+
+private fn chunk_for_sample(data: String, cursor: Int, last: Int, chunk_first: Int, chunk_end: Int, width: Int, chunk_count: Int, sample: Int, fixed: Int, size_first: Int, size_end: Int, limit: Int) -> Bytes effects {}
+  decreases 2 * text.length(data) + 22;
+  requires 0 <= cursor && cursor <= last && last <= text.length(data);
+  requires 0 <= chunk_first && chunk_first <= chunk_end && chunk_end <= text.length(data);
+  requires 0 <= size_first && size_first <= size_end && size_end <= text.length(data);
+  requires sample >= 0 && (width == 4 || width == 8);
+{
+  return match (map_chunk(data, cursor, last, chunk_count, sample, sample, 1)) {
+    At(number, first_sample) => if (number < 0 || number >= chunk_count || first_sample < 0 || first_sample > sample) { Bytes.Invalid }
+    else { read_chunk(data, chunk_first, chunk_end, width, number, first_sample, sample, fixed, size_first, size_end, limit) },
+    Invalid => Bytes.Invalid,
+    Unsupported => Bytes.Unsupported,
+  };
+}
+
+private fn offset_table64(data: String, first: Int, end: Int, sample: Int, fixed: Int, size_first: Int, size_end: Int, limit: Int) -> Bytes effects {}
+  decreases 2 * text.length(data) + 24;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= size_first && size_first <= size_end && size_end <= text.length(data);
+  requires sample >= 0;
+{
+  return match (mp4_tables.table(data, first, end, "co64", 8)) {
+    Rows(start, last, count) => sample_map(data, first, end, start, last, 8, count, sample, fixed, size_first, size_end, limit),
+    Missing => Bytes.Invalid,
+    Invalid => Bytes.Invalid,
+  };
+}
+
+fn sample(data: String, first: Int, end: Int, number: Int, fixed: Int, size_first: Int, size_end: Int, limit: Int) -> Bytes effects {}
+  decreases 2 * text.length(data) + 25;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= size_first && size_first <= size_end && size_end <= text.length(data);
+  requires number >= 0;
+{
+  return match (mp4_tables.table(data, first, end, "stco", 4)) {
+    Rows(start, last, count) => sample_map(data, first, end, start, last, 4, count, number, fixed, size_first, size_end, limit),
+    Missing => offset_table64(data, first, end, number, fixed, size_first, size_end, limit),
+    Invalid => Bytes.Invalid,
+  };
+}

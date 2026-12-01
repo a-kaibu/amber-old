@@ -301,6 +301,25 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("webp") || names.contains("webp_entropy") || names.contains("webp_prefix") {
         names.insert("byteorder");
     }
+    if names.contains("avif") {
+        names.insert("avif_location");
+        names.insert("avif_properties");
+    }
+    if names.contains("mp4") {
+        names.insert("mp4_chunks");
+    }
+    if names.contains("mp4_chunks") {
+        names.insert("mp4_tables");
+    }
+    if names.contains("avif_location")
+        || names.contains("avif_properties")
+        || names.contains("mp4_tables")
+    {
+        names.insert("bmff");
+    }
+    if names.contains("bmff") {
+        names.insert("byteorder");
+    }
     if names.contains("zlib") {
         names.insert("byteorder");
     }
@@ -476,8 +495,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         .into_iter()
         .map(|name| match name {
             "atomic" => Ok(include_bytes!("../../stdlib/atomic.amber").as_slice()),
+            "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),
+            "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),
+            "avif_properties" => Ok(include_bytes!("../../stdlib/avif_properties.amber").as_slice()),
             "base64" => Ok(include_bytes!("../../stdlib/base64.amber").as_slice()),
             "big" => Ok(include_bytes!("../../stdlib/big.amber").as_slice()),
+            "bmff" => Ok(include_bytes!("../../stdlib/bmff.amber").as_slice()),
             "byteorder" => Ok(include_bytes!("../../stdlib/byteorder.amber").as_slice()),
             "bytes" => Ok(include_bytes!("../../stdlib/bytes.amber").as_slice()),
             "cbor" => Ok(include_bytes!("../../stdlib/cbor.amber").as_slice()),
@@ -522,6 +545,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "metrics" => Ok(include_bytes!("../../stdlib/metrics.amber").as_slice()),
+            "mp4" => Ok(include_bytes!("../../stdlib/mp4.amber").as_slice()),
+            "mp4_chunks" => Ok(include_bytes!("../../stdlib/mp4_chunks.amber").as_slice()),
+            "mp4_tables" => Ok(include_bytes!("../../stdlib/mp4_tables.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
             "png" => Ok(include_bytes!("../../stdlib/png.amber").as_slice()),
             "poly1305" => Ok(include_bytes!("../../stdlib/poly1305.amber").as_slice()),

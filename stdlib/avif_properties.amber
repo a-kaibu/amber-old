@@ -1,0 +1,140 @@
+module avif_properties layer stdlib;
+
+enum Properties { Coded(Int, Int, String), Malformed, Unsupported }
+
+private fn spatial(data: String, first: Int, last: Int, width: Int) -> Properties effects {}
+  decreases 1;
+  requires 0 <= first && first <= last && last <= text.length(data);
+{
+  return if (width != 0 || last != first + 12) { Properties.Malformed }
+  else { if (byteorder.decode_u32_be_at(data, first) != 0) { Properties.Unsupported }
+    else { Properties.Coded(byteorder.decode_u32_be_at(data, first + 4), byteorder.decode_u32_be_at(data, first + 8), "") } };
+}
+
+private fn configuration(data: String, first: Int, last: Int, config: String) -> Properties effects {}
+  decreases 0;
+  requires 0 <= first && first <= last && last <= text.length(data);
+{
+  return if (text.length(config) != 0 || first + 4 > last) { Properties.Malformed }
+  else { if (text.byte(data, first) != 129) { Properties.Unsupported }
+    else { Properties.Coded(0, 0, text.slice(data, first, last)) } };
+}
+
+private fn item_property(data: String, first: Int, end: Int, ordinal: Int, width: Int, height: Int, config: String) -> Properties effects {}
+  decreases text.length(data) + 15;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (ordinal == 0) { Properties.Coded(width, height, config) }
+  else { match (bmff.index(data, first, end, ordinal)) {
+      Contents(tag, start, last) => if (tag == "ispe") {
+        match (spatial(data, start, last, width)) {
+          Coded(wide, high, _no_config) => if (wide > 0 && high > 0) { Properties.Coded(wide, high, config) } else { Properties.Malformed },
+          Malformed => Properties.Malformed,
+          Unsupported => Properties.Unsupported,
+        }
+      } else { if (tag == "av1C") {
+          match (configuration(data, start, last, config)) {
+            Coded(_wide, _high, coded) => Properties.Coded(width, height, coded),
+            Malformed => Properties.Malformed,
+            Unsupported => Properties.Unsupported,
+          }
+        } else { Properties.Coded(width, height, config) } },
+      End => Properties.Malformed,
+      Invalid => Properties.Malformed,
+  } };
+}
+
+private fn associated(data: String, cursor: Int, end: Int, count: Int, size: Int, first: Int, last: Int, width: Int, height: Int, config: String) -> Properties effects {}
+  decreases text.length(data) + 18 + count;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires 0 <= first && first <= last && last <= text.length(data);
+  requires count >= 0 && (size == 1 || size == 2);
+{
+  return if (count == 0) {
+    if (width <= 0 || height <= 0 || text.length(config) < 4) { Properties.Malformed }
+    else { Properties.Coded(width, height, config) }
+  } else { if (cursor + size > end) { Properties.Malformed }
+    else { match (item_property(data, first, last, bmff.uint(data, cursor, size) % (if (size == 1) { 128 } else { 32768 }), width, height, config)) {
+        Coded(wide, high, coded) => associated(data, cursor + size, end, count - 1, size, first, last, wide, high, coded),
+        Malformed => Properties.Malformed,
+        Unsupported => Properties.Unsupported,
+  } } };
+}
+
+private fn associations(data: String, cursor: Int, end: Int, entries: Int, id_size: Int, size: Int, item: Int, first: Int, last: Int) -> Properties effects {}
+  decreases text.length(data) + 280 + 2 * entries;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires 0 <= first && first <= last && last <= text.length(data);
+  requires entries >= 0 && (id_size == 2 || id_size == 4) && (size == 1 || size == 2);
+{
+  let count_start = cursor + id_size;
+  return if (entries == 0 || count_start + 1 > end) { Properties.Malformed }
+  else { association(data, cursor, end, entries, id_size, size, item, first, last, count_start) };
+}
+
+private fn association(data: String, cursor: Int, end: Int, entries: Int, id_size: Int, size: Int, item: Int, first: Int, last: Int, count_start: Int) -> Properties effects {}
+  decreases text.length(data) + 279 + 2 * entries;
+  requires 0 <= cursor && count_start == cursor + id_size && count_start + 1 <= end && end <= text.length(data);
+  requires 0 <= first && first <= last && last <= text.length(data);
+  requires entries > 0 && (id_size == 2 || id_size == 4) && (size == 1 || size == 2);
+{
+  let count = text.byte(data, count_start);
+  let after_count = count_start + 1;
+  let next = after_count + (if (size == 1) { count } else { count + count });
+  return if (next > end) { Properties.Malformed }
+  else { if (bmff.uint(data, cursor, id_size) == item) { associated(data, after_count, end, count, size, first, last, 0, 0, "") }
+    else { associations(data, next, end, entries - 1, id_size, size, item, first, last) } };
+}
+
+private fn association_box(data: String, cursor: Int, end: Int, item: Int, first: Int, last: Int) -> Properties effects {}
+  decreases text.length(data) + 8589934880;
+  requires 0 <= cursor && cursor + 8 <= end && end <= text.length(data);
+  requires 0 <= first && first <= last && last <= text.length(data);
+{
+  let flags = byteorder.decode_u32_be_at(data, cursor);
+  let entries = byteorder.decode_u32_be_at(data, cursor + 4);
+  return if (flags == 0) {
+    associations(data, cursor + 8, end, entries, 2, 1, item, first, last)
+  } else { if (flags == 1) {
+      associations(data, cursor + 8, end, entries, 2, 2, item, first, last)
+    } else { if (flags == 16777216) {
+        associations(data, cursor + 8, end, entries, 4, 1, item, first, last)
+      } else { if (flags == 16777217) {
+          associations(data, cursor + 8, end, entries, 4, 2, item, first, last)
+        } else { Properties.Unsupported } } } };
+}
+
+private fn container(data: String, first: Int, last: Int, item: Int, assoc_first: Int, assoc_end: Int) -> Properties effects {}
+  decreases text.length(data) + 8589934882;
+  requires 0 <= first && first <= last && last <= text.length(data);
+  requires 0 <= assoc_first && assoc_first + 8 <= assoc_end && assoc_end <= text.length(data);
+{
+  return match (bmff.find(data, first, last, "ipco")) {
+    Contents(kind, start, end) => association_box(data, assoc_first, assoc_end, item, start, end),
+    End => Properties.Malformed,
+    Invalid => Properties.Malformed,
+  };
+}
+
+private fn boxes(data: String, first: Int, end: Int, item: Int) -> Properties effects {}
+  decreases text.length(data) + 8589934883;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "ipma")) {
+    Contents(kind, start, last) => if (start + 8 > last) { Properties.Malformed }
+    else { container(data, first, end, item, start, last) },
+    End => Properties.Malformed,
+    Invalid => Properties.Malformed,
+  };
+}
+
+fn read(data: String, first: Int, end: Int, item: Int) -> Properties effects {}
+  decreases text.length(data) + 8589934884;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "iprp")) {
+    Contents(kind, start, last) => boxes(data, start, last, item),
+    End => Properties.Malformed,
+    Invalid => Properties.Malformed,
+  };
+}

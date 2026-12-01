@@ -1,0 +1,182 @@
+module avif layer stdlib;
+
+enum Error { Malformed, Unsupported, OutputLimit }
+enum Image { Coded(Int, Int, Int, String, String) }
+enum Kind { Av1, Invalid, Other, Skip }
+
+private fn item_type(data: String, first: Int, item: Int, width: Int) -> Kind effects {}
+  decreases 5;
+  requires 0 <= first && (width == 2 || width == 4) && first + width + 6 <= text.length(data);
+{
+  let protection = first + width;
+  return if (bmff.uint(data, first, width) != item) { Kind.Skip }
+  else { if (byteorder.decode_u16_be_at(data, protection) != 0 || text.slice(data, protection + 2, protection + 6) != "av01") { Kind.Other }
+    else { Kind.Av1 } };
+}
+
+private fn information(data: String, first: Int, end: Int, item: Int) -> Kind effects {}
+  decreases 7;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (first + 4 > end) { Kind.Invalid }
+  else { info_version(data, first, end, item, text.byte(data, first)) };
+}
+
+private fn info_version(data: String, first: Int, end: Int, item: Int, version: Int) -> Kind effects {}
+  decreases 6;
+  requires 0 <= first && first + 4 <= end && end <= text.length(data);
+{
+  return if (version == 2) {
+    if (first + 12 > end) { Kind.Invalid } else { item_type(data, first + 4, item, 2) }
+  } else { if (version == 3) {
+      if (first + 14 > end) { Kind.Invalid } else { item_type(data, first + 4, item, 4) }
+    } else { if (version == 0 || version == 1) { Kind.Other } else { Kind.Invalid } } };
+}
+
+private fn item_entries(data: String, cursor: Int, end: Int, remaining: Int, item: Int) -> Kind effects {}
+  decreases remaining + 12;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data) && remaining >= 0;
+{
+  return if (remaining == 0) { Kind.Invalid }
+  else { match (bmff.read(data, cursor, end)) {
+      Contents(tag, first, last) => if (tag != "infe") { Kind.Invalid }
+      else { match (information(data, first, last, item)) {
+          Skip => item_entries(data, last, end, remaining - 1, item),
+          Av1 => Kind.Av1,
+          Other => Kind.Other,
+          Invalid => Kind.Invalid,
+      } },
+      End => Kind.Invalid,
+      Invalid => Kind.Invalid,
+  } };
+}
+
+private fn item_list(data: String, first: Int, end: Int, item: Int) -> Kind effects {}
+  decreases text.length(data) + 4294967310;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "iinf")) {
+    Contents(kind, start, last) => if (start + 6 > last) { Kind.Invalid }
+    else { if (byteorder.decode_u32_be_at(data, start) == 0) {
+        item_entries(data, start + 6, last, byteorder.decode_u16_be_at(data, start + 4), item)
+      } else { if (byteorder.decode_u32_be_at(data, start) == 16777216) {
+          if (start + 8 > last) { Kind.Invalid }
+          else { item_entries(data, start + 8, last, byteorder.decode_u32_be_at(data, start + 4), item) }
+        } else { Kind.Other } } },
+    End => Kind.Invalid,
+    Invalid => Kind.Invalid,
+  };
+}
+
+private fn data_for_item(data: String, first: Int, end: Int, item: Int, width: Int, height: Int, config: String, limit: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 8590000203;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (avif_location.read(data, first, end, item, limit)) {
+    Data(coded) => Result::<Image, Error>.Ok(Image.Coded(item, width, height, config, coded)),
+    Malformed => Result::<Image, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Image, Error>.Err(Error.Unsupported),
+    OutputLimit => Result::<Image, Error>.Err(Error.OutputLimit),
+  };
+}
+
+private fn coded_item(data: String, first: Int, end: Int, item: Int, limit: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 8590000204;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (avif_properties.read(data, first, end, item)) {
+    Coded(width, height, config) => data_for_item(data, first, end, item, width, height, config, limit),
+    Malformed => Result::<Image, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Image, Error>.Err(Error.Unsupported),
+  };
+}
+
+private fn primary_item(data: String, first: Int, end: Int, item: Int, limit: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 8590000205;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (item == 0) { Result::<Image, Error>.Err(Error.Malformed) }
+  else { match (item_list(data, first, end, item)) {
+      Av1 => coded_item(data, first, end, item, limit),
+      Invalid => Result::<Image, Error>.Err(Error.Malformed),
+      Other => Result::<Image, Error>.Err(Error.Unsupported),
+      Skip => Result::<Image, Error>.Err(Error.Malformed),
+  } };
+}
+
+private fn primary_identifier(data: String, first: Int, end: Int, limit: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 8590000207;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "pitm")) {
+    Contents(kind, start, last) => if (start + 4 > last) { Result::<Image, Error>.Err(Error.Malformed) }
+    else { pitm(data, first, end, start, last, limit, byteorder.decode_u32_be_at(data, start)) },
+    End => Result::<Image, Error>.Err(Error.Malformed),
+    Invalid => Result::<Image, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn pitm(data: String, first: Int, end: Int, start: Int, last: Int, limit: Int, flags: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 8590000206;
+  requires 0 <= first && first <= start && start + 4 <= last && last <= end && end <= text.length(data);
+{
+  return if (flags == 0) {
+    if (last != start + 6) { Result::<Image, Error>.Err(Error.Malformed) }
+    else { primary_item(data, first, end, byteorder.decode_u16_be_at(data, start + 4), limit) }
+  } else { if (flags == 16777216) {
+      if (last != start + 8) { Result::<Image, Error>.Err(Error.Malformed) }
+      else { primary_item(data, first, end, byteorder.decode_u32_be_at(data, start + 4), limit) }
+    } else { Result::<Image, Error>.Err(Error.Unsupported) } };
+}
+
+private fn handler_type(data: String, start: Int) -> Bool effects {}
+  decreases 0;
+  requires 0 <= start && start + 12 <= text.length(data);
+{
+  return text.slice(data, start + 8, start + 12) == "pict";
+}
+
+private fn picture_handler(data: String, first: Int, end: Int, limit: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 8590000208;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "hdlr")) {
+    Contents(kind, start, last) => if (start + 24 > last) { Result::<Image, Error>.Err(Error.Malformed) }
+    else { if (!handler_type(data, start)) { Result::<Image, Error>.Err(Error.Unsupported) }
+      else { primary_identifier(data, first, end, limit) } },
+    End => Result::<Image, Error>.Err(Error.Malformed),
+    Invalid => Result::<Image, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn metadata(data: String, limit: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 8590000209;
+{
+  return match (bmff.find(data, 0, text.length(data), "meta")) {
+    Contents(kind, start, end) => if (start + 4 > end) { Result::<Image, Error>.Err(Error.Malformed) }
+    else { if (byteorder.decode_u32_be_at(data, start) != 0) { Result::<Image, Error>.Err(Error.Unsupported) }
+      else { picture_handler(data, start + 4, end, limit) } },
+    End => Result::<Image, Error>.Err(Error.Malformed),
+    Invalid => Result::<Image, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn compatible(data: String, first: Int, end: Int) -> Bool effects {}
+  decreases end - first;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (first + 4 > end) { false }
+  else { text.slice(data, first, first + 4) == "avif" || compatible(data, first + 4, end) };
+}
+
+fn primary(data: String, byte_limit: Int) -> Result<Image, Error> effects {}
+  requires byte_limit >= 0;
+{
+  return match (bmff.find(data, 0, text.length(data), "ftyp")) {
+    Contents(kind, first, end) => if (end - first < 8 || (end - first) % 4 != 0) { Result::<Image, Error>.Err(Error.Malformed) }
+    else { if (text.slice(data, first, first + 4) == "avif" || compatible(data, first + 8, end)) { metadata(data, byte_limit) }
+      else { Result::<Image, Error>.Err(Error.Unsupported) } },
+    End => Result::<Image, Error>.Err(Error.Malformed),
+    Invalid => Result::<Image, Error>.Err(Error.Malformed),
+  };
+}

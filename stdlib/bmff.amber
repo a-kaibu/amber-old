@@ -1,0 +1,98 @@
+module bmff layer stdlib;
+
+enum Box { Contents(String, Int, Int), End, Invalid }
+
+fn mul(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+fn uint(data: String, first: Int, width: Int) -> Int effects {}
+  decreases width;
+  requires 0 <= first && 0 <= width && first + width <= text.length(data);
+  ensures result >= 0;
+{
+  return if (width == 0) { 0 }
+  else { 256 * uint(data, first, width - 1) + text.byte(data, first + width - 1) };
+}
+
+private fn sized(kind: String, first: Int, last: Int, size: Int, header: Int) -> Box effects {}
+  decreases 0;
+  ensures match (result) { Contents(label, start, end) => first + 8 <= start && start <= end && end <= last, End => true, Invalid => true, };
+{
+  let payload = first + header + (if (kind == "uuid") { 16 } else { 0 });
+  let end = first + size;
+  return if (payload < first + 8 || payload > end || end > last) { Box.Invalid }
+  else { Box.Contents(kind, payload, end) };
+}
+
+private fn header(data: String, first: Int, last: Int, size: Int) -> Box effects {}
+  decreases 10;
+  requires 0 <= first && first + 8 <= last && last <= text.length(data);
+  ensures match (result) { Contents(label, payload, end) => first + 8 <= payload && payload <= end && end <= last, End => true, Invalid => true, };
+{
+  let name = text.slice(data, first + 4, first + 8);
+  return if (size == 1) {
+    if (first + 16 > last) { Box.Invalid }
+    else { sized(name, first, last, uint(data, first + 8, 8), 16) }
+  } else { if (size == 0) {
+      if (last != text.length(data)) { Box.Invalid } else { sized(name, first, last, last - first, 8) }
+    } else { sized(name, first, last, size, 8) } };
+}
+
+fn read(data: String, first: Int, last: Int) -> Box effects {}
+  decreases 11;
+  ensures match (result) { Contents(label, payload, end) => first + 8 <= payload && payload <= end && end <= last, End => true, Invalid => true, };
+{
+  return if (first < 0 || first > last || last > text.length(data)) { Box.Invalid }
+  else { if (first == last) { Box.End }
+    else { if (first + 8 > last) { Box.Invalid }
+      else { header(data, first, last, byteorder.decode_u32_be_at(data, first)) } } };
+}
+
+fn find(data: String, first: Int, last: Int, tag: String) -> Box effects {}
+  decreases last - first + 12;
+  requires 0 <= first && first <= last && last <= text.length(data);
+  ensures match (result) { Contents(label, payload, end) => first + 8 <= payload && payload <= end && end <= last, End => true, Invalid => true, };
+{
+  return match (read(data, first, last)) {
+    Invalid => Box.Invalid,
+    End => Box.End,
+    Contents(label, payload, end) => if (label == tag) { Box.Contents(label, payload, end) }
+    else { find(data, end, last, tag) },
+  };
+}
+
+fn index(data: String, first: Int, last: Int, one_based: Int) -> Box effects {}
+  decreases last - first + 12;
+  requires 0 <= first && first <= last && last <= text.length(data);
+  ensures match (result) { Contents(label, payload, end) => first + 8 <= payload && payload <= end && end <= last, End => true, Invalid => true, };
+{
+  return if (one_based < 1) { Box.Invalid }
+  else { match (read(data, first, last)) {
+      Invalid => Box.Invalid,
+      End => Box.End,
+      Contents(label, payload, end) => if (one_based == 1) { Box.Contents(label, payload, end) }
+      else { index(data, end, last, one_based - 1) },
+  } };
+}
+
+private fn enclosing(data: String, cursor: Int, start: Int, end: Int) -> Bool effects {}
+  decreases text.length(data) - cursor + 14;
+  requires 0 <= cursor && cursor <= text.length(data);
+{
+  return match (read(data, cursor, text.length(data))) {
+    Invalid => false,
+    End => false,
+    Contents(label, payload, next) => if (label == "mdat" && payload <= start && end <= next) { true }
+    else { enclosing(data, next, start, end) },
+  };
+}
+
+fn media_range(data: String, start: Int, size: Int) -> Bool effects {}
+  decreases text.length(data) + 15;
+{
+  return if (start < 0 || size < 0 || start + size > text.length(data)) { false }
+  else { enclosing(data, 0, start, start + size) };
+}

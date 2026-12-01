@@ -1,0 +1,349 @@
+module mp4 layer stdlib;
+
+enum Error { Malformed, Unsupported, OutOfRange, OutputLimit }
+enum Track { Video(Int, String, Int, Int, Int, Int, String) }
+enum Sample { Coded(Int, Int, Int, Bool, String) }
+enum Layout { Video(Int, Int, Int, Int, Int, Int), Missing, Malformed, Unsupported }
+enum Description { Video(String, Int, Int, String), Malformed, Unsupported }
+
+private fn config_tag(codec: String) -> String effects {}
+  decreases 0;
+{
+  return if (codec == "avc1" || codec == "avc3") { "avcC" }
+  else { if (codec == "hvc1" || codec == "hev1") { "hvcC" }
+    else { if (codec == "av01") { "av1C" }
+      else { if (codec == "vp08" || codec == "vp09") { "vpcC" } else { "" } } } };
+}
+
+private fn config(data: String, codec: String, first: Int, end: Int, width: Int, height: Int, tag: String) -> Description effects {}
+  decreases text.length(data) + 14;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (tag == "") { Description.Unsupported }
+  else { match (bmff.find(data, first, end, tag)) {
+      Contents(kind, start, last) => if (start == last) { Description.Malformed }
+      else { Description.Video(codec, width, height, text.slice(data, start, last)) },
+      End => Description.Malformed,
+      Invalid => Description.Malformed,
+  } };
+}
+
+private fn local_url(data: String, first: Int, end: Int) -> Bool effects {}
+  decreases 1;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return end == first + 4 && byteorder.decode_u32_be_at(data, first) == 1;
+}
+
+private fn reference_header(data: String, first: Int, end: Int, reference_index: Int) -> Bool effects {}
+  decreases 1;
+  requires 0 <= first && first + 8 <= end && end <= text.length(data);
+{
+  return byteorder.decode_u32_be_at(data, first) == 0 && reference_index <= byteorder.decode_u32_be_at(data, first + 4);
+}
+
+private fn reference(data: String, first: Int, end: Int, reference_index: Int) -> Bool effects {}
+  decreases text.length(data) + 14;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (first + 8 > end || reference_index < 1) { false }
+  else { if (!reference_header(data, first, end, reference_index)) { false }
+    else { match (bmff.index(data, first + 8, end, reference_index)) {
+        Contents(kind, start, last) => kind == "url " && local_url(data, start, last),
+        End => false,
+        Invalid => false,
+  } } };
+}
+
+private fn reference_box(data: String, first: Int, end: Int, reference_index: Int) -> Bool effects {}
+  decreases text.length(data) + 15;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "dref")) {
+    Contents(kind, start, last) => reference(data, start, last, reference_index),
+    End => false,
+    Invalid => false,
+  };
+}
+
+private fn local_media(data: String, first: Int, end: Int, reference_index: Int) -> Bool effects {}
+  decreases text.length(data) + 16;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "dinf")) {
+    Contents(kind, start, last) => reference_box(data, start, last, reference_index),
+    End => false,
+    Invalid => false,
+  };
+}
+
+private fn visual_entry(data: String, codec: String, first: Int, end: Int, media_first: Int, media_end: Int) -> Description effects {}
+  decreases text.length(data) + 18;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= media_first && media_first <= media_end && media_end <= text.length(data);
+{
+  return if (first + 78 > end) { Description.Malformed }
+  else { visual_fields(data, codec, first, end, media_first, media_end, byteorder.decode_u16_be_at(data, first + 24), byteorder.decode_u16_be_at(data, first + 26)) };
+}
+
+private fn visual_fields(data: String, codec: String, first: Int, end: Int, media_first: Int, media_end: Int, width: Int, height: Int) -> Description effects {}
+  decreases text.length(data) + 17;
+  requires 0 <= first && first + 78 <= end && end <= text.length(data);
+  requires 0 <= media_first && media_first <= media_end && media_end <= text.length(data);
+{
+  return if (width <= 0 || height <= 0) { Description.Malformed }
+  else { if (!local_media(data, media_first, media_end, byteorder.decode_u16_be_at(data, first + 6))) { Description.Unsupported }
+    else { config(data, codec, first + 78, end, width, height, config_tag(codec)) } };
+}
+
+private fn description_entry(data: String, first: Int, end: Int, media_first: Int, media_end: Int) -> Description effects {}
+  decreases text.length(data) + 19;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= media_first && media_first <= media_end && media_end <= text.length(data);
+{
+  return match (bmff.read(data, first, end)) {
+    Contents(codec, start, last) => if (last != end) { Description.Malformed }
+    else { visual_entry(data, codec, start, last, media_first, media_end) },
+    End => Description.Malformed,
+    Invalid => Description.Malformed,
+  };
+}
+
+private fn description_box(data: String, first: Int, end: Int, media_first: Int, media_end: Int) -> Description effects {}
+  decreases text.length(data) + 20;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= media_first && media_first <= media_end && media_end <= text.length(data);
+{
+  return if (first + 8 > end) { Description.Malformed }
+  else { if (byteorder.decode_u32_be_at(data, first) != 0 || byteorder.decode_u32_be_at(data, first + 4) != 1) { Description.Unsupported }
+    else { description_entry(data, first + 8, end, media_first, media_end) } };
+}
+
+private fn describe(data: String, first: Int, end: Int, media_first: Int, media_end: Int) -> Description effects {}
+  decreases text.length(data) + 21;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= media_first && media_first <= media_end && media_end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "stsd")) {
+    Contents(kind, start, last) => description_box(data, start, last, media_first, media_end),
+    End => Description.Malformed,
+    Invalid => Description.Malformed,
+  };
+}
+
+private fn timestamp_value(data: String, first: Int, end: Int, version: Int) -> Int effects {}
+  decreases 1;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (version == 0 && first + 16 <= end) { byteorder.decode_u32_be_at(data, first + 12) }
+  else { if (version == 1 && first + 24 <= end) { byteorder.decode_u32_be_at(data, first + 20) }
+    else { 0 } };
+}
+
+private fn timestamp_field(data: String, first: Int, end: Int) -> Int effects {}
+  decreases 2;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (first + 4 > end) { 0 }
+  else { timestamp_value(data, first, end, text.byte(data, first)) };
+}
+
+private fn header_field(data: String, first: Int, end: Int, tag: String) -> Int effects {}
+  decreases text.length(data) + 14;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, tag)) {
+    Contents(kind, start, last) => timestamp_field(data, start, last),
+    End => 0,
+    Invalid => 0,
+  };
+}
+
+private fn sample_layout(data: String, track_id: Int, timescale: Int, media_first: Int, media_end: Int) -> Layout effects {}
+  decreases text.length(data) + 14;
+  requires 0 <= media_first && media_first <= media_end && media_end <= text.length(data);
+{
+  return match (bmff.find(data, media_first, media_end, "stbl")) {
+    Contents(kind, start, last) => Layout.Video(track_id, timescale, media_first, media_end, start, last),
+    End => Layout.Malformed,
+    Invalid => Layout.Malformed,
+  };
+}
+
+private fn selected(data: String, track_first: Int, track_end: Int, first: Int, end: Int) -> Layout effects {}
+  decreases text.length(data) + 16;
+  requires 0 <= track_first && track_first <= track_end && track_end <= text.length(data);
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  let id = header_field(data, track_first, track_end, "tkhd");
+  let clock = header_field(data, first, end, "mdhd");
+  return if (id <= 0 || clock <= 0) { Layout.Malformed }
+  else { match (bmff.find(data, first, end, "minf")) {
+      Contents(kind, start, last) => sample_layout(data, id, clock, start, last),
+      End => Layout.Malformed,
+      Invalid => Layout.Malformed,
+  } };
+}
+
+private fn is_video(data: String, first: Int, end: Int) -> Bool effects {}
+  decreases 0;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return first + 24 <= end && text.slice(data, first + 8, first + 12) == "vide";
+}
+
+private fn inspect_handler(data: String, cursor: Int, movie_end: Int, ordinal: Int, track_first: Int, track_end: Int, first: Int, end: Int) -> Layout effects {}
+  decreases 2 * text.length(data) - cursor + 26;
+  requires 0 <= cursor && cursor <= movie_end && movie_end <= text.length(data);
+  requires 0 <= track_first && track_first <= track_end && track_end <= cursor;
+  requires track_first <= first && first <= end && end <= track_end && ordinal >= 0;
+{
+  return match (bmff.find(data, first, end, "hdlr")) {
+    Contents(kind, start, last) => if (start + 24 > last) { Layout.Malformed }
+    else { if (!is_video(data, start, last)) { scan_tracks(data, cursor, movie_end, ordinal) }
+      else { if (ordinal == 0) { selected(data, track_first, track_end, first, end) }
+        else { scan_tracks(data, cursor, movie_end, ordinal - 1) } } },
+    End => Layout.Malformed,
+    Invalid => Layout.Malformed,
+  };
+}
+
+private fn inspect_track(data: String, cursor: Int, movie_end: Int, ordinal: Int, first: Int, end: Int) -> Layout effects {}
+  decreases 2 * text.length(data) - cursor + 27;
+  requires 0 <= first && first <= end && end <= cursor && cursor <= movie_end && movie_end <= text.length(data);
+  requires ordinal >= 0;
+{
+  return match (bmff.find(data, first, end, "mdia")) {
+    Contents(kind, start, last) => inspect_handler(data, cursor, movie_end, ordinal, first, end, start, last),
+    End => Layout.Malformed,
+    Invalid => Layout.Malformed,
+  };
+}
+
+private fn scan_tracks(data: String, cursor: Int, end: Int, ordinal: Int) -> Layout effects {}
+  decreases 2 * text.length(data) - cursor + 25;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires ordinal >= 0;
+{
+  return match (bmff.read(data, cursor, end)) {
+    Contents(kind, start, last) => if (kind != "trak") { scan_tracks(data, last, end, ordinal) }
+    else { inspect_track(data, last, end, ordinal, start, last) },
+    End => Layout.Missing,
+    Invalid => Layout.Malformed,
+  };
+}
+
+private fn movie(data: String, first: Int, end: Int, ordinal: Int) -> Layout effects {}
+  decreases 2 * text.length(data) + 26;
+  requires 0 <= first && first <= end && end <= text.length(data) && ordinal >= 0;
+{
+  return match (bmff.find(data, first, end, "mvex")) {
+    Contents(kind, start, last) => Layout.Unsupported,
+    End => scan_tracks(data, first, end, ordinal),
+    Invalid => Layout.Malformed,
+  };
+}
+
+private fn layout(data: String, ordinal: Int) -> Layout effects {}
+  decreases 2 * text.length(data) + 27;
+{
+  return if (ordinal < 0) { Layout.Missing }
+  else { match (bmff.find(data, 0, text.length(data), "moov")) {
+      Contents(kind, first, end) => movie(data, first, end, ordinal),
+      End => Layout.Malformed,
+      Invalid => Layout.Malformed,
+  } };
+}
+
+private fn track_details(data: String, id: Int, clock: Int, media_first: Int, media_end: Int, first: Int, end: Int) -> Result<Track, Error> effects {}
+  decreases text.length(data) + 23;
+  requires 0 <= media_first && media_first <= first && first <= end && end <= media_end && media_end <= text.length(data);
+{
+  return match (describe(data, first, end, media_first, media_end)) {
+    Video(codec, width, height, codec_config) => match (mp4_tables.sizes(data, first, end)) {
+      Layout(count, fixed, start, last) => Result::<Track, Error>.Ok(Track.Video(id, codec, width, height, clock, count, codec_config)),
+      Invalid => Result::<Track, Error>.Err(Error.Malformed),
+    },
+    Malformed => Result::<Track, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Track, Error>.Err(Error.Unsupported),
+  };
+}
+
+fn video_track(data: String, ordinal: Int) -> Result<Track, Error> effects {} {
+  return match (layout(data, ordinal)) {
+    Video(id, clock, media_first, media_end, first, end) => if (media_first < 0 || first < media_first || first > end || end > media_end || media_end > text.length(data)) { Result::<Track, Error>.Err(Error.Malformed) }
+    else { track_details(data, id, clock, media_first, media_end, first, end) },
+    Missing => Result::<Track, Error>.Err(Error.OutOfRange),
+    Malformed => Result::<Track, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Track, Error>.Err(Error.Unsupported),
+  };
+}
+
+private fn composition_sample(data: String, first: Int, end: Int, number: Int, dts: Int, duration: Int, bytes: String) -> Result<Sample, Error> effects {}
+  decreases text.length(data) + 20;
+  requires 0 <= first && first <= end && end <= text.length(data) && number >= 0;
+{
+  return match (mp4_tables.time(data, first, end, number, true)) {
+    Ticks(offset, unused) => match (mp4_tables.sync(data, first, end, number)) {
+      Key(key) => Result::<Sample, Error>.Ok(Sample.Coded(dts, dts + offset, duration, key, bytes)),
+      Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+    },
+    Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn sample_time(data: String, first: Int, end: Int, number: Int, bytes: String) -> Result<Sample, Error> effects {}
+  decreases text.length(data) + 21;
+  requires 0 <= first && first <= end && end <= text.length(data) && number >= 0;
+{
+  return match (mp4_tables.time(data, first, end, number, false)) {
+    Ticks(dts, duration) => composition_sample(data, first, end, number, dts, duration, bytes),
+    Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn sample_data(data: String, first: Int, end: Int, number: Int, limit: Int, count: Int, fixed: Int, size_first: Int, size_end: Int) -> Result<Sample, Error> effects {}
+  decreases 2 * text.length(data) + 26;
+  requires 0 <= first && first <= size_first && size_first <= size_end && size_end <= end && end <= text.length(data);
+{
+  return if (number < 0 || number >= count) { Result::<Sample, Error>.Err(Error.OutOfRange) }
+  else { match (mp4_chunks.sample(data, first, end, number, fixed, size_first, size_end, limit)) {
+      Data(bytes) => sample_time(data, first, end, number, bytes),
+      Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+      OutputLimit => Result::<Sample, Error>.Err(Error.OutputLimit),
+      Unsupported => Result::<Sample, Error>.Err(Error.Unsupported),
+  } };
+}
+
+private fn sample_number(data: String, first: Int, end: Int, number: Int, limit: Int) -> Result<Sample, Error> effects {}
+  decreases 2 * text.length(data) + 27;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (mp4_tables.sizes(data, first, end)) {
+    Layout(count, fixed, size_first, size_end) => sample_data(data, first, end, number, limit, count, fixed, size_first, size_end),
+    Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn sample_details(data: String, media_first: Int, media_end: Int, first: Int, end: Int, number: Int, limit: Int) -> Result<Sample, Error> effects {}
+  decreases 2 * text.length(data) + 28;
+  requires 0 <= media_first && media_first <= first && first <= end && end <= media_end && media_end <= text.length(data);
+{
+  return match (describe(data, first, end, media_first, media_end)) {
+    Video(codec, width, height, codec_config) => sample_number(data, first, end, number, limit),
+    Malformed => Result::<Sample, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Sample, Error>.Err(Error.Unsupported),
+  };
+}
+
+fn video_sample(data: String, ordinal: Int, number: Int, byte_limit: Int) -> Result<Sample, Error> effects {}
+  requires byte_limit >= 0;
+{
+  return match (layout(data, ordinal)) {
+    Video(id, clock, media_first, media_end, first, end) => if (media_first < 0 || first < media_first || first > end || end > media_end || media_end > text.length(data)) { Result::<Sample, Error>.Err(Error.Malformed) }
+    else { sample_details(data, media_first, media_end, first, end, number, byte_limit) },
+    Missing => Result::<Sample, Error>.Err(Error.OutOfRange),
+    Malformed => Result::<Sample, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Sample, Error>.Err(Error.Unsupported),
+  };
+}

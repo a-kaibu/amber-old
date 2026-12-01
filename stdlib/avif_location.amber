@@ -1,0 +1,153 @@
+module avif_location layer stdlib;
+
+enum Location { Data(String), Unsupported, Malformed, OutputLimit }
+
+private fn width_ok(width: Int) -> Bool effects {} {
+  return width == 0 || width == 4 || width == 8;
+}
+
+private fn append_extent(data: String, first: Int, size: Int, limit: Int, output: String) -> Location effects {}
+  decreases 0;
+{
+  return if (first < 0 || size <= 0 || first + size > text.length(data)) { Location.Malformed }
+  else { if (text.length(output) + size > limit) { Location.OutputLimit }
+    else { Location.Data(output + text.slice(data, first, first + size)) } };
+}
+
+private fn extent(data: String, method: Int, origin: Int, top: Int, offset: Int, size: Int, limit: Int, output: String) -> Location effects {}
+  decreases text.length(data) + 18;
+{
+  let start = origin + offset;
+  return if (size == 0) { Location.Unsupported }
+  else { if (method == 0) {
+      if (bmff.media_range(data, start, size)) { append_extent(data, start, size, limit, output) } else { Location.Malformed }
+    } else {
+      if (start < origin || start + size > top) { Location.Malformed }
+      else { append_extent(data, start, size, limit, output) }
+  } };
+}
+
+private fn assemble(data: String, cursor: Int, end: Int, count: Int, index_size: Int, offset_size: Int, length_size: Int, method: Int, origin: Int, top: Int, limit: Int, output: String) -> Location effects {}
+  decreases text.length(data) + 20 + count;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires count >= 0 && index_size >= 0 && offset_size >= 0 && length_size >= 0;
+{
+  let offset_start = cursor + index_size;
+  let length_start = offset_start + offset_size;
+  let next = length_start + length_size;
+  return if (count == 0) { Location.Data(output) }
+  else { if (next > end) { Location.Malformed }
+    else { match (extent(data, method, origin, top, bmff.uint(data, offset_start, offset_size), bmff.uint(data, length_start, length_size), limit, output)) {
+        Data(bytes) => assemble(data, next, end, count - 1, index_size, offset_size, length_size, method, origin, top, limit, bytes),
+        Unsupported => Location.Unsupported,
+        Malformed => Location.Malformed,
+        OutputLimit => Location.OutputLimit,
+  } } };
+}
+
+private fn local_data(data: String, cursor: Int, end: Int, count: Int, index_size: Int, offset_size: Int, length_size: Int, method: Int, base: Int, meta_first: Int, meta_end: Int, limit: Int) -> Location effects {}
+  decreases text.length(data) + 22 + count;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires 0 <= meta_first && meta_first <= meta_end && meta_end <= text.length(data);
+  requires count >= 0 && index_size >= 0 && offset_size >= 0 && length_size >= 0 && base >= 0;
+{
+  return if (count == 0) { Location.Malformed }
+  else { if (method == 0) { assemble(data, cursor, end, count, index_size, offset_size, length_size, 0, base, text.length(data), limit, "") }
+    else { match (bmff.find(data, meta_first, meta_end, "idat")) {
+        Contents(kind, start, last) => if (start + base > last) { Location.Malformed }
+        else { assemble(data, cursor, end, count, index_size, offset_size, length_size, 1, start + base, last, limit, "") },
+        End => Location.Malformed,
+        Invalid => Location.Malformed,
+  } } };
+}
+
+private fn matched(data: String, cursor: Int, end: Int, count: Int, index_size: Int, offset_size: Int, length_size: Int, method: Int, reference: Int, base: Int, meta_first: Int, meta_end: Int, limit: Int) -> Location effects {}
+  decreases text.length(data) + 24 + count;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires 0 <= meta_first && meta_first <= meta_end && meta_end <= text.length(data);
+  requires count >= 0 && index_size >= 0 && offset_size >= 0 && length_size >= 0 && base >= 0;
+{
+  return if (reference != 0 || method > 1) { Location.Unsupported }
+  else { local_data(data, cursor, end, count, index_size, offset_size, length_size, method, base, meta_first, meta_end, limit) };
+}
+
+private fn entries(data: String, cursor: Int, end: Int, remaining: Int, version: Int, index_size: Int, offset_size: Int, length_size: Int, base_size: Int, item: Int, meta_first: Int, meta_end: Int, limit: Int) -> Location effects {}
+  decreases text.length(data) + 65560 + 2 * remaining;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires 0 <= meta_first && meta_first <= meta_end && meta_end <= text.length(data);
+  requires remaining >= 0 && index_size >= 0 && offset_size >= 0 && length_size >= 0 && base_size >= 0;
+{
+  let id_size = if (version == 2) { 4 } else { 2 };
+  let method_start = cursor + id_size;
+  let reference_start = method_start + (if (version == 0) { 0 } else { 2 });
+  let base_start = reference_start + 2;
+  let count_start = base_start + base_size;
+  let next = count_start + 2;
+  return if (remaining == 0 || next > end) { Location.Malformed }
+  else { entry(data, cursor, end, remaining, version, index_size, offset_size, length_size, base_size, item, meta_first, meta_end, limit, id_size, method_start, reference_start, base_start, count_start, next) };
+}
+
+private fn entry(data: String, cursor: Int, end: Int, remaining: Int, version: Int, index_size: Int, offset_size: Int, length_size: Int, base_size: Int, item: Int, meta_first: Int, meta_end: Int, limit: Int, id_size: Int, method_start: Int, reference_start: Int, base_start: Int, count_start: Int, next: Int) -> Location effects {}
+  decreases text.length(data) + 65559 + 2 * remaining;
+  requires 0 <= cursor && cursor <= method_start && method_start == cursor + id_size && method_start <= reference_start;
+  requires reference_start == method_start + (if (version == 0) { 0 } else { 2 });
+  requires base_start == reference_start + 2 && count_start == base_start + base_size && next == count_start + 2 && next <= end && end <= text.length(data);
+  requires 0 <= meta_first && meta_first <= meta_end && meta_end <= text.length(data);
+  requires remaining > 0 && index_size >= 0 && offset_size >= 0 && length_size >= 0 && base_size >= 0;
+{
+  let count = byteorder.decode_u16_be_at(data, count_start);
+  let skip = bmff.mul(count, index_size + offset_size + length_size);
+  let following = next + skip;
+  let base = bmff.uint(data, base_start, base_size);
+  let method = if (version == 0) { 0 } else { byteorder.decode_u16_be_at(data, method_start) };
+  return if (base < 0 || count < 0 || count > 65535 || following < next || following > end || method > 15) { Location.Malformed }
+  else { if (bmff.uint(data, cursor, id_size) == item) {
+      matched(data, next, end, count, index_size, offset_size, length_size, method, byteorder.decode_u16_be_at(data, reference_start), base, meta_first, meta_end, limit)
+    } else { entries(data, following, end, remaining - 1, version, index_size, offset_size, length_size, base_size, item, meta_first, meta_end, limit) } };
+}
+
+private fn layout(data: String, first: Int, end: Int, version: Int, item: Int, meta_first: Int, meta_end: Int, limit: Int) -> Location effects {}
+  decreases text.length(data) + 8590000201;
+  requires 0 <= first && first + 8 <= end && end <= text.length(data);
+  requires 0 <= meta_first && meta_first <= meta_end && meta_end <= text.length(data);
+{
+  let sizes = text.byte(data, first + 4);
+  let bases = text.byte(data, first + 5);
+  let offset_size = sizes / 16;
+  let length_size = sizes % 16;
+  let base_size = bases / 16;
+  let index_size = bases % 16;
+  let count_size = if (version == 2) { 4 } else { 2 };
+  let start = first + 6 + count_size;
+  return if (start > end || !width_ok(offset_size) || !width_ok(length_size) || !width_ok(base_size) || !width_ok(index_size) || (version == 0 && index_size != 0)) { Location.Malformed }
+  else { start_entries(data, first, start, end, count_size, version, index_size, offset_size, length_size, base_size, item, meta_first, meta_end, limit) };
+}
+
+private fn start_entries(data: String, first: Int, start: Int, end: Int, count_size: Int, version: Int, index_size: Int, offset_size: Int, length_size: Int, base_size: Int, item: Int, meta_first: Int, meta_end: Int, limit: Int) -> Location effects {}
+  decreases text.length(data) + 8590000200;
+  requires 0 <= first && 0 <= count_size && first + 6 + count_size == start && start <= end && end <= text.length(data);
+  requires 0 <= meta_first && meta_first <= meta_end && meta_end <= text.length(data);
+  requires index_size >= 0 && offset_size >= 0 && length_size >= 0 && base_size >= 0;
+{
+  let count = bmff.uint(data, first + 6, count_size);
+  return if (count > 4294967295) { Location.Malformed }
+  else { entries(data, start, end, count, version, index_size, offset_size, length_size, base_size, item, meta_first, meta_end, limit) };
+}
+
+fn read(data: String, meta_first: Int, meta_end: Int, item: Int, limit: Int) -> Location effects {}
+  decreases text.length(data) + 8590000202;
+  requires 0 <= meta_first && meta_first <= meta_end && meta_end <= text.length(data);
+{
+  return match (bmff.find(data, meta_first, meta_end, "iloc")) {
+    Contents(kind, first, end) => if (first + 8 > end) { Location.Malformed }
+    else { if (bmff.uint(data, first, 4) == 0) {
+        layout(data, first, end, 0, item, meta_first, meta_end, limit)
+      } else { if (bmff.uint(data, first, 4) == 16777216) {
+          layout(data, first, end, 1, item, meta_first, meta_end, limit)
+        } else { if (bmff.uint(data, first, 4) == 33554432) {
+            layout(data, first, end, 2, item, meta_first, meta_end, limit)
+          } else { Location.Unsupported } } } },
+    End => Location.Malformed,
+    Invalid => Location.Malformed,
+  };
+}
