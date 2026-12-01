@@ -1,0 +1,25 @@
+module fs layer stdlib_io;
+
+enum Copy {
+  Copied(Int),
+  SourceUnavailable,
+  DestinationUnavailable,
+  LimitExceeded,
+}
+
+fn copy_bounded(source: String, destination: String, maximum: Int) -> Copy effects { FileSystem }
+  requires maximum >= 0;
+  ensures match (result) {
+  Copied(count) => 0 <= count && count <= maximum,
+  SourceUnavailable => true,
+  DestinationUnavailable => true,
+  LimitExceeded => true,
+};
+{
+  return match (io.read_bounded(source, maximum)) {
+    Bytes(data) => if (fs.write(destination, data)) { Copy.Copied(text.length(data)) }
+    else { Copy.DestinationUnavailable },
+    LimitExceeded => Copy.LimitExceeded,
+    Unavailable => Copy.SourceUnavailable,
+  };
+}

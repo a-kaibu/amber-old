@@ -50,7 +50,8 @@ fn measured_inputs(ctx: Core, bindings: String, at: Int) -> Bool effects {} {
 fn measured_effects(names: String) -> Bool effects {} {
   if (same(names, "")) { return true; }
   let head = first_word(names);
-  return (same(head, "Tcp") || same(head, "Entropy")) && measured_effects(other_words(names));
+  return (same(head, "Tcp") || same(head, "Entropy") || same(head, "FileSystem"))
+    && measured_effects(other_words(names));
 }
 
 fn measured_signature(ctx: Core, id: Token, names: String, bindings: String, output: String, effects_code: String) -> String effects {} {
@@ -58,7 +59,7 @@ fn measured_signature(ctx: Core, id: Token, names: String, bindings: String, out
         return error_at(id.start, "E_MEASURE: decreases requires a non-generic function with scalar, String or enum inputs and result");
     }
     if (!measured_effects(effects_code)) {
-        return error_at(id.start, "E_MEASURE: decreases supports Tcp and Entropy effects");
+        return error_at(id.start, "E_MEASURE: decreases supports Tcp, Entropy and FileSystem effects");
     }
     return "";
 }

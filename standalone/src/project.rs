@@ -385,7 +385,16 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("big") {
         names.insert("math");
     }
-    let needs_io_layer = names.contains("tcp_io");
+    if names.contains("fs") {
+        names.insert("io");
+    }
+    let mut io_effects = Vec::new();
+    if names.contains("tcp_io") {
+        io_effects.extend(["Entropy", "Tcp"]);
+    }
+    if names.contains("io") {
+        io_effects.push("FileSystem");
+    }
     let modules = names
         .into_iter()
         .map(|name| match name {
@@ -407,6 +416,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "deflate_symbol" => Ok(include_bytes!("../../stdlib/deflate_symbol.amber").as_slice()),
             "deflate_write" => Ok(include_bytes!("../../stdlib/deflate_write.amber").as_slice()),
             "der" => Ok(include_bytes!("../../stdlib/der.amber").as_slice()),
+            "fs" => Ok(include_bytes!("../../stdlib/fs.amber").as_slice()),
             "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),
             "hmac_sha256" => Ok(include_bytes!("../../stdlib/hmac_sha256.amber").as_slice()),
@@ -414,6 +424,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "http_chunked" => Ok(include_bytes!("../../stdlib/http_chunked.amber").as_slice()),
             "http_head" => Ok(include_bytes!("../../stdlib/http_head.amber").as_slice()),
             "http_syntax" => Ok(include_bytes!("../../stdlib/http_syntax.amber").as_slice()),
+            "io" => Ok(include_bytes!("../../stdlib/io.amber").as_slice()),
             "iter" => Ok(include_bytes!("../../stdlib/iter.amber").as_slice()),
             "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
             "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
@@ -470,21 +481,24 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             return Err("E_POLICY: the standard library layer must be pure and independent".into());
         }
     }
-    if needs_io_layer {
+    if !io_effects.is_empty() {
         let layer = policy
             .layers
             .entry("stdlib_io".to_owned())
             .or_insert_with(|| Layer {
                 depends_on: vec!["stdlib".to_owned()],
-                effects: vec!["Entropy".to_owned(), "Tcp".to_owned()],
+                effects: io_effects.iter().map(|name| (*name).to_owned()).collect(),
             });
         if layer.depends_on != ["stdlib"]
-            || layer.effects.len() != 2
-            || !["Entropy", "Tcp"]
-                .into_iter()
-                .all(|name| layer.effects.iter().any(|effect| effect == name))
+            || layer.effects.len() != io_effects.len()
+            || !io_effects
+                .iter()
+                .all(|&name| layer.effects.iter().any(|effect| effect == name))
         {
-            return Err("E_POLICY: stdlib_io depends on stdlib and allows Entropy and Tcp".into());
+            return Err(format!(
+                "E_POLICY: stdlib_io depends on stdlib and allows {}",
+                io_effects.join(" and ")
+            ));
         }
     }
     Ok(modules)

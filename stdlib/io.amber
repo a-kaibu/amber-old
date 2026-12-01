@@ -1,0 +1,60 @@
+module io layer stdlib_io;
+
+type Offset = Int where self >= 0;
+
+enum Reader { Cursor(String, Offset) }
+enum Read { Chunk(String, Reader), End, Unavailable }
+enum BoundedRead { Bytes(String), LimitExceeded, Unavailable }
+
+fn reader(name: String, offset: Offset) -> Reader effects {}
+  ensures result == Reader.Cursor(name, offset);
+{
+  return Reader.Cursor(name, offset);
+}
+
+fn read(cursor: Reader, limit: Int) -> Read effects { FileSystem }
+  requires limit > 0;
+  ensures match (cursor) {
+  Cursor(name, offset) => match (result) {
+    Chunk(data, next) => match (next) { Cursor(key, position) =>
+      0 < text.length(data) && text.length(data) <= limit
+      && key == name && position == offset + text.length(data), },
+    End => true,
+    Unavailable => true,
+  },
+};
+{
+  return match (cursor) {
+    Cursor(name, offset) => match (fs.read_at(name, offset, limit)) {
+      Some(data) => if (text.length(data) == 0) { Read.End }
+      else { Read.Chunk(data, Reader.Cursor(name, offset + text.length(data))) },
+      None => Read.Unavailable,
+    },
+  };
+}
+
+fn read_exact_at(name: String, offset: Offset, count: Int) -> Option<String> effects { FileSystem }
+  requires count >= 0;
+  ensures match (result) { Some(data) => text.length(data) == count, None => true, };
+{
+  return match (fs.read_at(name, offset, count)) {
+    Some(data) => if (text.length(data) == count) { Option::<String>.Some(data) }
+    else { Option::<String>.None },
+    None => Option::<String>.None,
+  };
+}
+
+fn read_bounded(name: String, maximum: Int) -> BoundedRead effects { FileSystem }
+  requires maximum >= 0;
+  ensures match (result) {
+  Bytes(data) => text.length(data) <= maximum,
+  LimitExceeded => true,
+  Unavailable => true,
+};
+{
+  return match (fs.read_at(name, 0, maximum + 1)) {
+    Some(data) => if (text.length(data) <= maximum) { BoundedRead.Bytes(data) }
+    else { BoundedRead.LimitExceeded },
+    None => BoundedRead.Unavailable,
+  };
+}

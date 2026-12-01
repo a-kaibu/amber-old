@@ -29,6 +29,8 @@ jobs:
           mv build/wasmtime-v51.0.0-x86_64-linux/wasmtime build/wasmtime
       - name: Verify binary file reads and writes with cross-host replay
         run: python3 standalone/tests/file-effects.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
+      - name: Verify standard file I/O, measured reads and atomic copy
+        run: python3 standalone/tests/stdlib-files.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Audit and run arbitrary-precision arithmetic on three backends
         run: python3 standalone/tests/stdlib-big.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Audit and run CRC-32 and Adler-32 on three backends
