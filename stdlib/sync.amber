@@ -1,0 +1,91 @@
+module sync layer stdlib_io;
+
+type Stamp = Int where 0 < self && self % 2 == 1;
+
+linear enum Guard { Held(Int, Stamp) }
+enum Acquire { Acquired(Guard), Busy, Invalid, WriteFailed }
+enum Release { Released, NotOwner, Retry(Guard) }
+enum Deferred { Ticket(Int, Stamp) }
+enum Recovery { Released, NotOwner, WriteFailed }
+
+protocol GuardOwnership {
+  states { Guard }
+  initial Guard via mint;
+  terminal { Guard }
+  finish unpack: Guard;
+}
+
+private fn mint(key: Int, stamp: Stamp) -> Guard effects {}
+  ensures result == Guard.Held(key, stamp);
+{
+  return Guard.Held(key, stamp);
+}
+
+private fn unpack(guard: Guard) -> Pair<Int, Stamp> effects {}
+  ensures match (guard) { Held(key, stamp) => result == Pair::<Int, Stamp>.Both(key, stamp), };
+{
+  return match (guard) { Held(key, stamp) => Pair::<Int, Stamp>.Both(key, stamp), };
+}
+
+fn try_lock(key: Int) -> Acquire effects { Storage }
+  ensures match (result) {
+  Acquired(guard) => match (guard) { Held(owned_key, stamp) =>
+    key == owned_key && stamp == old_state(key) + 1 && state(key) == stamp, },
+  Busy => old_state(key) > 0 && old_state(key) % 2 == 1 && state(key) == old_state(key),
+  Invalid => old_state(key) < 0 && state(key) == old_state(key),
+  WriteFailed => state(key) == old_state(key),
+};
+{
+  let current = atomic.load(key);
+  return if (current < 0) { Acquire.Invalid }
+  else {
+    if (current % 2 == 1) { Acquire.Busy }
+    else {
+      if (atomic.store(key, current + 1)) { Acquire.Acquired(mint(key, current + 1)) }
+      else { Acquire.WriteFailed }
+    }
+  };
+}
+
+private fn complete_release(key: Int, stamp: Stamp, retry_once: Bool) -> Recovery effects { Storage } {
+  let current = atomic.load(key);
+  return if (current != stamp) { Recovery.NotOwner }
+  else {
+    if (atomic.store(key, stamp + 1) || (retry_once && atomic.store(key, stamp + 1))) { Recovery.Released }
+    else { Recovery.WriteFailed }
+  };
+}
+
+private fn release_owned(key: Int, stamp: Stamp, retry_once: Bool) -> Release effects { Storage } {
+  return match (complete_release(key, stamp, retry_once)) {
+    Released => Release.Released,
+    NotOwner => Release.NotOwner,
+    WriteFailed => Release.Retry(mint(key, stamp)),
+  };
+}
+
+fn release(guard: Guard, retry_once: Bool) -> Release effects { Storage }
+  ensures match (guard) { Held(key, stamp) => match (result) {
+    Released => old_state(key) == stamp && state(key) == stamp + 1,
+    NotOwner => old_state(key) != stamp && state(key) == old_state(key),
+    Retry(next) => next == Guard.Held(key, stamp) && old_state(key) == stamp && state(key) == stamp,
+  }, };
+{
+  return match (unpack(guard)) { Both(key, stamp) => release_owned(key, stamp, retry_once), };
+}
+
+fn defer_release(guard: Guard) -> Deferred effects {} {
+  return match (unpack(guard)) { Both(key, stamp) => Deferred.Ticket(key, stamp), };
+}
+
+fn recover(ticket: Deferred) -> Recovery effects { Storage }
+  ensures match (ticket) { Ticket(key, stamp) => match (result) {
+    Released => old_state(key) == stamp && state(key) == stamp + 1,
+    NotOwner => old_state(key) != stamp && state(key) == old_state(key),
+    WriteFailed => old_state(key) == stamp && state(key) == stamp,
+  }, };
+{
+  return match (ticket) {
+    Ticket(key, stamp) => complete_release(key, stamp, false),
+  };
+}

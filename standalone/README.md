@@ -245,6 +245,10 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 `stdlib` の `atomic` は、同じ `Storage` モデルで任意精度整数の読み書き、`swap`、`fetch_add`、`compare_exchange` を提供します。呼び出し元のレイヤーは `stdlib_io` に依存し、`Storage` を許可します。`parallel` の各レーンで操作を1文で呼ぶと、値を読んでから条件付きで更新するまでの間に、別レーンの文は実行されません。`swap` と `fetch_add` は更新前の値を返します。`compare_exchange` は `Swapped`、`Different(previous)`、`WriteFailed` を区別し、後ろの2つの場合は値を保持します。
 
+`stdlib` の `sync` は `atomic` を読み込み、専用の `Storage` キー1個で動くミューテックスを提供します。未使用のキーは値0から始まります。`sync.try_lock(key)` は待機せず、取得したときだけ `Acquired(guard)` を返します。`guard` は線形で、作成と分解を `sync` 内に限定します。`sync.release(guard, retry_once)` は `retry_once` が真なら書き込みを一度再試行し、それでも失敗すると `Retry(guard)` でハンドルを返します。
+
+解放を後の呼び出しに引き継ぐ場合、`sync.defer_release(guard)` は保留中のロックに対応する回収票を返します。回収票を受け取った側が `sync.recover(ticket)` を呼びます。ロックの世代番号が一致するときだけ解放するため、以前の回収票で次の取得を解除することはありません。呼び出し元はキーを他の用途に使わず、回収票はそのロックの回収を任せる相手に渡します。
+
 ```sh
 "$amber" check examples/certified
 "$amber" run examples/certified ledger.debit --args '[100,25]'
