@@ -478,6 +478,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `decimal.Fixed2` は、100 分の 1 単位までの数を任意精度整数で表します。`from_parts(whole, fraction)` は `whole * 100 + fraction` を保存し、`fraction` の範囲を `Index<100>` で検証します。たとえば `-1.25` は整数部 `-2` と小数部 `75` に分解されます。`add` は同じ単位で正確に加算します。
 
+`stdlib` に `time` を指定すると、0000 年から 9999 年までの UTC 時刻を `time.Instant.Unix(秒, ナノ秒)` として扱えます。`from_unix` と `from_utc` は、Unix 時刻またはグレゴリオ暦の日付と時刻を検査し、範囲外や存在しない日付には `None` を返します。`to_utc` は年月日時分秒とナノ秒に分解し、`weekday` は月曜を 1、日曜を 7 として返します。`add_nanoseconds` と `elapsed_nanoseconds` は整数で計算します。
+
+`time.parse_rfc3339` は数値オフセット付きの時刻を UTC に換算し、`format_rfc3339` は末尾が `Z` の UTC 表記を返します。内部表現は POSIX 時刻です。うるう秒と、ナノ秒までの精度に収まらない入力は `None` を返します。時計の読み取りには `Clock` エフェクトを使用し、取得した秒を `time.from_unix` に渡せます。 [RFC 3339 §5.6–5.7](https://www.rfc-editor.org/rfc/rfc3339.html#section-5.6)
+
 `byteorder` は、2 または 4 要素の `Vector<Byte, N>` と符号なし 16 または 32 ビット整数を相互に変換します。`read_u16_be`、`write_u16_be` などの末尾 `be` はビッグエンディアン、`le` はリトルエンディアンです。バイトが 0 から 255 に収まることと、変換前後で表す整数が等しいことを契約で検証します。
 
 ```json

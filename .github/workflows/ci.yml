@@ -33,6 +33,8 @@ jobs:
         run: python3 standalone/tests/stdlib-big.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Audit and run CRC-32 and Adler-32 on three backends
         run: python3 standalone/tests/stdlib-checksum.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
+      - name: Check calendar and POSIX timestamps on three backends
+        run: python3 standalone/tests/stdlib-time.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify SHA-256 and incremental hashing on three backends
         run: python3 standalone/tests/stdlib-sha256.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Check HMAC, HKDF and TLS 1.3 key derivation on three backends

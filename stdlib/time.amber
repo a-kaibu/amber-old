@@ -1,0 +1,201 @@
+module time layer stdlib;
+
+type UnixSecond = Int where - 62167219200 <= self && self <= 253402300799;
+type Nanosecond = Int where 0 <= self && self < 1000000000;
+type Weekday = Int where 1 <= self && self <= 7;
+
+enum Instant { Unix(UnixSecond, Nanosecond) }
+enum DateTime { Parts(Int, Int, Int, Index<24>, Index<60>, Index<60>, Nanosecond) }
+
+fn from_unix(seconds: Int, nanosecond: Int) -> Option<Instant> effects {}
+  decreases 0;
+  ensures match (result) {
+  Some(instant) => match (instant) { Unix(whole, fraction) => whole == seconds && fraction == nanosecond, },
+  None => seconds < -62167219200 || 253402300799 < seconds || nanosecond < 0 || 1000000000 <= nanosecond,
+};
+{
+  return if (-62167219200 <= seconds && seconds <= 253402300799 && 0 <= nanosecond && nanosecond < 1000000000) {
+    Option::<Instant>.Some(Instant.Unix(seconds, nanosecond))
+  } else { Option::<Instant>.None };
+}
+
+fn is_leap_year(year: Int) -> Bool effects {}
+  decreases 0;
+{
+  return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+}
+
+private fn month_days(year: Int, month: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (month == 2) { if (is_leap_year(year)) { 29 } else { 28 } }
+  else { if (month == 4 || month == 6 || month == 9 || month == 11) { 30 } else { 31 } };
+}
+
+// Gregorian eras use a March-based year. Amber's Euclidean division handles year zero.
+// https://howardhinnant.github.io/date_algorithms.html
+private fn unix_days(year: Int, month: Int, day: Int) -> Int effects {}
+  decreases 0;
+{
+  let march_year = if (month <= 2) { year - 1 } else { year };
+  let march_month = if (month <= 2) { month + 9 } else { month - 3 };
+  let era = march_year / 400;
+  let year_of_era = march_year % 400;
+  let day_of_year = (153 * march_month + 2) / 5 + day - 1;
+  let day_of_era = 365 * year_of_era + year_of_era / 4 - year_of_era / 100 + day_of_year;
+  return 146097 * era + day_of_era - 719468;
+}
+
+private fn local_seconds(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Option<Int> effects {}
+  decreases 2;
+{
+  return if (year < 0 || year > 9999 || month < 1 || month > 12 || day < 1 || day > month_days(year, month)
+    || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+    Option::<Int>.None
+  } else { Option::<Int>.Some(86400 * unix_days(year, month, day) + 3600 * hour + 60 * minute + second) };
+}
+
+fn from_utc(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, nanosecond: Int) -> Option<Instant> effects {}
+  decreases 3;
+{
+  return match (local_seconds(year, month, day, hour, minute, second)) {
+    Some(seconds) => from_unix(seconds, nanosecond),
+    None => Option::<Instant>.None,
+  };
+}
+
+private fn civil_time(seconds: UnixSecond, nanosecond: Nanosecond) -> DateTime effects {}
+  decreases 0;
+{
+  let serial = seconds / 86400 + 719468;
+  let era = serial / 146097;
+  let day_of_era = serial % 146097;
+  let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+  let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+  let march_month = (5 * day_of_year + 2) / 153;
+  let day = day_of_year - (153 * march_month + 2) / 5 + 1;
+  let month = if (march_month < 10) { march_month + 3 } else { march_month - 9 };
+  let year = 400 * era + year_of_era + (if (month <= 2) { 1 } else { 0 });
+  let within_day = seconds % 86400;
+  return DateTime.Parts(year, month, day, within_day / 3600, within_day / 60 % 60, within_day % 60, nanosecond);
+}
+
+fn to_utc(value: Instant) -> DateTime effects {}
+  decreases 1;
+{
+  return match (value) { Unix(seconds, nanosecond) => civil_time(seconds, nanosecond), };
+}
+
+fn weekday(value: Instant) -> Weekday effects {} {
+  return match (value) { Unix(seconds, nanosecond) => (seconds / 86400 + 3) % 7 + 1, };
+}
+
+fn add_nanoseconds(value: Instant, delta: Int) -> Option<Instant> effects {}
+  decreases 1;
+{
+  return match (value) {
+    Unix(seconds, nanosecond) => from_unix(seconds + (nanosecond + delta) / 1000000000, (nanosecond + delta) % 1000000000),
+  };
+}
+
+fn elapsed_nanoseconds(start: Instant, end: Instant) -> Int effects {} {
+  return match (start) {
+    Unix(earlier, a) => match (end) { Unix(later, b) => 1000000000 * (later - earlier) + b - a, },
+  };
+}
+
+private fn read_digits(value: String, first: Int, count: Int, current: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let digit = text.byte(value, first) - 48;
+  return if (count == 0) { current }
+  else { if (first < 0 || first >= text.length(value) || digit < 0 || digit > 9) { -1 }
+    else { read_digits(value, first + 1, count - 1, 10 * current + digit) } };
+}
+
+private fn offset_seconds(value: String, first: Int) -> Option<Int> effects {}
+  decreases 3;
+{
+  let length = text.length(value);
+  let sign = text.byte(value, first);
+  let hours = read_digits(value, first + 1, 2, 0);
+  let minutes = read_digits(value, first + 4, 2, 0);
+  let offset = 3600 * hours + 60 * minutes;
+  return if (first + 1 == length && (sign == 90 || sign == 122)) { Option::<Int>.Some(0) }
+  else { if (first + 6 == length && (sign == 43 || sign == 45) && text.byte(value, first + 3) == 58
+      && 0 <= hours && hours <= 23 && 0 <= minutes && minutes <= 59) {
+      Option::<Int>.Some(if (sign == 45) { -offset } else { offset })
+    } else { Option::<Int>.None } };
+}
+
+private fn with_offset(value: String, first: Int, local: Int, nanosecond: Int) -> Option<Instant> effects {}
+  decreases 4;
+{
+  return match (offset_seconds(value, first)) {
+    Some(offset) => from_unix(local - offset, nanosecond),
+    None => Option::<Instant>.None,
+  };
+}
+
+private fn read_fraction(value: String, first: Int, local: Int, place: Int, nanosecond: Int) -> Option<Instant> effects {}
+  decreases text.length(value) - first + 5;
+  requires 0 <= first && first <= text.length(value);
+{
+  let digit = text.byte(value, first) - 48;
+  return if (first == text.length(value) || digit < 0 || digit > 9) { with_offset(value, first, local, nanosecond) }
+  else { if (place == 0 && digit != 0) { Option::<Instant>.None }
+    else { read_fraction(value, first + 1, local, place / 10, nanosecond + place * digit) } };
+}
+
+private fn parse_zone(value: String, local: Int) -> Option<Instant> effects {}
+  decreases text.length(value) + 6;
+{
+  let digit = text.byte(value, 20) - 48;
+  return if (text.byte(value, 19) != 46) { with_offset(value, 19, local, 0) }
+  else { if (text.length(value) < 21 || digit < 0 || digit > 9) { Option::<Instant>.None }
+    else { read_fraction(value, 20, local, 100000000, 0) } };
+}
+
+fn parse_rfc3339(value: String) -> Option<Instant> effects {}
+  decreases text.length(value) + 7;
+{
+  let separator = text.byte(value, 10);
+  return if (text.length(value) < 20 || text.byte(value, 4) != 45 || text.byte(value, 7) != 45
+    || (separator != 84 && separator != 116) || text.byte(value, 13) != 58 || text.byte(value, 16) != 58) {
+    Option::<Instant>.None
+  } else {
+    match (local_seconds(read_digits(value, 0, 4, 0), read_digits(value, 5, 2, 0), read_digits(value, 8, 2, 0),
+        read_digits(value, 11, 2, 0), read_digits(value, 14, 2, 0), read_digits(value, 17, 2, 0))) {
+      Some(local) => parse_zone(value, local),
+      None => Option::<Instant>.None,
+    }
+  };
+}
+
+private fn write_digits(value: Int, width: Int) -> String effects {}
+  decreases width;
+  requires width >= 0;
+{
+  return if (width == 0) { "" }
+  else { write_digits(value / 10, width - 1) + bytes.from_byte(48 + value % 10) };
+}
+
+private fn write_fraction(value: Int, width: Int) -> String effects {}
+  decreases 2 * width + 1;
+  requires width >= 1;
+{
+  return if (width == 1 || value % 10 != 0) { "." + write_digits(value, width) }
+  else { write_fraction(value / 10, width - 1) };
+}
+
+fn format_rfc3339(value: Instant) -> String effects {}
+  decreases 20;
+{
+  return match (to_utc(value)) {
+    Parts(year, month, day, hour, minute, second, nanosecond) =>
+    write_digits(year, 4) + "-" + write_digits(month, 2) + "-" + write_digits(day, 2)
+    + "T" + write_digits(hour, 2) + ":" + write_digits(minute, 2) + ":" + write_digits(second, 2)
+    + (if (nanosecond == 0) { "" } else { write_fraction(nanosecond, 9) }) + "Z",
+  };
+}
