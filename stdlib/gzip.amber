@@ -80,48 +80,9 @@ fn trailer(value: String, offset: Int, decoded: String) -> Trailer effects {}
   };
 }
 
-private fn write_block(value: String, start: Int, width: Int, last: Bool) -> String effects {}
-  decreases 3;
-  requires 0 <= start && 0 <= width && width <= 65535 && start + width <= text.length(value);
-{
-  return (if (last) { "\x01" } else { "\x00" }) + write_word(width, 2) + write_word(65535 - width, 2)
-  + text.slice(value, start, start + width);
-}
-
-private fn full_blocks(value: String, start: Int, blocks: Int) -> String effects {}
-  decreases blocks + 3;
-  requires 0 <= start && 0 <= blocks && start + 65535 * blocks <= text.length(value);
-{
-  let half = blocks / 2;
-  return if (blocks == 0) { "" }
-  else { if (blocks == 1) { write_block(value, start, 65535, false) }
-    else { full_blocks(value, start, half) + full_blocks(value, start + 65535 * half, blocks - half) } };
-}
-
-private fn stored_blocks(value: String, complete: Int) -> String effects {}
-  decreases text.length(value) + 5;
-  requires complete >= 0 && 65535 * complete <= text.length(value);
-  requires text.length(value) - 65535 * complete <= 65535;
-{
-  let finish = 65535 * complete;
-  return full_blocks(value, 0, complete) + write_block(value, finish, text.length(value) - finish, true);
-}
-
-private fn encode_blocks(value: String) -> String effects {}
-  decreases 2 * text.length(value) + 524302;
-{
-  let length = text.length(value);
-  let complete = if (length == 0) { 0 } else { (length - 1) / 65535 };
-  return match (deflate_write.compress(value)) {
-    Some(payload) => if (text.length(payload) < length + 5 * (complete + 1)) { payload }
-    else { stored_blocks(value, complete) },
-    None => stored_blocks(value, complete),
-  };
-}
-
 fn compress(value: String) -> String effects {} {
   return "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
-  + encode_blocks(value) + write_word(checksum.crc32(value), 4)
+  + deflate_write.encode(value) + write_word(checksum.crc32(value), 4)
   + write_word(text.length(value) % 4294967296, 4);
 }
 

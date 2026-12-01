@@ -85,6 +85,10 @@ jobs:
         run: python3 standalone/tests/entropy.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Check gzip and DEFLATE interoperability on three backends
         run: python3 standalone/tests/stdlib-gzip.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
+      - name: Exchange zlib streams with Python on native and WASI Preview 3
+        run: python3 standalone/tests/stdlib-zlib.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Read external PNG filters and validate Amber PNG encodings
+        run: python3 standalone/tests/stdlib-png.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Check Zstandard frame interoperability on three backends
         run: python3 standalone/tests/stdlib-zstd.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Check Zstandard FSE tables and state transitions

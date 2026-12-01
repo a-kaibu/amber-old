@@ -1,0 +1,229 @@
+module png layer stdlib;
+
+enum Error { Malformed, Unsupported, OutputLimit, ChecksumMismatch }
+enum Image { Pixels(Int, Int, Int, String) }
+
+private fn color(channels: Int) -> Index<256> effects {}
+  decreases 0;
+{
+  return if (channels == 1) { 0 }
+  else { if (channels == 2) { 4 } else { if (channels == 3) { 2 } else { 6 } } };
+}
+
+private fn channels(kind: Int) -> Int effects {}
+  decreases 0;
+  ensures 0 <= result && result <= 4;
+{
+  return if (kind == 0) { 1 }
+  else { if (kind == 2) { 3 }
+    else { if (kind == 4) { 2 } else { if (kind == 6) { 4 } else { 0 } } } };
+}
+
+private fn chunk(kind: String, data: String) -> String effects {}
+  decreases text.length(kind) + text.length(data) + 3;
+  requires text.length(data) < 2147483648;
+{
+  let content = kind + data;
+  return byteorder.encode_u32_be(text.length(data)) + content + byteorder.encode_u32_be(checksum.crc32(content));
+}
+
+private fn scanlines(pixels: String, start: Int, stride: Int) -> String effects {}
+  decreases text.length(pixels) - start + 3;
+  requires 0 <= start && start <= text.length(pixels) && stride > 0;
+{
+  return if (start + stride > text.length(pixels)) { "" }
+  else { "\x00" + text.slice(pixels, start, start + stride) + scanlines(pixels, start + stride, stride) };
+}
+
+private fn file(width: Index<2147483648>, height: Index<2147483648>, components: Int, data: String) -> Result<String, Error> effects {}
+  decreases text.length(data) + 32;
+{
+  let header = byteorder.encode_u32_be(width) + byteorder.encode_u32_be(height) + "\x08"
+  + bytes.from_byte(color(components)) + "\x00\x00\x00";
+  return if (text.length(data) >= 2147483648) { Result::<String, Error>.Err(Error.OutputLimit) }
+  else { Result::<String, Error>.Ok("\x89PNG\x0d\x0a\x1a\x0a" + chunk("IHDR", header)
+      + chunk("IDAT", data) + "\x00\x00\x00\x00IEND\xae\x42\x60\x82") };
+}
+
+private fn product(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {
+  let stride = product(width, components);
+  return if (width <= 0 || height <= 0 || width >= 2147483648 || height >= 2147483648
+    || components < 1 || components > 4 || stride <= 0 || text.length(pixels) != product(height, stride)) {
+    Result::<String, Error>.Err(Error.Malformed)
+  } else { file(width, height, components, zlib.compress(scanlines(pixels, 0, stride))) };
+}
+
+private fn magnitude(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { -value } else { value };
+}
+
+private fn paeth(left: Int, up: Int, corner: Int) -> Int effects {}
+  decreases 1;
+{
+  let dl = magnitude(up - corner);
+  let du = magnitude(left - corner);
+  let dc = magnitude(left + up - 2 * corner);
+  return if (dl <= du && dl <= dc) { left } else { if (du <= dc) { up } else { corner } };
+}
+
+private fn predictor(method: Int, left: Int, up: Int, corner: Int) -> Int effects {}
+  decreases 2;
+{
+  return if (method == 1) { left }
+  else { if (method == 2) { up }
+    else { if (method == 3) { (left + up) / 2 } else { paeth(left, up, corner) } } };
+}
+
+private fn byte_or_zero(value: String, index: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (index < 0 || index >= text.length(value)) { 0 } else { text.byte(value, index) };
+}
+
+private fn restore(value: String, first: Int, stop: Int, previous: String, step: Int, method: Int, row: String) -> String effects {}
+  decreases stop - first + 4;
+  requires 0 <= first && first <= stop && stop <= text.length(value);
+{
+  let index = text.length(row);
+  let left = byte_or_zero(row, index - step);
+  let up = byte_or_zero(previous, index);
+  let corner = byte_or_zero(previous, index - step);
+  let add = predictor(method, left, up, corner);
+  return if (first == stop) { row }
+  else { restore(value, first + 1, stop, previous, step, method,
+      row + bytes.from_byte((text.byte(value, first) + add) % 256)) };
+}
+
+private fn unfilter(value: String, first: Int, stride: Int, step: Int, previous: String, pixels: String) -> Result<String, Error> effects {}
+  decreases 2 * (text.length(value) - first) + 6;
+  requires 0 <= first && first <= text.length(value) && stride > 0;
+{
+  let method = byte_or_zero(value, first);
+  let start = first + 1;
+  let stop = start + stride;
+  return if (first == text.length(value)) { Result::<String, Error>.Ok(pixels) }
+  else { if (stop > text.length(value) || method > 4) { Result::<String, Error>.Err(Error.Malformed) }
+    else { if (method == 0) {
+        unfilter(value, stop, stride, step, text.slice(value, start, stop), pixels + text.slice(value, start, stop))
+      } else { unfilter_row(value, start, stop, stride, step, method, previous, pixels) } } };
+}
+
+private fn unfilter_row(value: String, start: Int, stop: Int, stride: Int, step: Int, method: Int, previous: String, pixels: String) -> Result<String, Error> effects {}
+  decreases 2 * (text.length(value) - start) + 7;
+  requires 0 <= start && start < stop && stop <= text.length(value) && stride > 0;
+{
+  let row = restore(value, start, stop, previous, step, method, "");
+  return unfilter(value, stop, stride, step, row, pixels + row);
+}
+
+// The phase tracks the optional palette and the contiguous series of IDAT chunks.
+private fn ancillary(input: String, start: Int, stop: Int, phase: Int, step: Int, payload: String) -> Result<String, Error> effects {}
+  decreases 2 * (text.length(input) - start) + 3;
+  requires 0 <= start && start + 12 <= stop && stop <= text.length(input) && 0 <= phase && phase <= 3;
+{
+  let kind = text.slice(input, start + 4, start + 8);
+  let first = text.byte(input, start + 4);
+  return if (kind == "tRNS") { Result::<String, Error>.Err(Error.Unsupported) }
+  else { if (kind == "PLTE") {
+      if (phase != 0 || step < 3 || stop <= start + 12 || stop > start + 780 || (stop - start - 12) % 3 != 0) {
+        Result::<String, Error>.Err(Error.Malformed)
+      } else { chunks(input, stop, 3, step, payload) }
+    } else { if (97 <= first && first <= 122) { chunks(input, stop, if (phase == 1) { 2 } else { phase }, step, payload) }
+      else { Result::<String, Error>.Err(Error.Unsupported) } } };
+}
+
+private fn next_chunk(input: String, start: Int, width: Index<4294967296>, phase: Int, step: Int, payload: String) -> Result<String, Error> effects {}
+  decreases 2 * (text.length(input) - start) + 4;
+  requires 0 <= start && start + 12 <= text.length(input) && 0 <= phase && phase <= 3;
+{
+  let end = start + 8 + width;
+  let stop = end + 4;
+  let kind = text.slice(input, start + 4, start + 8);
+  return if (width >= 2147483648 || stop > text.length(input)) { Result::<String, Error>.Err(Error.Malformed) }
+  else { if (byteorder.decode_u32_be_at(input, end) != checksum.crc32(text.slice(input, start + 4, end))) {
+      Result::<String, Error>.Err(Error.ChecksumMismatch)
+    } else { if (kind == "IDAT") {
+        if (phase == 2) { Result::<String, Error>.Err(Error.Malformed) }
+        else { chunks(input, stop, 1, step, payload + text.slice(input, start + 8, end)) }
+      } else { if (kind == "IEND") {
+          if (phase == 0 || phase == 3 || width != 0 || stop != text.length(input)) { Result::<String, Error>.Err(Error.Malformed) }
+          else { Result::<String, Error>.Ok(payload) }
+        } else { ancillary(input, start, stop, phase, step, payload) } } } };
+}
+
+private fn chunks(input: String, start: Int, phase: Int, step: Int, payload: String) -> Result<String, Error> effects {}
+  decreases 2 * (text.length(input) - start) + 5;
+  requires 0 <= start && start <= text.length(input) && 0 <= phase && phase <= 3;
+{
+  return if (start + 12 > text.length(input)) { Result::<String, Error>.Err(Error.Malformed) }
+  else { next_chunk(input, start, byteorder.decode_u32_be_at(input, start), phase, step, payload) };
+}
+
+private fn unpack(filtered: String, width: Int, height: Int, step: Int, stride: Int) -> Result<Image, Error> effects {}
+  decreases 2 * text.length(filtered) + 7;
+  requires stride > 0;
+{
+  return match (unfilter(filtered, 0, stride, step, "", "")) {
+    Err(error) => Result::<Image, Error>.Err(error),
+    Ok(pixels) => if (text.length(pixels) != product(height, stride)) { Result::<Image, Error>.Err(Error.Malformed) }
+    else { Result::<Image, Error>.Ok(Image.Pixels(width, height, step, pixels)) },
+  };
+}
+
+private fn inflate_pixels(payload: String, width: Int, height: Int, step: Int, stride: Int, expected: Int) -> Result<Image, Error> effects {}
+  decreases 24 * text.length(payload) + 3 * expected + 3300;
+  requires stride > 0 && expected >= 0;
+{
+  return match (zlib.decompress(payload, expected)) {
+    Err(error) => match (error) {
+      Malformed => Result::<Image, Error>.Err(Error.Malformed),
+      Dictionary => Result::<Image, Error>.Err(Error.Malformed),
+      OutputLimit => Result::<Image, Error>.Err(Error.Malformed),
+      ChecksumMismatch => Result::<Image, Error>.Err(Error.ChecksumMismatch),
+    },
+    Ok(filtered) => if (text.length(filtered) != expected) { Result::<Image, Error>.Err(Error.Malformed) }
+    else { unpack(filtered, width, height, step, stride) },
+  };
+}
+
+private fn read_pixels(payload: String, width: Int, height: Int, step: Int) -> Result<Image, Error> effects {} {
+  let stride = product(width, step);
+  let expected = product(stride + 1, height);
+  return if (stride <= 0 || expected < 0) { Result::<Image, Error>.Err(Error.Malformed) }
+  else { inflate_pixels(payload, width, height, step, stride, expected) };
+}
+
+private fn image(input: String, limit: Int) -> Result<Image, Error> effects {}
+  requires text.length(input) >= 33;
+{
+  let width = byteorder.decode_u32_be_at(input, 16);
+  let height = byteorder.decode_u32_be_at(input, 20);
+  let step = channels(text.byte(input, 25));
+  return if (byteorder.decode_u32_be_at(input, 29) != checksum.crc32(text.slice(input, 12, 29))) {
+    Result::<Image, Error>.Err(Error.ChecksumMismatch)
+  } else { if (width <= 0 || height <= 0 || width >= 2147483648 || height >= 2147483648) {
+      Result::<Image, Error>.Err(Error.Malformed)
+    } else { if (text.byte(input, 24) != 8 || step == 0 || text.slice(input, 26, 29) != "\x00\x00\x00") {
+        Result::<Image, Error>.Err(Error.Unsupported)
+      } else { if (product(width, height) > limit) { Result::<Image, Error>.Err(Error.OutputLimit) }
+        else { match (chunks(input, 33, 0, step, "")) {
+            Err(error) => Result::<Image, Error>.Err(error),
+            Ok(payload) => read_pixels(payload, width, height, step),
+  } } } } };
+}
+
+fn decode(input: String, pixel_limit: Int) -> Result<Image, Error> effects {}
+  requires pixel_limit >= 0;
+{
+  return if (text.length(input) < 33 || text.slice(input, 0, 16) != "\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR") {
+    Result::<Image, Error>.Err(Error.Malformed)
+  } else { image(input, pixel_limit) };
+}

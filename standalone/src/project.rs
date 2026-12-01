@@ -260,10 +260,18 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("utf8");
     }
     if names.contains("gzip") {
+        names.insert("strings");
+    }
+    if names.contains("png") {
+        names.insert("zlib");
+    }
+    if names.contains("zlib") {
+        names.insert("byteorder");
+    }
+    if names.contains("gzip") || names.contains("zlib") {
         names.insert("checksum");
         names.insert("deflate");
         names.insert("deflate_write");
-        names.insert("strings");
     }
     if names.contains("http") {
         names.insert("http_chunked");
@@ -471,6 +479,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "metrics" => Ok(include_bytes!("../../stdlib/metrics.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
+            "png" => Ok(include_bytes!("../../stdlib/png.amber").as_slice()),
             "poly1305" => Ok(include_bytes!("../../stdlib/poly1305.amber").as_slice()),
             "random" => Ok(include_bytes!("../../stdlib/random.amber").as_slice()),
             "rsa" => Ok(include_bytes!("../../stdlib/rsa.amber").as_slice()),
@@ -505,6 +514,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "x509" => Ok(include_bytes!("../../stdlib/x509.amber").as_slice()),
             "x509_rsa" => Ok(include_bytes!("../../stdlib/x509_rsa.amber").as_slice()),
             "xxhash" => Ok(include_bytes!("../../stdlib/xxhash.amber").as_slice()),
+            "zlib" => Ok(include_bytes!("../../stdlib/zlib.amber").as_slice()),
             "zstd" => Ok(include_bytes!("../../stdlib/zstd.amber").as_slice()),
             "zstd_bits" => Ok(include_bytes!("../../stdlib/zstd_bits.amber").as_slice()),
             "zstd_blocks" => Ok(include_bytes!("../../stdlib/zstd_blocks.amber").as_slice()),

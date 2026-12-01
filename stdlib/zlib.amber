@@ -1,0 +1,51 @@
+module zlib layer stdlib;
+
+enum Error { Malformed, Dictionary, OutputLimit, ChecksumMismatch }
+
+private fn trailer(value: String, payload: String, end: Int, limit: Int) -> Result<String, Error> effects {}
+  decreases limit + 10;
+  requires 0 <= end && end + 4 == text.length(value) && limit >= 0;
+  ensures match (result) { Ok(decoded) => text.length(decoded) <= limit, Err(error) => true, };
+{
+  return if (text.length(payload) > limit) { Result::<String, Error>.Err(Error.OutputLimit) }
+  else { if (byteorder.decode_u32_be_at(value, end) + 0 != checksum.adler32(payload) + 0) {
+      Result::<String, Error>.Err(Error.ChecksumMismatch)
+    } else { Result::<String, Error>.Ok(payload) } };
+}
+
+private fn read_stream(value: String, limit: Int) -> Result<String, Error> effects {}
+  decreases 24 * text.length(value) + limit + 2511;
+  requires text.length(value) >= 8 && limit >= 0;
+  ensures match (result) { Ok(payload) => text.length(payload) <= limit, Err(error) => true, };
+{
+  let format = text.byte(value, 0);
+  let flags = text.byte(value, 1);
+  let end = text.length(value) - 4;
+  return if (format % 16 != 8 || format / 16 > 7 || (256 * format + flags) % 31 != 0) {
+    Result::<String, Error>.Err(Error.Malformed)
+  } else { if ((flags / 32) % 2 == 1) { Result::<String, Error>.Err(Error.Dictionary) }
+    else { match (deflate.decode(value, 2, end, limit)) {
+        Ok(decoded) => match (decoded) {
+          Stream(payload, next) => if (next != end) { Result::<String, Error>.Err(Error.Malformed) }
+          else { trailer(value, payload, end, limit) },
+        },
+        Err(error) => match (error) {
+          Malformed => Result::<String, Error>.Err(Error.Malformed),
+          OutputLimit => Result::<String, Error>.Err(Error.OutputLimit),
+        },
+  } } };
+}
+
+fn decompress(value: String, limit: Int) -> Result<String, Error> effects {}
+  requires limit >= 0;
+  ensures match (result) { Ok(payload) => text.length(payload) <= limit, Err(error) => true, };
+{
+  return if (text.length(value) < 8) { Result::<String, Error>.Err(Error.Malformed) }
+  else { read_stream(value, limit) };
+}
+
+fn compress(value: String) -> String effects {}
+  decreases 2 * text.length(value) + 524310;
+{
+  return "\x78\x01" + deflate_write.encode(value) + byteorder.encode_u32_be(checksum.adler32(value) + 0);
+}

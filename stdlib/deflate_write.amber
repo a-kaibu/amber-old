@@ -260,3 +260,45 @@ fn compress(value: String) -> Option<String> effects {}
     else { extended_match(value, source, first) },
   };
 }
+
+private fn write_block(value: String, start: Int, width: Int, last: Bool) -> String effects {}
+  decreases 3;
+  requires 0 <= start && 0 <= width && width <= 65535 && start + width <= text.length(value);
+{
+  let complement = 65535 - width;
+  return (if (last) { "\x01" } else { "\x00" })
+  + bytes.from_byte(width % 256) + bytes.from_byte(width / 256)
+  + bytes.from_byte(complement % 256) + bytes.from_byte(complement / 256)
+  + text.slice(value, start, start + width);
+}
+
+private fn full_blocks(value: String, start: Int, blocks: Int) -> String effects {}
+  decreases blocks + 3;
+  requires 0 <= start && 0 <= blocks && start + 65535 * blocks <= text.length(value);
+{
+  let half = blocks / 2;
+  return if (blocks == 0) { "" }
+  else { if (blocks == 1) { write_block(value, start, 65535, false) }
+    else { full_blocks(value, start, half) + full_blocks(value, start + 65535 * half, blocks - half) } };
+}
+
+private fn stored_blocks(value: String, complete: Int) -> String effects {}
+  decreases text.length(value) + 5;
+  requires complete >= 0 && 65535 * complete <= text.length(value);
+  requires text.length(value) - 65535 * complete <= 65535;
+{
+  let finish = 65535 * complete;
+  return full_blocks(value, 0, complete) + write_block(value, finish, text.length(value) - finish, true);
+}
+
+fn encode(value: String) -> String effects {}
+  decreases 2 * text.length(value) + 524302;
+{
+  let length = text.length(value);
+  let complete = if (length == 0) { 0 } else { (length - 1) / 65535 };
+  return match (compress(value)) {
+    Some(payload) => if (text.length(payload) < length + 5 * (complete + 1)) { payload }
+    else { stored_blocks(value, complete) },
+    None => stored_blocks(value, complete),
+  };
+}

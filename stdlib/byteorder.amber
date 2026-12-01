@@ -88,3 +88,19 @@ fn decode_u16_be_at(value: String, first: Int) -> Index<65536> effects {}
 {
   return text.byte(value, first) * 256 + text.byte(value, first + 1);
 }
+
+fn encode_u32_be(value: Index<4294967296>) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 4;
+{
+  return bytes.from_byte(value / 16777216) + bytes.from_byte((value / 65536) % 256)
+  + bytes.from_byte((value / 256) % 256) + bytes.from_byte(value % 256);
+}
+
+fn decode_u32_be_at(value: String, first: Int) -> Index<4294967296> effects {}
+  decreases 0;
+  requires 0 <= first && first + 4 <= text.length(value);
+{
+  return 16777216 * text.byte(value, first) + 65536 * text.byte(value, first + 1)
+  + 256 * text.byte(value, first + 2) + text.byte(value, first + 3);
+}
