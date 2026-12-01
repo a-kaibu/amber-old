@@ -461,6 +461,40 @@ def exercise_progressive(hosts):
         assert decoded["tag"] == "Ok" and octets(decoded["values"][0]["values"][3]) == bytes([136, 120, 128]) * 64
 
 
+def exercise_sequential(hosts):
+    fixtures = Path(__file__).resolve().with_name("jpeg-sequential-fixtures")
+    reference, split, mixed = ((fixtures / name).read_bytes()
+                               for name in ("single.jpg", "split.jpg", "mixed.jpg"))
+    limit = 39 * 27
+    malformed = {"tag": "Err", "values": ["Malformed"]}
+    limited = {"tag": "Err", "values": ["OutputLimit"]}
+    assert [len(scan_markers(image)) for image in (reference, split, mixed)] == [1, 3, 2]
+    assert all(b"\xff\xc0" in image for image in (reference, split, mixed))
+    for host in hosts:
+        expected = decode_amber(host, reference, limit)
+        assert expected["tag"] == "Ok" and expected["values"][0]["values"][:3] == [39, 27, 3]
+        for image in (split, mixed):
+            assert decode_amber(host, image, limit) == expected
+            extended = image.replace(b"\xff\xc0", b"\xff\xc1", 1)
+            assert decode_amber(host, extended, limit) == expected
+            assert decode_amber(host, image, limit - 1) == limited
+
+            scans = scan_markers(image)
+            _, _, _, restarts = scans[0]
+            assert restarts
+            wrong_restart = image[:restarts[0]] + b"\xd2" + image[restarts[0] + 1:]
+            assert decode_amber(host, wrong_restart, limit) == malformed
+            start, _, end, _ = scans[0]
+            repeated = image[:end] + image[start:end] + image[end:]
+            assert decode_amber(host, repeated, limit) == malformed
+            missing = image[:scans[-1][0]] + b"\xff\xd9"
+            assert decode_amber(host, missing, limit) == malformed
+
+        selector = scan_markers(mixed)[0][0] + 5
+        reversed_mcu = mixed[:selector] + mixed[selector+2:selector+4] + mixed[selector:selector+2] + mixed[selector+4:]
+        assert decode_amber(host, reversed_mcu, limit) == malformed
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-jpeg-", dir="build") as scratch:
     work = Path(scratch).resolve().relative_to(Path.cwd())
     project = work / "project"
@@ -491,5 +525,6 @@ fn decode(value: String, limit: Int) -> Result<jpeg.Image, jpeg.DecodeError> eff
     exercise(hosts)
     exercise_external(hosts)
     exercise_progressive(hosts)
+    exercise_sequential(hosts)
 
-print("Native and Preview 3 agree on baseline encoding, progressive and baseline decoding, and restart markers")
+print("Native and Preview 3 agree on baseline encoding, sequential and progressive decoding, and restart markers")

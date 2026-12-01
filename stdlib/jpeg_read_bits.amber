@@ -3,6 +3,7 @@ module jpeg_read_bits layer stdlib;
 enum Reader { Cursor(Int, Int, Int) }
 enum Part { Value(Int, Reader), Broken }
 enum Block { Samples(String, Int, Reader), Invalid }
+enum Sequential { Quantized(String, Int, Reader), Invalid }
 enum Coefficients { Values(String, Reader), Missing }
 
 fn power(width: Int) -> Int effects {}
@@ -114,27 +115,37 @@ private fn next_ac(data: String, reader: Reader, table: String, index: Int, coef
   } } } };
 }
 
-private fn decode_ac(data: String, reader: Reader, quant: String, table: String, dc: Int) -> Block effects {}
+private fn decode_ac(data: String, reader: Reader, table: String, dc: Int) -> Sequential effects {}
   decreases 225;
 {
-  return if (dc < -2048 || dc > 2047 || text.length(quant) != 64) { Block.Invalid }
+  return if (dc < -2048 || dc > 2047) { Sequential.Invalid }
   else { match (ac(data, reader, table, 1, jpeg_dct.pack(dc))) {
-      Missing => Block.Invalid,
-      Values(coefficients, next) => if (text.length(coefficients) != 128) { Block.Invalid }
-      else { Block.Samples(jpeg_dct.inverse(coefficients, quant), dc, next) },
+      Missing => Sequential.Invalid,
+      Values(coefficients, next) => Sequential.Quantized(coefficients, dc, next),
   } };
 }
 
-fn block(data: String, reader: Reader, quant: String, dc_table: String, ac_table: String, dc: Int) -> Block effects {}
+fn sequential(data: String, reader: Reader, dc_table: String, ac_table: String, dc: Int) -> Sequential effects {}
   decreases 226;
 {
   return match (huffman(data, reader, dc_table, 1, 0, 0, 0)) {
-    Broken => Block.Invalid,
+    Broken => Sequential.Invalid,
     Value(width, next) => match (magnitude(data, next, width)) {
-      Broken => Block.Invalid,
-      Value(delta, rest) => decode_ac(data, rest, quant, ac_table, dc + delta),
+      Broken => Sequential.Invalid,
+      Value(delta, rest) => decode_ac(data, rest, ac_table, dc + delta),
     },
   };
+}
+
+fn block(data: String, reader: Reader, quant: String, dc_table: String, ac_table: String, dc: Int) -> Block effects {}
+  decreases 227;
+{
+  return if (text.length(quant) != 64) { Block.Invalid }
+  else { match (sequential(data, reader, dc_table, ac_table, dc)) {
+      Invalid => Block.Invalid,
+      Quantized(coefficients, prior, next) => if (text.length(coefficients) != 128) { Block.Invalid }
+      else { Block.Samples(jpeg_dct.inverse(coefficients, quant), prior, next) },
+  } };
 }
 
 private fn marker_code(data: String, offset: Int, expected: Int) -> Option<Reader> effects {}

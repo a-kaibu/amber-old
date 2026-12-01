@@ -227,14 +227,28 @@ fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<St
   return encode_quality(width, height, components, pixels, 85);
 }
 
-private fn decoded(data: String, limit: Int, parsed: jpeg_headers.Parsed) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+private fn sequential(data: String, limit: Int, parsed: jpeg_headers.Parsed, baseline: Result<jpeg_decode.Image, jpeg_decode.Error>) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
   decreases 13 * text.length(data) + 140000043;
   requires limit >= 0;
 {
+  return match (baseline) {
+    Ok(image) => Result::<jpeg_decode.Image, jpeg_decode.Error>.Ok(image),
+    Err(error) => match (error) {
+      Unsupported => jpeg_progressive.decode(data, limit, parsed),
+      Malformed => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+      OutputLimit => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.OutputLimit),
+    },
+  };
+}
+
+private fn decoded(data: String, limit: Int, parsed: jpeg_headers.Parsed) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 13 * text.length(data) + 140000044;
+  requires limit >= 0;
+{
   return match (parsed) {
-    Scan(frame, header, q, h, offset, interval, adobe, mode) => if (mode == 194) {
+    Scan(frame, header, q, h, offset, interval, adobe, mode) => if (mode != 192) {
       jpeg_progressive.decode(data, limit, parsed)
-    } else { jpeg_decode.from_segments(data, limit, parsed) },
+    } else { sequential(data, limit, parsed, jpeg_decode.from_segments(data, limit, parsed)) },
     End => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
     Malformed => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
     Unsupported => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Unsupported),

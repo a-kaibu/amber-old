@@ -1,7 +1,7 @@
 module jpeg_progressive_scan layer stdlib;
 
 enum Grid { Shape(Int, Int, Int, Int, Int, Int) }
-enum Job { Active(Grid, String, String), Idle }
+enum Job { Active(Grid, jpeg_progressive_bits.Entropy, String), Idle }
 enum Jobs { Plan(Job, Job, Job) }
 enum Cursor { Entropy(jpeg_read_bits.Reader, Int, Int, Int, Int) }
 enum Part { Blocks(String, jpeg_read_bits.Reader, Int, Int), Invalid }
@@ -31,14 +31,14 @@ private fn block_index(grid: Grid, unit: Int, local: Int, frame_columns: Int) ->
   };
 }
 
-private fn unit_block(data: String, reader: jpeg_read_bits.Reader, grid: Grid, old: String, table: String, band: jpeg_progressive_bits.Band,
+private fn unit_block(data: String, reader: jpeg_read_bits.Reader, grid: Grid, old: String, table: jpeg_progressive_bits.Entropy, band: jpeg_progressive_bits.Band,
   unit: Int, local: Int, frame_columns: Int, prior: Int, eob: Int) -> jpeg_progressive_bits.Block effects {}
   decreases 509;
 {
   return jpeg_progressive_bits.apply(data, reader, existing(old, block_index(grid, unit, local, frame_columns)), table, band, prior, eob);
 }
 
-private fn blocks(data: String, reader: jpeg_read_bits.Reader, grid: Grid, old: String, table: String, band: jpeg_progressive_bits.Band,
+private fn blocks(data: String, reader: jpeg_read_bits.Reader, grid: Grid, old: String, table: jpeg_progressive_bits.Entropy, band: jpeg_progressive_bits.Band,
   unit: Int, local: Int, remaining: Int, frame_columns: Int, prior: Int, eob: Int, output: String) -> Part effects {}
   decreases remaining + 510;
   requires remaining >= 0;
@@ -51,7 +51,7 @@ private fn blocks(data: String, reader: jpeg_read_bits.Reader, grid: Grid, old: 
   } };
 }
 
-private fn read_active(data: String, reader: jpeg_read_bits.Reader, grid: Grid, old: String, table: String, band: jpeg_progressive_bits.Band,
+private fn read_active(data: String, reader: jpeg_read_bits.Reader, grid: Grid, old: String, table: jpeg_progressive_bits.Entropy, band: jpeg_progressive_bits.Band,
   unit: Int, frame_columns: Int, prior: Int, eob: Int) -> Part effects {}
   decreases 528;
 {
@@ -62,7 +62,7 @@ private fn read_active(data: String, reader: jpeg_read_bits.Reader, grid: Grid, 
   };
 }
 
-private fn guarded_blocks(data: String, reader: jpeg_read_bits.Reader, grid: Grid, old: String, table: String, band: jpeg_progressive_bits.Band,
+private fn guarded_blocks(data: String, reader: jpeg_read_bits.Reader, grid: Grid, old: String, table: jpeg_progressive_bits.Entropy, band: jpeg_progressive_bits.Band,
   unit: Int, frame_columns: Int, prior: Int, eob: Int, count: Int) -> Part effects {}
   decreases 527;
 {

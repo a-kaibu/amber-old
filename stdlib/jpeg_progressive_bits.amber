@@ -1,6 +1,7 @@
 module jpeg_progressive_bits layer stdlib;
 
-enum Band { Range(Int, Int, Int, Int) }
+enum Band { Range(Int, Int, Int, Int), Sequential }
+enum Entropy { Table(String), Full(String, String) }
 enum Block { Changed(String, Int, Int, jpeg_read_bits.Reader), Invalid }
 enum Walk { Coefficients(String, Int, jpeg_read_bits.Reader), Invalid }
 
@@ -209,11 +210,28 @@ private fn band_block(data: String, reader: jpeg_read_bits.Reader, block: String
         else { ac_refine(data, reader, block, table, start, end, scale) } } } };
 }
 
-fn apply(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, band: Band, prior: Int, eob: Int) -> Block effects {}
+private fn sequential(data: String, reader: jpeg_read_bits.Reader, dc_table: String, ac_table: String, prior: Int, eob: Int) -> Block effects {}
+  decreases 227;
+{
+  return if (eob != 0) { Block.Invalid }
+  else { match (jpeg_read_bits.sequential(data, reader, dc_table, ac_table, prior)) {
+      Invalid => Block.Invalid,
+      Quantized(coefficients, predictor, following) => finish(coefficients, predictor, 0, following),
+  } };
+}
+
+fn apply(data: String, reader: jpeg_read_bits.Reader, block: String, entropy: Entropy, band: Band, prior: Int, eob: Int) -> Block effects {}
   decreases 507;
 {
-  return match (band) {
-    Range(start, end, high, low) => if (text.length(block) != 128 || low < 0 || low > 13) { Block.Invalid }
-    else { band_block(data, reader, block, table, start, end, high, jpeg_read_bits.power(low), prior, eob) },
+  return match (entropy) {
+    Full(dc, ac) => match (band) {
+      Sequential => sequential(data, reader, dc, ac, prior, eob),
+      Range(start, end, high, low) => Block.Invalid,
+    },
+    Table(table) => match (band) {
+      Sequential => Block.Invalid,
+      Range(start, end, high, low) => if (text.length(block) != 128 || low < 0 || low > 13) { Block.Invalid }
+      else { band_block(data, reader, block, table, start, end, high, jpeg_read_bits.power(low), prior, eob) },
+    },
   };
 }

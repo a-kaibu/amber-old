@@ -171,7 +171,7 @@ private fn marker(data: String, first: Int, last: Int, kind: Int, metadata: Stat
   return match (metadata) {
     Segments(frame, quant, huffman, interval, adobe, mode) => if (kind == 218) {
       Parsed.Scan(frame, segment, quant, huffman, last, interval, adobe, mode)
-    } else { if (kind == 192 || kind == 194) {
+    } else { if (192 <= kind && kind <= 194) {
         if (text.length(frame) != 0 || text.length(segment) < 6) { Parsed.Malformed }
         else { headers(data, last, State.Segments(segment, quant, huffman, interval, adobe, kind)) }
       } else { if (kind == 219) {
@@ -234,11 +234,11 @@ fn first(data: String) -> Parsed effects {}
   else { headers(data, 2, State.Segments("", "", "", 0, -1, 0)) };
 }
 
-fn more(data: String, offset: Int, frame: String, quant: String, huffman: String, interval: Int, adobe: Int) -> Parsed effects {}
+fn more(data: String, offset: Int, frame: String, quant: String, huffman: String, interval: Int, adobe: Int, mode: Int) -> Parsed effects {}
   decreases 3 * text.length(data) + 48;
 {
   return if (offset < 0 || offset > text.length(data)) { Parsed.Malformed }
-  else { headers(data, offset, State.Segments(frame, quant, huffman, interval, adobe, 194)) };
+  else { headers(data, offset, State.Segments(frame, quant, huffman, interval, adobe, mode)) };
 }
 
 fn quantization(tables: String, selector: Int) -> String effects {}
@@ -257,7 +257,7 @@ fn baseline(data: String, parsed: Parsed) -> Header effects {}
   decreases text.length(data) + 40;
 {
   return match (parsed) {
-    Scan(frame, scan, quant, huffman, offset, interval, adobe, mode) => if (mode == 194) { Header.Unsupported }
+    Scan(frame, scan, quant, huffman, offset, interval, adobe, mode) => if (mode != 192) { Header.Unsupported }
     else { if (text.length(quant) + text.length(huffman) > text.length(data)) { Header.Malformed }
       else { frame_header(frame, scan, quant, huffman, offset, interval, adobe) } },
     End => Header.Malformed,

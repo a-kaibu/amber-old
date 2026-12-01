@@ -466,7 +466,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `jpeg` を指定すると、`jpeg.encode(width, height, channels, pixels)` と `jpeg.encode_quality(width, height, channels, pixels, quality)` を使えます。画素は上から行順に並べた 8 ビットのグレースケール（1 チャネル）または RGB（3 チャネル）です。出力はベースライン JPEG の JFIF で、RGB は YCbCr 4:4:4 になります。品質は 1〜100 で、`encode` の既定値は 85 です。 [JPEG T.81](https://www.itu.int/rec/T-REC-T.81-199209-I/en) [JFIF](https://www.w3.org/Graphics/JPEG/jfif3.pdf)
 
-`jpeg.decode(data, pixel_limit)` は、単一走査のベースライン JPEG と複数走査のプログレッシブ JPEG を読み、行順の `Image.Pixels(width, height, channels, pixels)` を返します。8 ビットサンプル、8 ビット量子化表、ハフマン符号を使うグレースケールと YCbCr に対応し、クロマは最近傍で拡大して RGB に変換します。プログレッシブ画像は Adobe RGB も読み取れます。DC と AC の個別走査、帯域の選択、逐次近似、リスタート間隔を処理し、展開前に画素数の上限を検査します。CMYK、算術符号化、12 ビットサンプルは今後の対応です。 [JPEG T.81 の附属書 B・F・G](https://www.w3.org/Graphics/JPEG/itu-t81.pdf)
+`jpeg.decode(data, pixel_limit)` は、ベースライン JPEG、拡張逐次 JPEG、プログレッシブ JPEG を読み、行順の `Image.Pixels(width, height, channels, pixels)` を返します。逐次形式では、全成分を一つの走査にまとめた画像と、成分を複数の走査に分けた画像を扱います。8 ビットサンプル、8 ビット量子化表、ハフマン符号を使うグレースケールと YCbCr に対応し、クロマは最近傍で拡大して RGB に変換します。プログレッシブ画像は Adobe RGB も読み取れます。リスタート間隔を処理し、プログレッシブ形式では DC と AC の個別走査、帯域の選択、逐次近似を扱います。展開前に画素数の上限を検査します。CMYK、算術符号化、12 ビットサンプルは今後の対応です。 [JPEG T.81 の附属書 B・F・G](https://www.w3.org/Graphics/JPEG/itu-t81.pdf)
 
 `stdlib` に `webp` を指定すると、`webp.decode(data, pixel_limit)` で静止画の可逆 WebP（VP8L）を読み込めます。行順の 8 ビット RGBA を `Image.Pixels(width, height, 4, pixels)` として返します。4 種類の可逆変換、LZ77、カラーキャッシュ、画像内で切り替わるハフマン表に対応しています。画素数は復号前に検査します。非可逆 WebP とアニメーションは `Unsupported` を返します。 [VP8L 仕様](https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification) [RIFF コンテナ仕様](https://developers.google.com/speed/webp/docs/riff_container)
 
