@@ -8,10 +8,15 @@ import sys
 import tempfile
 
 
-amber, wasmtime, component = sys.argv[1:4]
+amber = sys.argv[1]
 native = [amber]
-wasi = [wasmtime, "run", "--dir", ".", component]
-target = ("--target", "x86_64-linux")
+if sys.argv[2] == "--native-only":
+    target = ("--target", sys.argv[3])
+    wasi = None
+else:
+    wasmtime, component = sys.argv[2:4]
+    target = ("--target", "x86_64-linux")
+    wasi = [wasmtime, "run", "--dir", ".", component]
 
 
 def run(command, *arguments, request=None, error=None):
@@ -47,8 +52,9 @@ with (
     inventory_oracle = work / "inventory-oracle"
     entry = ("--aot", "--entry", "inventory.checkout", *target)
     run(native, "build", inventory, *entry, "-o", machine)
-    run(wasi, "build", inventory, *entry, "-o", alternate)
-    assert machine.read_bytes() == alternate.read_bytes()
+    if wasi:
+        run(wasi, "build", inventory, *entry, "-o", alternate)
+        assert machine.read_bytes() == alternate.read_bytes()
     assert b"amber-application-v1" not in machine.read_bytes()
     run(native, "build", inventory, *target, "-o", inventory_oracle)
     for plan, outcome, writes in [(None, True, 2), ([1], False, 1), ({"write": [2]}, True, 3),
@@ -212,8 +218,9 @@ fn reserve(key: Word, amount: Quantity) -> Bool effects {Storage}
     commands = {name: [work / name] for name in contract_entries}
     for name, product in commands.items():
         run(native, "build", source, "--aot", "--entry", name, *target, "-o", *product)
-    run(wasi, "build", source, "--aot", "--entry", "set_if_available", *target, "-o", alternate)
-    assert commands["set_if_available"][0].read_bytes() == alternate.read_bytes()
+    if wasi:
+        run(wasi, "build", source, "--aot", "--entry", "set_if_available", *target, "-o", alternate)
+        assert commands["set_if_available"][0].read_bytes() == alternate.read_bytes()
     run(native, "build", source, *target, "-o", oracle)
 
     before = b'{"format":"amber-storage-v1","entries":[["-11","75"],["1","20"]]}\n'

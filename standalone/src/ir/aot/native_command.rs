@@ -5,7 +5,7 @@ use super::{
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use std::collections::BTreeMap;
 
-mod arm64;
+pub(super) mod arm64;
 mod macos;
 mod pe;
 

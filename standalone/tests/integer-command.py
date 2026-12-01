@@ -2,15 +2,22 @@ import json
 import os
 import pathlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 
 
-amber, wasmtime, component = sys.argv[1:4]
+amber = sys.argv[1]
 native = [amber]
-wasi = [wasmtime, "run", "--dir", ".", component]
+if sys.argv[2] == "--native-only":
+    target = sys.argv[3]
+    wasi = None
+else:
+    wasmtime, component = sys.argv[2:4]
+    target = "x86_64-linux"
+    wasi = [wasmtime, "run", "--dir", ".", component]
 
 
 def invoke(host, *arguments, request=None, success=True):
@@ -29,6 +36,19 @@ def input_for(number, function="main", **extra):
 def for_arguments(*arguments):
     return json.dumps(dict(function="main", args=arguments)).encode()
 
+
+def assert_freestanding(executable):
+    data = executable.read_bytes()
+    assert data[:6] == b"\x7fELF\x02\x01" and len(data) < 65536
+    machine = struct.unpack_from("<H", data, 18)[0]
+    assert machine == {"x86_64-linux": 62, "aarch64-linux": 183}[target]
+    start = struct.unpack_from("<Q", data, 32)[0]
+    width, count = struct.unpack_from("<HH", data, 54)
+    segments = [struct.unpack_from("<I", data, start + index * width)[0] for index in range(count)]
+    assert segments == [1, 0x6474E551], segments
+    assert b"amber-application-v1" not in data
+
+
 with tempfile.TemporaryDirectory(prefix="integer-command-", dir="build") as directory:
     work = pathlib.Path(directory)
     if work.is_absolute():
@@ -45,12 +65,12 @@ fn main(value: Sample) -> Int effects {}
     cache = work / "cache"
     machine = work / "machine"
     cross = work / "cross"
-    options = ("--target", "x86_64-linux", "--artifact-cache", cache)
+    options = ("--target", target, "--artifact-cache", cache)
     invoke(native, "build", source, "--aot", *options, "-o", machine)
-    invoke(wasi, "build", source, "--aot", "--target", "x86_64-linux", "-o", cross)
-    assert cross.read_bytes() == machine.read_bytes()
-    assert machine.read_bytes().startswith(b"\x7fELF")
-    assert b"amber-application-v1" not in machine.read_bytes()
+    if wasi:
+        invoke(wasi, "build", source, "--aot", "--target", target, "-o", cross)
+        assert cross.read_bytes() == machine.read_bytes()
+    assert_freestanding(machine)
 
     normal = work / "normal"
     invoke(native, "build", source, *options, "-o", normal)
@@ -129,8 +149,9 @@ fn main(balance: Balance, amount: Int, fee: Int) -> Int effects {}
 { return balance - amount - fee; }
 """)
     invoke(native, "build", source, "--aot", *options, "-o", machine)
-    invoke(wasi, "build", source, "--aot", "--target", "x86_64-linux", "-o", cross)
-    assert machine.read_bytes() == cross.read_bytes()
+    if wasi:
+        invoke(wasi, "build", source, "--aot", "--target", target, "-o", cross)
+        assert machine.read_bytes() == cross.read_bytes()
     invoke(native, "build", source, *options, "-o", fallback)
     for arguments in [(100, 25, 1), (1000, 1000, 0), (1000, 0, 1000), (0, 0, 0), (1, 1, 0)]:
         request = for_arguments(*arguments)
@@ -205,9 +226,10 @@ fn accept(balance: ledger.Balance, amount: ledger.Amount) -> Bool effects {}
 """)
     entry = ("--entry", "command.attempt")
     invoke(native, "build", billing, "--aot", *entry, *options, "-o", machine)
-    invoke(wasi, "build", billing, "--aot", *entry, "--target", "x86_64-linux", "-o", cross)
-    assert machine.read_bytes() == cross.read_bytes()
-    assert b"amber-application-v1" not in machine.read_bytes()
+    if wasi:
+        invoke(wasi, "build", billing, "--aot", *entry, "--target", target, "-o", cross)
+        assert machine.read_bytes() == cross.read_bytes()
+    assert_freestanding(machine)
     invoke(native, "build", billing, *options, "-o", fallback)
     for args, seed in [([100, 25], 1), ([100, 25], 0), ([10, 11], 9),
                        ([30, 30], 4294967295), ([high, 1], 16)]:

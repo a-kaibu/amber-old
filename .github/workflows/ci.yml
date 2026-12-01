@@ -1820,6 +1820,11 @@ jobs:
             standalone/target/aarch64-unknown-linux-musl/release/amber-standalone aarch64-linux
       - name: Verify file effects with static ARM64 Linux AOT code
         run: python3 standalone/tests/file-effects.py standalone/target/aarch64-unknown-linux-musl/release/amber-standalone --native-only aarch64-linux
+      - name: Verify libc-free ARM64 input contracts and storage
+        run: |
+          amber=standalone/target/aarch64-unknown-linux-musl/release/amber-standalone
+          python3 standalone/tests/integer-command.py "$amber" --native-only aarch64-linux
+          python3 standalone/tests/storage-command.py "$amber" --native-only aarch64-linux
       - uses: actions/upload-artifact@v4
         with:
           name: amber-application-runtime-linux-arm

@@ -1,7 +1,9 @@
-use super::{Answer, Encoder, Width, link_elf, ssa, x86_code};
+use super::{Answer, Encoder, Width, link_elf, ssa, tail::argument_words, x86_code};
 use crate::ir::CommandImport;
 use crate::proof::VerifiedCommand;
 use crate::proof::integer_guard::IntegerGuard;
+
+pub(in crate::ir) mod arm64;
 
 pub(in crate::ir) fn emit(
     module: &ssa::Module,
@@ -47,7 +49,8 @@ pub(in crate::ir) fn emit(
     prefix.extend([0x49, 0x89, 0xd2]); // mov r10, rdx (guards also use rdx)
     conditions(&mut prefix, guard)?;
     prefix.extend([0x4c, 0x89, 0xd2]); // restore rdx (runtime context)
-    let result = entry_abi(&mut prefix, arity, arity, words);
+    let capacity = argument_words(module, module.entry, arity);
+    let result = entry_abi(&mut prefix, arity, capacity, words);
     let code = x86_code::emit_entry(module, prefix, &result, &imports, Width::Word, encoder)?;
     link_elf(encoder.compiler, &code, b"x86_64")
 }
@@ -106,7 +109,13 @@ fn append_import(prefix: &mut Vec<u8>, import: CommandImport) -> Answer<()> {
     if arguments == 2 {
         prefix.extend([0x48, 0x8b, 0x55, 16]); // mov rdx, [rbp + second argument]
     }
-    let offset = match import {
+    let offset = runtime_slot(import)?;
+    prefix.extend([0x41, 0xff, 0x54, 0x24, offset, 0xc9, 0xc3]); // call [r12 + offset]; leave; ret
+    Ok(())
+}
+
+fn runtime_slot(import: CommandImport) -> Answer<u8> {
+    Ok(match import {
         CommandImport::Clock => 0,
         CommandImport::Random => 8,
         CommandImport::Load => 16,
@@ -115,12 +124,10 @@ fn append_import(prefix: &mut Vec<u8>, import: CommandImport) -> Answer<()> {
         CommandImport::Require => 40,
         _ => {
             return Err(
-                "E_AOT_ENTRY: network and process effects currently require WASI Preview 3".into(),
+                "E_AOT_ENTRY: effect requires the managed command runtime".into(),
             );
         }
-    };
-    prefix.extend([0x41, 0xff, 0x54, 0x24, offset, 0xc9, 0xc3]); // call [r12 + offset]; leave; ret
-    Ok(())
+    })
 }
 
 fn conditions(code: &mut Vec<u8>, guard: &IntegerGuard) -> Answer<()> {

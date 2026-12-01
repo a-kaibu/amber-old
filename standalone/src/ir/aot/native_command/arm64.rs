@@ -3,9 +3,9 @@ use super::{Answer, Encoder, FAILURE_IMPORT, Image, Width, ssa};
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use std::collections::BTreeMap;
 
-const FRAME_ENTER: u32 = 0xa9bf7bfd; // stp x29,x30,[sp,#-16]!
-const FRAME_LEAVE: u32 = 0xa8c17bfd; // ldp x29,x30,[sp],#16
-const RETURN: u32 = 0xd65f03c0;
+pub(in crate::ir::aot) const FRAME_ENTER: u32 = 0xa9bf7bfd; // stp x29,x30,[sp,#-16]!
+pub(in crate::ir::aot) const FRAME_LEAVE: u32 = 0xa8c17bfd; // ldp x29,x30,[sp],#16
+pub(in crate::ir::aot) const RETURN: u32 = 0xd65f03c0;
 
 pub(super) fn link(
     runner: Image,
@@ -78,7 +78,7 @@ pub(super) fn link(
     )
 }
 
-fn entry_abi(
+pub(in crate::ir::aot) fn entry_abi(
     code: &mut Vec<u32>,
     arguments: usize,
     capacity: usize,
@@ -156,7 +156,7 @@ fn dispatch_call(
     Ok(())
 }
 
-fn load_word(code: &mut Vec<u32>, register: u32, value: u32) {
+pub(in crate::ir::aot) fn load_word(code: &mut Vec<u32>, register: u32, value: u32) {
     code.push(0x52800000 | ((value & 0xffff) << 5) | register);
     code.push(0x72a00000 | ((value >> 16) << 5) | register);
 }
@@ -175,7 +175,7 @@ fn stack(code: &mut Vec<u32>, mut size: usize, reserve: bool) {
     }
 }
 
-fn access(load: bool, register: u32, bank: u32, offset: usize) -> Answer<u32> {
+pub(in crate::ir::aot) fn access(load: bool, register: u32, bank: u32, offset: usize) -> Answer<u32> {
     if offset % 8 != 0 || offset / 8 >= 4096 {
         return Err("ARM64 command arguments or results exceed the runtime ABI".into());
     }
@@ -187,7 +187,7 @@ fn address(base: usize, code: &[u32]) -> usize {
     base + code.len() * 4
 }
 
-fn branch(op: u32, source: usize, target: usize) -> Answer<u32> {
+pub(in crate::ir::aot) fn branch(op: u32, source: usize, target: usize) -> Answer<u32> {
     let distance = target as i64 - source as i64;
     if distance % 4 != 0 || !(-(1 << 27)..(1 << 27)).contains(&distance) {
         return Err("ARM64 command branch is out of range".into());

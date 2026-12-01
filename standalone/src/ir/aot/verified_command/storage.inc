@@ -4,14 +4,8 @@
 #define O_CREAT 0100
 #define O_EXCL 0200
 #define O_NONBLOCK 04000
-#define O_NOFOLLOW 0400000
 #define O_CLOEXEC 02000000
 
-enum {
-    SYS_OPEN = 2, SYS_CLOSE = 3, SYS_FSTAT = 5, SYS_MUNMAP = 11,
-    SYS_FLOCK = 73, SYS_FSYNC = 74, SYS_RENAME = 82, SYS_LINK = 86,
-    SYS_UNLINK = 87, SYS_FCHMOD = 91
-};
 enum { LOCK_EX = 2, LOCK_NB = 4 };
 
 struct cell {
@@ -112,12 +106,12 @@ static struct cell *read_faults(struct stream *stream) {
 
 static i64 open_file(const char *path, unsigned flags, unsigned mode) {
     i64 fd;
-    do { fd = syscall3(SYS_OPEN, (u64)path, flags | O_CLOEXEC, mode); } while (fd == -4);
+    do { fd = kernel_open(path, flags | O_CLOEXEC, mode); } while (fd == -4);
     return fd;
 }
 
 static void close_file(i64 fd) { syscall3(SYS_CLOSE, (u64)fd, 0, 0); }
-static i64 remove_file(const char *path) { return syscall3(SYS_UNLINK, (u64)path, 0, 0); }
+static i64 remove_file(const char *path) { return kernel_unlink(path); }
 
 static u64 string_length(const char *text) {
     u64 length = 0;
@@ -141,7 +135,7 @@ static int native_marker(const char *path) {
     char bytes[sizeof(native_owner)];
     u64 used = 0;
     while (used < sizeof(bytes)) {
-        i64 read = io(0, fd, bytes + used, sizeof(bytes) - used);
+        i64 read = io(SYS_READ, fd, bytes + used, sizeof(bytes) - used);
         if (read == -4) continue;
         if (read < 0) { used = 0; break; }
         if (read == 0) break;
@@ -183,7 +177,7 @@ static void storage_lock(struct runtime *runtime) {
     const int wrote = output(pending, native_owner, sizeof(native_owner) - 1);
     close_file(pending);
     if (!wrote) FAIL(runtime, "amber: E_STORAGE: cannot initialize storage lock marker");
-    const i64 linked = syscall3(SYS_LINK, (u64)file->pending, (u64)file->marker, 0);
+    const i64 linked = kernel_link(file->pending, file->marker);
     if (linked == -17) FAIL(runtime, "amber: E_CONCURRENT: storage write lock already exists");
     if (linked < 0) FAIL(runtime, "amber: E_STORAGE: cannot publish storage lock marker");
     file->marker_owned = 1;
@@ -197,10 +191,9 @@ __attribute__((noreturn)) static void file_error(struct runtime *runtime, int re
 }
 
 static unsigned file_mode(struct runtime *runtime, i64 fd, int recording) {
-    /* x86-64 Linux fstat returns st_mode in the low half of the fourth word. */
     u64 status[18];
     if (syscall3(SYS_FSTAT, (u64)fd, (u64)status, 0) < 0) file_error(runtime, recording);
-    const unsigned mode = (unsigned)status[3];
+    const unsigned mode = (unsigned)status[STAT_MODE_WORD];
     if ((mode & 0170000) != 0100000) file_error(runtime, recording);
     return mode & 07777;
 }
@@ -221,7 +214,7 @@ static struct snapshot read_regular(struct runtime *runtime, const char *path, i
             bytes = more;
             capacity *= 2;
         }
-        const i64 read = io(0, fd, bytes + used, capacity - used);
+        const i64 read = io(SYS_READ, fd, bytes + used, capacity - used);
         if (read == -4) continue;
         if (read < 0) file_error(runtime, recording);
         if (read == 0) break;
@@ -375,7 +368,7 @@ static void storage_commit(struct runtime *runtime) {
     close_file(fd);
     const struct snapshot latest = read_regular(runtime, file->path, 0);
     if (!snapshots_match(file->original, latest)) FAIL(runtime, "amber: E_CONCURRENT: storage changed during execution");
-    if (syscall3(SYS_RENAME, (u64)file->temporary, (u64)file->path, 0) < 0) {
+    if (kernel_rename(file->temporary, file->path) < 0) {
         FAIL(runtime, "amber: E_STORAGE: cannot replace snapshot");
     }
     file->temporary_owned = 0;

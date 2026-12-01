@@ -753,15 +753,20 @@ impl Program {
             )?;
         }
         let encoder = aot::Encoder { compiler, cache };
-        if target == "x86_64-linux"
-            && command.guard.is_some()
+        if command.guard.is_some()
             && !module
                 .imports
                 .values()
                 .copied()
                 .any(CommandImport::needs_shared_runner)
         {
-            return aot::verified_command::emit(&module, command, &encoder);
+            match target {
+                "x86_64-linux" => return aot::verified_command::emit(&module, command, &encoder),
+                "aarch64-linux" => {
+                    return aot::verified_command::arm64::emit(&module, command, &encoder);
+                }
+                _ => {}
+            }
         }
         let words = module.functions[&module.entry].returns.len();
         let descriptor = command.runtime_descriptor(

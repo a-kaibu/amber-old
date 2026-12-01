@@ -1,7 +1,25 @@
-/* Freestanding x86-64 Linux startup code. The compiler links the Amber body. */
+/* Freestanding Linux startup code. The compiler links the Amber body. */
 typedef unsigned long u64;
 typedef long i64;
 #define CLOCK_EPOCH 1700000000UL
+
+#include "linux.inc"
+
+#ifdef __clang__
+/* Clang can lower aggregate initialization and copies to these functions. */
+void *memset(void *destination, int byte, __SIZE_TYPE__ length) {
+    volatile unsigned char *out = destination;
+    while (length--) *out++ = (unsigned char)byte;
+    return destination;
+}
+
+void *memcpy(void *destination, const void *source, __SIZE_TYPE__ length) {
+    volatile unsigned char *out = destination;
+    const unsigned char *in = source;
+    while (length--) *out++ = *in++;
+    return destination;
+}
+#endif
 
 struct cell;
 struct cell_page;
@@ -41,26 +59,18 @@ struct runtime {
 
 typedef int (*checked_fn)(const i64 *, i64 *, struct runtime *);
 
-static inline i64 syscall3(i64 service, u64 first, u64 second, u64 third) {
-    i64 result;
-    __asm__ volatile ("syscall" : "=a"(result)
-                      : "0"(service), "D"(first), "S"(second), "d"(third)
-                      : "rcx", "r11", "memory");
-    return result;
-}
-
 static inline i64 io(i64 service, i64 fd, const char *bytes, u64 length) {
     return syscall3(service, (u64)fd, (u64)bytes, length);
 }
 
 __attribute__((noreturn)) static void finish(int status) {
-    __asm__ volatile ("syscall" :: "a"(60L), "D"((i64)status) : "rcx", "r11", "memory");
+    syscall3(SYS_EXIT, (u64)status, 0, 0);
     __builtin_unreachable();
 }
 
 static int output(i64 fd, const char *bytes, u64 left) {
     while (left) {
-        i64 length = io(1, fd, bytes, left);
+        i64 length = io(SYS_WRITE, fd, bytes, left);
         if (length == -4) continue; /* EINTR */
         if (length <= 0) return 0;
         bytes += length;
@@ -81,13 +91,7 @@ __attribute__((noreturn)) static void runtime_error(struct runtime *runtime,
 #define FAIL(runtime, message) runtime_error(runtime, message "\n", sizeof(message))
 
 static void *allocate(struct runtime *runtime, u64 capacity) {
-    i64 result;
-    register i64 flags __asm__("r10") = 0x22; /* private and anonymous */
-    register i64 fd __asm__("r8") = -1;
-    register i64 offset __asm__("r9") = 0;
-    __asm__ volatile ("syscall" : "=a"(result)
-                      : "0"(9L), "D"(0L), "S"(capacity), "d"(3L), "r"(flags), "r"(fd), "r"(offset)
-                      : "rcx", "r11", "memory");
+    const i64 result = syscall6(SYS_MMAP, 0, capacity, 3, 0x22, (u64)-1L, 0);
     if ((u64)result >= (u64)-4095L) FAIL(runtime, "amber: E_MEMORY: cannot allocate runtime memory");
     return (void *)result;
 }
@@ -131,7 +135,7 @@ static int peek(struct stream *stream) {
         if (stream->memory) return -1;
         i64 length;
         do {
-            length = io(0, 0, stream->bytes, sizeof(stream->bytes));
+            length = io(SYS_READ, 0, stream->bytes, sizeof(stream->bytes));
         } while (length == -4);
         if (!length) return -1;
         if (length < 0) stream_error(stream);
@@ -459,7 +463,7 @@ static i64 wall_clock(struct runtime *runtime) {
         return append_event(runtime, event);
     }
     i64 timestamp[2];
-    const i64 status = io(228, 0, (const char *)timestamp, 0); /* clock_gettime(CLOCK_REALTIME) */
+    const i64 status = syscall3(SYS_CLOCK_GETTIME, 0, (u64)timestamp, 0); /* CLOCK_REALTIME */
     if (status || timestamp[0] < 0) {
         FAIL(runtime, "amber: E_CLOCK: cannot read the wall clock");
     }
@@ -472,10 +476,7 @@ static unsigned random_word(struct runtime *runtime) {
     unsigned char *next = (unsigned char *)&word;
     u64 left = sizeof(word);
     while (left) {
-        i64 length;
-        __asm__ volatile ("syscall" : "=a"(length)
-                          : "0"(318L), "D"(next), "S"(left), "d"(0L)
-                          : "rcx", "r11", "memory");
+        const i64 length = syscall3(SYS_GETRANDOM, (u64)next, left, 0);
         if (length == -4) continue; /* EINTR */
         if (length <= 0) {
             FAIL(runtime, "amber: E_RANDOM: cannot read system random bytes");
@@ -597,9 +598,36 @@ static void select_sources(struct runtime *runtime, const u64 *stack) {
     runtime->require = require_precondition;
 }
 
+#ifdef __aarch64__
+static int accepts(const u64 *guard, const i64 *inputs) {
+    const u64 branches = *guard++;
+    for (u64 branch = 0; branch < branches; branch++) {
+        const u64 rows = *guard++;
+        int valid = 1;
+        for (u64 row = 0; row < rows; row++) {
+            const u64 terms = guard[0];
+            const __int128 bound = (__int128)(i64)guard[2] * ((__int128)1 << 64) + guard[1];
+            guard += 3;
+            __int128 sum = 0;
+            for (u64 term = 0; term < terms; term++) {
+                sum += (__int128)inputs[guard[0]] * (i64)guard[1];
+                guard += 2;
+            }
+            valid &= sum <= bound;
+        }
+        if (valid) return 1;
+    }
+    return 0;
+}
+#endif
+
 __attribute__((noreturn, section(".text.amber_entry")))
 void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *stack,
-                 const unsigned char *layout, u64 words) {
+                 const unsigned char *layout, u64 words
+#ifdef __aarch64__
+                 , const u64 *guard
+#endif
+) {
     struct runtime runtime = {0};
     runtime.storage.kernel_lock = -1;
     select_sources(&runtime, stack);
@@ -625,6 +653,11 @@ void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *sta
     }
     if (runtime.storage.path) storage_open(&runtime);
     i64 result[words ? words : 1];
+#ifdef __aarch64__
+    if (!accepts(guard, inputs)) {
+        FAIL(&runtime, "amber: E_PRECONDITION: arguments violate the verified input contract");
+    }
+#endif
     if (!checked(inputs, result, &runtime)) {
         FAIL(&runtime, "amber: E_PRECONDITION: arguments violate the verified input contract");
     }
