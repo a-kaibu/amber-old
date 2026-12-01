@@ -1,0 +1,131 @@
+module dns_tcp layer stdlib_io;
+
+enum Error { InvalidQuery, ConnectFailed, WriteFailed, ReadFailed, MalformedResponse, MismatchedResponse, TruncatedResponse, CloseFailed }
+
+private fn lower(code: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (65 <= code && code <= 90) { code + 32 } else { code };
+}
+
+private fn equal_name_bytes(request: String, response: String, cursor: Int) -> Bool effects {}
+  decreases text.length(request) - cursor;
+  requires 0 <= cursor && cursor <= text.length(request);
+  requires text.length(request) == text.length(response);
+{
+  return cursor == text.length(request)
+  || (lower(text.byte(request, cursor)) == lower(text.byte(response, cursor))
+    && equal_name_bytes(request, response, cursor + 1));
+}
+
+private fn matches_question(data: String, name: String, kind: Index<65536>, cls: Index<65536>)
+-> Bool effects {}
+  decreases text.length(data) + text.length(name) + 257;
+{
+  return match (dns.question_at(data, 12)) {
+    Some(question) => match (question) { Item(wire, qtype, qclass, end) =>
+      kind == qtype && cls == qclass && text.length(wire) == text.length(name)
+      && equal_name_bytes(name, wire, 0), },
+    None => false,
+  };
+}
+
+private fn response_error(data: String, fields: dns.Header, id: Index<65536>, name: String,
+  kind: Index<65536>, cls: Index<65536>) -> Option<Error> effects {}
+  decreases text.length(data) + text.length(name) + 258;
+{
+  return match (fields) { Fields(answer_id, flags, questions, an, ns, ar) =>
+    if (answer_id != id || flags < 32768 || flags >= 34816) {
+      Option::<Error>.Some(Error.MismatchedResponse)
+    } else {
+      if ((33280 <= flags && flags < 33792) || flags >= 34304) { Option::<Error>.Some(Error.TruncatedResponse) }
+      else {
+        if (questions == 1) {
+          if (matches_question(data, name, kind, cls)) { Option::<Error>.None }
+          else { Option::<Error>.Some(Error.MismatchedResponse) }
+        } else {
+          if (questions == 0 && flags % 16 != 0) { Option::<Error>.None }
+          else { Option::<Error>.Some(Error.MismatchedResponse) }
+        }
+      }
+    }, };
+}
+
+private fn checked_packet(data: String) -> Result<String, Error> effects {}
+  decreases text.length(data) + 65798;
+{
+  return match (dns.message(data)) {
+    Some(parsed) => Result::<String, Error>.Ok(data),
+    None => Result::<String, Error>.Err(Error.MalformedResponse),
+  };
+}
+
+private fn validated_response(data: String, id: Index<65536>, name: String, kind: Index<65536>,
+  cls: Index<65536>) -> Result<String, Error> effects {}
+  decreases text.length(data) + text.length(name) + 65799;
+{
+  return match (dns.header(data)) {
+    Some(fields) => match (response_error(data, fields, id, name, kind, cls)) {
+      Some(error) => Result::<String, Error>.Err(error),
+      None => checked_packet(data),
+    },
+    None => Result::<String, Error>.Err(Error.MalformedResponse),
+  };
+}
+
+private fn read_body(endpoint: Int, size: Index<65536>) -> Result<String, Error> effects { Tcp }
+  decreases 2 * size + 2;
+{
+  return if (size < 12) { Result::<String, Error>.Err(Error.MalformedResponse) }
+  else { match (tcp_io.read_exact(endpoint, size)) {
+      Some(data) => Result::<String, Error>.Ok(data),
+      None => Result::<String, Error>.Err(Error.ReadFailed),
+  } };
+}
+
+private fn receive(endpoint: Int) -> Result<String, Error> effects { Tcp }
+  decreases 131073;
+{
+  return match (tcp_io.read_exact(endpoint, 2)) {
+    Some(prefix) => read_body(endpoint, bytes.decode_u16_be(prefix)),
+    None => Result::<String, Error>.Err(Error.ReadFailed),
+  };
+}
+
+private fn transact(endpoint: Int, request: String) -> Result<String, Error> effects { Tcp }
+  decreases 131076;
+  requires text.length(request) <= 271;
+{
+  let frame = bytes.encode_u16_be(text.length(request)) + request;
+  return if (tcp_io.write_all(endpoint, frame)) { receive(endpoint) }
+  else { Result::<String, Error>.Err(Error.WriteFailed) };
+}
+
+private fn connected_exchange(endpoint: Int, request: String) -> Result<String, Error> effects { Tcp }
+  decreases 131077;
+  requires text.length(request) <= 271;
+{
+  let opened = tcp.connect(endpoint);
+  let reply = if (opened) { transact(endpoint, request) }
+  else { Result::<String, Error>.Err(Error.ConnectFailed) };
+  let closed = opened && tcp.close(endpoint);
+  return match (reply) {
+    Ok(packet) => if (closed) { Result::<String, Error>.Ok(packet) }
+    else { Result::<String, Error>.Err(Error.CloseFailed) },
+    Err(error) => Result::<String, Error>.Err(error),
+  };
+}
+
+fn exchange(endpoint: Int, id: Index<65536>, name: String, kind: Index<65536>, cls: Index<65536>,
+  recursive: Bool) -> Result<String, Error> effects { Tcp }
+  decreases text.length(name) + 131335;
+{
+  return match (dns.query(id, name, kind, cls, recursive)) {
+    Some(request) => match (connected_exchange(endpoint, request)) {
+      Ok(data) => if (text.length(data) <= 65535) { validated_response(data, id, name, kind, cls) }
+      else { Result::<String, Error>.Err(Error.MalformedResponse) },
+      Err(error) => Result::<String, Error>.Err(error),
+    },
+    None => Result::<String, Error>.Err(Error.InvalidQuery),
+  };
+}

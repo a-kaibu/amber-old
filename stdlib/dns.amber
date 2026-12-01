@@ -176,7 +176,10 @@ private fn question_section(data: String, fields: Header) -> Option<Message> eff
     }, };
 }
 
-fn message(data: String) -> Option<Message> effects {} {
+fn message(data: String) -> Option<Message> effects {}
+  decreases text.length(data) + 65797;
+  ensures match (result) { Some(packet) => 12 <= text.length(data) && text.length(data) <= 65535, None => true, };
+{
   return if (text.length(data) < 12 || text.length(data) > 65535) { Option::<Message>.None }
   else { match (header(data)) {
       Some(fields) => question_section(data, fields),

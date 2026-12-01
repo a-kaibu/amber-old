@@ -468,6 +468,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` で `dns` を選ぶと、DNS のワイヤー形式を読み書きできます。`dns.dotted_name` はドット区切りのラベルを未圧縮の名前に変換し、`dns.query` はその名前から質問を1件含むメッセージを生成します。`header` は ID・フラグ・件数、`message` は検証したメッセージの各レコード区分の開始位置を返します。`question_at` と `record_at` は指定位置から1件読み、`name_at` と `name_data` は圧縮名を展開します。展開結果には長さ付きラベルと終端のゼロを含めます。`name_data` は NS・CNAME・PTR のデータ範囲を検査します。 [RFC 1035 §4.1](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.1)
 
+`policy.json` の `stdlib` で `dns_tcp` を選び、呼び出し元のレイヤーで `Tcp` エフェクトと `stdlib_io` への依存を宣言します。`dns_tcp.exchange(endpoint, id, name, kind, cls, recursive)` は、`--tcp` のマニフェストで指定したエンドポイントへ問い合わせを1件送ります。`name` には未圧縮の名前を渡します。応答の ID・方向・オペコードを確認し、質問が1件なら名前・型・クラスを照合します。名前の比較では ASCII の大文字・小文字を同一視します。ヘッダーでエラーを示し、質問を省略した応答も返します。成功時は検証済みの応答バイト列を返し、`dns.message` で各区分の開始位置を取得できます。接続、書き込み、読み取り、応答照合、切断の結果は TCP の記録から再生できます。 [RFC 1035 §4.2.2](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.2) · [RFC 7766 §7](https://www.rfc-editor.org/rfc/rfc7766.html#section-7) · [RFC 4343 §2](https://www.rfc-editor.org/rfc/rfc4343.html#section-2)
+
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
 
 `metrics` は `counter_add` で非負の任意精度カウンターを加算します。`histogram(lower, upper)` は `lower < upper` を満たす2つの境界で、`lower` 未満、`lower` 以上 `upper` 未満、`upper` 以上の3区間を作ります。`observe` は観測値が属する区間だけを1増やし、`count` は全区間の合計を返します。`merge` は同じ境界を持つヒストグラムの区間ごとの件数を加算し、境界が異なる場合は `None` を返します。集計は純粋関数で、観測値と集計値を呼び出し元が管理します。

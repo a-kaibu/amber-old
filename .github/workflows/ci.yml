@@ -220,6 +220,8 @@ jobs:
         run: python3 standalone/tests/stdlib-cbor.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"
       - name: Verify DNS queries, compressed names and resource record boundaries
         run: python3 standalone/tests/stdlib-dns.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Verify live DNS over TCP and independent replay
+        run: python3 standalone/tests/stdlib-dns-tcp.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Verify specification locals and contract safety
         run: python3 standalone/tests/contract-let.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Record and replay platform clock and random effects across hosts
