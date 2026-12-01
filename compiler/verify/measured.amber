@@ -33,9 +33,9 @@ fn measure_diagnostic(metric: Term, name: String) -> String effects {} {
     return pair("E_MEASURE: contract, call or decrease obligation failed for ", name);
 }
 
-fn measure_type(ctx: Core, kind: String) -> Bool effects {} {
+fn measured_value_type(ctx: Core, kind: String) -> Bool effects {} {
     let name = base(ctx, kind);
-    return same(name, "Int") || same(name, "Bool") || same(name, "String");
+    return same(name, "Int") || same(name, "Bool") || same(name, "String") || is_enum(ctx, kind);
 }
 
 fn measured_inputs(ctx: Core, bindings: String, at: Int) -> Bool effects {} {
@@ -44,13 +44,21 @@ fn measured_inputs(ctx: Core, bindings: String, at: Int) -> Bool effects {} {
     let kind_end = until_byte(bindings, step(name_end), 9);
     let end = until_byte(bindings, step(kind_end), 10);
     let kind = text.slice(bindings, step(name_end), kind_end);
-    return measure_type(ctx, kind) && measured_inputs(ctx, bindings, step(end));
+    return measured_value_type(ctx, kind) && measured_inputs(ctx, bindings, step(end));
+}
+
+fn measured_effects(names: String) -> Bool effects {} {
+  if (same(names, "")) { return true; }
+  let head = first_word(names);
+  return (same(head, "Tcp") || same(head, "Entropy")) && measured_effects(other_words(names));
 }
 
 fn measured_signature(ctx: Core, id: Token, names: String, bindings: String, output: String, effects_code: String) -> String effects {} {
-    let value_result = measure_type(ctx, output) || (is_enum(ctx, output) && !linear_type(ctx, output));
-    if !same(names, "") || !same(effects_code, "") || !value_result || !measured_inputs(ctx, bindings, 0) {
-        return error_at(id.start, "E_MEASURE: decreases requires a pure non-generic function with scalar or String inputs and a non-linear result");
+    if (!same(names, "") || !measured_value_type(ctx, output) || !measured_inputs(ctx, bindings, 0)) {
+        return error_at(id.start, "E_MEASURE: decreases requires a non-generic function with scalar, String or enum inputs and result");
+    }
+    if (!measured_effects(effects_code)) {
+        return error_at(id.start, "E_MEASURE: decreases supports Tcp and Entropy effects");
     }
     return "";
 }
@@ -77,13 +85,20 @@ fn measured_application(key: String, limit: String, arguments: String) -> String
     return three(three("(amber_measured_", key, " "), limit, pair(arguments, ")"));
 }
 
+// Independently effectful calls with identical inputs have independent results.
+fn measured_site(args: MeasuredArguments, effects_code: String, site: String) -> MeasuredArguments effects {} {
+  if (same(effects_code, "")) { return args; }
+  return new MeasuredArguments(pair(" String", args.sorts), three(" ", site, args.values),
+    pair(" ($amber_induction_site String)", args.binders));
+}
+
 fn measured_call(ctx: Core, pure: Core, params: Parameters, key: String, kind: String, at: Token) -> Term effects {} {
     let metric = measure_clause(pure, at);
     let pre = clauses(pure, metric.next, "requires");
     let progress = both(metric.safe, measure_nonnegative(metric.smt));
     let safe = both(params.domain, both(pre.safe, both(pre.pre, progress)));
-    let args = measured_arguments(pure, params.bindings, 0);
-    let direct = three(three("a_", key, "("), params.go_args, ")");
+    let args = measured_site(measured_arguments(pure, params.bindings, 0), ctx.capabilities, text.quote(ctx.call_path));
+    let direct = three(three("a_", key, "("), callable_arguments(ctx.capabilities, params.go_args), ")");
     if same(ctx.measure, "") {
         return measured_term(ctx, params, key, kind, direct, safe, "(- 1)", args.values);
     }
@@ -123,7 +138,7 @@ fn measured_axiom(ctx: Core, id: Token) -> String effects {} {
     let checked = measured_signature(pure, id, formals.names, params.bindings, output.code, effects_decl.code);
     let metric = measure_clause(pure, effects_decl.next);
     let pre = clauses(pure, metric.next, "requires");
-    let args = measured_arguments(pure, params.bindings, 0);
+    let args = measured_site(measured_arguments(pure, params.bindings, 0), effects_decl.code, "$amber_induction_site");
     let key = local_symbol(source, id);
     let limit = "$amber_induction_limit";
     let application = measured_application(key, limit, args.values);

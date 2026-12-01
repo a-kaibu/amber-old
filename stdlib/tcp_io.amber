@@ -1,0 +1,61 @@
+module tcp_io layer stdlib_io;
+
+private fn read_rest(endpoint: Int, count: Int, prefix: String) -> Option<String> effects { Tcp }
+  decreases 2 * count + 2;
+  requires 0 <= count && count <= 1048576;
+  ensures match (result) {
+  Some(data) => text.length(data) == text.length(prefix) + count,
+  None => true,
+};
+{
+  let half = count / 2;
+  return match (read_exact(endpoint, half)) {
+    Some(left) => match (read_exact(endpoint, count - half)) {
+      Some(right) => Option::<String>.Some(prefix + left + right),
+      None => Option::<String>.None,
+    },
+    None => Option::<String>.None,
+  };
+}
+
+// Divide remainders to bound stack depth even if the peer delivers one byte at a time.
+fn read_exact(endpoint: Int, count: Int) -> Option<String> effects { Tcp }
+  decreases 2 * count + 1;
+  requires 0 <= count && count <= 1048576;
+  ensures match (result) {
+  Some(data) => text.length(data) == count,
+  None => true,
+};
+{
+  return if (count == 0) { Option::<String>.Some("") }
+  else { match (tcp.read(endpoint, count)) {
+      Some(data) => if (text.length(data) == count) { Option::<String>.Some(data) }
+      else { if (text.length(data) > 0 && text.length(data) < count) {
+          read_rest(endpoint, count - text.length(data), data)
+        } else { Option::<String>.None }
+      },
+      None => Option::<String>.None,
+  } };
+}
+
+private fn write_rest(endpoint: Int, data: String, first: Int) -> Bool effects { Tcp }
+  decreases 2 * (text.length(data) - first) + 2;
+  requires 0 <= first && first <= text.length(data) && text.length(data) - first <= 1048576;
+{
+  let end = text.length(data);
+  let middle = first + (end - first) / 2;
+  return write_all(endpoint, text.slice(data, first, middle))
+  && write_all(endpoint, text.slice(data, middle, end));
+}
+
+fn write_all(endpoint: Int, data: String) -> Bool effects { Tcp }
+  decreases 2 * text.length(data) + 1;
+  requires text.length(data) <= 1048576;
+{
+  let count = text.length(data);
+  return count == 0 || match (tcp.write(endpoint, data)) {
+    Some(written) => written == count
+    || (0 < written && written < count && write_rest(endpoint, data, written)),
+    None => false,
+  };
+}

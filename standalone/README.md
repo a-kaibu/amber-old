@@ -169,7 +169,7 @@ printf '%s' '{"function":"adapter.count_flags","args":[255]}' | wasmtime run bui
 
 ## 証明書
 
-`decreases` を使うと、純粋な関数の再帰について終了性と事後条件を検証できます。次の関数は、各呼び出しで `n` が減り、戻り値が `n + acc` になることを証明します。
+`decreases` を使うと、再帰の終了性と事後条件を検証できます。スカラー、文字列、線形型を含む列挙型を引数や戻り値に使えます。エフェクトを使う場合は `Tcp` と `Entropy` に対応し、別々の呼び出しの結果を独立に扱います。次の関数は、各呼び出しで `n` が減り、戻り値が `n + acc` になることを証明します。
 
 ```amber
 module counted layer app;
@@ -405,6 +405,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 `stdlib` で `tls13_session` を選ぶと、証明書を固定した TLS 1.3 クライアントを組み立てられます。`start(secret, random, id, host, pin)` に新しい X25519 秘密入力と乱数、セッション ID、SNI、事前に取得した相手の DER 証明書の SHA-256 を渡します。`Initial(client, record)` のレコードを送信し、受信した各レコードを `handshake_step(client, record)` に渡します。`Reading(client)` で返る新しい状態を次の呼び出しに使い、`Connected(connection, record)` に達したら返されたクライアント側の Finished を送信してからアプリケーションデータへ進みます。
 
 `read_record(bytes, first, limit)` は TCP などで受け取ったバイト列から1件を切り出します。`send(connection, content)` と `receive(connection, record)` は線形の接続状態を受け取り、次に使う状態を返します。レコードは最大16,384バイトの平文を送れます。`Control(connection)` はチケット処理後の状態を返し、`Closed(record)` は相手の close_notify を受け取ったときに返信用のレコードを返します。`close(connection)` からも終了通知を生成できます。現在の接続プロファイルは X25519、ChaCha20-Poly1305、RSA-PSS/SHA-256、証明書の固定を使う初回クライアント接続です。 [RFC 8446 §4.4.4](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.4) · [RFC 8446 §6.1](https://www.rfc-editor.org/rfc/rfc8446.html#section-6.1)
+
+`stdlib` に `tls13_tcp` を指定すると、同じ TLS プロファイルで TCP 接続から暗号化通信まで実行できます。呼び出し元のレイヤーは `stdlib_io` に依存し、`Tcp` と `Entropy` を許可します。ネイティブ実行器または WASI Preview 3 で `--tcp MANIFEST --system-random` を指定し、`connect(endpoint, host, pin, budget)` に接続先 ID、SNI、証明書の SHA-256、処理できるレコード数の上限を渡します。
+
+`send(connection, content)` は最大16,384バイトの平文を1レコードで送り、`Ready(connection)` に次の状態を返します。`receive(connection, budget)` はチケットを処理し、平文を受け取ると `Data(connection, content)` を返します。認証済みの終了通知には返信してソケットを閉じます。`close(connection)` は終了通知を送信して閉じ、`abort(connection)` は直ちに TCP を閉じます。ハンドシェイクと受信の `budget` はそれぞれ 1〜512 です。`tcp_io.read_exact` と `tcp_io.write_all` を使うと、最大1 MiB の TCP データの部分読み書きを扱えます。
 
 `xxhash.xxh64(value)` と `xxhash.xxh64_seed(value, seed)` はバイト列の XXH64 を返します。seed を省略する場合は 0 です。`Word` は 0 以上 2⁶⁴ 未満の整数です。 [xxHash の XXH64 仕様](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md#xxh64-algorithm-description)
 

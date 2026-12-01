@@ -22,7 +22,7 @@ pub(super) struct Variant<'a> {
     fields: Vec<&'a Expr<'a>>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Shape {
     Scalar(Sort),
     Text,
@@ -33,7 +33,7 @@ pub(super) enum Shape {
     },
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct CaseShape {
     pub(super) tag: String,
     pub(super) fields: Vec<Rc<Shape>>,

@@ -278,3 +278,9 @@ fn abandon(client: Client) -> Bool effects {} {
     ServerFlight(pin, sni, prefix, handshake, outgoing, incoming, key, iv, sequence, messages) => true,
   };
 }
+
+fn discard(connection: Connection) -> Bool effects {} {
+  return match (connection) {
+    Traffic(key, iv, receive_key, receive_iv, sent, received, pending) => true,
+  };
+}

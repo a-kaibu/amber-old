@@ -4,12 +4,13 @@ use crate::ir::Answer;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Data {
     pub(super) shape: Rc<Shape>,
     pub(super) cases: Vec<Case>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Case {
     pub(super) tag: String,
     pub(super) fields: Vec<Value>,

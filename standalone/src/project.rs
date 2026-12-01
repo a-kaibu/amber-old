@@ -270,6 +270,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("deflate_huffman") {
         names.insert("zstd_bits");
     }
+    if names.contains("tls13_tcp") {
+        names.insert("byteorder");
+        names.insert("tcp_io");
+        names.insert("tls13_session");
+    }
     if names.contains("tls13_session") {
         names.insert("tls13_hello");
         names.insert("tls13_record");
@@ -379,6 +384,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("big") {
         names.insert("math");
     }
+    let needs_io_layer = names.contains("tcp_io");
     let modules = names
         .into_iter()
         .map(|name| match name {
@@ -415,6 +421,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "rsa" => Ok(include_bytes!("../../stdlib/rsa.amber").as_slice()),
             "sha256" => Ok(include_bytes!("../../stdlib/sha256.amber").as_slice()),
             "strings" => Ok(include_bytes!("../../stdlib/strings.amber").as_slice()),
+            "tcp_io" => Ok(include_bytes!("../../stdlib/tcp_io.amber").as_slice()),
             "tls13_auth" => Ok(include_bytes!("../../stdlib/tls13_auth.amber").as_slice()),
             "tls13_extensions" => {
                 Ok(include_bytes!("../../stdlib/tls13_extensions.amber").as_slice())
@@ -428,6 +435,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
                 Ok(include_bytes!("../../stdlib/tls13_server_flight.amber").as_slice())
             }
             "tls13_session" => Ok(include_bytes!("../../stdlib/tls13_session.amber").as_slice()),
+            "tls13_tcp" => Ok(include_bytes!("../../stdlib/tls13_tcp.amber").as_slice()),
             "tls13_traffic" => Ok(include_bytes!("../../stdlib/tls13_traffic.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
@@ -456,6 +464,23 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             });
         if !layer.depends_on.is_empty() || !layer.effects.is_empty() {
             return Err("E_POLICY: the standard library layer must be pure and independent".into());
+        }
+    }
+    if needs_io_layer {
+        let layer = policy
+            .layers
+            .entry("stdlib_io".to_owned())
+            .or_insert_with(|| Layer {
+                depends_on: vec!["stdlib".to_owned()],
+                effects: vec!["Entropy".to_owned(), "Tcp".to_owned()],
+            });
+        if layer.depends_on != ["stdlib"]
+            || layer.effects.len() != 2
+            || !["Entropy", "Tcp"]
+                .into_iter()
+                .all(|name| layer.effects.iter().any(|effect| effect == name))
+        {
+            return Err("E_POLICY: stdlib_io depends on stdlib and allows Entropy and Tcp".into());
         }
     }
     Ok(modules)

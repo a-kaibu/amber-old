@@ -223,7 +223,8 @@ fn core_call_types(ctx: Core, token: Token, actual: Token, key: String, argument
     let allowed = check_call_effects(ctx, token, effects_decl.code);
     let storage = has_word(effects_decl.code, "Storage");
     let initial = callee_storage(storage, params.state_after);
-    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, initial, ctx.schema, effects_decl.code, effect_site(ctx, token), initial, substitutions, ctx.portable, ctx.trace, ctx.measure);
+    let measure = call_measure(ctx, effects_decl.code);
+    let callee = new Core(source, ctx.declarations, params.bindings, step(ctx.call_depth), true, initial, ctx.schema, effects_decl.code, effect_site(ctx, token), initial, substitutions, ctx.portable, ctx.trace, measure);
     let pure = contract_context(callee, params.bindings, initial);
     if same(effects_decl.next.spelling, "decreases") {
         let checked = measured_signature(pure, id, formals.names, params.bindings, output.code, effects_decl.code);
@@ -239,6 +240,12 @@ fn core_call_types(ctx: Core, token: Token, actual: Token, key: String, argument
     let call = go_call(callee, key, formals, params, output.code, implementation);
     let resulting_state = call_state(storage, implementation.final_state, params.state_after);
     return new Term(call, value.smt, output.code, safe, params.argument_next, resulting_state, params.moves);
+}
+
+fn call_measure(ctx: Core, effects_code: String) -> String effects {} {
+  // Pure callees cannot call back into an effectful induction.
+  if (!same(ctx.capabilities, "") && same(effects_code, "")) { return ""; }
+  return ctx.measure;
 }
 
 fn go_call(ctx: Core, key: String, formals: TypeParameters, params: Parameters, kind: String, body: CheckedBody) -> String effects {} {

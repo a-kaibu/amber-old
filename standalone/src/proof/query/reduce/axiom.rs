@@ -9,7 +9,7 @@ pub(super) const MEASURED: &str = "amber_measured_";
 #[derive(Clone)]
 pub(super) struct Contract<'a> {
     pub(super) name: &'a str,
-    pub(super) binds: Vec<(&'a str, Type)>,
+    pub(super) binds: Vec<(&'a str, Expr<'a>)>,
     pub(super) relation: Rc<Expr<'a>>,
 }
 
@@ -45,14 +45,16 @@ pub(super) fn parse<'a>(formula: &Expr<'a>) -> Answer<Option<Contract<'a>>> {
             return Err("invalid contract binder".into());
         };
         let kind = Type::parse(annotation);
-        if !matches!(kind, Type::Scalar(_) | Type::Text)
+        let supported = matches!(kind, Type::Scalar(_) | Type::Text)
+            || (measured && kind == Type::Other);
+        if !supported
             || argument.name()? != *label
             || *label == RESULT
             || !seen.insert(*label)
         {
             return Err("proof trigger must list each contract binder in order".into());
         }
-        binds.push((*label, kind));
+        binds.push((*label, annotation.clone()));
     }
     let mut found = false;
     let relation = replace(relation, name, &binds, measured, &mut found)?;
@@ -69,7 +71,7 @@ pub(super) fn parse<'a>(formula: &Expr<'a>) -> Answer<Option<Contract<'a>>> {
 fn replace<'a>(
     expression: &Expr<'a>,
     function: &str,
-    binders: &[(&str, Type)],
+    binders: &[(&'a str, Expr<'a>)],
     measured: bool,
     found: &mut bool,
 ) -> Answer<Expr<'a>> {
@@ -80,7 +82,7 @@ fn replace<'a>(
                 || (!measured
                     && binders
                         .iter()
-                        .any(|(label, kind)| *label == *name && *kind == Type::Text))
+                        .any(|(label, layout)| *label == *name && Type::parse(layout) == Type::Text))
             {
                 return Err(
                     "foreign proof site and function can occur only in the checked application"

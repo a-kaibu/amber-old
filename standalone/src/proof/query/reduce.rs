@@ -65,9 +65,10 @@ impl Scalar {
 enum Key {
     Scalar(Scalar),
     Site(String),
+    Data(Rc<variant::Data>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Value {
     Scalar(Scalar),
     Text(Scalar),
@@ -123,12 +124,13 @@ impl Value {
         match self {
             Self::Scalar(value) | Self::Text(value) => Ok(Key::Scalar(value)),
             Self::Site(value) => Ok(Key::Site(value)),
-            _ => Err("symbolic proof arguments must be scalar".into()),
+            Self::Data(value) => Ok(Key::Data(value)),
+            _ => Err("unsupported symbolic proof argument".into()),
         }
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Array {
     Origin(String, Vec<Key>),
     Constant(Scalar),
@@ -138,7 +140,7 @@ enum Array {
 
 enum Declaration<'a> {
     Constant(Type, &'a Expr<'a>),
-    Function(Vec<Type>, Type, &'a Expr<'a>),
+    Function(&'a [Expr<'a>], Type, &'a Expr<'a>),
     Definition(Vec<(&'a str, Type)>, Type, &'a Expr<'a>),
 }
 
@@ -321,11 +323,7 @@ impl<'a> Lowering<'a> {
             }
             ("declare-fun", [name, Expr::List(args), result]) => self.declare(
                 name.name()?,
-                Declaration::Function(
-                    args.iter().map(Type::parse).collect(),
-                    Type::parse(result),
-                    result,
-                ),
+                Declaration::Function(args, Type::parse(result), result),
             ),
             ("define-fun", [name, Expr::List(args), result, body]) => {
                 let mut formals = Vec::with_capacity(args.len());
@@ -750,9 +748,16 @@ impl<'a> Lowering<'a> {
                     || !formals
                         .iter()
                         .zip(&args)
-                        .all(|(declared, value)| *declared == value.kind())
+                        .all(|(declared, value)| Type::parse(declared) == value.kind())
                 {
                     return Err(format!("unsupported proof arguments to {name}"));
+                }
+                for (layout, value) in formals.iter().zip(&args) {
+                    if value.kind() == Type::Other
+                        && self.data.shape(layout)? != value.shape()?
+                    {
+                        return Err(format!("mismatched proof argument layout to {name}"));
+                    }
                 }
                 let keys = args
                     .iter()
@@ -844,11 +849,11 @@ impl<'a> Lowering<'a> {
         let result = *result;
         let mut scope = Scope::new();
         let mut universal = Vec::new();
-        for &(name, kind) in &contract.binds {
-            if let Type::Scalar(sort) = kind {
+        for (name, layout) in &contract.binds {
+            if let Type::Scalar(sort) = Type::parse(layout) {
                 let (binder, value) = self.bind(sort);
                 universal.push(binder);
-                scope.insert(name, value);
+                scope.insert(*name, value);
             }
         }
         let (result, value) = self.bind(result);
@@ -1514,18 +1519,28 @@ fn equivalent_keys(left: &[Key], right: &[Key]) -> Answer<Option<Vec<String>>> {
                     return Ok(None);
                 }
             }
-            (Key::Scalar(a), Key::Scalar(b)) => {
-                let comparison = equality(a, b);
-                match comparison.code.as_str() {
-                    "true" => {}
-                    "false" => return Ok(None),
-                    _ => guards.push(comparison.code),
-                }
-            }
-            _ => return Err("mismatched proof function argument keys".into()),
+            _ => match equivalent_argument(left, right)?.code.as_str() {
+                "true" => {}
+                "false" => return Ok(None),
+                code => guards.push(code.to_owned()),
+            },
         }
     }
     Ok(Some(guards))
+}
+
+fn equivalent_argument(left: &Key, right: &Key) -> Answer<Scalar> {
+    match (left, right) {
+        (Key::Scalar(left), Key::Scalar(right)) => Ok(equality(left, right)),
+        (Key::Data(left), Key::Data(right)) if left.shape == right.shape => {
+            if left == right {
+                Ok(variant::boolean("true"))
+            } else {
+                variant::equality(left, right, &mut equal_values)
+            }
+        }
+        _ => Err("mismatched proof function argument keys".into()),
+    }
 }
 
 fn equality(left: &Scalar, right: &Scalar) -> Scalar {

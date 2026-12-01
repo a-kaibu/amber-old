@@ -1,0 +1,204 @@
+module tls13_tcp layer stdlib_io;
+
+enum Error { Entropy, ClientHello, Connect, Read, Write, Verify, Budget }
+linear enum Connection { Live(Int, tls13_session.Connection) }
+linear enum Open { Ready(Connection), Failed(Error) }
+linear enum Read { Data(Connection, String), Closed, Failed(Error) }
+
+private fn read_payload(endpoint: Int, header: String) -> Option<String> effects { Tcp }
+  decreases 33282;
+  requires text.length(header) == 5;
+{
+  let size = byteorder.decode_u16_be_at(header, 3);
+  return if (size > 16640) { Option::<String>.None }
+  else { match (tcp_io.read_exact(endpoint, size)) {
+      Some(payload) => Option::<String>.Some(header + payload),
+      None => Option::<String>.None,
+  } };
+}
+
+private fn read_wire(endpoint: Int) -> Option<String> effects { Tcp }
+  decreases 33283;
+{
+  return match (tcp_io.read_exact(endpoint, 5)) {
+    Some(header) => read_payload(endpoint, header),
+    None => Option::<String>.None,
+  };
+}
+
+private fn write_wire(endpoint: Int, record: String) -> Bool effects { Tcp }
+  decreases 33292;
+{
+  let count = text.length(record);
+  return 5 <= count && count <= 16645 && tcp_io.write_all(endpoint, record);
+}
+
+private fn failed_open(endpoint: Int, error: Error) -> Open effects { Tcp }
+  decreases 0;
+{
+  let closed = tcp.close(endpoint);
+  return Open.Failed(error);
+}
+
+private fn cancel_handshake(endpoint: Int, client: tls13_session.Client, error: Error) -> Open effects { Tcp }
+  decreases 1;
+{
+  let abandoned = tls13_session.abandon(client);
+  return failed_open(endpoint, error);
+}
+
+private fn send_wire(endpoint: Int, session: tls13_session.Connection, record: String) -> Open effects { Tcp }
+  decreases 33293;
+{
+  let sent = write_wire(endpoint, record);
+  return if (sent) { Open.Ready(Connection.Live(endpoint, session)) }
+  else { failed_write(endpoint, session) };
+}
+
+private fn failed_write(endpoint: Int, session: tls13_session.Connection) -> Open effects { Tcp }
+  decreases 1;
+{
+  let discarded = tls13_session.discard(session);
+  return failed_open(endpoint, Error.Write);
+}
+
+private fn handshake(endpoint: Int, client: tls13_session.Client, budget: Int) -> Open effects { Tcp }
+  decreases 33294 + budget;
+  requires 0 <= budget && budget <= 512;
+{
+  return if (budget == 0) { cancel_handshake(endpoint, client, Error.Budget) }
+  else { match (read_wire(endpoint)) {
+      Some(record) => match (tls13_session.handshake_step(client, record)) {
+        Reading(next) => handshake(endpoint, next, budget - 1),
+        Connected(session, response) => send_wire(endpoint, session, response),
+        Rejected => failed_open(endpoint, Error.Verify),
+      },
+      None => cancel_handshake(endpoint, client, Error.Read),
+  } };
+}
+
+private fn begin(endpoint: Int, client: tls13_session.Client, record: String, budget: Int) -> Open effects { Tcp }
+  decreases 33295 + budget;
+  requires 1 <= budget && budget <= 512;
+{
+  return if (!tcp.connect(endpoint)) { connection_refused(client) }
+  else { if (write_wire(endpoint, record)) { handshake(endpoint, client, budget) }
+    else { cancel_handshake(endpoint, client, Error.Write) }
+  };
+}
+
+private fn connection_refused(client: tls13_session.Client) -> Open effects {} {
+  let abandoned = tls13_session.abandon(client);
+  return Open.Failed(Error.Connect);
+}
+
+private fn from_entropy(endpoint: Int, host: String, pin: String, material: String, budget: Int) -> Open effects { Tcp }
+  decreases 33296 + budget;
+  requires 1 <= budget && budget <= 512;
+{
+  return if (text.length(material) != 96) { Open.Failed(Error.Entropy) }
+  else { match (tls13_session.start(text.slice(material, 0, 32), text.slice(material, 32, 64), text.slice(material, 64, 96), host, pin)) {
+      Initial(client, record) => begin(endpoint, client, record, budget),
+      Invalid => Open.Failed(Error.ClientHello),
+  } };
+}
+
+fn connect(endpoint: Int, host: String, pin: String, budget: Int) -> Open effects { Tcp, Entropy }
+  decreases 33297 + budget;
+  requires 1 <= budget && budget <= 512;
+{
+  return match (random.bytes(96)) {
+    Some(material) => from_entropy(endpoint, host, pin, material, budget),
+    None => Open.Failed(Error.Entropy),
+  };
+}
+
+private fn send_session(endpoint: Int, session: tls13_session.Connection, content: String) -> Open effects { Tcp }
+  decreases 33294;
+{
+  return match (tls13_session.send(session, content)) {
+    Sent(next, record) => send_wire(endpoint, next, record),
+    Failed => failed_open(endpoint, Error.Write),
+  };
+}
+
+fn send(connection: Connection, content: String) -> Open effects { Tcp }
+  decreases 33295;
+{
+  return match (connection) { Live(endpoint, session) => send_session(endpoint, session, content), };
+}
+
+private fn failed_read(endpoint: Int, error: Error) -> Read effects { Tcp }
+  decreases 0;
+{
+  let closed = tcp.close(endpoint);
+  return Read.Failed(error);
+}
+
+private fn cancel_read(endpoint: Int, session: tls13_session.Connection, error: Error) -> Read effects { Tcp }
+  decreases 1;
+{
+  let discarded = tls13_session.discard(session);
+  return failed_read(endpoint, error);
+}
+
+private fn finish_close(endpoint: Int, record: String) -> Read effects { Tcp }
+  decreases 33293;
+{
+  let replied = write_wire(endpoint, record);
+  let closed = tcp.close(endpoint);
+  return if (replied && closed) { Read.Closed } else { Read.Failed(Error.Write) };
+}
+
+private fn receive_session(endpoint: Int, session: tls13_session.Connection, budget: Int) -> Read effects { Tcp }
+  decreases 33294 + budget;
+  requires 0 <= budget && budget <= 512;
+{
+  return if (budget == 0) { cancel_read(endpoint, session, Error.Budget) }
+  else { match (read_wire(endpoint)) {
+      Some(record) => match (tls13_session.receive(session, record)) {
+        Data(next, content) => Read.Data(Connection.Live(endpoint, next), content),
+        Control(next) => receive_session(endpoint, next, budget - 1),
+        Closed(response) => finish_close(endpoint, response),
+        Failed => failed_read(endpoint, Error.Verify),
+      },
+      None => cancel_read(endpoint, session, Error.Read),
+  } };
+}
+
+fn receive(connection: Connection, budget: Int) -> Read effects { Tcp }
+  decreases 33295 + budget;
+  requires 1 <= budget && budget <= 512;
+{
+  return match (connection) { Live(endpoint, session) => receive_session(endpoint, session, budget), };
+}
+
+private fn close_session(endpoint: Int, session: tls13_session.Connection) -> Bool effects { Tcp }
+  decreases 33293;
+{
+  let sent = match (tls13_session.close(session)) {
+    Some(record) => write_wire(endpoint, record),
+    None => false,
+  };
+  let closed = tcp.close(endpoint);
+  return sent && closed;
+}
+
+fn close(connection: Connection) -> Bool effects { Tcp }
+  decreases 33294;
+{
+  return match (connection) { Live(endpoint, session) => close_session(endpoint, session), };
+}
+
+private fn abort_session(endpoint: Int, session: tls13_session.Connection) -> Bool effects { Tcp }
+  decreases 0;
+{
+  let discarded = tls13_session.discard(session);
+  return tcp.close(endpoint);
+}
+
+fn abort(connection: Connection) -> Bool effects { Tcp }
+  decreases 1;
+{
+  return match (connection) { Live(endpoint, session) => abort_session(endpoint, session), };
+}
