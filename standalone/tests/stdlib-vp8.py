@@ -102,12 +102,51 @@ def verify(command):
     assert request(command, "webp", webp[:20] + bytes([webp[20] | 2]) + webp[21:]) == refused("Unsupported")
 
 
+def verify_blocks(command):
+    header_fixtures = json.loads((fixtures / "headers.json").read_text())
+    references = json.loads((fixtures / "coefficients.json").read_text())
+    for name, expected in references.items():
+        container = (fixtures / name).read_bytes()
+        if name in header_fixtures:
+            first, length = header_fixtures[name]["payload"]
+        else:
+            first = 44  # IVF header followed by one 12-byte frame header.
+            length = int.from_bytes(container[32:36], "little")
+        coded = container[first:first + length]
+        w, h = (n & 16383 for n in struct.unpack_from("<HH", coded, 6))
+        grid = ok(request(command, "blocks", coded, w * h), "Coded")["values"]
+        width, height, columns, rows, mode_bytes, coefficient_bytes = grid
+        assert [width, height, columns, rows] == [w, h, (w + 15) // 16, (h + 15) // 16], name
+        count = columns * rows
+        modes, coefficients = binary(mode_bytes), binary(coefficient_bytes)
+        assert count == expected["records"]
+        assert len(modes) == 20 * count and len(coefficients) == 800 * count
+        assert hashlib.sha256(modes).hexdigest() == expected["mode_hash"], name
+        assert hashlib.sha256(coefficients).hexdigest() == expected["coefficient_hash"], name
+        assert sum(1 for mode in modes[2::20] if mode != 4) == expected["has_y2"]
+        assert sum(modes[1::20]) == expected["skipped"]
+        assert sum(1 for (coefficient,) in struct.iter_unpack("<h", coefficients) if coefficient) == expected["nonzero"]
+        assert request(command, "blocks", coded, w * h - 1) == refused("OutputLimit")
+
+    packed = (fixtures / "parts-1.ivf").read_bytes()[44:]
+    w, h, *_, end = header_fixtures["parts-1.ivf"]["frame"]
+    short_tokens = packed[:end + 1]
+    ok(request(command, "keyframe", short_tokens), "Frame")
+    assert request(command, "blocks", short_tokens, w * h) == refused("Malformed")
+    first_bit, *_ = header_fixtures["parts-1.ivf"]["modes"]["values"]
+    short_end = (first_bit + 7) // 8 + 1
+    tag = ((short_end - 10) * 32 + packed[0] % 32).to_bytes(3, "little")
+    short_modes = tag + packed[3:short_end] + packed[end:]
+    ok(request(command, "keyframe", short_modes), "Frame")
+    assert request(command, "blocks", short_modes, w * h) == refused("Malformed")
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-vp8-", dir="build") as scratch:
     work = Path(scratch).resolve().relative_to(Path.cwd())
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["webp_vp8"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["webp_vp8","vp8_blocks"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "video.amber").write_text("""module video layer app;
 
@@ -117,6 +156,12 @@ fn keyframe(data: String) -> Result<vp8.Keyframe, vp8.Error> effects {} {
 
 fn webp(data: String) -> Result<webp_vp8.Image, vp8.Error> effects {} {
   return webp_vp8.keyframe(data);
+}
+
+fn blocks(data: String, limit: Int) -> Result<vp8_blocks.Frame, vp8_blocks.Error> effects {}
+  requires limit >= 0;
+{
+  return vp8_blocks.decode(data, limit);
 }
 
 fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
@@ -136,5 +181,6 @@ fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
            "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix())
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         verify(command)
+        verify_blocks(command)
 
-print("Amber VP8 keyframe headers, probabilities and token ranges agree with the reference fixtures")
+print("Amber VP8 keyframe headers, prediction modes, and residual coefficients match reference fixtures")

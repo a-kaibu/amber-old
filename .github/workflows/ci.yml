@@ -91,7 +91,7 @@ jobs:
         run: python3 standalone/tests/stdlib-png.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Decode independent lossless WebP fixtures and color-cache codes
         run: python3 standalone/tests/stdlib-webp.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
-      - name: Read VP8 and lossy WebP frame headers on native and Preview 3
+      - name: Read VP8 headers, prediction modes and coefficients on native and Preview 3
         run: python3 standalone/tests/stdlib-vp8.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Check JPEG scan layouts and color conversion on native and Preview 3
         run: python3 standalone/tests/stdlib-jpeg.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm

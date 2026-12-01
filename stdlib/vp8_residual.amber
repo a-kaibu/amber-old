@@ -1,0 +1,130 @@
+module vp8_residual layer stdlib;
+
+enum Macroblock { Coefficients(String, String, String, vp8_bool.Reader), Invalid }
+enum Context { Edges(String, String) }
+enum Config { Coding(Int, String, Bool, Context) }
+
+fn clear() -> String effects {}
+  decreases 0;
+{
+  return "\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+}
+
+private fn entry(flags: String, index: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (index < 0 || index >= text.length(flags)) { 0 } else { text.byte(flags, index) };
+}
+
+private fn group(index: Int, flags: String, above: String, left: String, first: Int, width: Int, edge: Int) -> Int effects {}
+  decreases 1;
+  requires width > 0;
+{
+  let number = index - first;
+  let vertical = if (number < width) { entry(above, edge + number) } else { entry(flags, index - width) };
+  let horizontal = if (number % width == 0) { entry(left, edge + number / width) } else { entry(flags, index - 1) };
+  return vertical + horizontal;
+}
+
+private fn context(index: Int, flags: String, edges: Context) -> Int effects {}
+  decreases 2;
+{
+  return match (edges) {
+    Edges(above, left) => if (index == 0) { entry(above, 0) + entry(left, 0) }
+    else { if (index < 17) { group(index, flags, above, left, 1, 4, 1) }
+      else { if (index < 21) { group(index, flags, above, left, 17, 2, 5) }
+        else { group(index, flags, above, left, 21, 2, 7) } } },
+  };
+}
+
+private fn plane(index: Int, has_y2: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (index == 0) { 1 }
+  else { if (index >= 17) { 2 } else { if (has_y2) { 0 } else { 3 } } };
+}
+
+private fn bottom(flags: String, y2: String) -> String effects {}
+  decreases 0;
+  requires text.length(flags) == 25;
+{
+  return y2 + text.slice(flags, 13, 17) + text.slice(flags, 19, 21) + text.slice(flags, 23, 25);
+}
+
+private fn right(flags: String, y2: String) -> String effects {}
+  decreases 0;
+  requires text.length(flags) == 25;
+{
+  return y2 + text.slice(flags, 4, 5) + text.slice(flags, 8, 9) + text.slice(flags, 12, 13) + text.slice(flags, 16, 17)
+  + text.slice(flags, 18, 19) + text.slice(flags, 20, 21) + text.slice(flags, 22, 23) + text.slice(flags, 24, 25);
+}
+
+private fn finish(coefficients: String, flags: String, above: String, left: String, has_y2: Bool, reader: vp8_bool.Reader) -> Macroblock effects {}
+  decreases 1;
+  requires text.length(above) == 9 && text.length(left) == 9;
+{
+  // A macroblock without a Y2 block leaves each incoming Y2 context alone.
+  return if (text.length(coefficients) != 800 || text.length(flags) != 25) { Macroblock.Invalid }
+  else { Macroblock.Coefficients(coefficients,
+      bottom(flags, if (has_y2) { text.slice(flags, 0, 1) } else { text.slice(above, 0, 1) }),
+      right(flags, if (has_y2) { text.slice(flags, 0, 1) } else { text.slice(left, 0, 1) }), reader) };
+}
+
+private fn completed(coefficients: String, flags: String, config: Config, reader: vp8_bool.Reader) -> Macroblock effects {}
+  decreases 2;
+{
+  return match (config) {
+    Coding(end, probs, has_y2, edges) => match (edges) {
+      Edges(above, left) => if (text.length(above) != 9 || text.length(left) != 9) { Macroblock.Invalid }
+      else { finish(coefficients, flags, above, left, has_y2, reader) },
+    },
+  };
+}
+
+private fn append(data: String, config: Config, index: Int, coefficients: String, flags: String, decoded: vp8_token.Output) -> Macroblock effects {}
+  decreases 2 * (25 - index) + 141;
+  requires 0 <= index && index <= 25;
+{
+  return match (decoded) {
+    Coefficients(block, present, next) => scan(data, config, index, coefficients + block, flags + (if (present) { "\x01" } else { "\x00" }), next),
+    Invalid => Macroblock.Invalid,
+  };
+}
+
+private fn scan(data: String, config: Config, index: Int, coefficients: String, flags: String, reader: vp8_bool.Reader) -> Macroblock effects {}
+  decreases 2 * (25 - index) + 140;
+  requires 0 <= index && index <= 25;
+{
+  return if (index == 25) { completed(coefficients, flags, config, reader) }
+  else { match (config) {
+      Coding(end, probs, has_y2, edges) => append(data, config, index + 1, coefficients, flags,
+        vp8_token.read(data, end, reader, probs, plane(index, has_y2), context(index, flags, edges))),
+  } };
+}
+
+private fn empty(config: Config, reader: vp8_bool.Reader) -> Macroblock effects {}
+  decreases 3;
+{
+  let one = vp8_token.zero();
+  let two = one + one;
+  let four = two + two;
+  let eight = four + four;
+  let clear = clear();
+  return completed(eight + eight + eight + one, clear + clear + "\x00\x00\x00\x00\x00\x00\x00", config, reader);
+}
+
+private fn decode(data: String, config: Config, skip: Int, has_y2: Bool, reader: vp8_bool.Reader) -> Macroblock effects {}
+  decreases 191;
+{
+  return if (skip == 1) { empty(config, reader) }
+  else { if (has_y2) { scan(data, config, 0, "", "", reader) }
+    else { scan(data, config, 1, vp8_token.zero(), "\x00", reader) } };
+}
+
+fn read(data: String, end: Int, probabilities: String, mode: Int, skip: Int, above: String, left: String,
+  reader: vp8_bool.Reader) -> Macroblock effects {}
+  decreases 192;
+{
+  return if (mode < 0 || mode > 4 || skip < 0 || skip > 1 || text.length(above) != 9 || text.length(left) != 9) { Macroblock.Invalid }
+  else { decode(data, Config.Coding(end, probabilities, mode != 4, Context.Edges(above, left)), skip, mode != 4, reader) };
+}

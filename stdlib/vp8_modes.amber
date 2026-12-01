@@ -1,0 +1,282 @@
+module vp8_modes layer stdlib;
+
+enum Grid { Blocks(Int, Int, String), Invalid }
+enum Rows { Decoded(String, String, vp8_bool.Reader), Invalid }
+enum Columns { Decoded(String, String, vp8_bool.Reader), Invalid }
+enum Block { Decoded(String, String, vp8_bool.Reader), Invalid }
+enum Subblocks { Decoded(String, vp8_bool.Reader), Invalid }
+enum Config { Setup(Int, Int, Int, String, String) }
+
+// RFC 6386 section 11.5. The upper and left modes select nine tree probabilities.
+private fn weights() -> String effects {}
+  decreases 0;
+{
+  return "\xe7\x78\x30\x59\x73\x71\x78\x98\x70\x98\xb3\x40\x7e\xaa\x76\x2e\x46\x5f\xaf\x45\x8f\x50\x55\x52\x48\x9b\x67"
+  + "\x38\x3a\x0a\xab\xda\xbd\x11\x0d\x98\x90\x47\x0a\x26\xab\xd5\x90\x22\x1a\x72\x1a\x11\xa3\x2c\xc3\x15\x0a\xad"
+  + "\x79\x18\x50\xc3\x1a\x3e\x2c\x40\x55\xaa\x2e\x37\x13\x88\xa0\x21\xce\x47\x3f\x14\x08\x72\x72\xd0\x0c\x09\xe2"
+  + "\x51\x28\x0b\x60\xb6\x54\x1d\x10\x24\x86\xb7\x59\x89\x62\x65\x6a\xa5\x94\x48\xbb\x64\x82\x9d\x6f\x20\x4b\x50"
+  + "\x42\x66\xa7\x63\x4a\x3e\x28\xea\x80\x29\x35\x09\xb2\xf1\x8d\x1a\x08\x6b\x68\x4f\x0c\x1b\xd9\xff\x57\x11\x07"
+  + "\x4a\x2b\x1a\x92\x49\xa6\x31\x17\x9d\x41\x26\x69\xa0\x33\x34\x1f\x73\x80\x57\x44\x47\x2c\x72\x33\x0f\xba\x17"
+  + "\x2f\x29\x0e\x6e\xb6\xb7\x15\x11\xc2\x42\x2d\x19\x66\xc5\xbd\x17\x12\x16\x58\x58\x93\x96\x2a\x2e\x2d\xc4\xcd"
+  + "\x2b\x61\xb7\x75\x55\x26\x23\xb3\x3d\x27\x35\xc8\x57\x1a\x15\x2b\xe8\xab\x38\x22\x33\x68\x72\x66\x1d\x5d\x4d"
+  + "\x6b\x36\x20\x1a\x33\x01\x51\x2b\x1f\x27\x1c\x55\xab\x3a\xa5\x5a\x62\x40\x22\x16\x74\xce\x17\x22\x2b\xa6\x49"
+  + "\x44\x19\x6a\x16\x40\xab\x24\xe1\x72\x22\x13\x15\x66\x84\xbc\x10\x4c\x7c\x3e\x12\x4e\x5f\x55\x39\x32\x30\x33"
+  + "\xc1\x65\x23\x9f\xd7\x6f\x59\x2e\x6f\x3c\x94\x1f\xac\xdb\xe4\x15\x12\x6f\x70\x71\x4d\x55\xb3\xff\x26\x78\x72"
+  + "\x28\x2a\x01\xc4\xf5\xd1\x0a\x19\x6d\x64\x50\x08\x2b\x9a\x01\x33\x1a\x47\x58\x2b\x1d\x8c\xa6\xd5\x25\x2b\x9a"
+  + "\x3d\x3f\x1e\x9b\x43\x2d\x44\x01\xd1\x8e\x4e\x4e\x10\xff\x80\x22\xc5\xab\x29\x28\x05\x66\xd3\xb7\x04\x01\xdd"
+  + "\x33\x32\x11\xa8\xd1\xc0\x17\x19\x52\x7d\x62\x2a\x58\x68\x55\x75\xaf\x52\x5f\x54\x35\x59\x80\x64\x71\x65\x2d"
+  + "\x4b\x4f\x7b\x2f\x33\x80\x51\xab\x01\x39\x11\x05\x47\x66\x39\x35\x29\x31\x73\x15\x02\x0a\x66\xff\xa6\x17\x06"
+  + "\x26\x21\x0d\x79\x39\x49\x1a\x01\x55\x29\x0a\x43\x8a\x4d\x6e\x5a\x2f\x72\x65\x1d\x10\x0a\x55\x80\x65\xc4\x1a"
+  + "\x39\x12\x0a\x66\x66\xd5\x22\x14\x2b\x75\x14\x0f\x24\xa3\x80\x44\x01\x1a\x8a\x1f\x24\xab\x1b\xa6\x26\x2c\xe5"
+  + "\x43\x57\x3a\xa9\x52\x73\x1a\x3b\xb3\x3f\x3b\x5a\xb4\x3b\xa6\x5d\x49\x9a\x28\x28\x15\x74\x8f\xd1\x22\x27\xaf"
+  + "\x39\x2e\x16\x18\x80\x01\x36\x11\x25\x2f\x0f\x10\xb7\x22\xdf\x31\x2d\xb7\x2e\x11\x21\xb7\x06\x62\x0f\x20\xb7"
+  + "\x41\x20\x49\x73\x1c\x80\x17\x80\xcd\x28\x03\x09\x73\x33\xc0\x12\x06\xdf\x57\x25\x09\x73\x3b\x4d\x40\x15\x2f"
+  + "\x68\x37\x2c\xda\x09\x36\x35\x82\xe2\x40\x5a\x46\xcd\x28\x29\x17\x1a\x39\x36\x39\x70\xb8\x05\x29\x26\xa6\xd5"
+  + "\x1e\x22\x1a\x85\x98\x74\x0a\x20\x86\x4b\x20\x0c\x33\xc0\xff\xa0\x2b\x33\x27\x13\x35\xdd\x1a\x72\x20\x49\xff"
+  + "\x1f\x09\x41\xea\x02\x0f\x01\x76\x49\x58\x1f\x23\x43\x66\x55\x37\xba\x55\x38\x15\x17\x6f\x3b\xcd\x2d\x25\xc0"
+  + "\x37\x26\x46\x7c\x49\x66\x01\x22\x62\x66\x3d\x47\x25\x22\x35\x1f\xf3\xc0\x45\x3c\x47\x26\x49\x77\x1c\xde\x25"
+  + "\x44\x2d\x80\x22\x01\x2f\x0b\xf5\xab\x3e\x11\x13\x46\x92\x55\x37\x3e\x46\x4b\x0f\x09\x09\x40\xff\xb8\x77\x10"
+  + "\x25\x2b\x25\x9a\x64\xa3\x55\xa0\x01\x3f\x09\x5c\x88\x1c\x40\x20\xc9\x55\x56\x06\x1c\x05\x40\xff\x19\xf8\x01"
+  + "\x38\x08\x11\x84\x89\xff\x37\x74\x80\x3a\x0f\x14\x52\x87\x39\x1a\x79\x28\xa4\x32\x1f\x89\x9a\x85\x19\x23\xda"
+  + "\x33\x67\x2c\x83\x83\x7b\x1f\x06\x9e\x56\x28\x40\x87\x94\xe0\x2d\xb7\x80\x16\x1a\x11\x83\xf0\x9a\x0e\x01\xd1"
+  + "\x53\x0c\x0d\x36\xc0\xff\x44\x2f\x1c\x2d\x10\x15\x5b\x40\xde\x07\x01\xc5\x38\x15\x27\x9b\x3c\x8a\x17\x66\xd5"
+  + "\x55\x1a\x55\x55\x80\x80\x20\x92\xab\x12\x0b\x07\x3f\x90\xab\x04\x04\xf6\x23\x1b\x0a\x92\xae\xab\x0c\x1a\x80"
+  + "\xbe\x50\x23\x63\xb4\x50\x7e\x36\x2d\x55\x7e\x2f\x57\xb0\x33\x29\x14\x20\x65\x4b\x80\x8b\x76\x92\x74\x80\x55"
+  + "\x38\x29\x0f\xb0\xec\x55\x25\x09\x3e\x92\x24\x13\x1e\xab\xff\x61\x1b\x14\x47\x1e\x11\x77\x76\xff\x11\x12\x8a"
+  + "\x65\x26\x3c\x8a\x37\x46\x2b\x1a\x8e\x8a\x2d\x3d\x3e\xdb\x01\x51\xbc\x40\x20\x29\x14\x75\x97\x8e\x14\x15\xa3"
+  + "\x70\x13\x0c\x3d\xc3\x80\x30\x04\x18";
+}
+
+private fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+}
+
+private fn packed(modes: String, position: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (position < 0 || position >= text.length(modes)) { 0 }
+  else { text.byte(modes, position) };
+}
+
+private fn index(above: String, left: String, current: String, number: Int) -> Int effects {}
+  decreases 1;
+{
+  let vertical = if (number < 4) { packed(above, number + 12) } else { packed(current, number - 4) };
+  let horizontal = if (number % 4 == 0) { packed(left, number + 3) } else { packed(current, number - 1) };
+  return 90 * vertical + 9 * horizontal;
+}
+
+private fn continue_subblocks(data: String, end: Int, weights: String, above: String, left: String,
+  at_block: Int, current: String, value: vp8_bool.Read) -> Subblocks effects {}
+  decreases 2 * (16 - at_block) + 65;
+  requires 0 <= at_block && at_block <= 16;
+{
+  return match (value) {
+    Value(mode, next) => if (mode < 0 || mode > 9) { Subblocks.Invalid }
+    else { subblocks(data, end, weights, above, left, at_block, current + bytes.from_byte(mode), next) },
+    Invalid => Subblocks.Invalid,
+  };
+}
+
+private fn subblocks(data: String, end: Int, weights: String, above: String, left: String,
+  at_block: Int, current: String, reader: vp8_bool.Reader) -> Subblocks effects {}
+  decreases 2 * (16 - at_block) + 64;
+  requires 0 <= at_block && at_block <= 16;
+{
+  return if (at_block == 16) { Subblocks.Decoded(current, reader) }
+  else { continue_subblocks(data, end, weights, above, left, at_block + 1, current,
+      vp8_tree.read(data, end, reader, "\x80\x02\x81\x04\x82\x06\x08\x0c\x83\x0a\x85\x86\x84\x0e\x87\x10\x88\x89",
+        weights, index(above, left, current, at_block), 0)) };
+}
+
+private fn replicated(mode: Int) -> String effects {}
+  decreases 1;
+{
+  let sample = if (mode == 0) { "\x00" } else { if (mode == 1) { "\x02" } else { if (mode == 2) { "\x03" } else { "\x01" } } };
+  let pair = sample + sample;
+  let quad = pair + pair;
+  let half = quad + quad;
+  return half + half;
+}
+
+private fn block_values(segment: Int, skip: Int, y: Int, modes: String, value: vp8_bool.Read) -> Block effects {}
+  decreases 0;
+{
+  return match (value) {
+    Value(uv, next) => if (segment < 0 || segment > 3 || skip < 0 || skip > 1 || y < 0 || y > 4 || uv < 0 || uv > 3) {
+      Block.Invalid
+    } else { Block.Decoded(bytes.from_byte(segment) + bytes.from_byte(skip) + bytes.from_byte(y) + bytes.from_byte(uv) + modes, modes, next) },
+    Invalid => Block.Invalid,
+  };
+}
+
+private fn chroma(data: String, end: Int, segment: Int, skip: Int, y: Int, modes: String, next: vp8_bool.Reader) -> Block effects {}
+  decreases 62;
+{
+  return block_values(segment, skip, y, modes, vp8_tree.read(data, end, next, "\x80\x02\x81\x04\x82\x83", "\x8e\x72\xb7", 0, 0));
+}
+
+private fn with_subblocks(data: String, end: Int, segment: Int, skip: Int, parts: Subblocks) -> Block effects {}
+  decreases 63;
+{
+  return match (parts) {
+    Decoded(modes, next) => chroma(data, end, segment, skip, 4, modes, next),
+    Invalid => Block.Invalid,
+  };
+}
+
+private fn luma(data: String, end: Int, weights: String, above: String, left: String, segment: Int, skip: Int,
+  value: vp8_bool.Read) -> Block effects {}
+  decreases 98;
+{
+  return match (value) {
+    Value(y, next) => if (y == 4) { with_subblocks(data, end, segment, skip, subblocks(data, end, weights, above, left, 0, "", next)) }
+    else { chroma(data, end, segment, skip, y, replicated(y), next) },
+    Invalid => Block.Invalid,
+  };
+}
+
+private fn modes(data: String, end: Int, weights: String, above: String, left: String, segment: Int, skip: vp8_bool.Read) -> Block effects {}
+  decreases 99;
+{
+  return match (skip) {
+    Value(flag, next) => luma(data, end, weights, above, left, segment, flag,
+      vp8_tree.read(data, end, next, "\x84\x02\x04\x06\x80\x81\x82\x83", "\x91\x9c\xa3\x80", 0, 0)),
+    Invalid => Block.Invalid,
+  };
+}
+
+private fn after_segment(data: String, end: Int, weights: String, above: String, left: String, skip: Int, read: vp8_bool.Read) -> Block effects {}
+  decreases 100;
+{
+  return match (read) {
+    Value(segment, next) => modes(data, end, weights, above, left, segment,
+      if (skip < 0) { vp8_bool.Read.Value(0, next) } else { vp8_bool.read(data, end, next, skip) }),
+    Invalid => Block.Invalid,
+  };
+}
+
+private fn macroblock(data: String, config: Config, upper: String, left: String, reader: vp8_bool.Reader) -> Block effects {}
+  decreases 101;
+{
+  return match (config) {
+    Setup(end, columns, skip, tree, weights) => after_segment(data, end, weights, upper, left, skip,
+      if (text.length(tree) == 0) { vp8_bool.Read.Value(0, reader) }
+      else { vp8_tree.read(data, end, reader, "\x02\x04\x80\x81\x82\x83", tree, 0, 0) }),
+  };
+}
+
+private fn upper(row: String, column: Int) -> String effects {}
+  decreases 1;
+{
+  let first = 20 * column + 4;
+  return if (first < 0 || first + 16 > text.length(row)) { defaults() }
+  else { text.slice(row, first, first + 16) };
+}
+
+private fn one_block(parsed: Block) -> Columns effects {}
+  decreases 0;
+{
+  return match (parsed) {
+    Decoded(record, modes, next) => Columns.Decoded(record, modes, next),
+    Invalid => Columns.Invalid,
+  };
+}
+
+private fn join_columns(prefix: String, right: Columns) -> Columns effects {}
+  decreases 0;
+{
+  return match (right) {
+    Decoded(records, edge, next) => Columns.Decoded(prefix + records, edge, next),
+    Invalid => Columns.Invalid,
+  };
+}
+
+private fn column_right(data: String, config: Config, upper_row: String, column: Int, count: Int, parsed: Columns) -> Columns effects {}
+  decreases 2 * count + 104;
+  requires 1 <= count && count <= 1024;
+{
+  return match (parsed) {
+    Decoded(prefix, left, next) => join_columns(prefix, columns(data, config, upper_row, left, column, count, next)),
+    Invalid => Columns.Invalid,
+  };
+}
+
+private fn columns(data: String, config: Config, upper_row: String, left: String, column: Int, count: Int, reader: vp8_bool.Reader) -> Columns effects {}
+  decreases 2 * count + 103;
+  requires 1 <= count && count <= 1024;
+{
+  let half = count / 2;
+  return if (count == 1) { one_block(macroblock(data, config, upper(upper_row, column), left, reader)) }
+  else { column_right(data, config, upper_row, column + half, count - half,
+      columns(data, config, upper_row, left, column, half, reader)) };
+}
+
+private fn one_row(parsed: Columns) -> Rows effects {}
+  decreases 0;
+{
+  return match (parsed) {
+    Decoded(records, edge, next) => Rows.Decoded(records, records, next),
+    Invalid => Rows.Invalid,
+  };
+}
+
+private fn join_rows(prefix: String, right: Rows) -> Rows effects {}
+  decreases 0;
+{
+  return match (right) {
+    Decoded(records, bottom, next) => Rows.Decoded(prefix + records, bottom, next),
+    Invalid => Rows.Invalid,
+  };
+}
+
+private fn row_tail(data: String, config: Config, count: Int, parsed: Rows) -> Rows effects {}
+  decreases 2 * count + 2153;
+  requires 1 <= count && count <= 1024;
+{
+  return match (parsed) {
+    Decoded(prefix, above, next) => join_rows(prefix, rows(data, config, count, above, next)),
+    Invalid => Rows.Invalid,
+  };
+}
+
+private fn rows(data: String, config: Config, count: Int, above: String, reader: vp8_bool.Reader) -> Rows effects {}
+  decreases 2 * count + 2152;
+  requires 1 <= count && count <= 1024;
+{
+  let half = count / 2;
+  return if (count == 1) { match (config) {
+      Setup(end, width, skip, tree, weights) => if (width < 1 || width > 1024) { Rows.Invalid }
+      else { one_row(columns(data, config, above, defaults(), 0, width, reader)) },
+  } }
+  else { row_tail(data, config, count - half, rows(data, config, half, above, reader)) };
+}
+
+private fn tree(segment: vp8_control.Segment) -> String effects {}
+  decreases 0;
+{
+  return match (segment) {
+    Disabled => "",
+    Setup(update_map, absolute, offsets, probabilities) => if (update_map) { probabilities } else { "" },
+  };
+}
+
+private fn grid(columns: Int, height: Int, layout: Rows) -> Grid effects {}
+  decreases 0;
+{
+  return match (layout) {
+    Decoded(records, bottom, next) => Grid.Blocks(columns, height, records),
+    Invalid => Grid.Invalid,
+  };
+}
+
+fn read(data: String, end: Int, width: Int, height: Int, segment: vp8_control.Segment, skip: Int, reader: vp8_bool.Reader) -> Grid effects {}
+  decreases 4202;
+{
+  let cols = (width + 15) / 16;
+  let count = (height + 15) / 16;
+  return if (width < 1 || width > 16383 || height < 1 || height > 16383 || end < 10 || end > text.length(data)) { Grid.Invalid }
+  else { grid(cols, count, rows(data, Config.Setup(end, cols, skip, tree(segment), weights()), count, "", reader)) };
+}

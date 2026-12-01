@@ -1,0 +1,139 @@
+module vp8_token layer stdlib;
+
+enum Output { Coefficients(String, Bool, vp8_bool.Reader), Invalid }
+enum Block { Coding(Int, String, Int) }
+
+fn zero() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 32;
+{
+  return "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  + "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+}
+
+private fn continue_extra(data: String, end: Int, probabilities: String, offset: Int, value: Int, step: vp8_bool.Read) -> vp8_bool.Read effects {}
+  decreases 2 * (text.length(probabilities) - offset) + 13;
+  requires 0 <= offset && offset <= text.length(probabilities);
+{
+  return match (step) {
+    Value(bit, next) => extra(data, end, probabilities, offset, 2 * value + bit, next),
+    Invalid => vp8_bool.Read.Invalid,
+  };
+}
+
+private fn extra(data: String, end: Int, probs: String, offset: Int, value: Int, reader: vp8_bool.Reader) -> vp8_bool.Read effects {}
+  decreases 2 * (text.length(probs) - offset) + 12;
+  requires 0 <= offset && offset <= text.length(probs);
+{
+  return if (offset == text.length(probs)) { vp8_bool.Read.Value(value, reader) }
+  else { continue_extra(data, end, probs, offset + 1, value, vp8_bool.read(data, end, reader, text.byte(probs, offset))) };
+}
+
+private fn magnitude(data: String, end: Int, reader: vp8_bool.Reader, token: Int) -> vp8_bool.Read effects {}
+  decreases 36;
+{
+  return if (token <= 4) { vp8_bool.Read.Value(token, reader) }
+  else { if (token == 5) { extra(data, end, "\x9f", 0, 0, reader) }
+    else { if (token == 6) { extra(data, end, "\xa5\x91", 0, 0, reader) }
+      else { if (token == 7) { extra(data, end, "\xad\x94\x8c", 0, 0, reader) }
+        else { if (token == 8) { extra(data, end, "\xb0\x9b\x8c\x87", 0, 0, reader) }
+          else { if (token == 9) { extra(data, end, "\xb4\x9d\x8d\x86\x82", 0, 0, reader) }
+            else { extra(data, end, "\xfe\xfe\xf3\xe6\xc4\xb1\x99\x8c\x85\x82\x81", 0, 0, reader) } } } } } };
+}
+
+private fn base(token: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (token < 5 || token > 10) { 0 }
+  else { text.byte("\x05\x07\x0b\x13\x23\x43", token - 5) };
+}
+
+private fn signed(value: Int, sign: vp8_bool.Read) -> vp8_bool.Read effects {}
+  decreases 0;
+{
+  return match (sign) {
+    Value(bit, next) => vp8_bool.Read.Value(if (bit == 1) { -value } else { value }, next),
+    Invalid => vp8_bool.Read.Invalid,
+  };
+}
+
+private fn with_sign(data: String, end: Int, offset: Int, decoded: vp8_bool.Read) -> vp8_bool.Read effects {}
+  decreases 12;
+{
+  return match (decoded) {
+    Value(additional, next) => signed(offset + additional, vp8_bool.read(data, end, next, 128)),
+    Invalid => vp8_bool.Read.Invalid,
+  };
+}
+
+private fn token(data: String, end: Int, code: Int, reader: vp8_bool.Reader) -> vp8_bool.Read effects {}
+  decreases 37;
+{
+  return with_sign(data, end, base(code), magnitude(data, end, reader, code));
+}
+
+private fn word(value: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(value % 256) + bytes.from_byte((value / 256) % 256);
+}
+
+private fn eob(prefix: String, position: Int, nonzero: Bool, reader: vp8_bool.Reader) -> Output effects {}
+  decreases 1;
+  requires 0 <= position && position <= 16;
+{
+  return Output.Coefficients(prefix + text.slice(zero(), 2 * position, 32), nonzero, reader);
+}
+
+private fn append(data: String, block: Block, position: Int, prefix: String, decoded: vp8_bool.Read) -> Output effects {}
+  decreases 4 * (16 - position) + 67;
+  requires 0 <= position && position <= 16;
+{
+  return match (decoded) {
+    Value(value, next) => scan(data, block, position, if (value == 1 || value == -1) { 1 } else { 2 },
+      false, prefix + word(value), true, next),
+    Invalid => Output.Invalid,
+  };
+}
+
+private fn select(data: String, block: Block, position: Int, prefix: String, nonzero: Bool, decoded: vp8_bool.Read) -> Output effects {}
+  decreases 4 * (16 - position) + 65;
+  requires 0 <= position && position < 16;
+{
+  return match (decoded) {
+    Value(code, next) => if (code == 11) { eob(prefix, position, nonzero, next) }
+    else { if (code == 0) { scan(data, block, position + 1, 0, true, prefix + "\x00\x00", nonzero, next) }
+      else { match (block) {
+          Coding(end, probabilities, plane) => append(data, block, position + 1, prefix, token(data, end, code, next)),
+    } } },
+    Invalid => Output.Invalid,
+  };
+}
+
+private fn band(position: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= position && position < 16;
+{
+  return text.byte("\x00\x01\x02\x03\x06\x04\x05\x06\x06\x06\x06\x06\x06\x06\x06\x07", position);
+}
+
+private fn scan(data: String, block: Block, position: Int, context: Int, after_zero: Bool,
+  prefix: String, nonzero: Bool, reader: vp8_bool.Reader) -> Output effects {}
+  decreases 4 * (16 - position) + 66;
+  requires 0 <= position && position <= 16;
+{
+  return if (position == 16) { Output.Coefficients(prefix, nonzero, reader) }
+  else { match (block) {
+      Coding(end, probabilities, plane) => select(data, block, position, prefix, nonzero,
+        vp8_tree.read(data, end, reader, "\x8b\x02\x80\x04\x81\x06\x08\x0c\x82\x0a\x83\x84\x0e\x10\x85\x86\x12\x14\x87\x88\x89\x8a",
+          probabilities, 264 * plane + 33 * band(position) + 11 * context, if (after_zero) { 2 } else { 0 })),
+  } };
+}
+
+fn read(data: String, end: Int, reader: vp8_bool.Reader, probabilities: String, plane: Int, context: Int) -> Output effects {}
+  decreases 131;
+{
+  return if (plane < 0 || plane > 3 || context < 0 || context > 2 || text.length(probabilities) != 1056) { Output.Invalid }
+  else { scan(data, Block.Coding(end, probabilities, plane), if (plane == 0) { 1 } else { 0 }, context,
+      false, if (plane == 0) { "\x00\x00" } else { "" }, false, reader) };
+}

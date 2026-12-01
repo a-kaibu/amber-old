@@ -281,13 +281,27 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("riff") {
         names.insert("byteorder");
     }
+    if names.contains("vp8_blocks") {
+        names.insert("vp8");
+        names.insert("vp8_modes");
+        names.insert("vp8_residual");
+    }
+    if names.contains("vp8_residual") {
+        names.insert("vp8_token");
+    }
+    if names.contains("vp8_modes") {
+        names.insert("vp8_control");
+    }
+    if names.contains("vp8_modes") || names.contains("vp8_token") {
+        names.insert("vp8_tree");
+    }
     if names.contains("vp8") {
         names.insert("byteorder");
         names.insert("vp8_bool");
         names.insert("vp8_control");
         names.insert("vp8_prob");
     }
-    if names.contains("vp8_control") || names.contains("vp8_prob") {
+    if names.contains("vp8_control") || names.contains("vp8_prob") || names.contains("vp8_tree") {
         names.insert("vp8_bool");
     }
     if names.contains("mjpeg") {
@@ -659,9 +673,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "trace_io" => Ok(include_bytes!("../../stdlib/trace_io.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "vp8" => Ok(include_bytes!("../../stdlib/vp8.amber").as_slice()),
+            "vp8_blocks" => Ok(include_bytes!("../../stdlib/vp8_blocks.amber").as_slice()),
             "vp8_bool" => Ok(include_bytes!("../../stdlib/vp8_bool.amber").as_slice()),
             "vp8_control" => Ok(include_bytes!("../../stdlib/vp8_control.amber").as_slice()),
+            "vp8_modes" => Ok(include_bytes!("../../stdlib/vp8_modes.amber").as_slice()),
             "vp8_prob" => Ok(include_bytes!("../../stdlib/vp8_prob.amber").as_slice()),
+            "vp8_residual" => Ok(include_bytes!("../../stdlib/vp8_residual.amber").as_slice()),
+            "vp8_token" => Ok(include_bytes!("../../stdlib/vp8_token.amber").as_slice()),
+            "vp8_tree" => Ok(include_bytes!("../../stdlib/vp8_tree.amber").as_slice()),
             "webp" => Ok(include_bytes!("../../stdlib/webp.amber").as_slice()),
             "webp_entropy" => Ok(include_bytes!("../../stdlib/webp_entropy.amber").as_slice()),
             "webp_filters" => Ok(include_bytes!("../../stdlib/webp_filters.amber").as_slice()),

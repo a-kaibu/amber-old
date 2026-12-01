@@ -1,0 +1,249 @@
+module vp8_blocks layer stdlib;
+
+enum Error { Malformed, Unsupported, OutputLimit }
+enum Frame { Coded(Int, Int, Int, Int, String, String) }
+enum Layout { Grid(Int, vp8.Tokens, String, String) }
+enum Row { Span(Int, Int, String, String) }
+enum Columns { Decoded(String, String, String, vp8_bool.Reader), Invalid }
+enum Rows { Decoded(String, String, String), Invalid }
+
+private fn product(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+// Each partition keeps an independent bit cursor, range, and value.
+private fn stored(reader: vp8_bool.Reader) -> String effects {}
+  decreases 2;
+{
+  return match (reader) {
+    Cursor(position, width, value) => if (position < 0 || position >= 18446744073709551616 || width < 128 || width > 255
+      || value < 0 || value > 255) { "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" }
+    else { byteorder.encode_u64_le(position) + bytes.from_byte(width) + bytes.from_byte(value) },
+    Invalid => "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+  };
+}
+
+private fn restored(states: String, slot: Int) -> vp8_bool.Reader effects {}
+  decreases 2;
+  requires 0 <= slot && slot + 10 <= text.length(states);
+{
+  let width = text.byte(states, slot + 8);
+  return if (width == 0) { vp8_bool.Reader.Invalid }
+  else { vp8_bool.Reader.Cursor(byteorder.decode_u64_le_at(states, slot), width, text.byte(states, slot + 9)) };
+}
+
+private fn to_initial(data: String, extent: vp8.Extent) -> String effects {}
+  decreases 3;
+{
+  return match (extent) {
+    Range(first, size) => stored(vp8_bool.begin(data, first, first + size)),
+  };
+}
+
+private fn readers(data: String, parts: vp8.Tokens, index: Int, count: Int) -> Option<String> effects {}
+  decreases 2 * (count - index) + 7;
+  requires 0 <= index && index <= count;
+{
+  return if (index == count) { Option::<String>.Some("") }
+  else { match (vp8.token_range(parts, index)) {
+      Some(extent) => add_reader(to_initial(data, extent), readers(data, parts, index + 1, count)),
+      None => Option::<String>.None,
+  } };
+}
+
+private fn add_reader(prefix: String, later: Option<String>) -> Option<String> effects {}
+  decreases 0;
+{
+  return match (later) {
+    Some(rest) => Option::<String>.Some(prefix + rest),
+    None => Option::<String>.None,
+  };
+}
+
+private fn edge(above: String, column: Int) -> String effects {}
+  decreases 1;
+{
+  let first = 9 * column;
+  return if (first < 0 || first + 9 > text.length(above)) { vp8_residual.clear() }
+  else { text.slice(above, first, first + 9) };
+}
+
+private fn read_column(data: String, row: Row, above: String, left: String, column: Int, reader: vp8_bool.Reader) -> Columns effects {}
+  decreases 195;
+{
+  return match (row) {
+    Span(end, start, modes, probabilities) => member(data, end, start + 20 * column, modes, probabilities, edge(above, column), left, reader),
+  };
+}
+
+private fn member(data: String, end: Int, first: Int, modes: String, probabilities: String, above: String,
+  left: String, reader: vp8_bool.Reader) -> Columns effects {}
+  decreases 194;
+{
+  return if (first < 0 || first + 20 > text.length(modes)) { Columns.Invalid }
+  else { match (vp8_residual.read(data, end, probabilities, text.byte(modes, first + 2), text.byte(modes, first + 1), above, left, reader)) {
+      Coefficients(coefficients, lower, right, next) => Columns.Decoded(coefficients, lower, right, next),
+      Invalid => Columns.Invalid,
+  } };
+}
+
+private fn combine_columns(prefix: String, below: String, right: Columns) -> Columns effects {}
+  decreases 0;
+{
+  return match (right) {
+    Decoded(suffix, lower, edge, next) => Columns.Decoded(prefix + suffix, below + lower, edge, next),
+    Invalid => Columns.Invalid,
+  };
+}
+
+private fn more_columns(data: String, row: Row, above: String, column: Int, count: Int, left: Columns) -> Columns effects {}
+  decreases 2 * count + 201;
+  requires 1 <= count && count <= 1024;
+{
+  return match (left) {
+    Decoded(prefix, below, lateral, next) => combine_columns(prefix, below, columns(data, row, above, lateral, column, count, next)),
+    Invalid => Columns.Invalid,
+  };
+}
+
+private fn columns(data: String, row: Row, above: String, left: String, column: Int, count: Int, reader: vp8_bool.Reader) -> Columns effects {}
+  decreases 2 * count + 200;
+  requires 1 <= count && count <= 1024;
+{
+  let half = count / 2;
+  return if (count == 1) { read_column(data, row, above, left, column, reader) }
+  else { more_columns(data, row, above, column + half, count - half, columns(data, row, above, left, column, half, reader)) };
+}
+
+private fn row_output(states: String, slot: Int, decoded: Columns) -> Rows effects {}
+  decreases 3;
+  requires 0 <= slot && slot + 10 <= text.length(states);
+{
+  return match (decoded) {
+    Decoded(records, below, edge, next) => Rows.Decoded(records, below,
+      text.slice(states, 0, slot) + stored(next) + text.slice(states, slot + 10, text.length(states))),
+    Invalid => Rows.Invalid,
+  };
+}
+
+private fn row_range(data: String, layout: Layout, y: Int, above: String, states: String, slot: Int, extent: vp8.Extent) -> Rows effects {}
+  decreases 2250;
+{
+  return match (extent) {
+    Range(first, size) => match (layout) {
+      Grid(width, parts, modes, probabilities) =>
+      if (first < 0 || size < 0 || first + size > text.length(data) || slot < 0 || slot + 10 > text.length(states) || width < 1 || width > 1024) {
+        Rows.Invalid
+      } else { row_output(states, slot, columns(data, Row.Span(first + size, 20 * product(y, width), modes, probabilities),
+            above, vp8_residual.clear(), 0, width, restored(states, slot))) },
+    },
+  };
+}
+
+private fn row(data: String, layout: Layout, part: Int, y: Int, above: String, states: String) -> Rows effects {}
+  decreases 2251;
+{
+  return match (layout) {
+    Grid(width, parts, modes, probabilities) => match (vp8.token_range(parts, part)) {
+      Some(extent) => row_range(data, layout, y, above, states, part * 10, extent),
+      None => Rows.Invalid,
+    },
+  };
+}
+
+private fn combine_rows(prefix: String, right: Rows) -> Rows effects {}
+  decreases 0;
+{
+  return match (right) {
+    Decoded(records, bottom, states) => Rows.Decoded(prefix + records, bottom, states),
+    Invalid => Rows.Invalid,
+  };
+}
+
+private fn more_rows(data: String, layout: Layout, n: Int, y: Int, count: Int, left: Rows) -> Rows effects {}
+  decreases 2 * count + 2254;
+  requires 1 <= count && count <= 1024 && n > 0;
+{
+  return match (left) {
+    Decoded(prefix, above, states) => combine_rows(prefix, rows(data, layout, n, y, count, above, states)),
+    Invalid => Rows.Invalid,
+  };
+}
+
+private fn rows(data: String, layout: Layout, n: Int, y: Int, count: Int, above: String, states: String) -> Rows effects {}
+  decreases 2 * count + 2253;
+  requires 1 <= count && count <= 1024 && n > 0;
+{
+  let half = count / 2;
+  return if (count == 1) { row(data, layout, y % n, y, above, states) }
+  else { more_rows(data, layout, n, y + half, count - half, rows(data, layout, n, y, half, above, states)) };
+}
+
+private fn finish(width: Int, height: Int, cols: Int, lines: Int, modes: String, decoded: Rows) -> Result<Frame, Error> effects {}
+  decreases 0;
+{
+  return match (decoded) {
+    Decoded(coefficients, lower, states) => Result::<Frame, Error>.Ok(Frame.Coded(width, height, cols, lines, modes, coefficients)),
+    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn decode_rows(data: String, width: Int, height: Int, cols: Int, lines: Int, modes: String, n: Int,
+  layout: Layout, initial: Option<String>) -> Result<Frame, Error> effects {}
+  decreases 4303;
+  requires 1 <= lines && lines <= 1024 && n > 0;
+{
+  return match (initial) {
+    Some(states) => finish(width, height, cols, lines, modes, rows(data, layout, n, 0, lines, "", states)),
+    None => Result::<Frame, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn from_modes(data: String, width: Int, height: Int, parts: vp8.Tokens, probabilities: String,
+  modes_grid: vp8_modes.Grid) -> Result<Frame, Error> effects {}
+  decreases 4304;
+{
+  return match (modes_grid) {
+    Blocks(cols, lines, modes) => match (parts) {
+      Partitions(n, ranges) => if (n < 1 || n > 8 || lines < 1 || lines > 1024) { Result::<Frame, Error>.Err(Error.Malformed) }
+      else { decode_rows(data, width, height, cols, lines, modes, n,
+          Layout.Grid(cols, parts, modes, probabilities), readers(data, parts, 0, n)) },
+      Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+    },
+    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn controls(data: String, width: Int, height: Int, end: Int, parts: vp8.Tokens, coding: vp8.Coding) -> Result<Frame, Error> effects {}
+  decreases 4305;
+{
+  return match (coding) {
+    Header(clamp, segment, filtering, quantizer, refresh, probabilities, skip, reader) =>
+    from_modes(data, width, height, parts, probabilities, vp8_modes.read(data, end, width, height, segment, skip, reader)),
+  };
+}
+
+private fn bounded(data: String, header: vp8.Keyframe, pixel_limit: Int) -> Result<Frame, Error> effects {}
+  decreases 4306;
+{
+  return match (header) {
+    Frame(width, height, version, xs, ys, show, end, parts, coding) => if (product(width, height) > pixel_limit) {
+      Result::<Frame, Error>.Err(Error.OutputLimit)
+    } else { controls(data, width, height, end, parts, coding) },
+  };
+}
+
+fn decode(data: String, pixel_limit: Int) -> Result<Frame, Error> effects {}
+  decreases 4307;
+  requires pixel_limit >= 0;
+{
+  return match (vp8.keyframe(data)) {
+    Ok(header) => bounded(data, header, pixel_limit),
+    Err(error) => match (error) {
+      Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
+      Malformed => Result::<Frame, Error>.Err(Error.Malformed),
+    },
+  };
+}

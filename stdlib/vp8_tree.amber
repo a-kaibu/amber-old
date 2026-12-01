@@ -1,0 +1,40 @@
+module vp8_tree layer stdlib;
+
+// Even values select an internal node. Leaves are 128 plus the symbol.
+private fn select(data: String, end: Int, tree: String, probs: String, base: Int, node: Int, depth: Int,
+  read_value: vp8_bool.Read) -> vp8_bool.Read effects {}
+  decreases 3 * depth + 14;
+  requires 0 <= node && node + 2 <= text.length(tree) && depth >= 0;
+{
+  return match (read_value) {
+    Value(bit, next) => if (bit < 0 || bit > 1) { vp8_bool.Read.Invalid }
+    else { branch(data, end, tree, probs, base, text.byte(tree, node + bit), depth, next) },
+    Invalid => vp8_bool.Read.Invalid,
+  };
+}
+
+private fn branch(data: String, end: Int, tree: String, probs: String, base: Int, symbol: Int, depth: Int,
+  next: vp8_bool.Reader) -> vp8_bool.Read effects {}
+  decreases 3 * depth + 13;
+  requires depth >= 0;
+{
+  return if (symbol >= 128) { vp8_bool.Read.Value(symbol - 128, next) }
+  else { descend(data, end, tree, probs, base, symbol, depth, next) };
+}
+
+private fn descend(data: String, end: Int, tree: String, probs: String, base: Int, node: Int, depth: Int,
+  reader: vp8_bool.Reader) -> vp8_bool.Read effects {}
+  decreases 3 * depth + 12;
+  requires depth >= 0;
+{
+  let index = base + node / 2;
+  return if (depth == 0 || node < 0 || node + 2 > text.length(tree) || index < 0 || index >= text.length(probs)) {
+    vp8_bool.Read.Invalid
+  } else { select(data, end, tree, probs, base, node, depth - 1, vp8_bool.read(data, end, reader, text.byte(probs, index))) };
+}
+
+fn read(data: String, end: Int, reader: vp8_bool.Reader, tree: String, probs: String, base: Int, node: Int) -> vp8_bool.Read effects {}
+  decreases 61;
+{
+  return descend(data, end, tree, probs, base, node, 16, reader);
+}

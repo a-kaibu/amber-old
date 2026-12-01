@@ -1,0 +1,66 @@
+{
+  "parts-1.ivf": {
+    "mode_hash": "df4455bac8f4aeba368ea7ebf9d5f1c3b70b596a986fe90ba12af008f807725a",
+    "coefficient_hash": "54a88b67c18ace122c95d96bcd2a080180526268446e68cd697d8545de9866d9",
+    "nonzero": 1003,
+    "has_y2": 0,
+    "skipped": 0,
+    "records": 9
+  },
+  "parts-2.ivf": {
+    "mode_hash": "df4455bac8f4aeba368ea7ebf9d5f1c3b70b596a986fe90ba12af008f807725a",
+    "coefficient_hash": "54a88b67c18ace122c95d96bcd2a080180526268446e68cd697d8545de9866d9",
+    "nonzero": 1003,
+    "has_y2": 0,
+    "skipped": 0,
+    "records": 9
+  },
+  "parts-4.ivf": {
+    "mode_hash": "df4455bac8f4aeba368ea7ebf9d5f1c3b70b596a986fe90ba12af008f807725a",
+    "coefficient_hash": "54a88b67c18ace122c95d96bcd2a080180526268446e68cd697d8545de9866d9",
+    "nonzero": 1003,
+    "has_y2": 0,
+    "skipped": 0,
+    "records": 9
+  },
+  "parts-8.ivf": {
+    "mode_hash": "df4455bac8f4aeba368ea7ebf9d5f1c3b70b596a986fe90ba12af008f807725a",
+    "coefficient_hash": "54a88b67c18ace122c95d96bcd2a080180526268446e68cd697d8545de9866d9",
+    "nonzero": 1003,
+    "has_y2": 0,
+    "skipped": 0,
+    "records": 9
+  },
+  "odd.webp": {
+    "mode_hash": "09436a2198d1a2adc143a66a8c61801779ef3ad3759e89e13e176ac760dd48c2",
+    "coefficient_hash": "4d7b028d766bfbfb728fc5009242caea984553cd9c5109dc780895999e5980ea",
+    "nonzero": 500,
+    "has_y2": 0,
+    "skipped": 0,
+    "records": 4
+  },
+  "alpha.webp": {
+    "mode_hash": "b808791f4906b335d07f4d62515a66ca481d063aaed81ee75a4714684a36bf15",
+    "coefficient_hash": "b720bf532d23798cde912f2c0ce749a8e280ee951a783490abc86903a97803c7",
+    "nonzero": 584,
+    "has_y2": 0,
+    "skipped": 0,
+    "records": 4
+  },
+  "flat.ivf": {
+    "mode_hash": "2eee72d1e351f5c3c08218d34d49773788e1e0effb501348d7f8b59f35972883",
+    "coefficient_hash": "baa1665ed82af3f476451be22cc9ea7c95672318496750ab014f6e5551732e18",
+    "nonzero": 18,
+    "has_y2": 9,
+    "skipped": 7,
+    "records": 9
+  },
+  "mixed.ivf": {
+    "mode_hash": "58cf068b080d6bbd22cdef937a67ba4ddb9237f3d6e1d588121494b147ca1ce2",
+    "coefficient_hash": "e877bc598eacd2849608870be8650a0b3e12cc3b0c887b675df4f62e2cc57f76",
+    "nonzero": 1212,
+    "has_y2": 10,
+    "skipped": 7,
+    "records": 24
+  }
+}
