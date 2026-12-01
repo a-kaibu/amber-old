@@ -170,7 +170,7 @@ private fn same_byte(value: String, offset: Int, size: Int, code: Index<256>) ->
 }
 
 private fn encode_block(value: String, offset: Int, size: Int, last: Bool) -> String effects {}
-  decreases 524303;
+  decreases 524375;
   requires 0 <= offset && 0 <= size && size <= 131072;
   requires offset + size <= text.length(value);
 {
@@ -183,7 +183,7 @@ private fn encode_block(value: String, offset: Int, size: Int, last: Bool) -> St
 }
 
 private fn full_blocks(value: String, offset: Int, count: Int) -> String effects {}
-  decreases count + 524303;
+  decreases count + 524375;
   requires 0 <= offset && count >= 0 && offset + count * 131072 <= text.length(value);
 {
   let left = count / 2;
@@ -643,19 +643,19 @@ private fn write_match(value: String, start: Int, end: Int, source: Int, positio
 }
 
 private fn matched_block(value: String, start: Int, size: Int) -> Option<String> effects {}
-  decreases 524301;
+  decreases 524373;
   requires 0 <= start && 0 <= size && size <= 131072 && start + size <= text.length(value);
 {
   let end = start + size;
   return match (find_match(value, start, size)) {
     Prior(source, position, width) => if (start <= source && source < position && 16 <= width && position + width <= end) {
-      write_match(value, start, end, source, position, width)
+      choose_match(value, start, end, source, position, width)
     } else { Option::<String>.None },
   };
 }
 
 private fn normal_block(value: String, offset: Int, size: Int, flag: Int) -> String effects {}
-  decreases 524302;
+  decreases 524374;
   requires 0 <= offset && 0 <= size && size <= 131072 && offset + size <= text.length(value);
   requires 0 <= flag && flag <= 1;
 {
@@ -664,6 +664,91 @@ private fn normal_block(value: String, offset: Int, size: Int, flag: Int) -> Str
       little_endian(text.length(payload) * 8 + 4 + flag, 3) + payload
     } else { little_endian(size * 8 + flag, 3) + text.slice(value, offset, offset + size) },
     None => little_endian(size * 8 + flag, 3) + text.slice(value, offset, offset + size),
+  };
+}
+
+enum Matches { Gathered(Int, String, String, Int) }
+
+private fn command(literal: Int, distance: Int, matched: Int) -> String effects {}
+  decreases 5;
+  requires literal >= 0 && distance >= 0 && matched >= 0;
+{
+  return little_endian(literal, 4) + little_endian(distance, 4) + little_endian(matched, 4);
+}
+
+private fn gather(value: String, first: Int, end: Int, budget: Int) -> Matches effects {}
+  decreases 2 * budget + 524305;
+  requires 0 <= first && first <= end && end <= text.length(value) && end - first <= 131072;
+  requires budget >= 0;
+{
+  let half = budget / 2;
+  return if (budget == 0 || first == end) { Matches.Gathered(first, "", "", 0) }
+  else { if (budget == 1) { gather_one(value, first, end) }
+    else { match (gather(value, first, end, half)) {
+        Gathered(next, commands, literals, count) => if (first <= next && next <= end) {
+          gather_rest(value, next, end, budget - half, commands, literals, count)
+        } else { Matches.Gathered(-1, "", "", 0) },
+  } } };
+}
+
+private fn gather_one(value: String, first: Int, end: Int) -> Matches effects {}
+  decreases 524306;
+  requires 0 <= first && first <= end && end <= text.length(value) && end - first <= 131072;
+{
+  return if (end - first < 32) { Matches.Gathered(end, "", text.slice(value, first, end), 0) }
+  else { match (find_match(value, first, end - first)) {
+      Prior(anchor, position, width) => if (first <= anchor && anchor < position && 16 <= width && position + width <= end) {
+        Matches.Gathered(position + width, command(position - first, position - anchor, width), text.slice(value, first, position), 1)
+      } else { Matches.Gathered(end, "", text.slice(value, first, end), 0) },
+  } };
+}
+
+private fn gather_rest(value: String, first: Int, end: Int, budget: Int, commands: String, literals: String, count: Int) -> Matches effects {}
+  decreases 2 * budget + 524306;
+  requires 0 <= first && first <= end && end <= text.length(value) && end - first <= 131072;
+  requires budget >= 0;
+{
+  return match (gather(value, first, end, budget)) {
+    Gathered(next, following, suffix, added) => Matches.Gathered(next, commands + following, literals + suffix, count + added),
+  };
+}
+
+private fn encode_matches(value: String, start: Int, end: Int, anchor: Int, position: Int, width: Int) -> Option<String> effects {}
+  decreases 524371;
+  requires 0 <= start && start <= anchor && anchor < position && 16 <= width;
+  requires position + width <= end && end <= text.length(value) && end - start <= 131072;
+{
+  return match (gather(value, position + width, end, 32)) {
+    Gathered(next, commands, literals, count) => if (position + width <= next && next <= end && 1 <= count && count <= 32) {
+      encode_collected(command(position - start, position - anchor, width) + commands,
+        text.slice(value, start, position) + literals + text.slice(value, next, end), count + 1)
+    } else { Option::<String>.None },
+  };
+}
+
+private fn encode_collected(commands: String, literals: String, count: Int) -> Option<String> effects {}
+  decreases 131339;
+{
+  let size = text.length(literals);
+  return if (size > 131072) { Option::<String>.None }
+  else { match (zstd_sequences.predefined_sequences(commands, count)) {
+      Some(encoded) => Option::<String>.Some(literal_header(size) + literals + encoded),
+      None => Option::<String>.None,
+  } };
+}
+
+private fn choose_match(value: String, start: Int, end: Int, anchor: Int, position: Int, width: Int) -> Option<String> effects {}
+  decreases 524372;
+  requires 0 <= start && start <= anchor && anchor < position && 16 <= width;
+  requires position + width <= end && end <= text.length(value) && end - start <= 131072;
+{
+  let single = write_match(value, start, end, anchor, position, width);
+  return match (encode_matches(value, start, end, anchor, position, width)) {
+    Some(encoded) => match (single) {
+      Some(previous) => if (text.length(previous) <= text.length(encoded)) { single } else { Option::<String>.Some(encoded) },
+      None => Option::<String>.Some(encoded),
+    },
+    None => single,
   };
 }
 

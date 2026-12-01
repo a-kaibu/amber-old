@@ -378,6 +378,10 @@ private fn defaults(kind: Int, next: Int) -> Table effects {} {
     else { Table.Decode(6, match_table(), next) } };
 }
 
+fn predefined(kind: Int) -> String effects {} {
+  return if (kind == 0) { literal_table() } else { if (kind == 1) { offset_table() } else { match_table() } };
+}
+
 private fn count_limit(kind: Int) -> Int effects {} {
   return if (kind == 0) { 36 } else { if (kind == 1) { 32 } else { 53 } };
 }

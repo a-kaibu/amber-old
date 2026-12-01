@@ -68,10 +68,14 @@ def skippable(code, payload):
     return bytes((code, 0x2A, 0x4D, 0x18)) + len(payload).to_bytes(4, "little") + payload
 
 
-def block_kinds(frame):
+def blocks_offset(frame):
     flags = frame[4]
     content_width = (1 if flags & 32 else 0, 2, 4, 8)[flags >> 6]
-    cursor = 5 + int(not flags & 32) + (0, 1, 2, 4)[flags & 3] + content_width
+    return 5 + int(not flags & 32) + (0, 1, 2, 4)[flags & 3] + content_width
+
+
+def block_kinds(frame):
+    cursor = blocks_offset(frame)
     while cursor < len(frame):
         word = int.from_bytes(frame[cursor:cursor + 3], "little")
         kind = (word >> 1) & 3
@@ -79,6 +83,17 @@ def block_kinds(frame):
         cursor += 3 + (1 if kind == 1 else word >> 3)
         if word & 1:
             return
+
+
+def single_block_sequence_count(frame):
+    start = blocks_offset(frame)
+    assert frame[start] & 7 == 5
+    first = start + 3
+    assert frame[first] & 3 == 0
+    form = (frame[first] >> 2) & 3
+    width = 1 if form in (0, 2) else 2 if form == 1 else 3
+    literal_size = int.from_bytes(frame[first:first + width], "little") >> (3 if width == 1 else 4)
+    return frame[first + width + literal_size]
 
 
 def compressed_frames():
@@ -239,6 +254,17 @@ fn pack(value: String) -> String effects {}
         (rng.randbytes(131072), [0]),
         (b"\xff" * 131072, [1]),
     )
+    repeated_regions = (
+        (b"ab" * 100 + b"XYZ" * 90 + b"tail", 2),
+        (b"uvwx" * 80 + b"\xfb" * 80 + b"qwerty" * 40 + b"\0end", 3),
+        (b"".join(bytes([code]) * 80 for code in range(40)), 33),
+    )
+    ir_input, ir_sequences = repeated_regions[0]
+    ir_result = invoke(native, "run", project, "zstd.compress_checksummed",
+                       "--args", json.dumps([wire(ir_input)]))["result"]
+    ir_frame = bytes.fromhex(ir_result["bytes"])
+    assert single_block_sequence_count(ir_frame) == ir_sequences
+    assert reference("zstdDecompressSync", ir_frame) == ir_input
     first_frame, first_data = advanced_frames[1]
     second_frame, second_data = advanced_frames[2]
     first_skip = skippable(0x50, b"before")
@@ -296,6 +322,14 @@ fn pack(value: String) -> String effects {}
             assert list(block_kinds(frame)) == expected_kinds
             if expected_kinds != [0]:
                 assert len(frame) < len(value)
+            assert reference("zstdDecompressSync", frame) == value
+            assert call(host, "decompress", frame, len(value)) == tag("Ok", wire(value))
+        for value, count in repeated_regions:
+            frame = bytes.fromhex(call(host, "compress_checksummed", value)["bytes"])
+            assert single_block_sequence_count(frame) == count
+            if value == ir_input:
+                assert frame == ir_frame
+            assert len(frame) < len(value) // 4
             assert reference("zstdDecompressSync", frame) == value
             assert call(host, "decompress", frame, len(value)) == tag("Ok", wire(value))
         assert call(host, "decompress_with_dictionary", expired_dictionary_frame, small_dictionary, 4096) == tag("Err", "Malformed")

@@ -246,28 +246,44 @@ private fn read_sequence(value: String, first: Int, cursor: Int, literal: Int, m
 enum Encoding { Code(Int, Int, Int) }
 
 private fn find_code(codes: String, symbol: Int, value: Int) -> Option<Encoding> effects {}
-  decreases 2 * symbol + 2;
+  decreases 2 * symbol + 5;
   requires symbol >= -1;
 {
-  let first = 4 * symbol;
-  return if (symbol < 0 || first + 4 > text.length(codes)) { Option::<Encoding>.None }
-  else { choose_code(codes, symbol, value, first) };
+  let count = symbol + 1;
+  return if (4 * count > text.length(codes)) { Option::<Encoding>.None }
+  else { code_range(codes, 0, count, value) };
 }
 
-private fn choose_code(codes: String, symbol: Int, value: Int, first: Int) -> Option<Encoding> effects {}
-  decreases 2 * symbol + 1;
-  requires symbol >= 0 && 0 <= first && first + 4 <= text.length(codes);
+private fn code_range(codes: String, first: Int, count: Int, value: Int) -> Option<Encoding> effects {}
+  decreases 2 * count + 2;
+  requires first >= 0 && count >= 0 && 4 * (first + count) <= text.length(codes);
 {
-  let base = text.byte(codes, first + 1) + 256 * text.byte(codes, first + 2) + 65536 * text.byte(codes, first + 3);
-  return if (value < base) { find_code(codes, symbol - 1, value) }
-  else { Option::<Encoding>.Some(Encoding.Code(symbol, value - base, text.byte(codes, first))) };
+  let half = count / 2;
+  return if (count == 0) { Option::<Encoding>.None }
+  else { if (count == 1) { code_candidate(codes, first, value) }
+    else { match (code_range(codes, first + half, count - half, value)) {
+        Some(code) => Option::<Encoding>.Some(code),
+        None => code_range(codes, first, half, value),
+  } } };
+}
+
+private fn code_candidate(codes: String, symbol: Int, value: Int) -> Option<Encoding> effects {}
+  decreases 1;
+{
+  let start = 4 * symbol;
+  let base = text.byte(codes, start + 1) + 256 * text.byte(codes, start + 2) + 65536 * text.byte(codes, start + 3);
+  return if (value < base) { Option::<Encoding>.None }
+  else { Option::<Encoding>.Some(Encoding.Code(symbol, value - base, text.byte(codes, start))) };
 }
 
 private fn shift(value: Int, width: Int) -> Int effects {}
   decreases width;
-  requires 0 <= width && width <= 49;
+  requires 0 <= width && width <= 72;
+  ensures value <= 0 || result > 0;
 {
-  return if (width == 0) { value } else { shift(2 * value, width - 1) };
+  let half = width / 2;
+  return if (width == 0) { value }
+  else { if (width == 1) { 2 * value } else { shift(shift(value, half), width - half) } };
 }
 
 private fn offset_width(value: Int, count: Int) -> Int effects {}
@@ -279,7 +295,7 @@ private fn offset_width(value: Int, count: Int) -> Int effects {}
 
 private fn pack_bits(value: Int, count: Int) -> String effects {}
   decreases count;
-  requires 0 <= count && count <= 7;
+  requires 0 <= count && count <= 9;
 {
   return if (count == 0) { "" }
   else { bytes.from_byte(value % 256) + pack_bits(value / 256, count - 1) };
@@ -343,4 +359,200 @@ private fn explicit_offset(literal: Int, offset: Int, matched: Int) -> Option<St
   let width = offset_width(offset, 0);
   return if (width < 0 || width > 17) { Option::<String>.None }
   else { literal_code(literal, width, offset - shift(1, width), matched) };
+}
+
+enum Symbols { Codes(Int, Int, Int, Int, Int) }
+enum Transition { State(Int, Int, Int) }
+enum StepBits { Advance(Int, Int, Int, Int, Int) }
+enum Octets { Chunk(String, Int, Int) }
+enum Writer { Written(Int, Int, Int, String, Int, Int) }
+
+private fn symbols(literal: Int, distance: Int, matched: Int) -> Option<Symbols> effects {}
+  decreases 131080;
+{
+  return if (literal < 0 || literal >= 131072 || distance < 1 || distance > 131072 || matched < 3 || matched > 131072) {
+    Option::<Symbols>.None
+  } else { sequence_codes(literal, distance + 3, matched, offset_width(distance + 3, 0)) };
+}
+
+private fn sequence_codes(literal: Int, offset: Int, matched: Int, width: Int) -> Option<Symbols> effects {}
+  decreases 110;
+{
+  return if (width < 0 || width > 17) { Option::<Symbols>.None }
+  else { match (find_code(literal_codes(), 35, literal)) {
+      Some(literal_code) => match (find_code(match_codes(), 52, matched)) {
+        Some(match_code) => sequence_extras(literal_code, match_code, width, offset - shift(1, width)),
+        None => Option::<Symbols>.None,
+      },
+      None => Option::<Symbols>.None,
+  } };
+}
+
+private fn sequence_extras(literal: Encoding, matched: Encoding, offset_width: Int, offset_extra: Int) -> Option<Symbols> effects {}
+  decreases 50;
+{
+  return match (literal) {
+    Code(ll, literal_extra, literal_bits) => match (matched) {
+      Code(ml, match_extra, match_bits) => if (literal_bits >= 0 && match_bits >= 0 && offset_width >= 0
+        && literal_bits + match_bits + offset_width <= 49) {
+        pack_extras(ll, offset_width, ml, literal_extra, literal_bits, match_extra, match_bits, offset_extra)
+      } else { Option::<Symbols>.None },
+    },
+  };
+}
+
+private fn pack_extras(ll: Int, of: Int, ml: Int, literal: Int, ll_bits: Int, matched: Int, ml_bits: Int, offset: Int) -> Option<Symbols> effects {}
+  requires 0 <= ll_bits && 0 <= ml_bits && ll_bits + ml_bits <= 49;
+{
+  let value = literal + shift(matched, ll_bits) + shift(offset, ll_bits + ml_bits);
+  return Option::<Symbols>.Some(Symbols.Codes(ll, of, ml, value, ll_bits + ml_bits + of));
+}
+
+// Invert one decoding-table transition. The terminal sequence only needs a state with the requested symbol.
+private fn inverse(entries: String, symbol: Int, next: Int, slot: Int, count: Int) -> Option<Transition> effects {}
+  decreases 2 * count + 12;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { Option::<Transition>.None }
+  else { if (count == 1) { match (zstd_fse.entry(entries, slot)) {
+        Some(entry) => match (entry) {
+          Symbol(code, width, base) => test_state(symbol, next, slot, code, width, base),
+        },
+        None => Option::<Transition>.None,
+    } } else { match (inverse(entries, symbol, next, slot, half)) {
+        Some(found) => Option::<Transition>.Some(found),
+        None => inverse(entries, symbol, next, slot + half, count - half),
+  } } };
+}
+
+private fn test_state(symbol: Int, next: Int, slot: Int, code: Int, width: Int, base: Int) -> Option<Transition> effects {}
+  decreases 13;
+{
+  return if (code == symbol && next < 0) { Option::<Transition>.Some(Transition.State(slot, 0, 0)) }
+  else { if (code == symbol && 0 <= width && width <= 6 && base <= next && next < base + shift(1, width)) {
+      Option::<Transition>.Some(Transition.State(slot, width, next - base))
+    } else { Option::<Transition>.None } };
+}
+
+private fn row_bits(codes: Symbols, next_ll: Int, next_of: Int, next_ml: Int) -> Option<StepBits> effects {}
+  decreases 142;
+{
+  return match (codes) {
+    Codes(ll, of, ml, extra, width) => match (inverse(zstd_fse.predefined(0), ll, next_ll, 0, 64)) {
+      Some(left) => match (inverse(zstd_fse.predefined(1), of, next_of, 0, 32)) {
+        Some(offset) => match (inverse(zstd_fse.predefined(2), ml, next_ml, 0, 64)) {
+          Some(matched) => join_row(left, offset, matched, extra, width),
+          None => Option::<StepBits>.None,
+        },
+        None => Option::<StepBits>.None,
+      },
+      None => Option::<StepBits>.None,
+    },
+  };
+}
+
+private fn join_row(literal: Transition, offset: Transition, matched: Transition, extra: Int, bits: Int) -> Option<StepBits> effects {}
+  decreases 25;
+{
+  return match (offset) {
+    State(of, of_bits, of_extra) => match (matched) {
+      State(ml, ml_bits, ml_extra) => match (literal) {
+        State(ll, ll_bits, ll_extra) => if (0 <= of_bits && of_bits <= 5 && 0 <= ml_bits && ml_bits <= 6
+          && 0 <= ll_bits && ll_bits <= 6 && 0 <= bits && bits <= 49) {
+          Option::<StepBits>.Some(StepBits.Advance(ll, of, ml,
+              of_extra + shift(ml_extra, of_bits) + shift(ll_extra, of_bits + ml_bits) + shift(extra, of_bits + ml_bits + ll_bits),
+              of_bits + ml_bits + ll_bits + bits))
+        } else { Option::<StepBits>.None },
+      },
+    },
+  };
+}
+
+private fn push_bits(pending: Int, used: Int, value: Int, bits: Int) -> Octets effects {}
+  decreases 73;
+  requires 0 <= used && used <= 7 && 0 <= bits && bits <= 66;
+  ensures match (result) { Chunk(data, rest, width) => 0 <= width && width <= 7, };
+{
+  let merged = pending + shift(value, used);
+  let full = (used + bits) / 8;
+  return Octets.Chunk(pack_bits(merged, full), merged / shift(1, 8 * full), (used + bits) % 8);
+}
+
+private fn u32_at(value: String, first: Int) -> Int effects {} {
+  return text.byte(value, first) + 256 * text.byte(value, first + 1) + 65536 * text.byte(value, first + 2)
+  + 16777216 * text.byte(value, first + 3);
+}
+
+private fn write_rows(commands: String, first: Int, count: Int, writer: Writer) -> Option<Writer> effects {}
+  decreases 2 * count + 131081;
+  requires 0 <= first && 0 <= count && 12 * (first + count) <= text.length(commands);
+{
+  let half = count / 2;
+  return if (count == 0) { Option::<Writer>.Some(writer) }
+  else { if (count == 1) { encode_one(commands, 12 * first, writer) }
+    else { match (write_rows(commands, first + half, count - half, writer)) {
+        Some(next) => write_rows(commands, first, half, next),
+        None => Option::<Writer>.None,
+  } } };
+}
+
+private fn encode_one(commands: String, first: Int, writer: Writer) -> Option<Writer> effects {}
+  decreases 131082;
+{
+  return match (writer) {
+    Written(ll, of, ml, output, pending, used) => match (symbols(u32_at(commands, first), u32_at(commands, first + 4), u32_at(commands, first + 8))) {
+      Some(codes) => if (0 <= used && used <= 7) { write_row(output, pending, used, row_bits(codes, ll, of, ml)) }
+      else { Option::<Writer>.None },
+      None => Option::<Writer>.None,
+    },
+  };
+}
+
+private fn write_row(output: String, pending: Int, used: Int, row: Option<StepBits>) -> Option<Writer> effects {}
+  decreases 74;
+  requires 0 <= used && used <= 7;
+{
+  return match (row) {
+    Some(encoded) => match (encoded) {
+      Advance(ll, of, ml, value, bits) => if (bits < 0 || bits > 66) { Option::<Writer>.None }
+      else { match (push_bits(pending, used, value, bits)) {
+          Chunk(data, rest, width) => Option::<Writer>.Some(Writer.Written(ll, of, ml, output + data, rest, width)),
+      } },
+    },
+    None => Option::<Writer>.None,
+  };
+}
+
+private fn end_writer(writer: Writer, count: Int) -> Option<String> effects {}
+  decreases 75;
+{
+  return match (writer) {
+    Written(ll, of, ml, output, pending, used) => if (used < 0 || used > 7) { Option::<String>.None }
+    else { match (final_states(ll, of, ml, output, pending, used)) {
+        Some(stream) => Option::<String>.Some(bytes.from_byte(count % 256) + "\x00" + stream),
+        None => Option::<String>.None,
+    } },
+  };
+}
+
+private fn final_states(ll: Int, of: Int, ml: Int, output: String, pending: Int, used: Int) -> Option<String> effects {}
+  decreases 74;
+  requires 0 <= used && used <= 7;
+{
+  return if (ll < 0 || ll >= 64 || of < 0 || of >= 32 || ml < 0 || ml >= 64) { Option::<String>.None }
+  else { match (push_bits(pending, used, ml + 64 * of + 2048 * ll + 131072, 18)) {
+      Chunk(data, rest, width) => Option::<String>.Some(output + data + (if (width == 0) { "" } else { bytes.from_byte(rest % 256) })),
+  } };
+}
+
+// Input rows are literal count, explicit distance and match count, each as little-endian u32.
+fn predefined_sequences(commands: String, count: Int) -> Option<String> effects {}
+  decreases 131338;
+{
+  return if (count < 1 || count > 127 || 12 * count != text.length(commands)) { Option::<String>.None }
+  else { match (write_rows(commands, 0, count, Writer.Written(-1, -1, -1, "", 0, 0))) {
+      Some(writer) => end_writer(writer, count),
+      None => Option::<String>.None,
+  } };
 }

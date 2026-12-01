@@ -8,19 +8,18 @@ private fn wrap(value: Int) -> Int effects {}
   return value % 18446744073709551616;
 }
 
-private fn xor_bits(left: Int, right: Int, count: Int) -> Int effects {}
+private fn xor_bits(left: Int, right: Int, count: Int, scale: Int, value: Int) -> Int effects {}
   decreases count;
   requires count >= 0;
-  ensures result >= 0;
 {
-  return if (count == 0) { 0 }
-  else { (left + right) % 2 + 2 * xor_bits(left / 2, right / 2, count - 1) };
+  return if (count == 0) { value }
+  else { xor_bits(left / 2, right / 2, count - 1, 2 * scale, value + scale * ((left + right) % 2)) };
 }
 
 private fn xor_word(left: Int, right: Int) -> Int effects {}
   decreases 65;
 {
-  return wrap(xor_bits(left, right, 64));
+  return wrap(xor_bits(left, right, 64, 1, 0));
 }
 
 private fn rotate(value: Int, bits: Int) -> Int effects {}
