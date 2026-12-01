@@ -259,14 +259,38 @@ struct Event {
     arguments: Vec<String>,
 }
 
+#[derive(PartialEq, Eq)]
+struct EventKey<'a> {
+    kind: &'a EventKind,
+    position: TermKey,
+    guard: TermKey,
+    arguments: Vec<TermKey>,
+}
+
 impl Event {
-    fn key(&self, keys: &mut TermKeys) -> Answer<(&EventKind, Vec<TermKey>)> {
-        let values = [&self.position, &self.guard]
-            .into_iter()
-            .chain(&self.arguments)
-            .map(|value| keys.key(value))
-            .collect::<Answer<_>>()?;
-        Ok((&self.kind, values))
+    fn key(&self, keys: &mut TermKeys) -> Answer<EventKey<'_>> {
+        Ok(EventKey {
+            kind: &self.kind,
+            position: keys.key(&self.position)?,
+            guard: keys.key(&self.guard)?,
+            arguments: self
+                .arguments
+                .iter()
+                .map(|value| keys.key(value))
+                .collect::<Answer<_>>()?,
+        })
+    }
+
+    fn same_payload(&self, other: &Self, left: &EventKey<'_>, right: &EventKey<'_>) -> String {
+        if left.kind != right.kind || left.arguments.len() != right.arguments.len() {
+            return "false".into();
+        }
+        self.arguments
+            .iter()
+            .zip(&other.arguments)
+            .zip(left.arguments.iter().zip(&right.arguments))
+            .filter(|(_, (a, b))| a != b)
+            .fold("true".into(), |same, ((a, b), _)| and(&same, &equal(a, b)))
     }
 }
 
@@ -436,7 +460,8 @@ impl Trace {
     }
 
     pub(super) fn equivalence_conditions(&self, other: &Self) -> Answer<Vec<String>> {
-        let mut conditions = Vec::new();
+        let mut aligned = Vec::new();
+        let mut unmatched = Vec::new();
         let mut bytes = 0;
         let mut table = self.terms().0.borrow_mut();
         let [expected, proposed] = [self, other].map(|trace| {
@@ -457,31 +482,46 @@ impl Trace {
                 if candidates.contains(key) {
                     continue;
                 }
-                let mut any = "false".to_owned();
-                for candidate in right.events.iter().filter(|other| other.kind == event.kind) {
-                    let mut matching = and(
-                        &candidate.guard,
-                        &equal(&event.position, &candidate.position),
-                    );
-                    for (a, b) in event.arguments.iter().zip(&candidate.arguments) {
-                        matching = and(&matching, &equal(a, b));
+                let targets = right.events.iter().zip(candidates);
+                let (destination, same) = if let Some((candidate, other_key)) = targets
+                    .clone()
+                    .find(|(_, other)| key.position == other.position && key.guard == other.guard)
+                {
+                    // With the same guard and position, these are the only
+                    // active events at that position whenever the guard holds.
+                    (&mut aligned, event.same_payload(candidate, key, other_key))
+                } else {
+                    let mut any = "false".to_owned();
+                    for (candidate, other_key) in
+                        targets.filter(|(_, other)| other.kind == key.kind)
+                    {
+                        let position = if key.position == other_key.position {
+                            "true".into()
+                        } else {
+                            equal(&event.position, &candidate.position)
+                        };
+                        let matching = and(&candidate.guard, &position);
+                        let matching =
+                            and(&matching, &event.same_payload(candidate, key, other_key));
+                        any = bounded(or(&any, &matching))?;
+                        if any == "true" {
+                            break;
+                        }
                     }
-                    any = bounded(or(&any, &matching))?;
-                    if any == "true" {
-                        break;
-                    }
-                }
-                let condition = implies(&event.guard, &any);
+                    (&mut unmatched, any)
+                };
+                let condition = implies(&event.guard, &same);
                 bytes += condition.len();
                 if bytes > MAX_TRACE_BYTES {
                     return Err("Go trace equivalence formula exceeds the size limit".into());
                 }
                 if condition != "true" {
-                    conditions.push(condition);
+                    destination.push(condition);
                 }
             }
         }
-        Ok(conditions)
+        aligned.extend(unmatched);
+        Ok(aligned)
     }
 }
 

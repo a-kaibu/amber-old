@@ -17,7 +17,7 @@ def invoke(host, *args, error=None):
     run = subprocess.run(command, capture_output=True, env=environment, timeout=150)
     if error is not None:
         assert run.returncode != 0 and error in run.stderr, (command, run.stdout, run.stderr)
-        return None
+        return run.stderr
     assert run.returncode == 0, (command, run.stdout[:500], run.stderr[:2000])
     return json.loads(run.stdout) if run.stdout else None
 
@@ -173,6 +173,12 @@ with tempfile.TemporaryDirectory(prefix="go-scheduled-values-", dir="build") as 
         code.replace(payload, payload.replace("a_value", 'amber.Add(a_value, amber.Integer("1"))')),
         encoding="utf-8",
     )
-    invoke(native, "validate-go", project, candidate, "--strict", error=b"_work_transfer")
+    native_model = invoke(native, "validate-go", project, candidate, "--strict", error=b"E_GO_EQUIVALENCE:")
+    wasi_model = invoke(wasi, "validate-go", project, candidate, "--strict", error=b"E_GO_EQUIVALENCE:")
+    # Windows and WASI may use different line endings.
+    assert native_model.splitlines() == wasi_model.splitlines()
+    assert b"_work_transfer" in native_model and b"sat" in native_model.splitlines()
+    for argument in (b"a_base", b"a_value"):
+        assert b"(define-fun " + argument + b" () Int " in native_model
 
-    print("typed parallel results and atomic, task, and channel traces agree on native and Preview 3")
+    print("typed parallel traces and channel counterexamples agree on native and Preview 3")

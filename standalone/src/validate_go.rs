@@ -187,7 +187,15 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
             }
         };
         let mut unsupported = None;
+        let mut expansion_error = None;
         for query in obligations.queries() {
+            let query = match query {
+                Ok(query) => query,
+                Err(error) => {
+                    expansion_error.get_or_insert(error);
+                    continue;
+                }
+            };
             match solver::solve(query.as_bytes()) {
                 Ok(answer) if answer.starts_with(b"unsat\n") => {}
                 Ok(answer) if answer.starts_with(b"sat\n") => {
@@ -212,6 +220,14 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
                     unsupported.get_or_insert(error);
                 }
             }
+        }
+        if let Some(error) = expansion_error {
+            if expected.bodies[name.as_str()] != proposed.bodies[name.as_str()] {
+                return Err(format!(
+                    "E_GO_UNVERIFIED: invalid changed body of {name}: {error}"
+                ));
+            }
+            unsupported = Some(error);
         }
         if let Some(error) = unsupported {
             unverified.insert(name, error);
@@ -334,14 +350,14 @@ fn compare(
 
 struct Obligations {
     prefix: String,
-    conditions: Vec<String>,
+    conditions: Vec<Answer<String>>,
 }
 
 impl Obligations {
-    fn queries(self) -> impl Iterator<Item = String> {
+    fn queries(self) -> impl Iterator<Item = Answer<String>> {
         self.conditions
             .into_iter()
-            .map(move |term| format!("{}{term})))\n(check-sat)\n", self.prefix))
+            .map(move |term| term.map(|term| format!("{}{term})))\n(check-sat)\n", self.prefix)))
     }
 }
 
@@ -387,16 +403,17 @@ fn obligations(
     let conditions = conditions
         .into_iter()
         .filter(|term| term != "true")
-        .collect::<Vec<_>>();
-    if let Some((_, terms)) = environment {
-        for term in &conditions {
-            terms.check_expansion(
-                [assumptions.as_str(), surroundings, term]
-                    .into_iter()
-                    .chain(used.contracts.iter().map(String::as_str)),
-            )?;
-        }
-    }
+        .map(|term| {
+            if let Some((_, terms)) = environment {
+                terms.check_expansion(
+                    [assumptions.as_str(), surroundings, term.as_str()]
+                        .into_iter()
+                        .chain(used.contracts.iter().map(String::as_str)),
+                )?;
+            }
+            Ok(term)
+        })
+        .collect();
     write!(header, "(assert (and {assumptions} {surroundings} (not ")
         .map_err(|error| error.to_string())?;
     Ok(Obligations {
