@@ -1,3 +1,4 @@
+import base64
 import json
 import math
 import os
@@ -7,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
 amber, wasmtime, component = (str(Path(arg).resolve()) for arg in sys.argv[1:])
@@ -37,6 +39,16 @@ def encode(host, width, height, components, pixels, quality=None):
         reply = call(host, "encode_quality", width, height, components, pixels, quality)
     assert reply["tag"] == "Ok", reply
     return bytes.fromhex(reply["values"][0]["bytes"])
+
+
+def decode_amber(host, image, limit):
+    args = [{"bytes": image.hex()}, limit]
+    request = json.dumps({"function": "picture.decode", "args": args}).encode()
+    return json.loads(invoke(host, request=request))
+
+
+def octets(wire):
+    return bytes.fromhex(wire["bytes"]) if isinstance(wire, dict) else wire.encode()
 
 
 def read_huffman(payload, tables):
@@ -225,6 +237,15 @@ def exercise(hosts):
         assert size == (width, height, 3)
         errors.append(sum(abs(a - b) for a, b in zip(pixels, gradient)) / len(gradient))
     assert errors[2] < errors[1] < errors[0] < 8 and errors[2] < 2, errors
+    for host in hosts:
+        image = encode(host, width, height, 3, gradient, 85)
+        result = decode_amber(host, image, width * height)
+        assert result["tag"] == "Ok"
+        *dimensions, wire = result["values"][0]["values"]
+        assert dimensions == [width, height, 3]
+        _, expected, _ = decode(image)
+        actual = octets(wire)
+        assert len(actual) == len(expected) and max(abs(a - b) for a, b in zip(actual, expected)) <= 4
 
     noise = random.Random(8).randbytes(31 * 25)
     for host in hosts:
@@ -238,6 +259,80 @@ def exercise(hosts):
             assert call(host, "encode_quality", 1, 1, 1, b"A", quality) == {
                 "tag": "Err", "values": ["InvalidQuality"]
             }
+
+
+# ImageMagick produced these fixtures with independent Huffman and quantization tables.
+# The color files use one MCU per restart interval.
+external_samples = [
+    ('gray', (15, 11, 1),
+     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEP"
+     "ERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/wAALCAALAA8BAREA/8QAFgABAQEAAAAA"
+     "AAAAAAAAAAAAAAYI/8QAHBAAAQMFAAAAAAAAAAAAAAAAAAMFFRdUZJGi/9oACAEBAAA/AL2uuZ0K"
+     "65nRgWadL1XYmnS9V2f/2Q==",
+     "eNr7/x8FPEcFZ1DBFlQwExU0oIJUVOCLCkxQgQQqYEYFAGDzUoE=",
+    ),
+    ('rgb444', (31, 21, 3),
+     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkI"
+     "CQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQ"
+     "EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAAVAB8DAREA"
+     "AhEBAxEB/8QAFgAAAwAAAAAAAAAAAAAAAAAABgcI/8QAGxAAAgEFAAAAAAAAAAAAAAAAABahAQRR"
+     "U2P/xAAWAQADAAAAAAAAAAAAAAAAAAAEBQb/xAAZEQEBAAMBAAAAAAAAAAAAAAAAFAECE2H/3QAE"
+     "AAH/2gAMAwEAAhEDEQA/AJKQ+MDKkFP4/9CSkPjAypBT+P/RkpD4wMqQU/j/0pKQ+MDKkFP4/9MY"
+     "Q6aYAKjGZ//UGEOmmACoxmf/1RhDppgAqMZn/9YYQ6aYAKjGZ//XbS1YYgk+uyr5Yf/QbS1YYgk+"
+     "uyr5Yf/RbS1YYgk+uyr5Yf/SbS1YYgk+uyr5Yf/Z",
+     "eNoT17AQpxlS1LOnHdIydqIdMrJypx2ydPKmHXJw96Ud8vINoh0KDgqnHYqNjKIdSkmIpx3KS0um"
+     "HSrNSaUdqi/KpB3qqMimHZpQV0A7NL2llHZoYVcF7dCqibW0Q5tmNNIO7ZrXRjt0aEkX7RAAjrsQ"
+     "gQ==",
+    ),
+    ('rgb422', (31, 21, 3),
+     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkI"
+     "CQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQ"
+     "EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAAVAB8DASEA"
+     "AhEBAxEB/8QAFwABAAMAAAAAAAAAAAAAAAAAAAYHCP/EABsQAAIBBQAAAAAAAAAAAAAAAAAWoQEE"
+     "UVNj/8QAFgEAAwAAAAAAAAAAAAAAAAAABAUG/8QAGREBAQADAQAAAAAAAAAAAAAAABQBAhNh/90A"
+     "BAAB/9oADAMBAAIRAxEAPwDJSHxgIfGBlSCn8f/QyUh8YCHxgZUgp/H/0Ywh00wEOmmACoxmf//S"
+     "jCHTTAQ6aYAKjGZ//9O2lqwxAWrDEEn12VfLD//UtpasMQFqwxBJ9dlXyw//2Q==",
+     "eNoT17AQpxlS1LOnHdIydqIdMrJypx2ydPKmHXJw96Ud8vINoh0KDgqnHYqNjKIdSkmIpx3KS0um"
+     "HSrNSaUdqi/KpB3qqMimHZpQV0A7NL2llHZoYVcF7dCqibW0Q5tmNNIO7ZrXRjt0aEkX7RAAjrsQ"
+     "gQ==",
+    ),
+    ('rgb420', (31, 21, 3),
+     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkI"
+     "CQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQ"
+     "EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAAVAB8DASIA"
+     "AhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAgH/8QAGxAAAgEFAAAAAAAAAAAAAAAAABahAQRR"
+     "U2P/xAAVAQEBAAAAAAAAAAAAAAAAAAACBv/EABkRAAEFAAAAAAAAAAAAAAAAAAACEhVRYf/dAAQA"
+     "Af/aAAwDAQACEQMRAD8AkpD4wEPjBRyHTTAQ6aYFJ6KOw//QkpD4wEPjBRyHTTAQ6aYFJ6KOw//R"
+     "1pasMQFqwxABIvVZXMTR/9LWlqwxAWrDEAEi9VlcxNH/2Q==",
+     "eNqTULeSoBlS1LOnHdIwcaEdMrJypx2ycvSmHXJ286Ud8vENoh0KCQoPDg6lERkbERMdGUUjMjU+"
+     "PiUhnkZkXlpKTnoKjcjSnHTaofqiLNqhjvJc2qEJdUW0QzObS6e3lNKIXNhVtaC7ikbkqom1tEOb"
+     "pjfRDu2Z27FrXhuNyMOLew4t6aIRCQCU+BK1",
+    ),
+]
+
+
+def exercise_external(hosts):
+    for name, shape, jpeg, samples in external_samples:
+        image = base64.b64decode(jpeg)
+        expected = zlib.decompress(base64.b64decode(samples))
+        limit = shape[0] * shape[1]
+        answers = [decode_amber(host, image, limit) for host in hosts]
+        assert answers[0] == answers[1] and answers[0]["tag"] == "Ok", (name, answers)
+        tile = answers[0]["values"][0]
+        *dimensions, wire = tile["values"]
+        actual = octets(wire)
+        assert tile["tag"] == "Pixels" and dimensions == list(shape) and len(actual) == len(expected)
+        error = [abs(a - b) for a, b in zip(actual, expected)]
+        assert max(error) <= 12 and sum(error) / len(error) <= 4, (name, max(error))
+        for host in hosts:
+            assert decode_amber(host, image, limit - 1) == {"tag": "Err", "values": ["OutputLimit"]}
+            assert decode_amber(host, image[:-2], limit) == {"tag": "Err", "values": ["Malformed"]}
+            if b"\xff\xd0" in image:
+                changed = image.replace(b"\xff\xd0", b"\xff\xd2", 1)
+                assert decode_amber(host, changed, limit) == {"tag": "Err", "values": ["Malformed"]}
+    progressive = image.replace(b"\xff\xc0", b"\xff\xc2", 1)
+    for host in hosts:
+        assert decode_amber(host, progressive, limit) == {"tag": "Err", "values": ["Unsupported"]}
 
 
 with tempfile.TemporaryDirectory(prefix="stdlib-jpeg-", dir="build") as scratch:
@@ -254,12 +349,19 @@ fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<St
 fn encode_quality(width: Int, height: Int, components: Int, pixels: String, quality: Int) -> Result<String, jpeg.Error> effects {} {
   return jpeg.encode_quality(width, height, components, pixels, quality);
 }
+fn decode(value: String, limit: Int) -> Result<jpeg.Image, jpeg.DecodeError> effects {}
+  requires limit >= 0;
+{
+  return jpeg.decode(value, limit);
+}
 """)
     machine = work / ("jpeg.exe" if windows else "jpeg")
     guest = work / "jpeg.wasm"
     cache = work / "proof-cache"
     invoke(native, "build", project, "--cache", cache, "--aot", "--target", target, "-o", machine)
     invoke(wasi, "build", project, "--cache", cache, "--aot", "--target", "wasm32-wasip3", "-o", guest)
-    exercise(([str(machine)], [wasmtime, "run", "--dir", ".", str(guest)]))
+    hosts = ([str(machine)], [wasmtime, "run", "--dir", ".", str(guest)])
+    exercise(hosts)
+    exercise_external(hosts)
 
-print("Native and Preview 3 write identical baseline JPEG decoded by the independent reference")
+print("Native and Preview 3 agree on baseline JPEG encoding, external decoding and restart markers")

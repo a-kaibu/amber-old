@@ -1,0 +1,257 @@
+module jpeg_decode layer stdlib;
+
+enum Error { Malformed, Unsupported, OutputLimit }
+enum Image { Pixels(Int, Int, Int, String) }
+enum Components { Planes(jpeg_headers.Plane, jpeg_headers.Plane, jpeg_headers.Plane) }
+enum Grid { Shape(Int, Int, Int, Int, Int) }
+enum Samples { Planar(String, Int, Int, String, Int, Int, String) }
+enum Previous { Dc(Int, Int, Int) }
+enum PlaneRead { Blocks(String, Int, jpeg_read_bits.Reader), Invalid }
+enum Scan { Tiles(String, jpeg_read_bits.Reader, Previous), Invalid }
+
+private fn read_blocks(data: String, reader: jpeg_read_bits.Reader, remaining: Int, quant: String, dc_table: String, ac_table: String, dc: Int, pixels: String) -> PlaneRead effects {}
+  decreases remaining + 230;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { PlaneRead.Blocks(pixels, dc, reader) }
+  else { match (jpeg_read_bits.block(data, reader, quant, dc_table, ac_table, dc)) {
+      Invalid => PlaneRead.Invalid,
+      Samples(block, next_dc, next) => read_blocks(data, next, remaining - 1, quant, dc_table, ac_table, next_dc, pixels + block),
+  } };
+}
+
+private fn plane(data: String, reader: jpeg_read_bits.Reader, config: jpeg_headers.Plane, previous: Int) -> PlaneRead effects {}
+  decreases 250;
+{
+  return match (config) {
+    Absent => PlaneRead.Invalid,
+    Component(horizontal, vertical, quant, dc, ac) => start_plane(data, reader, jpeg_dct.mul(horizontal, vertical), quant, dc, ac, previous),
+  };
+}
+
+private fn start_plane(data: String, reader: jpeg_read_bits.Reader, blocks: Int, quant: String, dc: String, ac: String, previous: Int) -> PlaneRead effects {}
+  decreases 248;
+{
+  return if (blocks < 1 || blocks > 16) { PlaneRead.Invalid }
+  else { read_blocks(data, reader, blocks, quant, dc, ac, previous, "") };
+}
+
+private fn get(data: String, columns: Int, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  let offset = 64 * (jpeg_dct.mul(y / 8, columns) + x / 8) + 8 * (y % 8) + x % 8;
+  return if (offset < 0 || offset >= text.length(data)) { 128 } else { text.byte(data, offset) };
+}
+
+private fn color(y: Int, cb: Int, cr: Int) -> String effects {}
+  decreases 1;
+{
+  let red = y + (91881 * cr + 32768) / 65536;
+  let green = y + (-22554 * cb - 46802 * cr + 32768) / 65536;
+  let blue = y + (116130 * cb + 32768) / 65536;
+  return bytes.from_byte(jpeg_dct.sample(red)) + bytes.from_byte(jpeg_dct.sample(green)) + bytes.from_byte(jpeg_dct.sample(blue));
+}
+
+private fn pixel(values: Samples, tile_width: Int, tile_height: Int, index: Int, channels: Int) -> String effects {}
+  decreases 3;
+  requires tile_width > 0 && tile_height > 0;
+{
+  let x = index % tile_width;
+  let y = index / tile_width;
+  return match (values) {
+    Planar(luma, cbh, cbv, cb, crh, crv, cr) => if (channels == 1) {
+      bytes.from_byte(jpeg_dct.sample(get(luma, tile_width / 8, x, y)))
+    } else { color(get(luma, tile_width / 8, x, y),
+        get(cb, cbh, jpeg_dct.mul(x, 8 * cbh) / tile_width, jpeg_dct.mul(y, 8 * cbv) / tile_height) - 128,
+        get(cr, crh, jpeg_dct.mul(x, 8 * crh) / tile_width, jpeg_dct.mul(y, 8 * crv) / tile_height) - 128) },
+  };
+}
+
+private fn render_pixels(values: Samples, tile_width: Int, tile_height: Int, first: Int, count: Int, channels: Int) -> String effects {}
+  decreases count + 4;
+  requires tile_width > 0 && tile_height > 0 && count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { pixel(values, tile_width, tile_height, first, channels) }
+    else { render_pixels(values, tile_width, tile_height, first, half, channels)
+      + render_pixels(values, tile_width, tile_height, first + half, count - half, channels) } };
+}
+
+private fn render(values: Samples, tile_width: Int, tile_height: Int, channels: Int, reader: jpeg_read_bits.Reader, previous: Previous) -> Scan effects {}
+  decreases 1030;
+{
+  let count = jpeg_dct.mul(tile_width, tile_height);
+  return if (tile_width <= 0 || tile_height <= 0 || count <= 0 || count > 1024) { Scan.Invalid }
+  else { Scan.Tiles(render_pixels(values, tile_width, tile_height, 0, count, channels), reader, previous) };
+}
+
+private fn chroma_red(data: String, reader: jpeg_read_bits.Reader, red: jpeg_headers.Plane, raster: Samples, retained: Previous, tw: Int, th: Int) -> Scan effects {}
+  decreases 1032;
+{
+  return match (retained) {
+    Dc(dy, du, dv) => match (plane(data, reader, red, dv)) {
+      Invalid => Scan.Invalid,
+      Blocks(cr, next, rest) => match (raster) {
+        Planar(luma, cbh, cbv, cb, rh, rv, _none) => render(Samples.Planar(luma, cbh, cbv, cb, rh, rv, cr), tw, th, 3, rest, Previous.Dc(dy, du, next)),
+      },
+    },
+  };
+}
+
+private fn chroma_blue(data: String, reader: jpeg_read_bits.Reader, blue: jpeg_headers.Plane, red: jpeg_headers.Plane, luma: String, retained: Previous, tw: Int, th: Int) -> Scan effects {}
+  decreases 1033;
+{
+  return match (blue) {
+    Absent => render(Samples.Planar(luma, 0, 0, "", 0, 0, ""), tw, th, 1, reader, retained),
+    Component(bh, bv, _q, _dc, _ac) => match (red) {
+      Absent => Scan.Invalid,
+      Component(rh, rv, _rq, _rd, _ra) => match (retained) {
+        Dc(dy, du, dv) => match (plane(data, reader, blue, du)) {
+          Invalid => Scan.Invalid,
+          Blocks(cb, next, rest) => chroma_red(data, rest, red, Samples.Planar(luma, bh, bv, cb, rh, rv, ""), Previous.Dc(dy, next, dv), tw, th),
+        },
+      },
+    },
+  };
+}
+
+private fn tile(data: String, reader: jpeg_read_bits.Reader, planes: Components, retained: Previous, tw: Int, th: Int) -> Scan effects {}
+  decreases 1034;
+{
+  return match (planes) {
+    Planes(y, blue, red) => match (retained) {
+      Dc(dy, du, dv) => match (plane(data, reader, y, dy)) {
+        Invalid => Scan.Invalid,
+        Blocks(luma, next, rest) => chroma_blue(data, rest, blue, red, luma, Previous.Dc(next, du, dv), tw, th),
+      },
+    },
+  };
+}
+
+private fn scan_tile(data: String, reader: jpeg_read_bits.Reader, planes: Components, retained: Previous, tw: Int, th: Int, index: Int, interval: Int) -> Scan effects {}
+  decreases text.length(data) + 1035;
+{
+  return if (interval <= 0 || index == 0 || index % interval != 0) { tile(data, reader, planes, retained, tw, th) }
+  else { match (jpeg_read_bits.marker(data, reader, 208 + (index / interval - 1) % 8)) {
+      None => Scan.Invalid,
+      Some(next) => tile(data, next, planes, Previous.Dc(0, 0, 0), tw, th),
+  } };
+}
+
+private fn scan(data: String, reader: jpeg_read_bits.Reader, planes: Components, retained: Previous, tw: Int, th: Int, start: Int, count: Int, interval: Int) -> Scan effects {}
+  decreases text.length(data) + 2 * count + 1035;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { Scan.Tiles("", reader, retained) }
+  else { if (count == 1) { scan_tile(data, reader, planes, retained, tw, th, start, interval) }
+    else { extend(data, planes, tw, th, start + half, count - half, interval, scan(data, reader, planes, retained, tw, th, start, half, interval)) } };
+}
+
+private fn extend(data: String, planes: Components, tw: Int, th: Int, start: Int, count: Int, interval: Int, first: Scan) -> Scan effects {}
+  decreases text.length(data) + 2 * count + 1036;
+  requires count >= 0;
+{
+  return match (first) {
+    Invalid => Scan.Invalid,
+    Tiles(prefix, reader, retained) => merge(prefix, scan(data, reader, planes, retained, tw, th, start, count, interval)),
+  };
+}
+
+private fn merge(prefix: String, rest: Scan) -> Scan effects {}
+  decreases 0;
+{
+  return match (rest) {
+    Invalid => Scan.Invalid,
+    Tiles(suffix, reader, retained) => Scan.Tiles(prefix + suffix, reader, retained),
+  };
+}
+
+private fn segment(tiles: String, grid: Grid, row: Int, column: Int) -> String effects {}
+  decreases 2;
+{
+  return match (grid) {
+    Shape(width, tw, th, columns, channels) => if (tw <= 0 || th <= 0) { "" }
+    else { clip(tiles, jpeg_dct.mul(row / th, columns) + column, jpeg_dct.mul(tw, th),
+        jpeg_dct.mul(row % th, tw), width - jpeg_dct.mul(column, tw), tw, channels) },
+  };
+}
+
+private fn clip(tiles: String, tile_index: Int, tile_area: Int, row_start: Int, remaining: Int, tw: Int, channels: Int) -> String effects {}
+  decreases 1;
+{
+  let first = jpeg_dct.mul(jpeg_dct.mul(tile_index, tile_area) + row_start, channels);
+  let last = first + jpeg_dct.mul(if (remaining < tw) { remaining } else { tw }, channels);
+  return if (first < 0 || last < first || last > text.length(tiles)) { "" }
+  else { text.slice(tiles, first, last) };
+}
+
+private fn row_segments(tiles: String, grid: Grid, row: Int, column: Int, count: Int) -> String effects {}
+  decreases count + 3;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { segment(tiles, grid, row, column) }
+    else { row_segments(tiles, grid, row, column, half) + row_segments(tiles, grid, row, column + half, count - half) } };
+}
+
+private fn rows(tiles: String, grid: Grid, columns: Int, first: Int, count: Int) -> String effects {}
+  decreases columns + count + 4;
+  requires count >= 0 && columns >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { row_segments(tiles, grid, first, 0, columns) }
+    else { rows(tiles, grid, columns, first, half) + rows(tiles, grid, columns, first + half, count - half) } };
+}
+
+private fn finish(width: Int, height: Int, channels: Int, raw: String) -> Result<Image, Error> effects {} {
+  return if (text.length(raw) != jpeg_dct.mul(jpeg_dct.mul(width, height), channels)) { Result::<Image, Error>.Err(Error.Malformed) }
+  else { Result::<Image, Error>.Ok(Image.Pixels(width, height, channels, raw)) };
+}
+
+private fn unpack(data: String, planes: Components, width: Int, height: Int, tw: Int, th: Int, channels: Int, offset: Int, interval: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 2 * 8192 * 8192 + 1100;
+  requires tw > 0 && th > 0;
+{
+  let columns = (width + tw - 1) / tw;
+  let count = jpeg_dct.mul(columns, (height + th - 1) / th);
+  // A 16-bit frame fits in at most 8192 by 8192 tiles of eight samples.
+  return if (columns <= 0 || columns > 8192 || count <= 0 || count > 8192 * 8192 || height <= 0 || height > 65535) {
+    Result::<Image, Error>.Err(Error.Malformed)
+  }
+  else { match (scan(data, jpeg_read_bits.Reader.Cursor(offset, 0, 0), planes, Previous.Dc(0, 0, 0), tw, th, 0, count, interval)) {
+      Invalid => Result::<Image, Error>.Err(Error.Malformed),
+      Tiles(payload, reader, _retained) => match (jpeg_read_bits.marker(data, reader, 217)) {
+        None => Result::<Image, Error>.Err(Error.Malformed),
+        Some(_after) => finish(width, height, channels, rows(payload, Grid.Shape(width, tw, th, columns, channels), columns, 0, height)),
+      },
+  } };
+}
+
+private fn image(data: String, width: Int, height: Int, offset: Int, interval: Int, y: jpeg_headers.Plane, cb: jpeg_headers.Plane, cr: jpeg_headers.Plane) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 2 * 8192 * 8192 + 1101;
+{
+  return match (y) {
+    Absent => Result::<Image, Error>.Err(Error.Malformed),
+    Component(horizontal, vertical, _q, _dc, _ac) => if (horizontal <= 0 || vertical <= 0) { Result::<Image, Error>.Err(Error.Malformed) }
+    else { match (cb) {
+        Absent => unpack(data, Components.Planes(y, cb, cr), width, height, 8 * horizontal, 8 * vertical, 1, offset, interval),
+        Component(_h, _v, _qb, _db, _ab) => unpack(data, Components.Planes(y, cb, cr), width, height, 8 * horizontal, 8 * vertical, 3, offset, interval),
+    } },
+  };
+}
+
+fn decode(data: String, pixel_limit: Int) -> Result<Image, Error> effects {}
+  decreases 3 * text.length(data) + 2 * 8192 * 8192 + 1102;
+  requires pixel_limit >= 0;
+{
+  return match (jpeg_headers.read(data)) {
+    Malformed => Result::<Image, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Image, Error>.Err(Error.Unsupported),
+    Image(width, height, offset, interval, luma, blue, red) => if (jpeg_dct.mul(width, height) > pixel_limit) { Result::<Image, Error>.Err(Error.OutputLimit) }
+    else { image(data, width, height, offset, interval, luma, blue, red) },
+  };
+}

@@ -464,6 +464,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `jpeg` を指定すると、`jpeg.encode(width, height, channels, pixels)` と `jpeg.encode_quality(width, height, channels, pixels, quality)` を使えます。画素は上から行順に並べた 8 ビットのグレースケール（1 チャネル）または RGB（3 チャネル）です。出力はベースライン JPEG の JFIF で、RGB は YCbCr 4:4:4 になります。品質は 1〜100 で、`encode` の既定値は 85 です。 [JPEG T.81](https://www.itu.int/rec/T-REC-T.81-199209-I/en) [JFIF](https://www.w3.org/Graphics/JPEG/jfif3.pdf)
 
+`jpeg.decode(data, pixel_limit)` は、単一走査の 8 ビットベースライン JPEG を読み、行順の `Image.Pixels(width, height, channels, pixels)` を返します。グレースケール、YCbCr の 4:4:4・4:2:2・4:2:0、リスタート間隔に対応します。クロマは最近傍で拡大して RGB に変換します。展開前に画素数の上限を検査し、プログレッシブと CMYK は `Unsupported` を返します。 [JPEG T.81 の附属書 B・F](https://www.w3.org/Graphics/JPEG/itu-t81.pdf)
+
 `stdlib` で `zstd` を選ぶと、`zstd.compress(value)` でバイナリを含む `String` を Zstandard の単一フレームに符号化できます。最大128 KiB の各ブロックを、生データ、同一バイトの連長符号化（RLE）、最大33件の LZ77 一致を使う圧縮表現のうち最小の形式で格納します。複数の一致は Zstandard の既定 FSE 表で符号化します。`zstd.compress_checksummed(value)` は XXH64 の下位 32 ビットをフレーム末尾に付けます。`zstd.decompress_basic(frame, limit)` は生データと RLE で構成された単一フレームを復号し、出力上限、宣言された内容サイズ、チェックサムを検査します。チェックサムが一致しなければ `ChecksumMismatch` が返ります。圧縮ブロック、辞書を指定するフレーム、スキップ可能フレームには `Unsupported` を返します。 [RFC 8878 §3.1.1](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1)
 
 `zstd.frame_header(input, offset)` は通常フレームのウィンドウサイズ、内容サイズ、辞書 ID、チェックサムの有無と最初のブロック位置を読み取ります。スキップ可能フレームでは末尾の位置を返します。`zstd.block_header(input, offset)` はブロックの種別、ペイロード範囲、最終ブロックかどうかを読み取ります。これらの読み取りで、不明な形式や途切れたヘッダーは `None` になります。 [RFC 8878 §3](https://www.rfc-editor.org/rfc/rfc8878.html#section-3)

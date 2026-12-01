@@ -89,7 +89,7 @@ jobs:
         run: python3 standalone/tests/stdlib-zlib.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Read external PNG filters and validate Amber PNG encodings
         run: python3 standalone/tests/stdlib-png.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
-      - name: Decode and compare the JPEG written by native and Preview 3 Amber
+      - name: Check JPEG encoding and external decoding on native and Preview 3
         run: python3 standalone/tests/stdlib-jpeg.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Check Zstandard frame interoperability on three backends
         run: python3 standalone/tests/stdlib-zstd.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm "$(command -v node)"

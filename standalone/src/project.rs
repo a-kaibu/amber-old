@@ -263,10 +263,21 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("strings");
     }
     if names.contains("jpeg") {
+        names.insert("jpeg_decode");
         names.insert("jpeg_entropy");
     }
-    if names.contains("jpeg_entropy") {
+    if names.contains("jpeg_decode") {
+        names.insert("jpeg_headers");
+        names.insert("jpeg_read_bits");
+    }
+    if names.contains("jpeg_entropy")
+        || names.contains("jpeg_headers")
+        || names.contains("jpeg_read_bits")
+    {
         names.insert("jpeg_dct");
+    }
+    if names.contains("jpeg_dct") {
+        names.insert("byteorder");
     }
     if names.contains("png") {
         names.insert("zlib");
@@ -386,8 +397,6 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         || names.contains("deflate_write")
         || names.contains("http")
         || names.contains("jpeg")
-        || names.contains("jpeg_dct")
-        || names.contains("jpeg_entropy")
         || names.contains("sha256")
         || names.contains("tls13_handshake")
         || names.contains("time")
@@ -474,7 +483,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
             "jpeg" => Ok(include_bytes!("../../stdlib/jpeg.amber").as_slice()),
             "jpeg_dct" => Ok(include_bytes!("../../stdlib/jpeg_dct.amber").as_slice()),
+            "jpeg_decode" => Ok(include_bytes!("../../stdlib/jpeg_decode.amber").as_slice()),
             "jpeg_entropy" => Ok(include_bytes!("../../stdlib/jpeg_entropy.amber").as_slice()),
+            "jpeg_headers" => Ok(include_bytes!("../../stdlib/jpeg_headers.amber").as_slice()),
+            "jpeg_read_bits" => Ok(include_bytes!("../../stdlib/jpeg_read_bits.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),
             "hmac_sha256" => Ok(include_bytes!("../../stdlib/hmac_sha256.amber").as_slice()),
             "http" => Ok(include_bytes!("../../stdlib/http.amber").as_slice()),

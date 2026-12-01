@@ -103,3 +103,77 @@ fn forward(block: String) -> String effects {}
 {
   return columns(rows(block, 0), 0);
 }
+
+fn pack(value: Int) -> String effects {}
+  decreases 1;
+  ensures text.length(result) == 2;
+{
+  return store(value);
+}
+
+private fn natural_to_scan(index: Index<64>) -> Index<64> effects {}
+  decreases 0;
+{
+  let order = "\x00\x01\x05\x06\x0e\x0f\x1b\x1c\x02\x04\x07\x0d\x10\x1a\x1d\x2a\x03\x08\x0c\x11\x19\x1e\x29\x2b\x09\x0b\x12\x18\x1f\x28\x2c\x35"
+  + "\x0a\x13\x17\x20\x27\x2d\x34\x36\x14\x16\x21\x26\x2e\x33\x37\x3c\x15\x22\x25\x2f\x32\x38\x3b\x3d\x23\x24\x30\x31\x39\x3a\x3e\x3f";
+  return text.byte(order, index) % 64;
+}
+
+private fn dequantize(coefficients: String, quant: String, index: Index<64>) -> Int effects {}
+  decreases 1;
+  requires text.length(coefficients) == 128 && text.length(quant) == 64;
+{
+  let scan = natural_to_scan(index);
+  return mul(signed_at(coefficients, 2 * scan), text.byte(quant, scan));
+}
+
+private fn inverse_horizontal(coefficients: String, quant: String, row: Index<8>, x: Index<8>, u: Int, sum: Int) -> Int effects {}
+  decreases 12 - u;
+  requires text.length(coefficients) == 128 && text.length(quant) == 64 && 0 <= u && u <= 8;
+{
+  return if (u == 8) { rounded(sum, 4096) }
+  else { inverse_horizontal(coefficients, quant, row, x, u + 1,
+      sum + mul(dequantize(coefficients, quant, 8 * row + u), basis(u, x))) };
+}
+
+private fn inverse_rows(coefficients: String, quant: String, index: Int) -> String effects {}
+  decreases 80 - index;
+  requires text.length(coefficients) == 128 && text.length(quant) == 64 && 0 <= index && index <= 64;
+  ensures text.length(result) == 4 * (64 - index);
+{
+  return if (index == 64) { "" }
+  else { byteorder.encode_u32_be((inverse_horizontal(coefficients, quant, index / 8, index % 8, 0, 0) + 2147483648) % 4294967296)
+    + inverse_rows(coefficients, quant, index + 1) };
+}
+
+private fn inverse_vertical(data: String, x: Index<8>, y: Index<8>, v: Int, sum: Int) -> Int effects {}
+  decreases 11 - v;
+  requires text.length(data) == 256 && 0 <= v && v <= 8;
+{
+  return if (v == 8) { 128 + rounded(sum, 4096) }
+  else { inverse_vertical(data, x, y, v + 1,
+      sum + mul(byteorder.decode_u32_be_at(data, 32 * v + 4 * x) - 2147483648, basis(v, y))) };
+}
+
+fn sample(value: Int) -> Index<256> effects {}
+  decreases 0;
+{
+  return if (value < 0) { 0 } else { if (value > 255) { 255 } else { value } };
+}
+
+private fn inverse_pixels(data: String, index: Int) -> String effects {}
+  decreases 80 - index;
+  requires text.length(data) == 256 && 0 <= index && index <= 64;
+  ensures text.length(result) == 64 - index;
+{
+  return if (index == 64) { "" }
+  else { bytes.from_byte(sample(inverse_vertical(data, index % 8, index / 8, 0, 0))) + inverse_pixels(data, index + 1) };
+}
+
+fn inverse(coefficients: String, quant: String) -> String effects {}
+  decreases 82;
+  requires text.length(coefficients) == 128 && text.length(quant) == 64;
+  ensures text.length(result) == 64;
+{
+  return inverse_pixels(inverse_rows(coefficients, quant, 0), 0);
+}

@@ -1,0 +1,240 @@
+module jpeg_headers layer stdlib;
+
+enum Header { Image(Int, Int, Int, Int, Plane, Plane, Plane), Malformed, Unsupported }
+enum Plane { Component(Int, Int, String, String, String), Absent }
+enum State { Segments(String, String, String, Int, Int) }
+enum Parsed { Scan(String, String, String, String, Int, Int, Int), Malformed, Unsupported }
+enum Counts { Entries(Int), Invalid }
+
+private fn quant_entries(data: String, first: Int, end: Int) -> Bool effects {}
+  decreases end - first;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return first == end || (text.byte(data, first) != 0 && quant_entries(data, first + 1, end));
+}
+
+private fn valid_quant(data: String, offset: Int) -> Bool effects {}
+  decreases text.length(data) - offset + 1;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return if (offset == text.length(data)) { true }
+  else { if (offset + 65 > text.length(data) || text.byte(data, offset) > 3) { false }
+    else { quant_entries(data, offset + 1, offset + 65) && valid_quant(data, offset + 65) } };
+}
+
+private fn count_codes(data: String, offset: Int, left: Int, space: Int, total: Int) -> Counts effects {}
+  decreases left;
+  requires 0 <= offset && left >= 0 && offset + left <= text.length(data);
+{
+  return if (left == 0) { Counts.Entries(total) }
+  else { if (text.byte(data, offset) >= space) { Counts.Invalid }
+    else { count_codes(data, offset + 1, left - 1, 2 * (space - text.byte(data, offset)), total + text.byte(data, offset)) } };
+}
+
+private fn huffman_extent(data: String, offset: Int) -> Int effects {}
+  decreases 17;
+{
+  return if (offset < 0 || offset + 17 > text.length(data)) { 0 }
+  else { if (text.byte(data, offset) % 16 > 3 || text.byte(data, offset) / 16 > 1) { 0 }
+    else { match (count_codes(data, offset + 1, 16, 2, 0)) {
+        Invalid => 0,
+        Entries(count) => if (count < 1 || count > 256 || offset + 17 + count > text.length(data)) { 0 }
+        else { 17 + count },
+  } } };
+}
+
+private fn valid_huffman(data: String, offset: Int) -> Bool effects {}
+  decreases text.length(data) - offset + 20;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  let size = huffman_extent(data, offset);
+  return if (offset == text.length(data)) { true }
+  else { if (size <= 0 || offset + size > text.length(data)) { false }
+    else { valid_huffman(data, offset + size) } };
+}
+
+private fn quant_table(data: String, offset: Int, selector: Int, table: String) -> String effects {}
+  decreases text.length(data) - offset + 1;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return if (offset + 65 > text.length(data)) { table }
+  else { quant_table(data, offset + 65, selector,
+      if (text.byte(data, offset) == selector) { text.slice(data, offset + 1, offset + 65) } else { table }) };
+}
+
+private fn huffman_table(data: String, offset: Int, selector: Int, table: String) -> String effects {}
+  decreases text.length(data) - offset + 20;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  let size = huffman_extent(data, offset);
+  return if (size <= 0 || offset + size > text.length(data) || offset >= text.length(data)) { table }
+  else { huffman_table(data, offset + size, selector,
+      if (text.byte(data, offset) == selector) { text.slice(data, offset + 1, offset + size) } else { table }) };
+}
+
+private fn component(frame: String, scan: String, quant: String, huffman: String, index: Int) -> Plane effects {}
+  decreases text.length(quant) + text.length(huffman) + 26;
+{
+  let field = 6 + 3 * index;
+  let slot = 1 + 2 * index;
+  return if (index < 0 || field + 3 > text.length(frame) || slot + 2 > text.length(scan)) { Plane.Absent }
+  else { if (text.byte(frame, field) != text.byte(scan, slot)) { Plane.Absent }
+    else { build_plane(text.byte(frame, field + 1), text.byte(frame, field + 2), text.byte(scan, slot + 1),
+        quant, huffman) } };
+}
+
+private fn build_plane(sampling: Int, quant_id: Int, entropy: Int, quant: String, huffman: String) -> Plane effects {}
+  decreases text.length(quant) + text.length(huffman) + 25;
+{
+  let horizontal = sampling / 16;
+  let vertical = sampling % 16;
+  let steps = quant_table(quant, 0, quant_id, "");
+  let dc = huffman_table(huffman, 0, entropy / 16, "");
+  let ac = huffman_table(huffman, 0, 16 + entropy % 16, "");
+  return if (horizontal < 1 || horizontal > 4 || vertical < 1 || vertical > 4
+    || text.length(steps) != 64 || text.length(dc) < 17 || text.length(ac) < 17) { Plane.Absent }
+  else { Plane.Component(horizontal, vertical, steps, dc, ac) };
+}
+
+private fn finish_gray(width: Int, height: Int, offset: Int, interval: Int, plane: Plane) -> Header effects {}
+  decreases 0;
+{
+  return match (plane) {
+    Absent => Header.Malformed,
+    Component(_x, _y, quant, dc, ac) => Header.Image(width, height, offset, interval, Plane.Component(1, 1, quant, dc, ac), Plane.Absent, Plane.Absent),
+  };
+}
+
+private fn finish_color(width: Int, height: Int, offset: Int, interval: Int, luma: Plane, blue: Plane, red: Plane) -> Header effects {}
+  decreases 2;
+{
+  return match (luma) {
+    Absent => Header.Malformed,
+    Component(yh, yv, _qy, _dy, _ay) => finish_chroma(width, height, offset, interval, luma, blue, red, yh, yv),
+  };
+}
+
+private fn finish_chroma(width: Int, height: Int, offset: Int, interval: Int, luma: Plane, blue: Plane, red: Plane, yh: Int, yv: Int) -> Header effects {}
+  decreases 1;
+{
+  return match (blue) {
+    Absent => Header.Malformed,
+    Component(bh, bv, _qb, _db, _ab) => match (red) {
+      Absent => Header.Malformed,
+      Component(rh, rv, _qr, _dr, _ar) => if (bh <= 0 || bv <= 0 || rh <= 0 || rv <= 0) { Header.Malformed }
+      else { if (yh % bh != 0 || yv % bv != 0 || yh % rh != 0 || yv % rv != 0
+          || jpeg_dct.mul(yh, yv) + jpeg_dct.mul(bh, bv) + jpeg_dct.mul(rh, rv) > 10) { Header.Unsupported }
+        else { Header.Image(width, height, offset, interval, luma, blue, red) } },
+    },
+  };
+}
+
+private fn format(frame: String, scan: String, quant: String, huffman: String, offset: Int, interval: Int, adobe: Int) -> Header effects {}
+  decreases text.length(quant) + text.length(huffman) + 30;
+  requires (text.length(frame) == 9 || text.length(frame) == 15);
+{
+  let width = byteorder.decode_u16_be_at(frame, 3);
+  let height = byteorder.decode_u16_be_at(frame, 1);
+  let count = text.byte(frame, 5);
+  return if (width == 0 || height == 0) { Header.Malformed }
+  else { if (text.byte(frame, 0) != 8 || (count != 1 && count != 3)) { Header.Unsupported }
+    else { if (text.length(frame) != 6 + 3 * count || text.length(scan) != 4 + 2 * count) { Header.Unsupported }
+      else { if (text.byte(scan, 0) != count || text.slice(scan, 1 + 2 * count, 4 + 2 * count) != "\x00\x3f\x00") { Header.Unsupported }
+        else { if (count == 1) { finish_gray(width, height, offset, interval, component(frame, scan, quant, huffman, 0)) }
+          else { color(frame, scan, quant, huffman, width, height, offset, interval, adobe) } } } } };
+}
+
+private fn color(frame: String, scan: String, quant: String, huffman: String, width: Int, height: Int, offset: Int, interval: Int, adobe: Int) -> Header effects {}
+  decreases text.length(quant) + text.length(huffman) + 28;
+{
+  return if (text.length(frame) != 15) { Header.Malformed }
+  else { if (adobe == 0 || adobe > 1 || (text.byte(frame, 6) == 82 && text.byte(frame, 9) == 71 && text.byte(frame, 12) == 66)) { Header.Unsupported }
+    else { if (text.byte(frame, 6) == text.byte(frame, 9) || text.byte(frame, 6) == text.byte(frame, 12)
+        || text.byte(frame, 9) == text.byte(frame, 12)) { Header.Malformed }
+      else { finish_color(width, height, offset, interval, component(frame, scan, quant, huffman, 0),
+          component(frame, scan, quant, huffman, 1), component(frame, scan, quant, huffman, 2)) } } };
+}
+
+private fn frame_header(frame: String, scan: String, quant: String, huffman: String, next: Int, interval: Int, adobe: Int) -> Header effects {}
+  decreases text.length(quant) + text.length(huffman) + 31;
+{
+  return if (text.length(frame) < 6 || text.length(scan) < 4) { Header.Malformed }
+  else { if (text.length(frame) != 9 && text.length(frame) != 15) { Header.Unsupported }
+    else { format(frame, scan, quant, huffman, next, interval, adobe) } };
+}
+
+private fn marker(data: String, first: Int, last: Int, kind: Int, metadata: State) -> Parsed effects {}
+  decreases 3 * (text.length(data) - first) + 48;
+  requires 0 <= first && first <= last && last <= text.length(data);
+{
+  let segment = text.slice(data, first, last);
+  return match (metadata) {
+    Segments(frame, quant, huffman, interval, adobe) => if (kind == 218) {
+      Parsed.Scan(frame, segment, quant, huffman, last, interval, adobe)
+    } else { if (kind == 192) {
+        if (text.length(frame) != 0 || text.length(segment) < 6) { Parsed.Malformed }
+        else { headers(data, last, State.Segments(segment, quant, huffman, interval, adobe)) }
+      } else { if (kind == 219) {
+          if (text.length(segment) == 0 || !valid_quant(segment, 0)) { Parsed.Malformed }
+          else { headers(data, last, State.Segments(frame, quant + segment, huffman, interval, adobe)) }
+        } else { if (kind == 196) {
+            if (text.length(segment) == 0 || !valid_huffman(segment, 0)) { Parsed.Malformed }
+            else { headers(data, last, State.Segments(frame, quant, huffman + segment, interval, adobe)) }
+          } else { optional_marker(data, first, last, kind, metadata, segment) } } } },
+  };
+}
+
+private fn optional_marker(data: String, first: Int, last: Int, kind: Int, metadata: State, segment: String) -> Parsed effects {}
+  decreases 3 * (text.length(data) - first) + 47;
+  requires 0 <= first && first <= last && last <= text.length(data);
+{
+  return match (metadata) {
+    Segments(frame, quant, huffman, interval, adobe) => if (kind == 221) {
+      if (text.length(segment) != 2) { Parsed.Malformed }
+      else { headers(data, last, State.Segments(frame, quant, huffman, byteorder.decode_u16_be_at(segment, 0), adobe)) }
+    } else { if (kind == 238 && text.length(segment) >= 12 && text.slice(segment, 0, 5) == "Adobe") {
+        headers(data, last, State.Segments(frame, quant, huffman, interval, text.byte(segment, 11)))
+      } else { if ((224 <= kind && kind <= 239) || kind == 254) { headers(data, last, metadata) }
+        else { Parsed.Unsupported } } },
+  };
+}
+
+private fn segment_at(data: String, offset: Int, kind: Int, metadata: State) -> Parsed effects {}
+  decreases 3 * (text.length(data) - offset) + 44;
+  requires 0 <= offset && offset + 4 <= text.length(data);
+{
+  let size = byteorder.decode_u16_be_at(data, offset + 2);
+  let next = offset + 2 + size;
+  return if (size < 2 || next > text.length(data)) { Parsed.Malformed }
+  else { marker(data, offset + 4, next, kind, metadata) };
+}
+
+private fn headers(data: String, offset: Int, metadata: State) -> Parsed effects {}
+  decreases 3 * (text.length(data) - offset) + 46;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return if (offset + 2 > text.length(data) || text.byte(data, offset) != 255) { Parsed.Malformed }
+  else { if (text.byte(data, offset + 1) == 255) { headers(data, offset + 1, metadata) }
+    else { next_marker(data, offset, text.byte(data, offset + 1), metadata) } };
+}
+
+private fn next_marker(data: String, offset: Int, kind: Int, metadata: State) -> Parsed effects {}
+  decreases 3 * (text.length(data) - offset) + 45;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return if (kind < 192 || (208 <= kind && kind <= 217) || offset + 4 > text.length(data)) { Parsed.Malformed }
+  else { segment_at(data, offset, kind, metadata) };
+}
+
+fn read(data: String) -> Header effects {}
+  decreases 3 * text.length(data) + 50;
+{
+  return if (text.length(data) < 2 || text.slice(data, 0, 2) != "\xff\xd8") { Header.Malformed }
+  else { match (headers(data, 2, State.Segments("", "", "", 0, -1))) {
+      Scan(frame, scan, quant, huffman, offset, interval, adobe) => if (text.length(quant) + text.length(huffman) > text.length(data)) {
+        Header.Malformed
+      } else { frame_header(frame, scan, quant, huffman, offset, interval, adobe) },
+      Malformed => Header.Malformed,
+      Unsupported => Header.Unsupported,
+  } };
+}

@@ -1,6 +1,8 @@
 module jpeg layer stdlib;
 
 enum Error { InvalidImage, InvalidQuality, EncodingFailed }
+enum DecodeError { Malformed, Unsupported, OutputLimit }
+enum Image { Pixels(Int, Int, Int, String) }
 enum Frame { Pixels(String, Int, Int, Int, String, String) }
 enum Predictors { Prior(Int, Int, Int) }
 enum Scan { Encoded(jpeg_entropy.Writer, Predictors) }
@@ -223,4 +225,19 @@ fn encode_quality(width: Int, height: Int, components: Int, pixels: String, qual
 
 fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {
   return encode_quality(width, height, components, pixels, 85);
+}
+
+fn decode(data: String, limit: Int) -> Result<Image, DecodeError> effects {}
+  requires limit >= 0;
+{
+  return match (jpeg_decode.decode(data, limit)) {
+    Ok(image) => match (image) {
+      Pixels(width, height, components, samples) => Result::<Image, DecodeError>.Ok(Image.Pixels(width, height, components, samples)),
+    },
+    Err(error) => match (error) {
+      Malformed => Result::<Image, DecodeError>.Err(DecodeError.Malformed),
+      Unsupported => Result::<Image, DecodeError>.Err(DecodeError.Unsupported),
+      OutputLimit => Result::<Image, DecodeError>.Err(DecodeError.OutputLimit),
+    },
+  };
 }
