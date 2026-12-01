@@ -580,7 +580,7 @@ impl<'a> Lower<'a> {
         if function.scenario.is_some()
             || function.effects.iter().any(|effect| match effect.as_str() {
                 "Clock" | "Random" | "Storage" => self.target.is_none(),
-                "Network" | "Process" | "Schedule" | "Foreign" | "FileSystem" | "Tcp"
+                "Network" | "Process" | "Schedule" | "Foreign" | "FileSystem" | "Tcp" | "Udp"
                 | "Entropy" => {
                     !self.target.is_some_and(crate::ir::supports_managed_command)
                 }

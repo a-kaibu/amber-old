@@ -334,6 +334,9 @@ fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effe
     if (same(prefix_token.spelling, "tcp")) {
       return tcp_effect(ctx, member, after);
     }
+    if (same(prefix_token.spelling, "udp") && same(member.spelling, "exchange")) {
+      return udp_exchange(ctx, member, after);
+    }
     if (same(prefix_token.spelling, "random") && same(member.spelling, "bytes")) {
       return random_bytes(ctx, member, after);
     }

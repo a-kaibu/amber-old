@@ -351,6 +351,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("tls13_extensions") {
         names.insert("byteorder");
     }
+    if names.contains("dns_udp") {
+        names.insert("dns_tcp");
+    }
     if names.contains("dns_tcp") {
         names.insert("dns");
         names.insert("tcp_io");
@@ -408,6 +411,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("io");
     }
     let mut io_effects = Vec::new();
+    if names.contains("dns_udp") {
+        io_effects.push("Udp");
+    }
     if names.contains("tcp_io") {
         io_effects.extend(["Entropy", "Tcp"]);
     }
@@ -442,6 +448,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "der" => Ok(include_bytes!("../../stdlib/der.amber").as_slice()),
             "dns" => Ok(include_bytes!("../../stdlib/dns.amber").as_slice()),
             "dns_tcp" => Ok(include_bytes!("../../stdlib/dns_tcp.amber").as_slice()),
+            "dns_udp" => Ok(include_bytes!("../../stdlib/dns_udp.amber").as_slice()),
             "fs" => Ok(include_bytes!("../../stdlib/fs.amber").as_slice()),
             "gzip" => Ok(include_bytes!("../../stdlib/gzip.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),
@@ -629,6 +636,7 @@ fn policy_header(policy: &Policy) -> Answer<String> {
                     | "Foreign"
                     | "FileSystem"
                     | "Tcp"
+                    | "Udp"
             )
         })?;
         output.push_str(&format!("{name}\t{dependencies}\t{effects}\n"));

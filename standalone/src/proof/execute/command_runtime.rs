@@ -468,6 +468,11 @@ impl Context<'_, '_, '_> {
                 self.text.get(words[1])?.as_ref(),
             ),
             Some(Import::TcpClose) => self.simulation.tcp_close(&self.decode_word(words[0])?),
+            Some(Import::UdpExchange) => self.simulation.udp_exchange(
+                &self.decode_word(words[0])?,
+                self.text.get(words[1])?.as_ref(),
+                &self.decode_word(words[2])?,
+            ),
             Some(Import::Schedule) => {
                 let group = u64::try_from(self.decode_word(words[0])?)
                     .map_err(|_| "invalid scheduler group")?;

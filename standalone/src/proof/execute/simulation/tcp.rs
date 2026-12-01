@@ -89,25 +89,6 @@ impl Simulation<'_> {
         Ok(Value::Bool(closed))
     }
 
-    fn tcp_recorded_option(&self, call: &str, arguments: &[Json]) -> Answer<Option<&Json>> {
-        let value = self
-            .recorded_value(call, arguments)
-            .ok_or_else(|| invalid(call))?;
-        if value.as_str() == Some("None") {
-            return Ok(None);
-        }
-        let fields = value
-            .as_object()
-            .filter(|fields| {
-                fields.len() == 2 && fields.get("tag").and_then(Json::as_str) == Some("Some")
-            })
-            .and_then(|fields| fields.get("values"))
-            .and_then(Json::as_array)
-            .filter(|fields| fields.len() == 1)
-            .ok_or_else(|| invalid(call))?;
-        Ok(Some(&fields[0]))
-    }
-
     pub(in crate::proof::execute) fn tcp_read(
         &mut self,
         endpoint: &BigInt,
@@ -121,7 +102,8 @@ impl Simulation<'_> {
         let allowed = self.tcp.connected(endpoint).zip(bound);
         let data = if self.expected.is_some() {
             let recorded = self
-                .tcp_recorded_option(CALL, &arguments)?
+                .recorded_option(CALL, &arguments)
+                .ok_or_else(|| invalid(CALL))?
                 .map(|value| crate::text::from_json(value.clone()).map_err(|_| invalid(CALL)))
                 .transpose()?;
             if let Some((id, limit)) = allowed {
@@ -175,7 +157,8 @@ impl Simulation<'_> {
             .connected(endpoint)
             .filter(|_| data.len() <= MAX_BYTES);
         let written = if self.expected.is_some() {
-            self.tcp_recorded_option(CALL, &arguments)?
+            self.recorded_option(CALL, &arguments)
+                .ok_or_else(|| invalid(CALL))?
                 .map(|value| {
                     value
                         .as_u64()

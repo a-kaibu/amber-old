@@ -60,7 +60,7 @@ private fn checked_packet(data: String) -> Result<String, Error> effects {}
   };
 }
 
-private fn validated_response(data: String, id: Index<65536>, name: String, kind: Index<65536>,
+fn validate_response(data: String, id: Index<65536>, name: String, kind: Index<65536>,
   cls: Index<65536>) -> Result<String, Error> effects {}
   decreases text.length(data) + text.length(name) + 65799;
 {
@@ -70,6 +70,18 @@ private fn validated_response(data: String, id: Index<65536>, name: String, kind
       None => checked_packet(data),
     },
     None => Result::<String, Error>.Err(Error.MalformedResponse),
+  };
+}
+
+fn matches_datagram(data: String, id: Index<65536>, name: String, kind: Index<65536>, cls: Index<65536>)
+-> Bool effects {}
+  decreases text.length(data) + text.length(name) + 258;
+{
+  return match (dns.header(data)) {
+    Some(fields) => match (fields) { Fields(answer_id, flags, questions, an, ns, ar) =>
+      answer_id == id && 32768 <= flags && flags < 34816 && questions == 1
+      && matches_question(data, name, kind, cls), },
+    None => false,
   };
 }
 
@@ -122,7 +134,7 @@ fn exchange(endpoint: Int, id: Index<65536>, name: String, kind: Index<65536>, c
 {
   return match (dns.query(id, name, kind, cls, recursive)) {
     Some(request) => match (connected_exchange(endpoint, request)) {
-      Ok(data) => if (text.length(data) <= 65535) { validated_response(data, id, name, kind, cls) }
+      Ok(data) => if (text.length(data) <= 65535) { validate_response(data, id, name, kind, cls) }
       else { Result::<String, Error>.Err(Error.MalformedResponse) },
       Err(error) => Result::<String, Error>.Err(error),
     },

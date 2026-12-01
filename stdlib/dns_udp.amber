@@ -1,0 +1,40 @@
+module dns_udp layer stdlib_io;
+
+enum Error { InvalidQuery, Unavailable, MismatchedResponse, Rejected(dns_tcp.Error), RetryFailed(dns_tcp.Error) }
+
+private fn retry(endpoint: Int, id: Index<65536>, name: String, kind: Index<65536>, cls: Index<65536>,
+  recursive: Bool) -> Result<String, Error> effects { Tcp }
+  decreases text.length(name) + 131336;
+{
+  return match (dns_tcp.exchange(endpoint, id, name, kind, cls, recursive)) {
+    Ok(data) => Result::<String, Error>.Ok(data),
+    Err(reason) => Result::<String, Error>.Err(Error.RetryFailed(reason)),
+  };
+}
+
+private fn select_response(data: String, endpoint: Int, id: Index<65536>, name: String,
+  kind: Index<65536>, cls: Index<65536>, recursive: Bool) -> Result<String, Error> effects { Tcp }
+  decreases text.length(data) + text.length(name) + 131337;
+{
+  return if (dns_tcp.matches_datagram(data, id, name, kind, cls)) {
+    match (dns_tcp.validate_response(data, id, name, kind, cls)) {
+      Ok(packet) => Result::<String, Error>.Ok(packet),
+      Err(reason) => if (reason == dns_tcp.Error.TruncatedResponse) {
+        retry(endpoint, id, name, kind, cls, recursive)
+      } else { Result::<String, Error>.Err(Error.Rejected(reason)) },
+    }
+  } else { Result::<String, Error>.Err(Error.MismatchedResponse) };
+}
+
+fn exchange(endpoint: Int, id: Index<65536>, name: String, kind: Index<65536>, cls: Index<65536>,
+  recursive: Bool, timeout_ms: Int) -> Result<String, Error> effects { Udp, Tcp }
+  decreases text.length(name) + 196845;
+{
+  return match (dns.query(id, name, kind, cls, recursive)) {
+    Some(request) => match (udp.exchange(endpoint, request, timeout_ms)) {
+      Some(data) => select_response(data, endpoint, id, name, kind, cls, recursive),
+      None => Result::<String, Error>.Err(Error.Unavailable),
+    },
+    None => Result::<String, Error>.Err(Error.InvalidQuery),
+  };
+}

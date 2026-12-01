@@ -328,6 +328,8 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 Preview 3 では、設定ファイルのあるディレクトリを公開し、ホストから UDP ソケットの利用を許可します。Wasmtime CLI では `--dir . -S inherit-network=y` で実行できます。送信が OS に受理された場合は `true` を返します。受信は待機せず、登録済みの送信元から届いたデータグラムを読みます。記録した送受信の結果は、設定ファイルやソケットの権限なしで `--replay` できます。遅延、分断、クラッシュを注入するテストには既定のシミュレーターを使います。
 
+`Udp` を宣言した関数は、`udp.exchange(id, request, timeout_ms)` で標準 UDP のバイト列を1件送信し、同じ相手の応答を受け取れます。プロジェクトのレイヤーの `effects` にも `Udp` を追加します。`--network MANIFEST` の `datagrams` で相手の IP アドレスとポートを指定します。例えば `{"datagrams":[{"id":7,"address":"127.0.0.1:53"}]}` です。送信元ポートは OS が問い合わせごとに割り当てます。`request` と応答は最大65,507バイト、待ち時間は1〜60,000ミリ秒です。応答の取得に失敗した場合や、実通信を設定していない場合は `None` が返ります。記録には要求の長さと SHA-256、待ち時間と応答が含まれ、`--replay` で再生できます。
+
 `Tcp` を宣言した関数は、`tcp.connect(id)`、`tcp.read(id, limit)`、`tcp.write(id, bytes)`、`tcp.close(id)` を使えます。プロジェクトではレイヤーの `effects` にも `Tcp` を追加します。ネイティブと Preview 3 の `run`、`run-ir`、生成済みアプリに `--tcp MANIFEST` を渡すと、登録した IP アドレスとポートへの接続が有効になります。
 
 ```json
@@ -469,6 +471,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 `stdlib` で `dns` を選ぶと、DNS のワイヤー形式を読み書きできます。`dns.dotted_name` はドット区切りのラベルを未圧縮の名前に変換し、`dns.query` はその名前から質問を1件含むメッセージを生成します。`header` は ID・フラグ・件数、`message` は検証したメッセージの各レコード区分の開始位置を返します。`question_at` と `record_at` は指定位置から1件読み、`name_at` と `name_data` は圧縮名を展開します。展開結果には長さ付きラベルと終端のゼロを含めます。`name_data` は NS・CNAME・PTR のデータ範囲を検査します。 [RFC 1035 §4.1](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.1)
 
 `policy.json` の `stdlib` で `dns_tcp` を選び、呼び出し元のレイヤーで `Tcp` エフェクトと `stdlib_io` への依存を宣言します。`dns_tcp.exchange(endpoint, id, name, kind, cls, recursive)` は、`--tcp` のマニフェストで指定したエンドポイントへ問い合わせを1件送ります。`name` には未圧縮の名前を渡します。応答の ID・方向・オペコードを確認し、質問が1件なら名前・型・クラスを照合します。名前の比較では ASCII の大文字・小文字を同一視します。ヘッダーでエラーを示し、質問を省略した応答も返します。成功時は検証済みの応答バイト列を返し、`dns.message` で各区分の開始位置を取得できます。接続、書き込み、読み取り、応答照合、切断の結果は TCP の記録から再生できます。 [RFC 1035 §4.2.2](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.2) · [RFC 7766 §7](https://www.rfc-editor.org/rfc/rfc7766.html#section-7) · [RFC 4343 §2](https://www.rfc-editor.org/rfc/rfc4343.html#section-2)
+
+`dns_udp` を選ぶと、`dns_udp.exchange(endpoint, id, name, kind, cls, recursive, timeout_ms)` から UDP で問い合わせできます。呼び出し元のレイヤーには `Udp` と `Tcp`、`stdlib_io` への依存を指定します。応答元、ID、質問名、型、クラスを照合し、一致した応答に切り詰めフラグがあれば TCP で問い合わせ直します。両方のマニフェストに同じ ID とアドレスを登録します。`timeout_ms` は UDP の待ち時間で、再試行時の TCP の待ち時間は `--tcp` の設定に従います。成功時は応答バイト列を返します。 [RFC 1035 §4.2.1](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.1) · [RFC 7766 §5](https://www.rfc-editor.org/rfc/rfc7766.html#section-5) · [RFC 5452 §9.1](https://www.rfc-editor.org/rfc/rfc5452.html#section-9.1)
 
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
 

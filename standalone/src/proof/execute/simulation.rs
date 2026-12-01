@@ -553,6 +553,18 @@ impl<'a> Simulation<'a> {
             .map(|event| &event.value)
     }
 
+    fn recorded_option(&self, call: &str, arguments: &[Json]) -> Option<Option<&Json>> {
+        let value = self.recorded_value(call, arguments)?;
+        if value.as_str() == Some("None") {
+            return Some(None);
+        }
+        let fields = value.as_object().filter(|fields| {
+            fields.len() == 2 && fields.get("tag").and_then(Json::as_str) == Some("Some")
+        })?;
+        let values = fields.get("values")?.as_array().filter(|values| values.len() == 1)?;
+        Some(Some(&values[0]))
+    }
+
     fn recorded_receive(&self, arguments: &[Json]) -> Answer<Option<BigInt>> {
         const INVALID: &str = "E_REPLAY_NETWORK: missing or invalid sim.receive";
         let value = self
@@ -595,6 +607,9 @@ impl<'a> Simulation<'a> {
         }
         match (name, args.as_slice()) {
             ("sim.random_bytes", [Value::Int(size)]) => return self.random_bytes(size),
+            ("sim.udp_exchange", [Value::Int(endpoint), Value::Text(request), Value::Int(timeout)]) => {
+                return self.udp_exchange(endpoint, request, timeout);
+            }
             ("sim.tcp_connect", [Value::Int(endpoint)]) => return self.tcp_connect(endpoint),
             ("sim.tcp_read", [Value::Int(endpoint), Value::Int(limit)]) => {
                 return self.tcp_read(endpoint, limit);

@@ -50,7 +50,7 @@ fn measured_inputs(ctx: Core, bindings: String, at: Int) -> Bool effects {} {
 fn measured_effects(names: String) -> Bool effects {} {
   if (same(names, "")) { return true; }
   let head = first_word(names);
-  return (same(head, "Tcp") || same(head, "Entropy") || same(head, "FileSystem"))
+  return (same(head, "Tcp") || same(head, "Udp") || same(head, "Entropy") || same(head, "FileSystem"))
     && measured_effects(other_words(names));
 }
 
