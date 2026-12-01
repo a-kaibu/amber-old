@@ -49,6 +49,7 @@ fn wasm_operation(records: String, at: Int) -> String effects {} {
     if tag == 7 { return "\x0b"; }
     if tag == 8 { return "\x0f"; }
     if tag == 9 { return "\x00"; }
+    if (tag == 43) { return "\xa7"; } // i32.wrap_i64
     let value = binary_read_le(records, at + 1, 8);
     if tag == 1 {
         if value < 9223372036854775808 { return pair("\x42", binary_sleb(value)); }
@@ -58,6 +59,8 @@ fn wasm_operation(records: String, at: Int) -> String effects {} {
     if tag == 3 { return pair("\x21", binary_uleb(value)); }
     if tag == 4 { return pair("\x10", binary_uleb(value)); }
     if tag == 40 { return pair("\x12", binary_uleb(value)); }
+    if (tag == 41) { return pair("\x29\x03", binary_uleb(value)); } // i64.load, eight-byte alignment
+    if (tag == 42) { return pair("\x37\x03", binary_uleb(value)); } // i64.store, eight-byte alignment
     return wasm_numeric_operation(tag, value);
 }
 

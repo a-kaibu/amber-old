@@ -191,24 +191,68 @@ with tempfile.TemporaryDirectory(prefix="vector-replace-", dir="build") as direc
     large = work / "large"
     large.mkdir()
     (large / "policy.json").write_text(
-        '{"layers":{"app":{"depends_on":[],"effects":[]}}}', encoding="utf-8"
+        '{"layers":{"app":{"depends_on":[],"effects":["Clock"]}}}', encoding="utf-8"
     )
     (large / "edit.amber").write_text(
         """module edit layer app;
 fn echo(values: Vector<Pair<Int, Pair<Int, Int>>, 256>) -> Vector<Pair<Int, Pair<Int, Int>>, 256> effects {} {
   return values;
 }
+
+fn duplicate(values: Vector<Pair<Int, Pair<Int, Int>>, 128>) -> Vector<Pair<Int, Pair<Int, Int>>, 256> effects {} {
+  return concat(values, values);
+}
+
+fn carry(values: Vector<Pair<Int, Pair<Int, Int>>, 256>, remaining: Int) -> Int effects {}
+  decreases remaining;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) {
+    match (at(values, 255)) { Both(value, rest) => value, }
+  } else { carry(values, remaining - 1) };
+}
+
+fn timed(values: Vector<Pair<Int, Pair<Int, Int>>, 256>, remaining: Int) -> Int effects {Clock}
+  requires remaining >= 0;
+{
+  let last = carry(values, remaining);
+  return last + sim.now();
+}
 """, encoding="utf-8"
     )
+    large_proof = work / "large.proof"
+    large_cache = work / "large-cache"
+    large_obligations = invoke(native, "certify", large, large_proof, "--cache", large_cache)["proved"]
+    assert large_obligations > 0 and invoke(wasi, "audit", large, large_proof)["certified"] == large_obligations
+
     large_exe = work / ("large.exe" if windows else "large-command")
-    invoke(native, "build", large, "--aot", "--target", target, "-o", large_exe)
-    large_input = tag("Items", *(tag("Both", value, tag("Both", -value, 2**100)) for value in range(256)))
-    assert call([str(large_exe.resolve())], "echo", large_input) == large_input
-    for compiler, wasm_target in ((native, "wasm32-browser"), (wasi, "wasm32-wasip3")):
-        output = work / (wasm_target + ".wasm")
-        invoke(compiler, "build", large, "--aot", "--target", wasm_target, "-o", output,
-               error=b"E_AOT_WASM_SIGNATURE")
-        assert not output.exists()
+    large_wasi = work / "large.component.wasm"
+    large_browser = work / "large.wasm"
+    invoke(native, "build", large, "--aot", "--cache", large_cache, "--target", target, "-o", large_exe)
+    invoke(wasi, "build", large, "--aot", "--cache", large_cache, "--target", "wasm32-wasip3", "-o", large_wasi)
+    invoke(native, "build", large, "--aot", "--cache", large_cache, "--target", "wasm32-browser", "-o", large_browser)
+
+    wide_items = [tag("Both", value, tag("Both", -value, 2**100)) for value in range(256)]
+    large_input = tag("Items", *wide_items)
+    args = json.dumps([large_input, 3], separators=(",", ":"))
+    trace = invoke(native, "run", large, "edit.timed", "--seed", "123", "--args", args)
+    assert [event["call"] for event in trace["trace"]] == ["sim.now"]
+    assert trace["result"] == trace["trace"][0]["value"] + 255
+    for host in (
+        [str(large_exe.resolve())],
+        [wasmtime, "run", str(large_wasi.resolve())],
+        [node, "standalone/tests/browser-command.mjs", str(large_browser.resolve())],
+    ):
+        assert call(host, "echo", large_input) == large_input
+        assert call(host, "duplicate", tag("Items", *wide_items[:128])) == tag("Items", *(wide_items[:128] * 2))
+        assert call(host, "timed", large_input, 3, trace=True) == trace
+        assert call(host, "carry", large_input, 1200) == 255
+        call(host, "carry", large_input, -1, error=b"E_PRECONDITION")
+
+    single = work / "large-entry.wasm"
+    invoke(native, "build", large, "--aot", "--cache", large_cache, "--entry", "edit.echo",
+           "--target", "wasm32-browser", "-o", single)
+    assert call([node, "standalone/tests/browser-command.mjs", str(single.resolve())], "echo", large_input) == large_input
 
     negative = work / "negative.amber"
     for case, error in (
@@ -233,4 +277,4 @@ fn echo(values: Vector<Pair<Int, Pair<Int, Int>>, 256>) -> Vector<Pair<Int, Pair
     ):
         negative.write_text("module negative layer domain;\n" + case + "\n", encoding="utf-8")
         invoke(native, "check", negative, error=error)
-    print(f"Vector replacement agrees across IR, three AOT backends and Go validation ({obligations} audited obligations).")
+    print(f"Vectors agree across IR, three AOT backends and Go validation ({obligations + large_obligations} audited obligations).")

@@ -62,6 +62,8 @@ fn invoke(
         text: Arena::from_constants(constants.text.clone()),
         foreign: &[],
         pending: None,
+        #[cfg(all(target_arch = "wasm32", feature = "command-runtime"))]
+        frames: Vec::new(),
     };
     let mut arguments = Vec::with_capacity(arity + usize::from(selector.is_some()));
     if let Some(selector) = selector {

@@ -142,7 +142,14 @@ pub(super) fn wasm(
         uleb(&mut functions, type_base + number);
     }
     for function in module.functions.values() {
-        let body = wasm_code::emit(function, &function_indexes, &mut runtime, None, encoder)?;
+        let body = wasm_code::emit(
+            function,
+            &function_indexes,
+            &mut runtime,
+            None,
+            None,
+            encoder,
+        )?;
         uleb(&mut bodies, body.len());
         bodies.extend(body);
     }

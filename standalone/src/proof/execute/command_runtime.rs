@@ -322,6 +322,8 @@ fn invoke(
         ),
         foreign: &descriptor.foreign,
         pending: None,
+        #[cfg(target_arch = "wasm32")]
+        frames: Vec::new(),
     };
     let mut inputs = Vec::new();
     if let Some(layouts) = &descriptor.precise_inputs {
@@ -378,6 +380,49 @@ struct Context<'a, 'replay, 'solver> {
     text: Arena<Rc<[u8]>>,
     foreign: &'a [ForeignCall],
     pending: Option<Pending<'a>>,
+    #[cfg(all(target_arch = "wasm32", feature = "command-runtime"))]
+    frames: Vec<Vec<i64>>,
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "command-runtime"))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn amber_frame_push(context: *mut c_void, words: u32) -> *mut i64 {
+    // The linked command supplies the same context as amber_command_effect.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_, '_>>() };
+    if context.failure.is_some() {
+        return std::ptr::null_mut();
+    }
+    let words = words as usize;
+    let mut frame = Vec::new();
+    if words == 0
+        || context.frames.try_reserve(1).is_err()
+        || frame.try_reserve_exact(words).is_err()
+    {
+        context.failure = Some("E_RUN_LIMIT: cannot allocate a Wasm call frame".into());
+        return std::ptr::null_mut();
+    }
+    frame.resize(words, 0);
+    let address = frame.as_mut_ptr();
+    context.frames.push(frame);
+    address
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "command-runtime"))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn amber_frame_pop(context: *mut c_void, address: *mut i64) {
+    // Only the top frame belongs to the generated call returning here.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_, '_>>() };
+    if context
+        .frames
+        .last()
+        .is_some_and(|frame| frame.as_ptr() == address)
+    {
+        context.frames.pop();
+    } else {
+        context
+            .failure
+            .get_or_insert_with(|| "invalid Wasm call frame".into());
+    }
 }
 
 impl Context<'_, '_, '_> {

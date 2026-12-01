@@ -171,23 +171,48 @@ fn link(
             optional,
         ));
     }
-    let failure = (!added.is_empty()).then(|| {
+    let indirect = module.functions.values().any(wasm_code::needs_frame);
+    let failure = (!added.is_empty() || indirect).then(|| {
         let index = function_base + added.len();
         function_type(&mut types, 0, 1);
         uleb(&mut functions, type_count + added.len());
         added.push(effect_body(global_count, effect, COMMAND_FAILED, 0, false));
         index
     });
+    let frames = if indirect {
+        let push = function_base + added.len();
+        for (name, result) in [
+            (b"amber_frame_push".as_slice(), true),
+            (b"amber_frame_pop".as_slice(), false),
+        ] {
+            let adapter = *exports
+                .get(name)
+                .ok_or("Wasm command runner has no indirect call-frame adapter")?;
+            function_type(&mut types, 1, usize::from(result));
+            uleb(&mut functions, type_count + added.len());
+            added.push(frame_adapter(global_count, adapter, result));
+        }
+        Some(wasm_code::Frames {
+            first_function: function_base + added.len(),
+            push,
+            pop: push + 1,
+        })
+    } else {
+        None
+    };
     let app_base = added.len();
     for (i, (&index, function)) in module.functions.iter().enumerate() {
-        wasm_code::check_signature(index, function)?;
         indexes.insert(index, function_base + app_base + i);
-        function_type(&mut types, function.parameters, function.returns.len());
+        if frames.is_some() {
+            function_type(&mut types, 2, 0);
+        } else {
+            function_type(&mut types, function.parameters, function.returns.len());
+        }
         uleb(&mut functions, type_count + app_base + i);
     }
     for function in module.functions.values() {
         added.push(wasm_code::emit(
-            function, &indexes, &mut None, failure, encoder,
+            function, &indexes, &mut None, failure, frames, encoder,
         )?);
     }
 
@@ -208,12 +233,22 @@ fn link(
     for i in 0..code_count {
         let original = sized(&mut bodies)?;
         let replacement = if i == invoke {
-            invoke_body(
-                global_count,
-                indexes[&module.entry],
-                entry.parameters,
-                entry.returns.len(),
-            )
+            let function = indexes[&module.entry];
+            if let Some(frames) = frames {
+                invoke_indirect(
+                    global_count,
+                    function,
+                    wasm_code::frame_bytes(entry.parameters)?,
+                    frames,
+                )
+            } else {
+                invoke_body(
+                    global_count,
+                    function,
+                    entry.parameters,
+                    entry.returns.len(),
+                )
+            }
         } else if i == metadata {
             metadata_body(data_count, descriptor.len())?
         } else {
@@ -275,6 +310,52 @@ fn function_type(types: &mut Vec<u8>, parameters: usize, results: usize) {
     types.extend(std::iter::repeat_n(0x7e, parameters));
     uleb(types, results);
     types.extend(std::iter::repeat_n(0x7e, results));
+}
+
+fn frame_adapter(global: usize, function: usize, returns_address: bool) -> Vec<u8> {
+    let mut body = vec![0, 0x23]; // no locals; global.get context
+    uleb(&mut body, global);
+    body.extend([0x20, 0, 0xa7, 0x10]); // local.get word count or address; i32.wrap_i64; call
+    uleb(&mut body, function);
+    if returns_address {
+        body.push(0xad); // i64.extend_i32_u
+    }
+    body.push(0x0b);
+    body
+}
+
+fn invoke_indirect(
+    global: usize,
+    function: usize,
+    argument_bytes: u32,
+    frames: wasm_code::Frames,
+) -> Vec<u8> {
+    // Locals 3 and 4 store the previous context and the input frame.
+    let mut body = vec![2, 1, 0x7f, 1, 0x7e, 0x23];
+    uleb(&mut body, global);
+    body.extend([0x21, 3, 0x20, 2, 0x24]);
+    uleb(&mut body, global);
+    body.push(0x42);
+    sleb(&mut body, i64::from((argument_bytes / 8).max(1)));
+    body.push(0x10);
+    uleb(&mut body, frames.push);
+    body.extend([0x22, 4, 0x50, 0x04, 0x40]); // local.tee frame; i64.eqz; if
+    body.extend([0x20, 3, 0x24]); // restore context before returning on allocation failure
+    uleb(&mut body, global);
+    body.extend([0x0f, 0x0b]); // return; end if
+    if argument_bytes != 0 {
+        body.extend([0x20, 4, 0xa7, 0x20, 0, 0x41]); // destination, source, length
+        sleb(&mut body, i64::from(argument_bytes as i32));
+        body.extend([0xfc, 10, 0, 0]); // memory.copy memory 0 to memory 0
+    }
+    body.extend([0x20, 4, 0x20, 1, 0xad, 0x10]); // input frame and host result pointer
+    uleb(&mut body, function);
+    body.extend([0x20, 4, 0x10]);
+    uleb(&mut body, frames.pop);
+    body.extend([0x20, 3, 0x24]);
+    uleb(&mut body, global);
+    body.push(0x0b);
+    body
 }
 
 fn metadata_body(data: usize, length: usize) -> Answer<Vec<u8>> {
@@ -433,7 +514,9 @@ fn browser_exports(bytes: &[u8], status: bool) -> Answer<Vec<u8>> {
             | b"amber_browser_status"
             | b"amber_invoke"
             | b"amber_metadata"
-            | b"amber_command_effect" => {}
+            | b"amber_command_effect"
+            | b"amber_frame_push"
+            | b"amber_frame_pop" => {}
             _ => {
                 public.extend(&entry[..entry.len() - remaining.len()]);
                 kept += 1;

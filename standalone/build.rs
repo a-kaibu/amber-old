@@ -33,6 +33,13 @@ fn main() {
     println!("cargo:rustc-env=AMBER_CODEGEN_ID={:x}", hash.finalize());
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     runtime_bundle(&output);
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
+        && env::var_os("CARGO_FEATURE_COMMAND_RUNTIME").is_some()
+    {
+        for name in ["amber_frame_push", "amber_frame_pop"] {
+            println!("cargo:rustc-link-arg=--export={name}");
+        }
+    }
     if env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown")
         && env::var_os("CARGO_FEATURE_BROWSER").is_some()
         && env::var_os("CARGO_FEATURE_COMPILER_RUNTIME").is_some()
