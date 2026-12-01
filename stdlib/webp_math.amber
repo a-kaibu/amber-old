@@ -1,0 +1,64 @@
+module webp_math layer stdlib;
+
+fn mul(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+fn power(width: Int) -> Int effects {}
+  decreases width;
+  requires width >= 0;
+  ensures result > 0;
+{
+  return if (width == 0) { 1 } else { 2 * power(width - 1) };
+}
+
+fn octets(count: Int, value: Index<256>) -> String effects {}
+  decreases count;
+  requires count >= 0;
+  ensures text.length(result) == count;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { bytes.from_byte(value) }
+    else { octets(half, value) + octets(count - half, value) } };
+}
+
+fn pixel(blue: Int, green: Int, red: Int, alpha: Int) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 4;
+{
+  return bytes.from_byte(blue % 256) + bytes.from_byte(green % 256)
+  + bytes.from_byte(red % 256) + bytes.from_byte(alpha % 256);
+}
+
+fn component(data: String, offset: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (offset < 0 || offset >= text.length(data)) { 0 } else { text.byte(data, offset) };
+}
+
+fn add_pixel(left: String, right: String) -> String effects {}
+  decreases 1;
+  ensures text.length(result) == 4;
+{
+  return pixel(component(left, 0) + component(right, 0), component(left, 1) + component(right, 1),
+    component(left, 2) + component(right, 2), component(left, 3) + component(right, 3));
+}
+
+fn location(data: String, index: Int) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 4;
+{
+  let first = 4 * index;
+  return if (first < 0 || first + 4 > text.length(data)) { "\x00\x00\x00\x00" }
+  else { text.slice(data, first, first + 4) };
+}
+
+fn extent(total: Int, tile: Int) -> Int effects {}
+  decreases 0;
+  requires total > 0 && tile > 0;
+{
+  return (total + tile - 1) / tile;
+}

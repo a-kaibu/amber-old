@@ -282,6 +282,25 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("png") {
         names.insert("zlib");
     }
+    if names.contains("webp") {
+        names.insert("webp_stream");
+    }
+    if names.contains("webp_stream") {
+        names.insert("webp_entropy");
+        names.insert("webp_filters");
+    }
+    if names.contains("webp_entropy") {
+        names.insert("webp_prefix");
+    }
+    if names.contains("webp_prefix") {
+        names.insert("deflate_huffman");
+    }
+    if names.contains("webp_entropy") || names.contains("webp_filters") || names.contains("webp_prefix") {
+        names.insert("webp_math");
+    }
+    if names.contains("webp") || names.contains("webp_entropy") || names.contains("webp_prefix") {
+        names.insert("byteorder");
+    }
     if names.contains("zlib") {
         names.insert("byteorder");
     }
@@ -401,6 +420,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         || names.contains("tls13_handshake")
         || names.contains("time")
         || names.contains("utf8")
+        || names.contains("webp_math")
         || names.contains("zstd")
     {
         names.insert("bytes");
@@ -532,6 +552,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "trace" => Ok(include_bytes!("../../stdlib/trace.amber").as_slice()),
             "trace_io" => Ok(include_bytes!("../../stdlib/trace_io.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
+            "webp" => Ok(include_bytes!("../../stdlib/webp.amber").as_slice()),
+            "webp_entropy" => Ok(include_bytes!("../../stdlib/webp_entropy.amber").as_slice()),
+            "webp_filters" => Ok(include_bytes!("../../stdlib/webp_filters.amber").as_slice()),
+            "webp_math" => Ok(include_bytes!("../../stdlib/webp_math.amber").as_slice()),
+            "webp_prefix" => Ok(include_bytes!("../../stdlib/webp_prefix.amber").as_slice()),
+            "webp_stream" => Ok(include_bytes!("../../stdlib/webp_stream.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
             "word32" => Ok(include_bytes!("../../stdlib/word32.amber").as_slice()),
             "x25519" => Ok(include_bytes!("../../stdlib/x25519.amber").as_slice()),

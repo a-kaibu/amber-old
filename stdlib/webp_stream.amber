@@ -1,0 +1,131 @@
+module webp_stream layer stdlib;
+
+private fn apply_color(image: webp_entropy.Image, width: Int, height: Int, block: Int, columns: Int, map: String, subtract: Bool) -> webp_entropy.Image effects {}
+  decreases 16384 * 16384 + 6;
+{
+  let count = webp_math.mul(width, height);
+  return match (image) {
+    Malformed => webp_entropy.Image.Malformed,
+    Pixels(pixels, end) => if (count <= 0 || count > 16384 * 16384) { webp_entropy.Image.Malformed }
+    else { webp_entropy.Image.Pixels(webp_filters.colors(pixels, webp_filters.Frame.Grid(width, block, columns, map), 0, count, subtract), end) },
+  };
+}
+
+private fn apply_predictor(image: webp_entropy.Image, width: Int, height: Int, block: Int, columns: Int, map: String) -> webp_entropy.Image effects {}
+  decreases 4 * 16384 + 20;
+{
+  return match (image) {
+    Malformed => webp_entropy.Image.Malformed,
+    Pixels(pixels, end) => if (width <= 0 || width > 16384 || height <= 0 || height > 16384 || block <= 0) { webp_entropy.Image.Malformed }
+    else { match (webp_filters.predicted(pixels, map, width, height, block, columns)) {
+        None => webp_entropy.Image.Malformed,
+        Some(reconstructed) => webp_entropy.Image.Pixels(reconstructed, end),
+    } },
+  };
+}
+
+private fn apply_palette(image: webp_entropy.Image, deltas: String, width: Int, height: Int, packed: Int, per: Int, palette_count: Int) -> webp_entropy.Image effects {}
+  decreases 16384 * 16384 + 40;
+  requires 1 <= palette_count && palette_count <= 256 && width > 0;
+{
+  let count = webp_math.mul(width, height);
+  return match (image) {
+    Malformed => webp_entropy.Image.Malformed,
+    Pixels(pixels, next) => if (count <= 0 || count > 16384 * 16384) { webp_entropy.Image.Malformed }
+    else { webp_entropy.Image.Pixels(webp_filters.indexes(pixels, webp_filters.palette(deltas, 0, palette_count, ""),
+          width, packed, per, 0, count), next) },
+  };
+}
+
+private fn table_stream(data: String, cursor: Int, width: Int, height: Int, flags: Int, left: Int, colors: Int) -> webp_entropy.Image effects {}
+  decreases (left + 1) * 2000000000 + 93;
+  requires width > 0 && height > 0 && left > 0;
+{
+  let per = if (colors <= 2) { 8 } else { if (colors <= 4) { 4 } else { if (colors <= 16) { 2 } else { 1 } } };
+  let packed = webp_math.extent(width, per);
+  return if (colors < 1 || colors > 256 || packed <= 0) { webp_entropy.Image.Malformed }
+  else { match (webp_entropy.subimage(data, cursor, colors, 1)) {
+      Malformed => webp_entropy.Image.Malformed,
+      Pixels(deltas, next) => apply_palette(transforms(data, next, packed, height, flags, left - 1),
+        deltas, width, height, packed, per, colors),
+  } };
+}
+
+private fn table_header(data: String, cursor: Int, width: Int, height: Int, flags: Int, left: Int) -> webp_entropy.Image effects {}
+  decreases (left + 1) * 2000000000 + 94;
+  requires width > 0 && height > 0 && left > 0;
+{
+  return match (webp_prefix.bits(data, cursor, 8)) {
+    None => webp_entropy.Image.Malformed,
+    Some(value) => match (value) { Both(colors, next) => table_stream(data, next, width, height, flags, left, colors + 1), },
+  };
+}
+
+private fn map_stream(data: String, cursor: Int, width: Int, height: Int, flags: Int, left: Int, block: Int, predict: Bool) -> webp_entropy.Image effects {}
+  decreases (left + 1) * 2000000000 + 93;
+  requires width > 0 && height > 0 && left > 0 && block > 0;
+{
+  let columns = webp_math.extent(width, block);
+  let rows = webp_math.extent(height, block);
+  return match (webp_entropy.subimage(data, cursor, columns, rows)) {
+    Malformed => webp_entropy.Image.Malformed,
+    Pixels(map, next) => apply_map(transforms(data, next, width, height, flags, left - 1), width, height, block, columns, map, predict),
+  };
+}
+
+private fn apply_map(image: webp_entropy.Image, width: Int, height: Int, block: Int, columns: Int, map: String, predict: Bool) -> webp_entropy.Image effects {}
+  decreases 16384 * 16384 + 8;
+{
+  return if (predict) { apply_predictor(image, width, height, block, columns, map) }
+  else { apply_color(image, width, height, block, columns, map, false) };
+}
+
+private fn map_header(data: String, cursor: Int, width: Int, height: Int, flags: Int, left: Int, predict: Bool) -> webp_entropy.Image effects {}
+  decreases (left + 1) * 2000000000 + 94;
+  requires width > 0 && height > 0 && left > 0;
+{
+  return match (webp_prefix.bits(data, cursor, 3)) {
+    None => webp_entropy.Image.Malformed,
+    Some(value) => match (value) {
+      Both(bits, next) => if (bits < 0 || bits > 7) { webp_entropy.Image.Malformed }
+      else { map_stream(data, next, width, height, flags, left, webp_math.power(bits + 2), predict) },
+    },
+  };
+}
+
+private fn use_transform(data: String, cursor: Int, width: Int, height: Int, flags: Int, left: Int, kind: Int, mask: Int) -> webp_entropy.Image effects {}
+  decreases (left + 1) * 2000000000 + 95;
+  requires width > 0 && height > 0 && left > 0 && mask > 0;
+{
+  let seen = flags + mask;
+  return if ((flags / mask) % 2 != 0) { webp_entropy.Image.Malformed }
+  else { if (kind < 2) { map_header(data, cursor, width, height, seen, left, kind == 0) }
+    else { if (kind == 2) { apply_color(transforms(data, cursor, width, height, seen, left - 1), width, height, 1, 1, "", true) }
+      else { table_header(data, cursor, width, height, seen, left) } } };
+}
+
+private fn kind(data: String, cursor: Int, width: Int, height: Int, flags: Int, left: Int) -> webp_entropy.Image effects {}
+  decreases (left + 1) * 2000000000 + 96;
+  requires width > 0 && height > 0 && left > 0;
+{
+  return match (webp_prefix.bits(data, cursor, 2)) {
+    None => webp_entropy.Image.Malformed,
+    Some(value) => match (value) {
+      Both(kind, next) => if (kind < 0 || kind > 3) { webp_entropy.Image.Malformed }
+      else { use_transform(data, next, width, height, flags, left, kind, webp_math.power(kind)) },
+    },
+  };
+}
+
+fn transforms(data: String, cursor: Int, width: Int, height: Int, flags: Int, left: Int) -> webp_entropy.Image effects {}
+  decreases (left + 1) * 2000000000 + 97;
+  requires width > 0 && height > 0 && left >= 0;
+{
+  return match (webp_prefix.bits(data, cursor, 1)) {
+    None => webp_entropy.Image.Malformed,
+    Some(value) => match (value) {
+      Both(flag, next) => if (flag == 0) { webp_entropy.image(data, next, width, height) }
+      else { if (left == 0) { webp_entropy.Image.Malformed } else { kind(data, next, width, height, flags, left) } },
+    },
+  };
+}

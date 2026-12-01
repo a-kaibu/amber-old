@@ -1,0 +1,277 @@
+module webp_filters layer stdlib;
+
+enum Frame { Grid(Int, Int, Int, String) }
+enum Row { Pixels(String, String, String), Invalid }
+enum Rows { Raster(String, String), Invalid }
+
+private fn signed(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 128) { value } else { value - 256 };
+}
+
+private fn delta(multiplier: Int, value: Int) -> Int effects {}
+  decreases 1;
+{
+  return webp_math.mul(signed(multiplier), signed(value)) / 32;
+}
+
+private fn color(pixel: String, transform: String) -> String effects {}
+  decreases 2;
+{
+  let g = webp_math.component(pixel, 1);
+  let r = (webp_math.component(pixel, 2) + delta(webp_math.component(transform, 0), g)) % 256;
+  let b = webp_math.component(pixel, 0) + delta(webp_math.component(transform, 1), g)
+  + delta(webp_math.component(transform, 2), r);
+  return webp_math.pixel(b, g, r, webp_math.component(pixel, 3));
+}
+
+private fn green(pixel: String) -> String effects {}
+  decreases 1;
+{
+  let g = webp_math.component(pixel, 1);
+  return webp_math.pixel(webp_math.component(pixel, 0) + g, g, webp_math.component(pixel, 2) + g, webp_math.component(pixel, 3));
+}
+
+fn map_pixel(map: String, width: Int, block: Int, columns: Int, index: Int) -> String effects {}
+  decreases 1;
+  requires width > 0 && block > 0;
+{
+  return webp_math.location(map, webp_math.mul((index / width) / block, columns) + (index % width) / block);
+}
+
+private fn color_at(data: String, frame: Frame, index: Int, subtract: Bool) -> String effects {}
+  decreases 3;
+{
+  let pixel = webp_math.location(data, index);
+  return if (subtract) { green(pixel) }
+  else { match (frame) {
+      Grid(width, block, columns, map) => if (width <= 0 || block <= 0) { pixel }
+      else { color(pixel, map_pixel(map, width, block, columns, index)) },
+  } };
+}
+
+fn colors(data: String, frame: Frame, first: Int, count: Int, subtract: Bool) -> String effects {}
+  decreases count + 4;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { color_at(data, frame, first, subtract) }
+    else { colors(data, frame, first, half, subtract) + colors(data, frame, first + half, count - half, subtract) } };
+}
+
+fn palette(deltas: String, index: Int, count: Int, prior: String) -> String effects {}
+  decreases 2 * count + 2;
+  requires count >= 0;
+{
+  return if (count == 0) { "" }
+  else { palette_next(deltas, index, count, webp_math.add_pixel(webp_math.location(deltas, index), prior)) };
+}
+
+private fn palette_next(deltas: String, index: Int, count: Int, entry: String) -> String effects {}
+  decreases 2 * count + 1;
+  requires count > 0;
+{
+  return entry + palette(deltas, index + 1, count - 1, entry);
+}
+
+private fn unpack_pixel(data: String, palette: String, width: Int, packed: Int, per: Int, index: Int) -> String effects {}
+  decreases 31;
+  requires width > 0;
+{
+  let x = index % width;
+  let y = index / width;
+  return if (per != 1 && per != 2 && per != 4 && per != 8) { "\x00\x00\x00\x00" }
+  else { palette_at(data, palette, webp_math.mul(y, packed) + x / per, x % per, 8 / per) };
+}
+
+private fn palette_at(data: String, palette: String, index: Int, slot: Int, bits: Int) -> String effects {}
+  decreases 30;
+{
+  let shift = webp_math.mul(slot, bits);
+  return if (shift < 0 || shift > 8 || bits < 1 || bits > 8) { "\x00\x00\x00\x00" }
+  else { webp_math.location(palette, (webp_math.component(data, 4 * index + 1) / webp_math.power(shift)) % webp_math.power(bits)) };
+}
+
+fn indexes(data: String, palette: String, width: Int, packed: Int, per: Int, first: Int, count: Int) -> String effects {}
+  decreases count + 33;
+  requires count >= 0 && width > 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { unpack_pixel(data, palette, width, packed, per, first) }
+    else { indexes(data, palette, width, packed, per, first, half)
+      + indexes(data, palette, width, packed, per, first + half, count - half) } };
+}
+
+private fn average(left: String, right: String) -> String effects {}
+  decreases 1;
+{
+  return webp_math.pixel((webp_math.component(left, 0) + webp_math.component(right, 0)) / 2,
+    (webp_math.component(left, 1) + webp_math.component(right, 1)) / 2,
+    (webp_math.component(left, 2) + webp_math.component(right, 2)) / 2,
+    (webp_math.component(left, 3) + webp_math.component(right, 3)) / 2);
+}
+
+private fn absolute(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { -value } else { value };
+}
+
+private fn weight(left: String, right: String) -> Int effects {}
+  decreases 1;
+{
+  return absolute(webp_math.component(left, 0) - webp_math.component(right, 0))
+  + absolute(webp_math.component(left, 1) - webp_math.component(right, 1))
+  + absolute(webp_math.component(left, 2) - webp_math.component(right, 2))
+  + absolute(webp_math.component(left, 3) - webp_math.component(right, 3));
+}
+
+private fn clamp(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { 0 } else { if (value > 255) { 255 } else { value } };
+}
+
+private fn clamped(a: Int, b: Int, c: Int, half: Bool) -> Int effects {}
+  decreases 1;
+{
+  let difference = a - c;
+  return if (half) { clamp(a + (if (difference < 0) { -((-difference) / 2) } else { difference / 2 })) }
+  else { clamp(a + b - c) };
+}
+
+private fn gradient(left: String, top: String, diagonal: String, half: Bool) -> String effects {}
+  decreases 2;
+{
+  return webp_math.pixel(
+    clamped(webp_math.component(left, 0), webp_math.component(top, 0), webp_math.component(diagonal, 0), half),
+    clamped(webp_math.component(left, 1), webp_math.component(top, 1), webp_math.component(diagonal, 1), half),
+    clamped(webp_math.component(left, 2), webp_math.component(top, 2), webp_math.component(diagonal, 2), half),
+    clamped(webp_math.component(left, 3), webp_math.component(top, 3), webp_math.component(diagonal, 3), half));
+}
+
+private fn low_mode(mode: Int, left: String, top: String, upper: String, other: String) -> String effects {}
+  decreases 2;
+{
+  return if (mode == 0) { "\x00\x00\x00\xff" }
+  else { if (mode == 1) { left }
+    else { if (mode == 2) { top }
+      else { if (mode == 3) { other }
+        else { if (mode == 4) { upper }
+          else { if (mode == 5) { average(average(left, other), top) } else { average(left, upper) } } } } } };
+}
+
+private fn high_mode(mode: Int, left: String, top: String, upper: String, other: String) -> String effects {}
+  decreases 3;
+{
+  return if (mode == 7) { average(left, top) }
+  else { if (mode == 8) { average(upper, top) }
+    else { if (mode == 9) { average(top, other) }
+      else { if (mode == 10) { average(average(left, upper), average(top, other)) }
+        else { if (mode == 11) { if (weight(top, upper) < weight(left, upper)) { left } else { top } }
+          else { if (mode == 12) { gradient(left, top, upper, false) }
+            else { gradient(average(left, top), "", upper, true) } } } } } };
+}
+
+private fn estimate(old: String, left: String, row_start: String, width: Int, column: Int, mode: Int) -> String effects {}
+  decreases 4;
+{
+  let top = webp_math.location(old, column);
+  let upper = webp_math.location(old, column - 1);
+  let other = if (column + 1 == width) { row_start } else { webp_math.location(old, column + 1) };
+  return if (mode <= 6) { low_mode(mode, left, top, upper, other) }
+  else { high_mode(mode, left, top, upper, other) };
+}
+
+private fn predicted_pixel(data: String, map: String, old: String, row_start: String, left: String, width: Int, y: Int, x: Int, block: Int, columns: Int) -> Option<String> effects {}
+  decreases 6;
+  requires width > 0 && block > 0;
+{
+  let index = webp_math.mul(y, width) + x;
+  let source = webp_math.location(data, index);
+  let mode = webp_math.component(map_pixel(map, width, block, columns, index), 1);
+  return if (y == 0 && x == 0) { Option::<String>.Some(webp_math.add_pixel(source, "\x00\x00\x00\xff")) }
+  else { if (y == 0) { Option::<String>.Some(webp_math.add_pixel(source, left)) }
+    else { if (x == 0) { Option::<String>.Some(webp_math.add_pixel(source, webp_math.location(old, 0))) }
+      else { if (mode < 0 || mode > 13) { Option::<String>.None }
+        else { Option::<String>.Some(webp_math.add_pixel(source, estimate(old, left, row_start, width, x, mode))) } } } };
+}
+
+private fn predicted_row(data: String, map: String, old: String, row_start: String, left: String,
+  width: Int, y: Int, x: Int, count: Int, block: Int, columns: Int) -> Row effects {}
+  decreases 2 * count + 12;
+  requires count >= 0 && width > 0 && block > 0;
+{
+  let half = count / 2;
+  return if (count == 0) { Row.Pixels("", row_start, left) }
+  else { if (count == 1) { match (predicted_pixel(data, map, old, row_start, left, width, y, x, block, columns)) {
+        None => Row.Invalid,
+        Some(pixel) => Row.Pixels(pixel, if (x == 0) { pixel } else { row_start }, pixel),
+    } } else { row_tail(data, map, old, width, y, x + half, count - half, block, columns,
+        predicted_row(data, map, old, row_start, left, width, y, x, half, block, columns)) } };
+}
+
+private fn row_tail(data: String, map: String, old: String, width: Int, y: Int, x: Int,
+  count: Int, block: Int, columns: Int, before: Row) -> Row effects {}
+  decreases 2 * count + 13;
+  requires count >= 0 && width > 0 && block > 0;
+{
+  return match (before) {
+    Invalid => Row.Invalid,
+    Pixels(prefix, start, last) => match (predicted_row(data, map, old, start, last, width, y, x, count, block, columns)) {
+      Invalid => Row.Invalid,
+      Pixels(suffix, first, end) => Row.Pixels(prefix + suffix, first, end),
+    },
+  };
+}
+
+private fn restore(data: String, map: String, old: String, width: Int, y: Int, rows: Int, block: Int, columns: Int) -> Rows effects {}
+  decreases 2 * width + 2 * rows + 18;
+  requires rows >= 0 && width > 0 && block > 0;
+{
+  let half = rows / 2;
+  return if (rows == 0) { Rows.Raster("", old) }
+  else { if (rows == 1) { match (predicted_row(data, map, old, "", "", width, y, 0, width, block, columns)) {
+        Invalid => Rows.Invalid,
+        Pixels(row, _first, _last) => Rows.Raster(row, row),
+    } } else { following(data, map, width, y + half, rows - half, block, columns,
+        restore(data, map, old, width, y, half, block, columns)) } };
+}
+
+private fn following(data: String, map: String, width: Int, y: Int, rows: Int, block: Int, columns: Int, before: Rows) -> Rows effects {}
+  decreases 2 * width + 2 * rows + 19;
+  requires rows >= 0 && width > 0 && block > 0;
+{
+  return match (before) {
+    Invalid => Rows.Invalid,
+    Raster(prefix, old) => match (restore(data, map, old, width, y, rows, block, columns)) {
+      Invalid => Rows.Invalid,
+      Raster(suffix, last) => Rows.Raster(prefix + suffix, last),
+    },
+  };
+}
+
+fn predicted(data: String, map: String, width: Int, rows: Int, block: Int, columns: Int) -> Option<String> effects {}
+  decreases 2 * width + 2 * rows + 19;
+  requires rows >= 0 && width > 0 && block > 0;
+{
+  return match (restore(data, map, "", width, 0, rows, block, columns)) {
+    Raster(pixels, _last) => Option::<String>.Some(pixels),
+    Invalid => Option::<String>.None,
+  };
+}
+
+fn rgba(data: String, first: Int, count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) {
+      webp_math.pixel(webp_math.component(data, 4 * first + 2), webp_math.component(data, 4 * first + 1),
+        webp_math.component(data, 4 * first), webp_math.component(data, 4 * first + 3))
+    } else { rgba(data, first, half) + rgba(data, first + half, count - half) } };
+}

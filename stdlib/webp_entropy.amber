@@ -1,0 +1,503 @@
+module webp_entropy layer stdlib;
+
+enum Image { Pixels(String, Int), Malformed }
+enum Group { Trees(webp_prefix.Tree, webp_prefix.Tree, webp_prefix.Tree, webp_prefix.Tree, webp_prefix.Tree) }
+enum Header { Codes(Group, Int), Invalid }
+enum Routing { Uniform(Group), Tiled(String, Int, Int, String, String) }
+enum Selection { Chosen(Int, Group), Unavailable }
+enum Bank { Packed(String, String, Int), Invalid }
+enum Flow { Plan(Routing, Int, Int, Int) }
+enum Progress { Segment(String, Int, Int, String, Selection), Broken }
+enum Cache { Setup(Int, Int), BadCache }
+enum Command { Literal(String, Int), Repeat(Int, Int, Int), Invalid }
+
+private fn cache(data: String, cursor: Int) -> Cache effects {}
+  decreases 43;
+{
+  return match (webp_prefix.bits(data, cursor, 1)) {
+    None => Cache.BadCache,
+    Some(flag) => match (flag) { Both(present, next) => if (present == 0) { Cache.Setup(0, next) }
+      else { match (webp_prefix.bits(data, next, 4)) {
+          None => Cache.BadCache,
+          Some(value) => match (value) {
+            Both(width, end) => if (1 <= width && width <= 11) { Cache.Setup(width, end) } else { Cache.BadCache },
+          },
+      } },
+    },
+  };
+}
+
+private fn prefix(data: String, cursor: Int, alphabet: Int, packed: Bool) -> webp_prefix.Parsed effects {}
+  decreases 11696;
+  requires 1 <= alphabet && alphabet <= 2328;
+{
+  return if (packed) { webp_prefix.unpack(data, cursor) } else { webp_prefix.read(data, cursor, alphabet) };
+}
+
+private fn group(data: String, cursor: Int, size: Int, packed: Bool) -> Header effects {}
+  decreases 11700;
+  requires 0 <= size && size <= 2048;
+{
+  return match (prefix(data, cursor, 280 + size, packed)) {
+    Invalid => Header.Invalid,
+    Code(green, next) => red(data, next, green, packed),
+  };
+}
+
+private fn red(data: String, cursor: Int, green: webp_prefix.Tree, packed: Bool) -> Header effects {}
+  decreases 11699;
+{
+  return match (prefix(data, cursor, 256, packed)) {
+    Invalid => Header.Invalid,
+    Code(r, next) => blue(data, next, green, r, packed),
+  };
+}
+
+private fn blue(data: String, cursor: Int, green: webp_prefix.Tree, red_code: webp_prefix.Tree, packed: Bool) -> Header effects {}
+  decreases 11698;
+{
+  return match (prefix(data, cursor, 256, packed)) {
+    Invalid => Header.Invalid,
+    Code(b, next) => alpha(data, next, green, red_code, b, packed),
+  };
+}
+
+private fn alpha(data: String, cursor: Int, green: webp_prefix.Tree, red_code: webp_prefix.Tree, blue_code: webp_prefix.Tree, packed: Bool) -> Header effects {}
+  decreases 11697;
+{
+  return match (prefix(data, cursor, 256, packed)) {
+    Invalid => Header.Invalid,
+    Code(a, next) => match (prefix(data, next, 40, packed)) {
+      Invalid => Header.Invalid,
+      Code(distance, end) => Header.Codes(Group.Trees(green, red_code, blue_code, a, distance), end),
+    },
+  };
+}
+
+private fn literal(data: String, cursor: Int, green: Int, red_code: webp_prefix.Tree, blue_code: webp_prefix.Tree, alpha_code: webp_prefix.Tree) -> Command effects {}
+  decreases 50;
+{
+  return match (webp_prefix.symbol(data, cursor, red_code)) {
+    None => Command.Invalid,
+    Some(red) => match (red) { Both(r, next) => literal_blue(data, next, green, r, blue_code, alpha_code), },
+  };
+}
+
+private fn literal_blue(data: String, cursor: Int, green: Int, red: Int, blue_code: webp_prefix.Tree, alpha_code: webp_prefix.Tree) -> Command effects {}
+  decreases 49;
+{
+  return match (webp_prefix.symbol(data, cursor, blue_code)) {
+    None => Command.Invalid,
+    Some(blue) => match (blue) { Both(b, next) => literal_alpha(data, next, green, red, b, alpha_code), },
+  };
+}
+
+private fn literal_alpha(data: String, cursor: Int, green: Int, red: Int, blue: Int, alpha_code: webp_prefix.Tree) -> Command effects {}
+  decreases 48;
+{
+  return match (webp_prefix.symbol(data, cursor, alpha_code)) {
+    None => Command.Invalid,
+    Some(value) => match (value) { Both(a, next) => Command.Literal(webp_math.pixel(blue, green, red, a), next), },
+  };
+}
+
+private fn prefix_value(data: String, cursor: Int, prefix: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 44;
+{
+  let extra = (prefix - 2) / 2;
+  return if (prefix < 0 || prefix >= 40) { Option::<Pair<Int, Int>>.None }
+  else { if (prefix < 4) { Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(prefix + 1, cursor)) }
+    else { match (webp_prefix.bits(data, cursor, extra)) {
+        None => Option::<Pair<Int, Int>>.None,
+        Some(value) => match (value) {
+          Both(low, next) => Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(
+              webp_math.mul(2 + prefix % 2, webp_math.power(extra)) + 1 + low, next)),
+        },
+  } } };
+}
+
+private fn distance(code: Int, width: Int) -> Int effects {}
+  decreases 1;
+{
+  let x = "\x08\x09\x09\x07\x08\x0a\x09\x07\x0a\x06\x0a\x06\x08\x0b\x09\x07\x0b\x05\x0a\x06\x0b\x05\x08\x0c"
+  + "\x09\x07\x0c\x04\x0b\x05\x0a\x06\x0c\x04\x08\x0b\x05\x0c\x04\x0d\x09\x07\x0d\x03\x0a\x06\x0d\x03"
+  + "\x0c\x04\x0b\x05\x0d\x03\x08\x0e\x09\x07\x0e\x02\x0a\x06\x0e\x02\x0c\x04\x0d\x03\x0b\x05\x0e\x02"
+  + "\x08\x0f\x09\x07\x0d\x03\x0f\x01\x0c\x04\x0e\x02\x0a\x06\x0f\x01\x0b\x05\x0f\x01\x0d\x03\x0e\x02"
+  + "\x10\x0c\x04\x0f\x01\x10\x10\x0e\x02\x10\x0d\x03\x0f\x01\x10\x0e\x02\x0f\x01\x10\x0f\x01\x10\x10";
+  let y = "\x01\x00\x01\x01\x02\x00\x02\x02\x01\x01\x02\x02\x03\x00\x03\x03\x01\x01\x03\x03\x02\x02\x04\x00"
+  + "\x04\x04\x01\x01\x03\x03\x04\x04\x02\x02\x05\x04\x04\x03\x03\x00\x05\x05\x01\x01\x05\x05\x02\x02"
+  + "\x04\x04\x05\x05\x03\x03\x06\x00\x06\x06\x01\x01\x06\x06\x02\x02\x05\x05\x04\x04\x06\x06\x03\x03"
+  + "\x07\x00\x07\x07\x05\x05\x01\x01\x06\x06\x04\x04\x07\x07\x02\x02\x07\x07\x03\x03\x06\x06\x05\x05"
+  + "\x00\x07\x07\x04\x04\x01\x02\x06\x06\x03\x07\x07\x05\x05\x04\x07\x07\x06\x06\x05\x07\x07\x06\x07";
+  let offset = if (1 <= code && code <= 120) {
+    webp_math.mul(text.byte(y, code - 1), width) + text.byte(x, code - 1) - 8
+  } else { code - 120 };
+  return if (offset < 1) { 1 } else { offset };
+}
+
+private fn repeat(data: String, cursor: Int, prefix: Int, tree: webp_prefix.Tree, width: Int) -> Command effects {}
+  decreases 49;
+{
+  return match (prefix_value(data, cursor, prefix)) {
+    None => Command.Invalid,
+    Some(length) => match (length) { Both(count, next) => repeat_distance(data, next, count, tree, width), },
+  };
+}
+
+private fn repeat_distance(data: String, cursor: Int, count: Int, tree: webp_prefix.Tree, width: Int) -> Command effects {}
+  decreases 48;
+{
+  return match (webp_prefix.symbol(data, cursor, tree)) {
+    None => Command.Invalid,
+    Some(answer) => match (answer) {
+      Both(code, next) => match (prefix_value(data, next, code)) {
+        None => Command.Invalid,
+        Some(value) => match (value) { Both(plane, end) => Command.Repeat(count, distance(plane, width), end), },
+      },
+    },
+  };
+}
+
+private fn command(data: String, cursor: Int, trees: Group, cache_data: String, width: Int) -> Command effects {}
+  decreases 52;
+{
+  return match (trees) {
+    Trees(green, red, blue, alpha, distances) => match (webp_prefix.symbol(data, cursor, green)) {
+      None => Command.Invalid,
+      Some(value) => match (value) {
+        Both(code, next) => if (code < 0) { Command.Invalid }
+        else { if (code < 256) { literal(data, next, code, red, blue, alpha) }
+          else { if (code < 280) { repeat(data, next, code - 256, distances, width) }
+            else { if (4 * (code - 280) + 4 > text.length(cache_data)) { Command.Invalid }
+              else { Command.Literal(webp_math.location(cache_data, code - 280), next) } } } },
+      },
+    },
+  };
+}
+
+private fn update(cache: String, bits: Int, pixel: String) -> String effects {}
+  decreases 34;
+{
+  return if (bits < 1 || bits > 11 || text.length(pixel) != 4) { cache }
+  else { save(cache, pixel,
+      (506832829 * byteorder.decode_u32_le_at(pixel, 0)) % 4294967296 / webp_math.power(32 - bits)) };
+}
+
+private fn save(cache: String, pixel: String, slot: Int) -> String effects {}
+  decreases 0;
+{
+  let start = slot * 4;
+  return if (start < 0 || start + 4 > text.length(cache)) { cache }
+  else { text.slice(cache, 0, start) + pixel + text.slice(cache, start + 4, text.length(cache)) };
+}
+
+private fn remember(cache: String, bits: Int, pixels: String, first: Int, left: Int) -> String effects {}
+  decreases left + 35;
+  requires left >= 0;
+{
+  return if (left == 0 || bits == 0) { cache }
+  else { remember(update(cache, bits, webp_math.location(pixels, first)), bits, pixels, first + 1, left - 1) };
+}
+
+private fn stretch(fragment: String, width: Int) -> String effects {}
+  decreases if (width <= text.length(fragment)) { 0 } else { width - text.length(fragment) };
+  requires text.length(fragment) > 0 && width >= 0;
+  ensures text.length(result) == width;
+{
+  return if (width <= text.length(fragment)) { text.slice(fragment, 0, width) }
+  else { stretch(fragment + fragment, width) };
+}
+
+private fn read_selection(offsets: String, pool: String, selector: Int) -> Selection effects {}
+  decreases 11701;
+{
+  return if (selector < 0 || 4 * selector + 4 > text.length(offsets)) { Selection.Unavailable }
+  else { match (group(pool, byteorder.decode_u32_le_at(offsets, 4 * selector), 0, true)) {
+      Invalid => Selection.Unavailable,
+      Codes(trees, _end) => Selection.Chosen(selector, trees),
+  } };
+}
+
+private fn reload(offsets: String, pool: String, selector: Int, held: Selection) -> Selection effects {}
+  decreases 11702;
+{
+  return match (held) {
+    Unavailable => read_selection(offsets, pool, selector),
+    Chosen(previous, _trees) => if (previous == selector) { held } else { read_selection(offsets, pool, selector) },
+  };
+}
+
+private fn select(routing: Routing, width: Int, index: Int, held: Selection) -> Selection effects {}
+  decreases 11703;
+{
+  return match (routing) {
+    Uniform(trees) => Selection.Chosen(0, trees),
+    Tiled(map, block, columns, offsets, pool) => if (width <= 0 || block <= 0) { Selection.Unavailable }
+    else { reload(offsets, pool, selector(map, webp_math.mul((index / width) / block, columns) + (index % width) / block), held) },
+  };
+}
+
+private fn selector(map: String, index: Int) -> Int effects {}
+  decreases 1;
+{
+  return 256 * webp_math.component(map, 4 * index + 2) + webp_math.component(map, 4 * index + 1);
+}
+
+private fn batch(data: String, cursor: Int, flow: Flow, history: String, left: Int, budget: Int,
+  buffer: String, cache: String, held: Selection) -> Progress effects {}
+  decreases 4 * budget + 16560;
+  requires left >= 0 && budget >= 0;
+{
+  return if (left == 0 || budget == 0) { Progress.Segment(buffer, cursor, left, cache, held) }
+  else { match (flow) {
+      Plan(routing, width, total, bits) => match (select(routing, width, total - left, held)) {
+        Unavailable => Progress.Broken,
+        Chosen(id, trees) => draw(data, cursor, flow, history, left, budget, buffer, cache, Selection.Chosen(id, trees), trees, width, bits),
+      },
+  } };
+}
+
+private fn draw(data: String, cursor: Int, flow: Flow, history: String, left: Int, budget: Int, buffer: String, cache: String,
+  held: Selection, trees: Group, width: Int, bits: Int) -> Progress effects {}
+  decreases 4 * budget + 16559;
+  requires left > 0 && budget > 0;
+{
+  return match (command(data, cursor, trees, cache, width)) {
+    Invalid => Progress.Broken,
+    Literal(pixel, next) => batch(data, next, flow, history, left - 1, budget - 1, buffer + pixel, update(cache, bits, pixel), held),
+    Repeat(count, back, next) => copy(data, next, flow, history, left, budget, buffer, cache, count, back, held, bits),
+  };
+}
+
+private fn span(history: String, buffer: String, first: Int, size: Int) -> String effects {}
+  decreases 0;
+  requires 0 <= first && size >= 0 && first + size <= text.length(history) + text.length(buffer);
+  ensures text.length(result) == size;
+{
+  let edge = text.length(history);
+  let end = first + size;
+  return if (first >= edge) { text.slice(buffer, first - edge, end - edge) }
+  else { if (end <= edge) { text.slice(history, first, end) }
+    else { text.slice(history, first, edge) + text.slice(buffer, 0, end - edge) } };
+}
+
+private fn copy(data: String, cursor: Int, flow: Flow, history: String, left: Int, budget: Int, buffer: String, cache: String,
+  count: Int, back: Int, held: Selection, bits: Int) -> Progress effects {}
+  decreases 4 * budget + 16558;
+  requires left > 0 && budget > 0;
+{
+  let end = text.length(history) + text.length(buffer);
+  let size = 4 * (if (count < back) { count } else { back });
+  return if (count <= 0 || count > 4096 || count > left || back <= 0 || 4 * back > end) { Progress.Broken }
+  else { copy_run(data, cursor, flow, history, left, budget, buffer, cache, count,
+      stretch(span(history, buffer, end - 4 * back, size), 4 * count), held, bits) };
+}
+
+private fn copy_run(data: String, cursor: Int, flow: Flow, history: String, left: Int, budget: Int, buffer: String, cache: String,
+  count: Int, pixels: String, held: Selection, bits: Int) -> Progress effects {}
+  decreases 4 * budget + 16557;
+  requires 1 <= count && count <= 4096 && count <= left && budget > 0;
+{
+  return batch(data, cursor, flow, history, left - count, budget - 1, buffer + pixels, remember(cache, bits, pixels, 0, count), held);
+}
+
+// A four-byte pixel and a distance prefix of at most 20 bits bound the history.
+private fn retain(history: String, chunk: String) -> String effects {}
+  decreases 0;
+{
+  let old = text.length(history);
+  let added = text.length(chunk);
+  return if (added >= 4194304) { text.slice(chunk, added - 4194304, added) }
+  else { if (old + added <= 4194304) { history + chunk }
+    else { text.slice(history, old + added - 4194304, old) + chunk } };
+}
+
+private fn scan(data: String, cursor: Int, flow: Flow, history: String, left: Int, budget: Int, cache: String, held: Selection) -> Progress effects {}
+  decreases 2 * budget + 18000;
+  requires left >= 0 && budget >= 0;
+{
+  let half = budget / 2;
+  return if (budget <= 512 || left == 0) { scan_batch(data, cursor, flow, history, left, budget, cache, held) }
+  else { scan_tail(data, flow, history, budget - half, scan(data, cursor, flow, history, left, half, cache, held)) };
+}
+
+private fn scan_batch(data: String, cursor: Int, flow: Flow, history: String, left: Int, budget: Int, cache: String, held: Selection) -> Progress effects {}
+  decreases 2 * budget + 17999;
+  requires left >= 0 && budget >= 0 && (budget <= 512 || left == 0);
+{
+  return if (left == 0) { Progress.Segment("", cursor, 0, cache, held) }
+  else { batch(data, cursor, flow, history, left, budget, "", cache, held) };
+}
+
+private fn scan_tail(data: String, flow: Flow, history: String, budget: Int, before: Progress) -> Progress effects {}
+  decreases 2 * budget + 18001;
+  requires budget >= 0;
+{
+  return match (before) {
+    Broken => Progress.Broken,
+    Segment(prefix, cursor, left, cache, held) => if (left == 0) { before }
+    else { if (left < 0) { Progress.Broken }
+      else { join(prefix, scan(data, cursor, flow, retain(history, prefix), left, budget, cache, held)) } },
+  };
+}
+
+private fn join(prefix: String, after: Progress) -> Progress effects {}
+  decreases 0;
+{
+  return match (after) {
+    Broken => Progress.Broken,
+    Segment(suffix, cursor, left, cache, held) => Progress.Segment(prefix + suffix, cursor, left, cache, held),
+  };
+}
+
+private fn raster(data: String, cursor: Int, routing: Routing, width: Int, count: Int, cache: String, bits: Int) -> Image effects {}
+  decreases 2 * count + 18001;
+  requires count >= 0;
+{
+  return match (scan(data, cursor, Flow.Plan(routing, width, count, bits), "", count, count, cache, Selection.Unavailable)) {
+    Broken => Image.Malformed,
+    Segment(pixels, next, left, _cache, _held) => if (left != 0) { Image.Malformed } else { Image.Pixels(pixels, next) },
+  };
+}
+
+private fn start(data: String, cursor: Int, width: Int, count: Int, bits: Int, size: Int) -> Image effects {}
+  decreases 2 * count + 18200;
+  requires count >= 0 && 0 <= size && size <= 2048;
+{
+  return match (group(data, cursor, size, false)) {
+    Invalid => Image.Malformed,
+    Codes(trees, next) => raster(data, next, Routing.Uniform(trees), width, count, webp_math.octets(4 * size, 0), bits),
+  };
+}
+
+private fn initialize(data: String, cursor: Int, width: Int, count: Int, bits: Int) -> Image effects {}
+  decreases 2 * count + 18201;
+  requires count >= 0;
+{
+  let size = if (bits < 1 || bits > 11) { 0 } else { webp_math.power(bits) };
+  return if (size < 0 || size > 2048) { Image.Malformed }
+  else { start(data, cursor, width, count, bits, size) };
+}
+
+private fn sub_count(data: String, cursor: Int, width: Int, count: Int) -> Image effects {}
+  decreases 2 * count + 18202;
+  requires count >= 0;
+{
+  return match (cache(data, cursor)) {
+    BadCache => Image.Malformed,
+    Setup(bits, next) => initialize(data, next, width, count, bits),
+  };
+}
+
+fn subimage(data: String, cursor: Int, width: Int, height: Int) -> Image effects {}
+  decreases 2 * 16384 * 16384 + 18203;
+{
+  let count = webp_math.mul(width, height);
+  return if (width <= 0 || height <= 0 || count <= 0 || count > 16384 * 16384) { Image.Malformed }
+  else { sub_count(data, cursor, width, count) };
+}
+
+private fn group_limit(map: String, first: Int, count: Int, largest: Int) -> Int effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  let id = selector(map, first);
+  return if (count == 0) { largest + 1 }
+  else { group_limit(map, first + 1, count - 1, if (id > largest) { id } else { largest }) };
+}
+
+private fn pack(trees: Group) -> String effects {}
+  decreases 2;
+{
+  return match (trees) {
+    Trees(green, red, blue, alpha, distance) => webp_prefix.pack(green) + webp_prefix.pack(red)
+    + webp_prefix.pack(blue) + webp_prefix.pack(alpha) + webp_prefix.pack(distance),
+  };
+}
+
+private fn bank(data: String, cursor: Int, size: Int, left: Int, offsets: String, pool: String) -> Bank effects {}
+  decreases left + 11702;
+  requires left >= 0 && 0 <= size && size <= 2048;
+{
+  return if (left == 0) { Bank.Packed(offsets, pool, cursor) }
+  else { if (text.length(pool) > 4294967295) { Bank.Invalid }
+    else { match (group(data, cursor, size, false)) {
+        Invalid => Bank.Invalid,
+        Codes(trees, next) => bank(data, next, size, left - 1,
+          offsets + byteorder.encode_u32_le(text.length(pool)), pool + pack(trees)),
+  } } };
+}
+
+private fn tile_stream(data: String, cursor: Int, width: Int, count: Int, bits: Int, size: Int, map: String, block: Int, columns: Int) -> Image effects {}
+  decreases 4 * 16384 * 16384 + 100000;
+  requires 0 <= count && count <= 16384 * 16384 && 0 <= size && size <= 2048;
+{
+  let pixels = text.length(map) / 4;
+  return if (pixels <= 0 || pixels > 4096 * 4096) { Image.Malformed }
+  else { tile_tables(data, cursor, width, count, bits, size, map, block, columns, group_limit(map, 0, pixels, 0)) };
+}
+
+private fn tile_tables(data: String, cursor: Int, width: Int, count: Int, bits: Int, size: Int, map: String, block: Int, columns: Int, groups: Int) -> Image effects {}
+  decreases 4 * 16384 * 16384 + 18000;
+  requires 0 <= count && count <= 16384 * 16384 && 0 <= size && size <= 2048;
+{
+  return if (groups < 1 || groups > 65536) { Image.Malformed }
+  else { match (bank(data, cursor, size, groups, "", "")) {
+      Invalid => Image.Malformed,
+      Packed(offsets, pool, next) => raster(data, next, Routing.Tiled(map, block, columns, offsets, pool),
+        width, count, webp_math.octets(4 * size, 0), bits),
+  } };
+}
+
+private fn tiled_map(data: String, cursor: Int, width: Int, height: Int, count: Int, bits: Int, size: Int, block: Int) -> Image effects {}
+  decreases 4 * 16384 * 16384 + 100001;
+  requires width > 0 && height > 0 && block > 0;
+  requires 0 <= count && count <= 16384 * 16384 && 0 <= size && size <= 2048;
+{
+  let columns = webp_math.extent(width, block);
+  let rows = webp_math.extent(height, block);
+  return match (subimage(data, cursor, columns, rows)) {
+    Pixels(map, next) => tile_stream(data, next, width, count, bits, size, map, block, columns),
+    Malformed => Image.Malformed,
+  };
+}
+
+private fn tile_header(data: String, cursor: Int, width: Int, height: Int, count: Int, bits: Int, size: Int) -> Image effects {}
+  decreases 4 * 16384 * 16384 + 100002;
+  requires width > 0 && height > 0;
+  requires 0 <= count && count <= 16384 * 16384 && 0 <= size && size <= 2048;
+{
+  return match (webp_prefix.bits(data, cursor, 3)) {
+    None => Image.Malformed,
+    Some(value) => match (value) {
+      Both(power, next) => if (power < 0 || power > 7) { Image.Malformed }
+      else { tiled_map(data, next, width, height, count, bits, size, webp_math.power(power + 2)) },
+    },
+  };
+}
+
+private fn spatial(data: String, cursor: Int, width: Int, height: Int, count: Int, bits: Int) -> Image effects {}
+  decreases 4 * 16384 * 16384 + 100003;
+  requires width > 0 && height > 0 && 0 <= count && count <= 16384 * 16384;
+{
+  let size = if (bits < 1 || bits > 11) { 0 } else { webp_math.power(bits) };
+  return if (size < 0 || size > 2048) { Image.Malformed }
+  else { match (webp_prefix.bits(data, cursor, 1)) {
+      None => Image.Malformed,
+      Some(value) => match (value) {
+        Both(flag, next) => if (flag == 0) { start(data, next, width, count, bits, size) }
+        else { tile_header(data, next, width, height, count, bits, size) },
+      },
+  } };
+}
+
+fn image(data: String, cursor: Int, width: Int, height: Int) -> Image effects {}
+  decreases 4 * 16384 * 16384 + 100004;
+{
+  let count = webp_math.mul(width, height);
+  return if (width <= 0 || height <= 0 || count <= 0 || count > 16384 * 16384) { Image.Malformed }
+  else { match (cache(data, cursor)) {
+      BadCache => Image.Malformed,
+      Setup(bits, next) => spatial(data, next, width, height, count, bits),
+  } };
+}

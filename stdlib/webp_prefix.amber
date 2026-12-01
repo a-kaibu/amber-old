@@ -1,0 +1,247 @@
+module webp_prefix layer stdlib;
+
+enum Tree { Single(Int), Ranked(deflate_huffman.Table) }
+enum Parsed { Code(Tree, Int), Invalid }
+
+fn bits(data: String, cursor: Int, width: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 42;
+{
+  return zstd_bits.forward(data, cursor, 8 * text.length(data), width);
+}
+
+private fn tree(table: deflate_huffman.Table, cursor: Int) -> Parsed effects {}
+  decreases 0;
+{
+  return match (table) {
+    Canonical(_ranks, symbols, _width) => if (text.length(symbols) == 2) {
+      Parsed.Code(Tree.Single(text.byte(symbols, 0) + 256 * text.byte(symbols, 1)), cursor)
+    } else { Parsed.Code(Tree.Ranked(table), cursor) },
+  };
+}
+
+fn symbol(data: String, cursor: Int, prefix: Tree) -> Option<Pair<Int, Int>> effects {}
+  decreases 45;
+{
+  return match (prefix) {
+    Single(value) => Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(value, cursor)),
+    Ranked(table) => match (table) {
+      Canonical(ranks, symbols, width) => deflate_huffman.symbol(data, cursor, 8 * text.length(data), ranks, symbols, width),
+    },
+  };
+}
+
+private fn made(lengths: String, cursor: Int) -> Parsed effects {}
+  decreases 2365;
+{
+  return match (deflate_huffman.wide_table(lengths)) {
+    None => Parsed.Invalid,
+    Some(table) => tree(table, cursor),
+  };
+}
+
+private fn simple_pair(first: Int, second: Int, cursor: Int, alphabet: Int) -> Parsed effects {}
+  decreases 2650;
+{
+  let near = if (first < second) { first } else { second };
+  let far = if (first > second) { first } else { second };
+  return if (near < 0 || far >= alphabet || far > 255) { Parsed.Invalid }
+  else { if (near == far) { Parsed.Code(Tree.Single(near), cursor) }
+    else { made(webp_math.octets(near, 0) + "\x01" + webp_math.octets(far - near - 1, 0) + "\x01", cursor) } };
+}
+
+private fn simple_value(data: String, cursor: Int, flag: Int, alphabet: Int, width: Int) -> Parsed effects {}
+  decreases 2652;
+{
+  return match (bits(data, cursor, width)) {
+    None => Parsed.Invalid,
+    Some(value) => match (value) {
+      Both(first, next) => if (first < 0 || first >= alphabet) { Parsed.Invalid }
+      else { if (flag == 0) { Parsed.Code(Tree.Single(first), next) }
+        else { match (bits(data, next, 8)) {
+            None => Parsed.Invalid,
+            Some(other) => match (other) { Both(second, end) => simple_pair(first, second, end, alphabet), },
+      } } },
+    },
+  };
+}
+
+private fn simple(data: String, cursor: Int, alphabet: Int) -> Parsed effects {}
+  decreases 2653;
+{
+  return match (bits(data, cursor, 2)) {
+    None => Parsed.Invalid,
+    Some(flags) => match (flags) { Both(value, next) => simple_value(data, next, value % 2, alphabet, 1 + 7 * (value / 2)), },
+  };
+}
+
+enum Lengths { Contents(String, Int), Missing }
+
+private fn length_order(index: Index<19>) -> Index<19> effects {}
+  decreases 0;
+{
+  return text.byte("\x11\x12\x00\x01\x02\x03\x04\x05\x10\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f", index) % 19;
+}
+
+private fn read_alphabet(data: String, cursor: Int, position: Int, limit: Int, widths: String) -> Lengths effects {}
+  decreases 2 * (limit - position) + 46;
+  requires 0 <= position && position <= limit && limit <= 19 && text.length(widths) == 19;
+{
+  return if (position == limit) { Lengths.Contents(widths, cursor) }
+  else { match (bits(data, cursor, 3)) {
+      None => Lengths.Missing,
+      Some(value) => match (value) {
+        Both(width, next) => set_length(data, next, position, limit, widths, length_order(position), width % 256),
+      },
+  } };
+}
+
+private fn set_length(data: String, cursor: Int, position: Int, limit: Int, widths: String, slot: Index<19>, width: Index<256>) -> Lengths effects {}
+  decreases 2 * (limit - position) + 45;
+  requires 0 <= position && position < limit && limit <= 19 && text.length(widths) == 19;
+{
+  return read_alphabet(data, cursor, position + 1, limit, text.slice(widths, 0, slot) + bytes.from_byte(width) + text.slice(widths, slot + 1, 19));
+}
+
+private fn lengths(data: String, cursor: Int, prefix: Tree, alphabet: Int, left: Int, previous: Index<16>, buffer: String) -> Parsed effects {}
+  decreases 4 * left + 2370;
+  requires left >= 0 && 1 <= alphabet && alphabet <= 2328;
+{
+  return if (left == 0 || text.length(buffer) == alphabet) { made(buffer, cursor) }
+  else { match (symbol(data, cursor, prefix)) {
+      None => Parsed.Invalid,
+      Some(value) => match (value) {
+        Both(code, next) => run(data, next, prefix, alphabet, left, previous, buffer, code),
+      },
+  } };
+}
+
+private fn run(data: String, cursor: Int, prefix: Tree, alphabet: Int, left: Int, previous: Index<16>, buffer: String, code: Int) -> Parsed effects {}
+  decreases 4 * left + 2369;
+  requires left > 0 && 1 <= alphabet && alphabet <= 2328;
+{
+  return if (code < 0 || code > 18 || text.length(buffer) >= alphabet) { Parsed.Invalid }
+  else { if (code <= 15) { lengths(data, cursor, prefix, alphabet, left - 1,
+        if (code == 0) { previous } else { code }, buffer + bytes.from_byte(code)) }
+    else { repeat_length(data, cursor, prefix, alphabet, left, previous, buffer,
+        if (code == 16) { previous } else { 0 }, if (code == 18) { 11 } else { 3 },
+        if (code == 16) { 2 } else { if (code == 17) { 3 } else { 7 } }) } };
+}
+
+private fn repeat_length(data: String, cursor: Int, prefix: Tree, alphabet: Int, left: Int, previous: Index<16>,
+  buffer: String, width: Index<256>, base: Int, extra: Int) -> Parsed effects {}
+  decreases 4 * left + 2368;
+  requires left > 0 && 1 <= alphabet && alphabet <= 2328;
+{
+  return match (bits(data, cursor, extra)) {
+    None => Parsed.Invalid,
+    Some(value) => match (value) {
+      Both(amount, next) => if (base + amount <= 0 || text.length(buffer) + base + amount > alphabet) { Parsed.Invalid }
+      else { lengths(data, next, prefix, alphabet, left - 1, previous, buffer + webp_math.octets(base + amount, width)) },
+    },
+  };
+}
+
+private fn explicit_limit(data: String, cursor: Int, prefix: Tree, alphabet: Int, width: Int) -> Parsed effects {}
+  decreases 11690;
+  requires 1 <= alphabet && alphabet <= 2328;
+{
+  return match (bits(data, cursor, width)) {
+    None => Parsed.Invalid,
+    Some(value) => match (value) {
+      Both(amount, next) => if (amount < 0 || amount + 2 > alphabet) { Parsed.Invalid }
+      else { lengths(data, next, prefix, alphabet, amount + 2, 8, "") },
+    },
+  };
+}
+
+private fn limit_width(data: String, cursor: Int, prefix: Tree, alphabet: Int) -> Parsed effects {}
+  decreases 11691;
+  requires 1 <= alphabet && alphabet <= 2328;
+{
+  return match (bits(data, cursor, 3)) {
+    None => Parsed.Invalid,
+    Some(value) => match (value) { Both(width, next) => explicit_limit(data, next, prefix, alphabet, 2 + 2 * width), },
+  };
+}
+
+private fn start(data: String, cursor: Int, prefix: Tree, alphabet: Int) -> Parsed effects {}
+  decreases 11692;
+  requires 1 <= alphabet && alphabet <= 2328;
+{
+  return match (bits(data, cursor, 1)) {
+    None => Parsed.Invalid,
+    Some(value) => match (value) {
+      Both(flag, next) => if (flag == 0) { lengths(data, next, prefix, alphabet, alphabet, 8, "") }
+      else { limit_width(data, next, prefix, alphabet) },
+    },
+  };
+}
+
+private fn normal_lengths(data: String, cursor: Int, alphabet: Int, count: Int) -> Parsed effects {}
+  decreases 11693;
+  requires 1 <= alphabet && alphabet <= 2328;
+{
+  return if (count < 4 || count > 19) { Parsed.Invalid }
+  else { match (read_alphabet(data, cursor, 0, count, webp_math.octets(19, 0))) {
+      Missing => Parsed.Invalid,
+      Contents(widths, next) => match (made(widths, next)) {
+        Invalid => Parsed.Invalid,
+        Code(prefix, _same) => start(data, next, prefix, alphabet),
+      },
+  } };
+}
+
+private fn normal(data: String, cursor: Int, alphabet: Int) -> Parsed effects {}
+  decreases 11694;
+  requires 1 <= alphabet && alphabet <= 2328;
+{
+  return match (bits(data, cursor, 4)) {
+    None => Parsed.Invalid,
+    Some(value) => match (value) { Both(count, next) => normal_lengths(data, next, alphabet, count + 4), },
+  };
+}
+
+fn read(data: String, cursor: Int, alphabet: Int) -> Parsed effects {}
+  decreases 11695;
+  requires 1 <= alphabet && alphabet <= 2328;
+{
+  return match (bits(data, cursor, 1)) {
+    None => Parsed.Invalid,
+    Some(value) => match (value) {
+      Both(flag, next) => if (flag == 0) { normal(data, next, alphabet) } else { simple(data, next, alphabet) },
+    },
+  };
+}
+
+fn pack(prefix: Tree) -> String effects {}
+  decreases 1;
+{
+  return match (prefix) {
+    Single(value) => "\x00" + byteorder.encode_u32_le(value % 4294967296),
+    Ranked(table) => match (table) {
+      Canonical(ranks, symbols, width) => bytes.from_byte(width % 256)
+      + byteorder.encode_u32_le(text.length(ranks) % 4294967296)
+      + byteorder.encode_u32_le(text.length(symbols) % 4294967296) + ranks + symbols,
+    },
+  };
+}
+
+private fn unpack_table(data: String, cursor: Int, width: Int, ranks: Int, symbols: Int) -> Parsed effects {}
+  decreases 0;
+{
+  let middle = cursor + ranks;
+  let next = middle + symbols;
+  return if (cursor < 0 || ranks < 0 || symbols < 0 || next > text.length(data)) { Parsed.Invalid }
+  else { Parsed.Code(Tree.Ranked(deflate_huffman.Table.Canonical(text.slice(data, cursor, middle), text.slice(data, middle, next), width)), next) };
+}
+
+fn unpack(data: String, cursor: Int) -> Parsed effects {}
+  decreases 1;
+{
+  return if (cursor < 0 || cursor + 5 > text.length(data)) { Parsed.Invalid }
+  else { if (text.byte(data, cursor) == 0) {
+      Parsed.Code(Tree.Single(byteorder.decode_u32_le_at(data, cursor + 1)), cursor + 5)
+    } else { if (cursor + 9 > text.length(data) || text.byte(data, cursor) > 15) { Parsed.Invalid }
+      else { unpack_table(data, cursor + 9, text.byte(data, cursor),
+          byteorder.decode_u32_le_at(data, cursor + 1), byteorder.decode_u32_le_at(data, cursor + 5)) } } };
+}

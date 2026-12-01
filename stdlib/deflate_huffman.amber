@@ -29,17 +29,25 @@ private fn rank(lengths: String, width: Int, first: Int, count: Int) -> Rank eff
   decreases count;
   requires count >= 0;
 {
+  let half = count / 2;
   return if (count == 0) { Rank.Row(0, "") }
-  else { match (rank(lengths, width, first + 1, count - 1)) {
-      Row(size, entries) => if (text.byte(lengths, first) == width) { Rank.Row(size + 1, little_word(first) + entries) }
-      else { Rank.Row(size, entries) },
-  } };
+  else { if (count == 1) {
+      if (text.byte(lengths, first) == width) { Rank.Row(1, little_word(first)) } else { Rank.Row(0, "") }
+    } else { join(rank(lengths, width, first, half), rank(lengths, width, first + half, count - half)) } };
+}
+
+private fn join(left: Rank, right: Rank) -> Rank effects {} {
+  return match (left) {
+    Row(a, prefix) => match (right) {
+      Row(b, suffix) => Rank.Row(a + b, prefix + suffix),
+    },
+  };
 }
 
 private fn groups(lengths: String, width: Int, remaining: Int, tree_bits: Int, free: Int, start: Int, index: Int, special: Bool,
   ranks: String, symbols: String) -> Option<Table> effects {}
-  decreases 2 * remaining + 289;
-  requires remaining >= 0 && text.length(lengths) <= 288;
+  decreases 2 * remaining + text.length(lengths) + 2;
+  requires remaining >= 0 && text.length(lengths) <= 2328;
 {
   return if (remaining == 0) {
     if (free == 0 || (special && tree_bits == 1 && index == 1)) { Option::<Table>.Some(Table.Canonical(ranks, symbols, tree_bits)) }
@@ -51,11 +59,11 @@ private fn groups(lengths: String, width: Int, remaining: Int, tree_bits: Int, f
 
 private fn next_group(lengths: String, width: Int, remaining: Int, tree_bits: Int, free: Int, start: Int, index: Int, special: Bool,
   ranks: String, symbols: String, count: Int, entries: String) -> Option<Table> effects {}
-  decreases 2 * remaining + 288;
-  requires remaining > 0 && text.length(lengths) <= 288;
+  decreases 2 * remaining + text.length(lengths) + 1;
+  requires remaining > 0 && text.length(lengths) <= 2328;
 {
   let available = 2 * free - count;
-  return if (count < 0 || available < 0 || start > 32768 || index > 288) { Option::<Table>.None }
+  return if (count < 0 || available < 0 || start > 32768 || index > 2328) { Option::<Table>.None }
   else {
     groups(lengths, width + 1, remaining - 1, tree_bits, available, 2 * (start + count), index + count, special,
       ranks + little_word(start) + little_word(count) + little_word(index), symbols + entries)
@@ -69,9 +77,16 @@ fn table(lengths: String, allow_single: Bool) -> Option<Table> effects {}
   else { found_lengths(lengths, maximum(lengths, 0, text.length(lengths), 0), allow_single) };
 }
 
+fn wide_table(lengths: String) -> Option<Table> effects {}
+  decreases 2364;
+{
+  return if (text.length(lengths) < 1 || text.length(lengths) > 2328) { Option::<Table>.None }
+  else { found_lengths(lengths, maximum(lengths, 0, text.length(lengths), 0), true) };
+}
+
 private fn found_lengths(lengths: String, width: Int, allow_single: Bool) -> Option<Table> effects {}
-  decreases 329;
-  requires text.length(lengths) <= 288;
+  decreases text.length(lengths) + 35;
+  requires text.length(lengths) <= 2328;
 {
   return if (1 <= width && width <= 15) { groups(lengths, 1, width, width, 1, 0, 0, allow_single, "", "") }
   else { Option::<Table>.None };

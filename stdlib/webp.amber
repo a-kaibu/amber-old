@@ -1,0 +1,116 @@
+module webp layer stdlib;
+
+enum Error { Malformed, Unsupported, OutputLimit }
+enum Image { Pixels(Int, Int, Int, String) }
+enum Chunks { Still(String, Int, Int), Invalid, Other }
+
+private fn u24(data: String, first: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= first && first + 3 <= text.length(data);
+{
+  return text.byte(data, first) + 256 * text.byte(data, first + 1) + 65536 * text.byte(data, first + 2);
+}
+
+private fn extended(data: String, first: Int, end: Int, next: Int) -> Chunks effects {}
+  decreases 3 * (text.length(data) - first) + 10;
+  requires 0 <= first && first <= end && end <= next && next <= text.length(data);
+{
+  return if (first != 20 || end - first != 10) { Chunks.Invalid }
+  else { if (text.byte(data, first) % 4 >= 2) { Chunks.Other }
+    else { if (text.byte(data, first) >= 64 || text.byte(data, first) % 2 != 0
+        || text.slice(data, first + 1, first + 4) != "\x00\x00\x00") { Chunks.Invalid }
+      else { chunks(data, next, "", u24(data, first + 4) + 1, u24(data, first + 7) + 1) } } };
+}
+
+private fn chunk_type(tag: String) -> Int effects {}
+  decreases 0;
+{
+  return if (tag == "VP8L") { 1 }
+  else { if (tag == "VP8X") { 2 }
+    else { if (tag == "VP8 " || tag == "ANIM" || tag == "ANMF" || tag == "ALPH") { 3 } else { 0 } } };
+}
+
+private fn dispatch(data: String, offset: Int, end: Int, next: Int, lossless: String, width: Int, height: Int) -> Chunks effects {}
+  decreases 3 * (text.length(data) - offset) + 8;
+  requires 0 <= offset && offset + 8 <= end && end <= next && next <= text.length(data);
+{
+  let tag = chunk_type(text.slice(data, offset, offset + 4));
+  return if (tag == 1) {
+    if (text.length(lossless) != 0 || end - offset < 13) { Chunks.Invalid }
+    else { chunks(data, next, text.slice(data, offset + 8, end), width, height) }
+  } else { if (tag == 2) { extended(data, offset + 8, end, next) }
+    else { if (tag == 3) { Chunks.Other }
+      else { chunks(data, next, lossless, width, height) } } };
+}
+
+private fn chunk(data: String, offset: Int, size: Int, lossless: String, width: Int, height: Int) -> Chunks effects {}
+  decreases 3 * (text.length(data) - offset) + 9;
+  requires 0 <= offset && offset + 8 <= text.length(data);
+{
+  let end = offset + 8 + size;
+  let next = end + size % 2;
+  return if (size < 0 || next > text.length(data)) { Chunks.Invalid }
+  else { if (next != end && text.byte(data, end) != 0) { Chunks.Invalid }
+    else { dispatch(data, offset, end, next, lossless, width, height) } };
+}
+
+private fn chunks(data: String, offset: Int, lossless: String, width: Int, height: Int) -> Chunks effects {}
+  decreases 3 * (text.length(data) - offset) + 10;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return if (offset == text.length(data)) {
+    if (text.length(lossless) < 5) { Chunks.Invalid } else { Chunks.Still(lossless, width, height) }
+  } else { if (offset + 8 > text.length(data)) { Chunks.Invalid }
+    else { chunk(data, offset, byteorder.decode_u32_le_at(data, offset + 4), lossless, width, height) } };
+}
+
+private fn riff(data: String) -> Chunks effects {}
+  decreases 3 * text.length(data) + 15;
+{
+  return if (text.length(data) < 12 || text.slice(data, 0, 4) != "RIFF" || text.slice(data, 8, 12) != "WEBP") { Chunks.Invalid }
+  else { if (byteorder.decode_u32_le_at(data, 4) + 8 != text.length(data)) { Chunks.Invalid }
+    else { chunks(data, 12, "", 0, 0) } };
+}
+
+private fn decode_pixels(payload: String, width: Int, height: Int, limit: Int) -> Result<Image, Error> effects {}
+  decreases 10000000100;
+  requires width > 0 && height > 0 && limit >= 0;
+{
+  let count = webp_math.mul(width, height);
+  return if (count <= 0 || count > 16384 * 16384) { Result::<Image, Error>.Err(Error.Malformed) }
+  else { if (count > limit) { Result::<Image, Error>.Err(Error.OutputLimit) }
+    else { match (webp_stream.transforms(payload, 40, width, height, 0, 4)) {
+        Malformed => Result::<Image, Error>.Err(Error.Malformed),
+        Pixels(pixels, _end) => if (text.length(pixels) != 4 * count) { Result::<Image, Error>.Err(Error.Malformed) }
+        else { Result::<Image, Error>.Ok(Image.Pixels(width, height, 4, webp_filters.rgba(pixels, 0, count))) },
+  } } };
+}
+
+private fn dimensions(payload: String, word: Int, canvas_width: Int, canvas_height: Int, limit: Int) -> Result<Image, Error> effects {}
+  decreases 10000000101;
+  requires limit >= 0;
+{
+  let width = word % 16384 + 1;
+  let height = (word / 16384) % 16384 + 1;
+  return if (word / 536870912 != 0 || (canvas_width != 0 && (width != canvas_width || height != canvas_height))) {
+    Result::<Image, Error>.Err(Error.Malformed)
+  } else { decode_pixels(payload, width, height, limit) };
+}
+
+private fn lossless_image(payload: String, width: Int, height: Int, limit: Int) -> Result<Image, Error> effects {}
+  decreases 10000000102;
+  requires limit >= 0;
+{
+  return if (text.length(payload) < 5 || text.byte(payload, 0) != 47) { Result::<Image, Error>.Err(Error.Malformed) }
+  else { dimensions(payload, byteorder.decode_u32_le_at(payload, 1), width, height, limit) };
+}
+
+fn decode(data: String, pixel_limit: Int) -> Result<Image, Error> effects {}
+  requires pixel_limit >= 0;
+{
+  return match (riff(data)) {
+    Invalid => Result::<Image, Error>.Err(Error.Malformed),
+    Other => Result::<Image, Error>.Err(Error.Unsupported),
+    Still(payload, width, height) => lossless_image(payload, width, height, pixel_limit),
+  };
+}
