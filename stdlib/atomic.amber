@@ -1,0 +1,48 @@
+module atomic layer stdlib_io;
+
+enum Update { Updated(Int), WriteFailed(Int) }
+enum Exchange { Swapped, Different(Int), WriteFailed }
+
+fn load(key: Int) -> Int effects { Storage }
+  ensures result == old_state(key) && state(key) == old_state(key);
+{
+  return sim.load(key);
+}
+
+fn store(key: Int, data: Int) -> Bool effects { Storage }
+  ensures state(key) == (if (result) { data } else { old_state(key) });
+{
+  return sim.save(key, data);
+}
+
+fn swap(key: Int, data: Int) -> Update effects { Storage }
+  ensures match (result) {
+  Updated(previous) => previous == old_state(key) && state(key) == data,
+  WriteFailed(previous) => previous == old_state(key) && state(key) == previous,
+};
+{
+  let previous = sim.load(key);
+  return if (sim.save(key, data)) { Update.Updated(previous) } else { Update.WriteFailed(previous) };
+}
+
+fn fetch_add(key: Int, amount: Int) -> Update effects { Storage }
+  ensures match (result) {
+  Updated(previous) => previous == old_state(key) && state(key) == previous + amount,
+  WriteFailed(previous) => previous == old_state(key) && state(key) == previous,
+};
+{
+  let previous = sim.load(key);
+  return if (sim.save(key, previous + amount)) { Update.Updated(previous) } else { Update.WriteFailed(previous) };
+}
+
+fn compare_exchange(key: Int, expected: Int, data: Int) -> Exchange effects { Storage }
+  ensures match (result) {
+  Swapped => old_state(key) == expected && state(key) == data,
+  Different(previous) => previous == old_state(key) && previous != expected && state(key) == previous,
+  WriteFailed => old_state(key) == expected && state(key) == expected,
+};
+{
+  let previous = sim.load(key);
+  return if (previous != expected) { Exchange.Different(previous) }
+  else { if (sim.save(key, data)) { Exchange.Swapped } else { Exchange.WriteFailed } };
+}

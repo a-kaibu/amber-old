@@ -404,12 +404,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("io") || names.contains("log_io") || names.contains("trace_io") {
         io_effects.push("FileSystem");
     }
-    if names.contains("channel") {
+    if names.contains("atomic") || names.contains("channel") {
         io_effects.push("Storage");
     }
     let modules = names
         .into_iter()
         .map(|name| match name {
+            "atomic" => Ok(include_bytes!("../../stdlib/atomic.amber").as_slice()),
             "base64" => Ok(include_bytes!("../../stdlib/base64.amber").as_slice()),
             "big" => Ok(include_bytes!("../../stdlib/big.amber").as_slice()),
             "byteorder" => Ok(include_bytes!("../../stdlib/byteorder.amber").as_slice()),

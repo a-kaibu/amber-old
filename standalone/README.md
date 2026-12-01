@@ -243,6 +243,8 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 `parallel` の各レーンでチャネル操作を1文で呼ぶと、操作全体が同じスケジューラーステップに入ります。送信は値を書いてから管理情報を確定します。確定時に障害が起きた場合、その値はキューに現れず、次の送信で同じスロットを再利用できます。受信の確定に失敗した場合は、同じ値を再試行できます。`--storage` を指定するとキューは呼び出し間で保持され、エフェクトの記録を `--replay` で再現できます。
 
+`stdlib` の `atomic` は、同じ `Storage` モデルで任意精度整数の読み書き、`swap`、`fetch_add`、`compare_exchange` を提供します。呼び出し元のレイヤーは `stdlib_io` に依存し、`Storage` を許可します。`parallel` の各レーンで操作を1文で呼ぶと、値を読んでから条件付きで更新するまでの間に、別レーンの文は実行されません。`swap` と `fetch_add` は更新前の値を返します。`compare_exchange` は `Swapped`、`Different(previous)`、`WriteFailed` を区別し、後ろの2つの場合は値を保持します。
+
 ```sh
 "$amber" check examples/certified
 "$amber" run examples/certified ledger.debit --args '[100,25]'
