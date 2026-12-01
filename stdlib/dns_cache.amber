@@ -1,0 +1,229 @@
+module dns_cache layer stdlib;
+
+enum Entry { Stored(Int, Int, String) }
+enum Segment { Bytes(String, Int) }
+
+private fn answers_type(data: String, first: Int, count: Int, kind: Index<65536>,
+  class: Index<65536>) -> Bool effects {}
+  decreases text.length(data) + count + 257;
+  requires count >= 0;
+{
+  return count != 0 && match (dns.record_at(data, first)) {
+    Some(record) => match (record) { Data(owner, rr_type, rr_class, ttl, start, end) =>
+      ((kind == 255 || kind == rr_type) && (class == 255 || class == rr_class))
+      || answers_type(data, end, count - 1, kind, class), },
+    None => false,
+  };
+}
+
+private fn soa_minimum(data: String, start: Int, end: Int) -> Int effects {}
+  decreases text.length(data) + 256;
+{
+  return match (dns.name_at(data, start, end)) {
+    Some(server) => match (server) { Expanded(host, next) =>
+      match (dns.name_at(data, next, end)) {
+        Some(mailbox) => match (mailbox) { Expanded(mail, numbers) =>
+          if (numbers + 20 == end && end <= text.length(data) && end >= 4) {
+            bytes.decode_u32_be(text.slice(data, end - 4, end))
+          } else { 0 }, },
+        None => 0,
+      }, },
+    None => 0,
+  };
+}
+
+private fn soa_cap(data: String, start: Int, end: Int, ttl: Index<4294967296>,
+  cap: Index<2147483648>) -> Index<2147483648> effects {}
+  decreases text.length(data) + 257;
+{
+  let minimum = soa_minimum(data, start, end);
+  let bound = if (ttl < cap) { ttl } else { cap };
+  return if (0 <= minimum && minimum < bound) { minimum } else { bound };
+}
+
+private fn negative_ttl(data: String, first: Int, count: Int, name: String, class: Index<65536>,
+  found: Bool, cap: Index<2147483648>)
+-> Index<2147483648> effects {}
+  decreases text.length(data) + 2 * text.length(name) + count + 257;
+  requires count >= 0;
+{
+  return if (count == 0) { if (found) { cap } else { 0 } }
+  else { match (dns.record_at(data, first)) {
+      Some(record) => match (record) { Data(owner, kind, rr_class, ttl, start, end) =>
+        if (kind == 6 && (class == 255 || rr_class == class) && dns.in_zone(name, owner)) {
+          negative_ttl(data, end, count - 1, name, class, true, soa_cap(data, start, end, ttl, cap))
+        } else { negative_ttl(data, end, count - 1, name, class, found, cap) }, },
+      None => 0,
+  } };
+}
+
+private fn rewritten(data: String, first: Int, start: Int, end: Int, age: Int,
+  lifetime: Index<2147483648>) -> Option<Segment> effects {}
+  decreases 0;
+  requires first >= 0 && first + 6 <= start && start <= end && end <= text.length(data) && age >= 0;
+  ensures match (result) { Some(segment) => match (segment) { Bytes(wire, next) =>
+    first <= next && next <= text.length(data) && text.length(wire) == next - first, }, None => true, };
+{
+  return if (age < lifetime) {
+    Option::<Segment>.Some(Segment.Bytes(text.slice(data, first, start - 6)
+        + bytes.encode_u32_be(lifetime - age) + text.slice(data, start - 2, end), end))
+  } else { Option::<Segment>.None };
+}
+
+private fn rewrite_record(data: String, first: Int, record: dns.Record, age: Int,
+  cap: Index<2147483648>) -> Option<Segment> effects {}
+  decreases 1;
+  requires first >= 0 && age >= 0;
+  ensures match (result) { Some(segment) => match (segment) { Bytes(wire, end) =>
+    first <= end && end <= text.length(data) && text.length(wire) == end - first, }, None => true, };
+{
+  return match (record) { Data(owner, kind, class, ttl, start, end) =>
+    if (first + 6 <= start && start <= end && end <= text.length(data)
+      && kind != 24 && kind != 41 && kind != 249 && kind != 250 && ttl < 2147483648) {
+      rewritten(data, first, start, end, age, if (ttl < cap) { ttl } else { cap })
+    } else { Option::<Segment>.None }, };
+}
+
+private fn single(data: String, first: Int, age: Int, cap: Index<2147483648>) -> Option<Segment> effects {}
+  decreases text.length(data) + 257;
+  requires first >= 0 && age >= 0;
+  ensures match (result) { Some(segment) => match (segment) { Bytes(wire, end) =>
+    first <= end && end <= text.length(data) && text.length(wire) == end - first, }, None => true, };
+{
+  return match (dns.record_at(data, first)) {
+    Some(record) => rewrite_record(data, first, record, age, cap),
+    None => Option::<Segment>.None,
+  };
+}
+
+// Each rewritten field remains four bytes, so compression offsets stay valid.
+// Divide the record list to keep the recursion depth and concatenation cost bounded.
+private fn join_suffix(data: String, first: Int, next: Int, count: Int, age: Int, cap: Index<2147483648>,
+  prefix: String) -> Option<Segment> effects {}
+  decreases text.length(data) + 2 * count + 259;
+  requires 0 <= first && first <= next && count > 0 && age >= 0;
+  requires text.length(prefix) == next - first;
+  ensures match (result) { Some(segment) => match (segment) { Bytes(wire, end) =>
+    first <= end && end <= text.length(data) && text.length(wire) == end - first, }, None => true, };
+{
+  return match (section(data, next, count, age, cap)) {
+    Some(right) => match (right) { Bytes(suffix, end) =>
+      Option::<Segment>.Some(Segment.Bytes(prefix + suffix, end)), },
+    None => Option::<Segment>.None,
+  };
+}
+
+private fn section(data: String, first: Int, count: Int, age: Int, cap: Index<2147483648>)
+-> Option<Segment> effects {}
+  decreases text.length(data) + 2 * count + 258;
+  requires first >= 0 && count > 0 && age >= 0;
+  ensures match (result) { Some(segment) => match (segment) { Bytes(wire, end) =>
+    first <= end && end <= text.length(data) && text.length(wire) == end - first, }, None => true, };
+{
+  let half = count / 2;
+  return if (count == 1) { single(data, first, age, cap) }
+  else {
+    match (section(data, first, half, age, cap)) {
+      Some(left) => match (left) { Bytes(prefix, next) =>
+        join_suffix(data, first, next, count - half, age, cap, prefix), },
+      None => Option::<Segment>.None,
+    }
+  };
+}
+
+private fn rebuild(data: String, id: Index<65536>, first: Int, count: Int, age: Int,
+  cap: Index<2147483648>) -> Option<String> effects {}
+  decreases text.length(data) + 2 * count + 260;
+  requires 2 <= first && first <= text.length(data) && count > 0 && age >= 0;
+  ensures match (result) { Some(wire) => text.length(wire) == text.length(data), None => true, };
+{
+  return match (section(data, first, count, age, cap)) {
+    Some(segment) => match (segment) { Bytes(wire, end) =>
+      if (end == text.length(data)) {
+        Option::<String>.Some(bytes.encode_u16_be(id) + text.slice(data, 2, first) + wire)
+      } else { Option::<String>.None }, },
+    None => Option::<String>.None,
+  };
+}
+
+private fn refresh_records(data: String, id: Index<65536>, age: Int, name: String, kind: Index<65536>,
+  class: Index<65536>, first: Int, authority: Int, an: Index<65536>, ns: Index<65536>, ar: Index<65536>,
+  no_error: Bool) -> Option<String> effects {}
+  decreases text.length(data) * 3 + 399999;
+  requires age >= 0 && 2 <= first && first <= text.length(data);
+  requires an + ns + ar > 0 && text.length(name) <= text.length(data);
+{
+  let cap = if (no_error && answers_type(data, first, an, kind, class)) { 2147483647 }
+  else { negative_ttl(data, authority, ns, name, class, false, 2147483647) };
+  return rebuild(data, id, first, an + ns + ar, age, cap);
+}
+
+private fn cacheable_question(flags: Index<65536>, qd: Index<65536>, kind: Index<65536>) -> Bool effects {}
+  decreases 0;
+{
+  return qd == 1 && 32768 <= flags && flags < 34816 && flags / 512 % 2 == 0
+  && (flags % 16 == 0 || flags % 16 == 3) && (kind < 249 || kind == 255);
+}
+
+private fn response(data: String, id: Index<65536>, age: Int, question: dns.Question,
+  fields: dns.Header, authority: Int) -> Option<String> effects {}
+  decreases text.length(data) * 3 + 400000;
+  requires age >= 0;
+{
+  return match (question) { Item(name, kind, class, first) => match (fields) {
+      Fields(transaction, flags, qd, an, ns, ar) =>
+      if (cacheable_question(flags, qd, kind)
+        && 2 <= first && first <= text.length(data) && an + ns + ar > 0 && text.length(name) <= text.length(data)) {
+        refresh_records(data, id, age, name, kind, class, first, authority, an, ns, ar, flags % 16 == 0)
+      } else { Option::<String>.None },
+    }, };
+}
+
+private fn parsed(data: String, id: Index<65536>, age: Int, message: dns.Message) -> Option<String> effects {}
+  decreases text.length(data) * 3 + 400001;
+  requires age >= 0;
+{
+  return match (message) { Sections(fields, answers, authority, additional) =>
+    match (dns.question_at(data, 12)) {
+      Some(question) => response(data, id, age, question, fields, authority),
+      None => Option::<String>.None,
+    }, };
+}
+
+fn refresh(data: String, id: Index<65536>, age: Int) -> Option<String> effects {}
+  decreases text.length(data) * 3 + 400002;
+{
+  return if (age < 0) { Option::<String>.None }
+  else { match (dns.message(data)) {
+      Some(message) => parsed(data, id, age, message),
+      None => Option::<String>.None,
+  } };
+}
+
+fn remember(endpoint: Int, received: Int, data: String) -> Option<Entry> effects {}
+  decreases text.length(data) * 3 + 400003;
+{
+  return match (refresh(data, 0, 0)) {
+    Some(packet) => Option::<Entry>.Some(Entry.Stored(endpoint, received, packet)),
+    None => Option::<Entry>.None,
+  };
+}
+
+private fn matches(data: String, name: String, kind: Index<65536>, class: Index<65536>,
+  recursive: Bool) -> Bool effects {}
+  decreases text.length(data) + text.length(name) + 257;
+{
+  return (text.byte(data, 2) % 2 == 1) == recursive && match (dns.question_at(data, 12)) {
+    Some(question) => match (question) { Item(wire, rr_kind, rr_class, end) =>
+      kind == rr_kind && class == rr_class && dns.same_name(name, wire), },
+    None => false,
+  };
+}
+
+fn lookup(entry: Entry, endpoint: Int, now: Int, id: Index<65536>, name: String, kind: Index<65536>,
+  class: Index<65536>, recursive: Bool) -> Option<String> effects {} {
+  return match (entry) { Stored(source, received, data) =>
+    if (endpoint == source && received <= now && matches(data, name, kind, class, recursive)) {
+      refresh(data, id, now - received)
+    } else { Option::<String>.None }, };
+}

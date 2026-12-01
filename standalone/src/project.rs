@@ -358,6 +358,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("dns");
         names.insert("tcp_io");
     }
+    if names.contains("dns_cache") {
+        names.insert("dns");
+    }
     if names.contains("dns") {
         names.insert("byteorder");
     }
@@ -447,6 +450,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "deflate_write" => Ok(include_bytes!("../../stdlib/deflate_write.amber").as_slice()),
             "der" => Ok(include_bytes!("../../stdlib/der.amber").as_slice()),
             "dns" => Ok(include_bytes!("../../stdlib/dns.amber").as_slice()),
+            "dns_cache" => Ok(include_bytes!("../../stdlib/dns_cache.amber").as_slice()),
             "dns_tcp" => Ok(include_bytes!("../../stdlib/dns_tcp.amber").as_slice()),
             "dns_udp" => Ok(include_bytes!("../../stdlib/dns_udp.amber").as_slice()),
             "fs" => Ok(include_bytes!("../../stdlib/fs.amber").as_slice()),

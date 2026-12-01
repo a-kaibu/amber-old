@@ -6,6 +6,50 @@ enum Question { Item(String, Index<65536>, Index<65536>, Int) }
 enum Record { Data(String, Index<65536>, Index<65536>, Index<4294967296>, Int, Int) }
 enum Message { Sections(Header, Int, Int, Int) }
 
+private fn lower(code: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (65 <= code && code <= 90) { code + 32 } else { code };
+}
+
+private fn equal_suffix(name: String, suffix: String, position: Int) -> Bool effects {}
+  decreases text.length(suffix) - position;
+  requires text.length(suffix) <= text.length(name);
+  requires 0 <= position && position <= text.length(suffix);
+{
+  let first = text.length(name) - text.length(suffix) + position;
+  return position == text.length(suffix)
+  || (lower(text.byte(name, first)) == lower(text.byte(suffix, position))
+    && equal_suffix(name, suffix, position + 1));
+}
+
+fn same_name(left: String, right: String) -> Bool effects {}
+  decreases text.length(left) + 1;
+{
+  return text.length(left) == text.length(right) && equal_suffix(left, right, 0);
+}
+
+private fn zone_at(name: String, zone: String, cursor: Int) -> Bool effects {}
+  decreases 2 * text.length(name) - cursor + 2;
+  requires 0 <= cursor && cursor <= text.length(name);
+{
+  let end = text.length(name);
+  let target = end - text.length(zone);
+  let label = text.byte(name, cursor);
+  return if (cursor == target && cursor < end) { equal_suffix(name, zone, 0) }
+  else {
+    if (0 < label && label <= 63 && cursor + 1 + label <= target) {
+      zone_at(name, zone, cursor + 1 + label)
+    } else { false }
+  };
+}
+
+fn in_zone(name: String, zone: String) -> Bool effects {}
+  decreases 2 * text.length(name) + 3;
+{
+  return zone_at(name, zone, 0);
+}
+
 fn header(data: String) -> Option<Header> effects {}
   decreases 1;
 {

@@ -2,30 +2,13 @@ module dns_tcp layer stdlib_io;
 
 enum Error { InvalidQuery, ConnectFailed, WriteFailed, ReadFailed, MalformedResponse, MismatchedResponse, TruncatedResponse, CloseFailed }
 
-private fn lower(code: Int) -> Int effects {}
-  decreases 0;
-{
-  return if (65 <= code && code <= 90) { code + 32 } else { code };
-}
-
-private fn equal_name_bytes(request: String, response: String, cursor: Int) -> Bool effects {}
-  decreases text.length(request) - cursor;
-  requires 0 <= cursor && cursor <= text.length(request);
-  requires text.length(request) == text.length(response);
-{
-  return cursor == text.length(request)
-  || (lower(text.byte(request, cursor)) == lower(text.byte(response, cursor))
-    && equal_name_bytes(request, response, cursor + 1));
-}
-
 private fn matches_question(data: String, name: String, kind: Index<65536>, cls: Index<65536>)
 -> Bool effects {}
   decreases text.length(data) + text.length(name) + 257;
 {
   return match (dns.question_at(data, 12)) {
     Some(question) => match (question) { Item(wire, qtype, qclass, end) =>
-      kind == qtype && cls == qclass && text.length(wire) == text.length(name)
-      && equal_name_bytes(name, wire, 0), },
+      kind == qtype && cls == qclass && dns.same_name(name, wire), },
     None => false,
   };
 }

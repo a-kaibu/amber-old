@@ -474,6 +474,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `dns_udp` を選ぶと、`dns_udp.exchange(endpoint, id, name, kind, cls, recursive, timeout_ms)` から UDP で問い合わせできます。呼び出し元のレイヤーには `Udp` と `Tcp`、`stdlib_io` への依存を指定します。応答元、ID、質問名、型、クラスを照合し、一致した応答に切り詰めフラグがあれば TCP で問い合わせ直します。両方のマニフェストに同じ ID とアドレスを登録します。`timeout_ms` は UDP の待ち時間で、再試行時の TCP の待ち時間は `--tcp` の設定に従います。成功時は応答バイト列を返します。 [RFC 1035 §4.2.1](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.2.1) · [RFC 7766 §5](https://www.rfc-editor.org/rfc/rfc7766.html#section-5) · [RFC 5452 §9.1](https://www.rfc-editor.org/rfc/rfc5452.html#section-9.1)
 
+`stdlib` で `dns_cache` を選ぶと、`dns_cache.remember(endpoint, received, packet)` で `dns_tcp.exchange` や `dns_udp.exchange` の応答から保存用エントリーを作れます。エントリーは呼び出し側で保持します。`dns_cache.lookup(entry, endpoint, now, id, name, kind, cls, recursive)` は、同じ相手への同じ質問が有効期間内にあれば応答の ID を付け替え、TTL から経過秒を引いて返します。`received` と `now` は同じ単調時計の秒値を使います。いずれかのレコードが期限切れなら応答全体を失効させます。質問名を含むゾーンの SOA がある NXDOMAIN と NODATA には、SOA の TTL と MINIMUM の小さい方を上限に使います。OPT、TSIG、SIG(0) などを含むメッセージはキャッシュ対象外です。 [RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181.html#section-8) · [RFC 2308 §5](https://www.rfc-editor.org/rfc/rfc2308.html#section-5) · [RFC 6891 §6.1.1](https://www.rfc-editor.org/rfc/rfc6891.html#section-6.1.1)
+
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
 
 `metrics` は `counter_add` で非負の任意精度カウンターを加算します。`histogram(lower, upper)` は `lower < upper` を満たす2つの境界で、`lower` 未満、`lower` 以上 `upper` 未満、`upper` 以上の3区間を作ります。`observe` は観測値が属する区間だけを1増やし、`count` は全区間の合計を返します。`merge` は同じ境界を持つヒストグラムの区間ごとの件数を加算し、境界が異なる場合は `None` を返します。集計は純粋関数で、観測値と集計値を呼び出し元が管理します。
