@@ -103,7 +103,7 @@ static void write_stdout(const char *bytes, u64 length) {
 #define PRINT(text) write_stdout(text, sizeof(text) - 1)
 
 __attribute__((noreturn)) static void input_error(void) {
-    static const char message[] = "amber: E_INPUT: expected the function name and its JSON integer arguments\n";
+    static const char message[] = "amber: E_INPUT: expected the function name and JSON arguments matching its input types\n";
     output(2, message, sizeof(message) - 1);
     finish(1);
 }
@@ -249,6 +249,12 @@ static void word(struct stream *stream, const char *expected) {
     }
 }
 
+static inline int boolean(struct stream *stream) {
+    const int value = space(stream) == 't';
+    word(stream, value ? "true" : "false");
+    return value;
+}
+
 struct request {
     u64 seed;
     int trace, explicit_seed, explicit_faults;
@@ -256,7 +262,8 @@ struct request {
 
 static struct cell *read_faults(struct stream *stream);
 
-static void request(struct stream *stream, const char *name, i64 *inputs, u64 arity, struct request *call) {
+static void request(struct stream *stream, const char *name, i64 *inputs, u64 arity,
+                    const unsigned char *input_types, struct request *call) {
     int seen = 0;
     *call = (struct request){.seed = 1};
     expect(stream, '{');
@@ -271,7 +278,7 @@ static void request(struct stream *stream, const char *name, i64 *inputs, u64 ar
             expect(stream, '[');
             for (u64 index = 0; index < arity; index++) {
                 if (index) expect(stream, ',');
-                inputs[index] = integer(stream);
+                inputs[index] = input_types[index] ? boolean(stream) : integer(stream);
             }
             expect(stream, ']');
         } else if (field == 4) {
@@ -285,8 +292,7 @@ static void request(struct stream *stream, const char *name, i64 *inputs, u64 ar
                 call->explicit_seed = 1;
             }
         } else if (field == 8) {
-            call->trace = space(stream) == 't';
-            word(stream, call->trace ? "true" : "false");
+            call->trace = boolean(stream);
         } else {
             call->explicit_faults = space(stream) != 'n';
             stream->runtime->failed_writes = read_faults(stream);
@@ -639,7 +645,7 @@ void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *sta
     stream.mode = REQUEST;
     i64 inputs[arity ? arity : 1];
     struct request call;
-    request(&stream, name, inputs, arity, &call);
+    request(&stream, name, inputs, arity, layout + 1, &call);
     struct replay replay = {0};
     if (runtime.replay_path) {
         load_replay(&runtime, &replay, &call);
@@ -661,12 +667,13 @@ void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *sta
     if (!checked(inputs, result, &runtime)) {
         FAIL(&runtime, "amber: E_PRECONDITION: arguments violate the verified input contract");
     }
-    if (runtime.replay) validate_replay(&runtime, call.seed, layout + 1, result);
+    const unsigned char *output_layout = layout + 1 + arity;
+    if (runtime.replay) validate_replay(&runtime, call.seed, output_layout, result);
     if (runtime.storage.path && runtime.changed) storage_commit(&runtime);
     storage_release(&runtime);
     u64 position = 0;
     if (call.trace) PRINT("{\"result\":");
-    render_result(layout + 1, result, &position, 1, 0);
+    render_result(output_layout, result, &position, 1, 0);
     if (call.trace) {
         PRINT(",\"seed\":");
         print_integer((i64)call.seed);

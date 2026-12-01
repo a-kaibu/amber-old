@@ -2,6 +2,7 @@ use super::{Constructor, Executable, Function, Json, Layout, Module};
 use crate::artifact_cache::Cache;
 use crate::ir::{Answer, CommandImport, CommandResult, Program};
 use crate::proof::integer_guard::IntegerGuard;
+use crate::proof::query::Sort;
 use num_bigint::BigInt;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -335,19 +336,45 @@ impl Executable {
         compiler: &Program,
         cache: Option<&Cache<'_>>,
     ) -> Answer<Vec<u8>> {
-        let name = main.label.as_deref().ok_or("missing command name")?;
         let has_foreign =
             main.foreign.is_some() || main.effects.iter().any(|effect| effect == "Foreign");
+        let integer_inputs = main
+            .parameters
+            .iter()
+            .all(|parameter| parameter.layout == int_layout());
+        let linux_scalars = matches!(target, "x86_64-linux" | "aarch64-linux")
+            && main.parameters.iter().all(|parameter| {
+                parameter.layout == int_layout() || parameter.layout == bool_layout()
+            });
+        let precise = status
+            || target == "wasm32-browser"
+            || has_foreign
+            || (!integer_inputs && !linux_scalars)
+            || uses_text(&main.requires);
+        let emit =
+            |precise| self.emit_command((entry, main), target, status, compiler, cache, precise);
+        let result = emit(precise);
+        if !precise && !integer_inputs {
+            return result.or_else(|_| emit(true));
+        }
+        result
+    }
+
+    fn emit_command(
+        &self,
+        (entry, main): (&str, &Function),
+        target: &str,
+        status: bool,
+        compiler: &Program,
+        cache: Option<&Cache<'_>>,
+        mut precise: bool,
+    ) -> Answer<Vec<u8>> {
+        let name = main.label.as_deref().ok_or("missing command name")?;
         let inputs = main
             .parameters
             .iter()
             .map(|parameter| parameter.layout.clone())
             .collect::<Vec<_>>();
-        let mut precise = status
-            || target == "wasm32-browser"
-            || has_foreign
-            || inputs.iter().any(|layout| *layout != int_layout())
-            || uses_text(&main.requires);
         let mut lowered = Lower::new(&self.0, entry, Some(target), precise).program()?;
         if !precise && lowered.uses_text {
             precise = true;
@@ -365,10 +392,23 @@ impl Executable {
             let requirement = if reads_storage(&main.requires) {
                 argument_guard(&main.requires, &names)
             } else {
-                integer_condition(&main.requires, &names)?
+                scalar_condition(&main.requires, &names)?
             };
             let predicate = format!("(and {} {requirement})", main.domain);
-            Some(IntegerGuard::compile(&names, &predicate)?)
+            let scalar_inputs = names
+                .iter()
+                .copied()
+                .zip(&inputs)
+                .map(|(name, layout)| {
+                    let sort = if *layout == bool_layout() {
+                        Sort::Bool
+                    } else {
+                        Sort::Int
+                    };
+                    (name, sort)
+                })
+                .collect::<Vec<_>>();
+            Some(IntegerGuard::compile(&scalar_inputs, &predicate)?)
         };
         let Lowered {
             program,
@@ -422,10 +462,10 @@ fn argument_guard(value: &Json, names: &[&str]) -> String {
             argument_guard(right, names),
         );
     }
-    integer_condition(value, names).unwrap_or_else(|_| "true".into())
+    scalar_condition(value, names).unwrap_or_else(|_| "true".into())
 }
 
-fn integer_condition(value: &Json, names: &[&str]) -> Answer<String> {
+fn scalar_condition(value: &Json, names: &[&str]) -> Answer<String> {
     if let Some(value) = value.as_bool() {
         return Ok(value.to_string());
     }
@@ -441,8 +481,14 @@ fn integer_condition(value: &Json, names: &[&str]) -> Answer<String> {
         }
         [tag, operand] if tag == "!" || tag == "-" => {
             let op = if tag == "!" { "not" } else { "-" };
-            Ok(format!("({op} {})", integer_condition(operand, names)?))
+            Ok(format!("({op} {})", scalar_condition(operand, names)?))
         }
+        [tag, test, yes, no] if tag == "choose" => Ok(format!(
+            "(ite {} {} {})",
+            scalar_condition(test, names)?,
+            scalar_condition(yes, names)?,
+            scalar_condition(no, names)?,
+        )),
         [tag, left, right] => {
             let op = match string(tag)? {
                 "&&" => "and",
@@ -450,15 +496,15 @@ fn integer_condition(value: &Json, names: &[&str]) -> Answer<String> {
                 "==" => "=",
                 "!=" => "distinct",
                 op @ ("+" | "-" | "*" | "<" | ">" | "<=" | ">=") => op,
-                _ => return Err("E_AOT_ENTRY: unsupported integer command precondition".into()),
+                _ => return Err("E_AOT_ENTRY: unsupported scalar command precondition".into()),
             };
             Ok(format!(
                 "({op} {} {})",
-                integer_condition(left, names)?,
-                integer_condition(right, names)?
+                scalar_condition(left, names)?,
+                scalar_condition(right, names)?
             ))
         }
-        _ => Err("E_AOT_ENTRY: unsupported integer command precondition".into()),
+        _ => Err("E_AOT_ENTRY: unsupported scalar command precondition".into()),
     }
 }
 

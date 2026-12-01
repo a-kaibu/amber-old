@@ -1,5 +1,6 @@
 use super::{
-    Answer, Encoder, IntegerGuard, VerifiedCommand, Width, argument_words, link_elf, runtime_slot, ssa,
+    Answer, Encoder, IntegerGuard, VerifiedCommand, Width, append_layout, argument_words, link_elf,
+    runtime_slot, ssa,
 };
 use crate::ir::aot::native_command::arm64::{
     FRAME_ENTER, FRAME_LEAVE, RETURN, access, branch, entry_abi, load_word,
@@ -39,8 +40,7 @@ pub(in crate::ir) fn emit(
     append(&mut prefix, &bytes);
     let output_data = prefix.len() * 4;
     bytes.clear();
-    bytes.push(u8::from(command.fault_safe));
-    bytes.extend(&command.output);
+    append_layout(&mut bytes, command, guard);
     append(&mut prefix, &bytes);
     if prefix.len() % 2 != 0 {
         prefix.push(0);

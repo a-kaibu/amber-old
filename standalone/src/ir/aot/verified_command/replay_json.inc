@@ -13,12 +13,6 @@ static void skip_string(struct stream *stream) {
     while (character(stream) >= 0) {}
 }
 
-static inline int boolean(struct stream *stream) {
-    const int value = space(stream) == 't';
-    word(stream, value ? "true" : "false");
-    return value;
-}
-
 /* Supported command results and traces contain signed integers, booleans and
    named constructors. Capture their wire spans so fields can appear in any order. */
 static void skip_json(struct stream *stream, unsigned depth) {

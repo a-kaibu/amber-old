@@ -31,8 +31,7 @@ pub(in crate::ir) fn emit(
     prefix.extend(command.name.as_bytes());
     prefix.push(0);
     let output = prefix.len();
-    prefix.push(u8::from(command.fault_safe));
-    prefix.extend(&command.output);
+    append_layout(&mut prefix, command, guard);
     let imports = module
         .imports
         .iter()
@@ -53,6 +52,14 @@ pub(in crate::ir) fn emit(
     let result = entry_abi(&mut prefix, arity, capacity, words);
     let code = x86_code::emit_entry(module, prefix, &result, &imports, Width::Word, encoder)?;
     link_elf(encoder.compiler, &code, b"x86_64")
+}
+
+// The runner knows the arity. It reads one input type byte for each argument
+// between the fault flag and the result layout.
+fn append_layout(bytes: &mut Vec<u8>, command: &VerifiedCommand<'_>, guard: &IntegerGuard) {
+    bytes.push(u8::from(command.fault_safe));
+    bytes.extend(guard.input_layout());
+    bytes.extend(&command.output);
 }
 
 pub(super) fn entry_abi(

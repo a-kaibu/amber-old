@@ -768,6 +768,13 @@ impl Program {
                 _ => {}
             }
         }
+        if command
+            .guard
+            .as_ref()
+            .is_some_and(|guard| guard.has_booleans())
+        {
+            return Err("E_AOT_ENTRY: Boolean words require the freestanding Linux runner".into());
+        }
         let words = module.functions[&module.entry].returns.len();
         let descriptor = command.runtime_descriptor(
             words,

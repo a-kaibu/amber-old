@@ -7,6 +7,7 @@ use num_traits::{Signed, Zero};
 pub(crate) struct IntegerGuard {
     pub arity: usize,
     pub branches: Vec<Branch>,
+    input_types: Vec<Sort>,
 }
 
 pub(crate) struct Branch {
@@ -21,28 +22,34 @@ pub(crate) struct Inequality {
 }
 
 impl IntegerGuard {
-    pub fn compile(names: &[&str], predicate: &str) -> Answer<Self> {
-        let declarations = names
+    pub fn compile(inputs: &[(&str, Sort)], predicate: &str) -> Answer<Self> {
+        let declarations = inputs
             .iter()
-            .map(|name| format!("(declare-const {name} Int)\n"))
+            .map(|(name, sort)| {
+                let kind = match sort {
+                    Sort::Int => "Int",
+                    Sort::Bool => "Bool",
+                };
+                format!("(declare-const {name} {kind})\n")
+            })
             .collect::<String>();
         let input = |assertion: &str| {
             query::read(format!("{declarations}(assert {assertion})\n(check-sat)\n").as_bytes())
         };
         let query = input(predicate)?;
-        if query.variables.len() != names.len()
-            || names
+        if query.variables.len() != inputs.len()
+            || inputs
                 .iter()
-                .any(|name| query.variables.get(*name) != Some(&Sort::Int))
+                .any(|(name, sort)| query.variables.get(*name) != Some(sort))
         {
             return Err(
-                "E_AOT_ENTRY: expected a linear predicate over the integer command arguments"
-                    .into(),
+                "E_AOT_ENTRY: expected a linear predicate over the scalar command arguments".into(),
             );
         }
-        let outside = names
+        let outside = inputs
             .iter()
-            .map(|name| {
+            .filter(|(_, sort)| *sort == Sort::Int)
+            .map(|(name, _)| {
                 format!("(< {name} (- 9223372036854775808)) (> {name} 9223372036854775807)")
             })
             .collect::<Vec<_>>()
@@ -56,36 +63,53 @@ impl IntegerGuard {
 
         let mut branches = Vec::new();
         for branch in query.branches {
-            let Some(ranges) = ranges_of_branch(names, &branch) else {
+            let Some(ranges) = ranges_of_branch(inputs, &branch) else {
                 continue;
             };
             branches.push(Branch {
                 ranges,
                 rows: branch
                     .iter()
-                    .map(|row| machine_row(names, row))
+                    .map(|row| machine_row(inputs, row))
                     .collect::<Answer<_>>()?,
             });
         }
         if branches.is_empty() {
-            return Err("E_AOT_ENTRY: empty integer input domain".into());
+            return Err("E_AOT_ENTRY: empty scalar input domain".into());
         }
         Ok(Self {
-            arity: names.len(),
+            arity: inputs.len(),
             branches,
+            input_types: inputs.iter().map(|&(_, sort)| sort).collect(),
         })
+    }
+
+    pub fn has_booleans(&self) -> bool {
+        self.input_types.contains(&Sort::Bool)
+    }
+
+    pub fn input_layout(&self) -> impl Iterator<Item = u8> + '_ {
+        self.input_types
+            .iter()
+            .map(|sort| u8::from(*sort == Sort::Bool))
     }
 }
 
-fn ranges_of_branch(names: &[&str], branch: &[Row]) -> Option<Vec<(i64, i64)>> {
-    let mut bounds: Vec<(BigInt, BigInt)> = vec![(i64::MIN.into(), i64::MAX.into()); names.len()];
-    for _ in 0..names.len() {
+fn ranges_of_branch(inputs: &[(&str, Sort)], branch: &[Row]) -> Option<Vec<(i64, i64)>> {
+    let mut bounds: Vec<(BigInt, BigInt)> = inputs
+        .iter()
+        .map(|(_, sort)| match sort {
+            Sort::Bool => (0.into(), 1.into()),
+            Sort::Int => (i64::MIN.into(), i64::MAX.into()),
+        })
+        .collect();
+    for _ in 0..inputs.len() {
         let mut changed = false;
         for row in branch {
-            let terms = names
+            let terms = inputs
                 .iter()
                 .enumerate()
-                .filter_map(|(index, &name)| {
+                .filter_map(|(index, &(name, _))| {
                     row.coefficients
                         .get(name)
                         .map(|coefficient| (index, coefficient))
@@ -136,11 +160,11 @@ fn ranges_of_branch(names: &[&str], branch: &[Row]) -> Option<Vec<(i64, i64)>> {
         .collect()
 }
 
-fn machine_row(names: &[&str], row: &Row) -> Answer<Inequality> {
-    let terms = names
+fn machine_row(inputs: &[(&str, Sort)], row: &Row) -> Answer<Inequality> {
+    let terms = inputs
         .iter()
         .enumerate()
-        .filter_map(|(index, &name)| row.coefficients.get(name).map(|value| (index, value)));
+        .filter_map(|(index, &(name, _))| row.coefficients.get(name).map(|value| (index, value)));
     let mut absolute = BigInt::zero();
     let terms = terms
         .map(|(index, value)| {

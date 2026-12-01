@@ -109,6 +109,75 @@ fn main(value: Sample) -> Int effects {}
         result = invoke([machine], request=request, success=False)
         assert b"E_INPUT" in result.stderr and not result.stdout, (request, result)
 
+    source.write_text("""module scalar layer app;
+type Amount = Int where 0 <= self && self <= 100;
+fn main(debit: Bool, amount: Amount, exact: Bool) -> Int effects {}
+  requires if (debit) { amount <= 30 } else { amount <= 60 };
+  requires exact == (amount == 30);
+{
+  return if (debit) { -amount } else { amount };
+}
+""")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    assert_freestanding(machine)
+    if wasi:
+        invoke(wasi, "build", source, "--aot", "--target", target, "-o", cross)
+        assert cross.read_bytes() == machine.read_bytes()
+    invoke(native, "build", source, *options, "-o", normal)
+    assert normal.read_bytes() == machine.read_bytes()
+    invoke(native, "build", source, *options, "--runtime-template", amber, "-o", fallback)
+    for arguments, amount in [
+        ((True, 29, False), -29), ((True, 30, True), -30),
+        ((False, 30, True), 30), ((False, 60, False), 60),
+    ]:
+        request = for_arguments(*arguments)
+        expected = f"{amount}\n".encode()
+        assert invoke([machine], request=request).stdout == expected
+        assert invoke([fallback], request=request).stdout == expected
+    for arguments in [(True, 31, False), (False, 61, False), (False, 30, False)]:
+        denied = invoke([machine], request=for_arguments(*arguments), success=False)
+        assert b"E_PRECONDITION" in denied.stderr and not denied.stdout
+    for arguments in [(1, 30, True), (True, True, True), (True, 30, 0), (True, 30, "true")]:
+        invalid_type = invoke([machine], request=for_arguments(*arguments), success=False)
+        assert b"E_INPUT" in invalid_type.stderr and not invalid_type.stdout
+    request = b'{"function":"main","args":[true,30,true],"trace":true}'
+    record = work / "scalar-record.json"
+    recorded = invoke([fallback], request=request).stdout
+    record.write_bytes(recorded)
+    assert invoke([machine], "--replay", record, request=request).stdout == recorded
+
+    source.write_text("""module toggle layer app;
+fn main(enabled: Bool) -> Bool effects {}
+  requires enabled;
+{
+  return !enabled;
+}
+""")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    assert_freestanding(machine)
+    assert invoke([machine], request=for_arguments(True)).stdout == b"false\n"
+    denied = invoke([machine], request=for_arguments(False), success=False)
+    assert b"E_PRECONDITION" in denied.stderr and not denied.stdout
+
+
+    source.write_text("""module pass_through layer app;
+fn main(positive: Bool, amount: Int) -> Int effects {} {
+  return if (positive) { amount } else { -amount };
+}
+""")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    assert invoke([machine], request=for_arguments(False, 2**180)).stdout == f"{-(2**180)}\n".encode()
+
+    source.write_text("""module network_scalar layer app;
+type Amount = Int where 0 <= self && self <= 100;
+fn main(enabled: Bool, amount: Amount) -> Bool effects {Network} {
+  return enabled && sim.send(1, 2, amount);
+}
+""")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    assert invoke([machine], request=for_arguments(True, 7)).stdout == b"true\n"
+    assert invoke([machine], request=for_arguments(False, 7)).stdout == b"false\n"
+
     project = work / "identity"
     project.mkdir()
     (project / "policy.json").write_text('{"layers":{"app":{"depends_on":[],"effects":[]}}}')
