@@ -1,3 +1,4 @@
+mod induction;
 mod lex;
 mod semantics;
 mod sort;
@@ -7,10 +8,11 @@ mod trace;
 use crate::filesystem::atomic_write;
 use crate::ir::{Answer, Program};
 use crate::{project, read, seed, solver};
+use induction::{Facts, Induction};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use sort::Sort;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -50,6 +52,7 @@ struct Function {
     #[serde(default)]
     fault_safe: Option<bool>,
     foreign_guarantee: Option<String>,
+    measure: Option<Measure>,
 }
 
 impl Function {
@@ -62,6 +65,13 @@ impl Function {
 struct Parameter {
     name: String,
     sort: Sort,
+}
+
+#[derive(Deserialize)]
+struct Measure {
+    value: String,
+    safe: String,
+    contract: String,
 }
 
 pub fn emit(project: &Path, output: &Path) -> Answer<()> {
@@ -111,8 +121,10 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
     if expected.envelope != proposed.envelope {
         return Err("E_GO_LAYOUT: candidate changed generated imports, entry points, signatures or unsupported code".into());
     }
+    let induction = Induction::new(&reference, &expected, &proposed);
     let mut unverified = BTreeMap::new();
     let mut verified = Vec::new();
+    let mut dependencies = BTreeMap::new();
     let mut externals = Vec::new();
     let mut bodies = BTreeMap::new();
     let mut amber_bodies = BTreeMap::new();
@@ -155,7 +167,14 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
         if unverified.contains_key(name.as_str()) {
             continue;
         }
-        let obligations = match compare(name, &reference, function, &amber_bodies, &bodies) {
+        let (obligations, used) = match compare(
+            name,
+            &reference,
+            function,
+            &amber_bodies,
+            &bodies,
+            &induction,
+        ) {
             Ok(obligations) => obligations,
             Err(error) if expected.bodies[name.as_str()] == proposed.bodies[name.as_str()] => {
                 unverified.insert(name, error);
@@ -173,7 +192,9 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
                 Ok(answer) if answer.starts_with(b"unsat\n") => {}
                 Ok(answer) if answer.starts_with(b"sat\n") => {
                     let witness = solver::solve(format!("{query}(get-model)\n").as_bytes())?;
-                    let mismatch = if function.effects.is_empty() {
+                    let mismatch = if !used.functions.is_empty() {
+                        "recursive equivalence or decrease could not be established"
+                    } else if function.effects.is_empty() {
                         "Go behavior differs"
                     } else {
                         "symbolic effect model distinguishes the Go result, call safety or ordered trace"
@@ -195,7 +216,33 @@ pub fn run(project: &Path, candidate: &Path, options: &[PathBuf]) -> Answer<()> 
         if let Some(error) = unsupported {
             unverified.insert(name, error);
         } else {
+            dependencies.insert(name.as_str(), used.functions);
             verified.push(name);
+        }
+    }
+    // An induction hypothesis is valid only if the assumed function has also
+    // passed its proof. Remove dependent results until the verified set closes.
+    loop {
+        let previous = verified.len();
+        let available = verified
+            .iter()
+            .copied()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        verified.retain(|name| {
+            let missing = dependencies[name.as_str()]
+                .iter()
+                .find(|callee| !available.contains(callee.as_str()));
+            if let Some(missing) = missing {
+                unverified.insert(
+                    name.as_str(),
+                    format!("induction depends on unverified {missing}"),
+                );
+            }
+            missing.is_none()
+        });
+        if previous == verified.len() {
+            break;
         }
     }
     if strict && !unverified.is_empty() {
@@ -219,25 +266,43 @@ fn compare(
     function: &Function,
     amber: &BTreeMap<&str, syntax::Block<'_>>,
     go: &BTreeMap<&str, syntax::Block<'_>>,
-) -> Answer<Vec<String>> {
-    if function.effects.is_empty() && !function.result.is_empty() {
-        let value = semantics::derive(name, reference, go)?;
+    induction: &Induction,
+) -> Answer<(Vec<String>, Facts)> {
+    if function.effects.is_empty() && !function.result.is_empty() && !induction.contains(name) {
+        let (value, used) = semantics::derive(name, reference, go, induction)?;
         let equality = trace::equal(&value.term, &function.result);
-        return obligations(&reference.schema, function, [value.safe, equality], None);
+        return obligations(
+            &reference.schema,
+            function,
+            [value.safe, equality],
+            None,
+            induction,
+            &used,
+        )
+        .map(|queries| (queries, used));
     }
-    let (original, expected) =
-        semantics::derive_trace(name, reference, amber, semantics::Dialect::Amber)?;
-    let (candidate, proposed) =
-        semantics::derive_trace(name, reference, go, semantics::Dialect::Go)?;
+    let (original, expected, mut used) =
+        semantics::derive_trace(name, reference, amber, semantics::Dialect::Amber, induction)?;
+    let (candidate, proposed, used_by_go) =
+        semantics::derive_trace(name, reference, go, semantics::Dialect::Go, induction)?;
+    let original_safe = if used.functions.is_empty() {
+        "true".into()
+    } else {
+        original.safe
+    };
+    used.merge(used_by_go)?;
     let same_trace = expected.equivalent(&proposed)?;
     let assumptions = expected.assumptions();
     let equality = trace::equal(&candidate.term, &original.term);
     obligations(
         &reference.schema,
         function,
-        [same_trace, candidate.safe, equality],
+        [same_trace, original_safe, candidate.safe, equality],
         Some(&assumptions),
+        induction,
+        &used,
     )
+    .map(|queries| (queries, used))
 }
 
 fn obligations<const N: usize>(
@@ -245,8 +310,11 @@ fn obligations<const N: usize>(
     function: &Function,
     conditions: [String; N],
     environment: Option<&str>,
+    induction: &Induction,
+    used: &Facts,
 ) -> Answer<Vec<String>> {
     let mut header = format!("(set-option :timeout 5000)\n{schema}");
+    header.push_str(&induction.declarations);
     if environment.is_some() {
         header.push_str(trace::DECLARATIONS);
     }
@@ -266,6 +334,9 @@ fn obligations<const N: usize>(
             parameter.sort.smt()
         )
         .map_err(|error| error.to_string())?;
+    }
+    for contract in &used.contracts {
+        writeln!(header, "(assert {contract})").map_err(|error| error.to_string())?;
     }
     let assumptions = &function.assumptions;
     let environment = environment.unwrap_or("true");

@@ -311,7 +311,7 @@ jobs:
             exit 1
           fi
           grep -q E_GO_EQUIVALENCE build/go-error
-      - name: Prove Go equivalence for acyclic measured functions and their callers
+      - name: Prove Go equivalence and termination for measured recursion
         run: python3 standalone/tests/go-measured.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Independently compare Go String results and escaped literals
         run: |

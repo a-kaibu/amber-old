@@ -129,7 +129,8 @@ fn translation_function(ctx: Core, id: Token, portable: Bool, trace: Bool) -> St
     let condition = three(",\"assumptions\":", text.quote(both(params.domain, pre.pre)), pair(",\"sort\":", translation_sort(ctx, output.code, trace)));
     let formula = translation_result(body.value.smt, needs_body);
     let trace_body = translation_trace_body(ctx, scope, params, output.code, metric.next, pre, body);
-    let label = pair(trace_body, translation_visibility(ctx, id));
+    let induction = translation_measure(pure, metric, params.bindings, output.code);
+    let label = three(trace_body, induction, translation_visibility(ctx, id));
     return three(key, input, three(condition, formula, label));
 }
 
@@ -137,6 +138,17 @@ fn translation_result(formula: String, needs_body: Bool) -> String effects {} {
     // A measured application is a proof summary. Compare the actual function bodies instead.
     if (needs_body) { return ""; }
     return pair(",\"result\":", text.quote(formula));
+}
+
+fn translation_measure(ctx: Core, metric: Term, bindings: String, kind: String) -> String effects {} {
+    if (same(metric.smt, "")) { return ""; }
+    let out = plain_term("", "a_result", kind, "true", metric.next);
+    let locals = pair_name("result", kind, out.smt, bindings);
+    let post = clauses(contract_context(ctx, locals, ctx.state), metric.next, "ensures");
+    let contract = both(domain(ctx, kind, out), both(post.safe, post.post));
+    let value = pair(",\"measure\":{\"value\":", text.quote(metric.smt));
+    let safety = pair(",\"safe\":", text.quote(metric.safe));
+    return three(value, safety, three(",\"contract\":", text.quote(contract), "}"));
 }
 
 fn translation_trace_effects(names: String) -> Bool effects {} {

@@ -47,7 +47,64 @@ fn repeat(count: Int) -> Int effects {}
   decreases count;
   requires count >= 0;
 {
-  return if (count == 0) { 0 } else { repeat(count - 1) };
+  return if (count == 0) { 7 } else { 1 + repeat(count - 1) };
+}
+
+fn repeat_caller(count: Int) -> Int effects {}
+  requires count >= 0;
+{
+  return repeat(count) + 2;
+}
+
+fn save_repeat(key: Int, count: Int) -> Bool effects { Storage }
+  requires count >= 0;
+{
+  return sim.save(key, repeat(count));
+}
+
+fn progress(count: Int, value: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0 && value >= 0;
+{
+  return if (count == 0) { 0 } else { 0 * progress(count - 1, value) };
+}
+
+fn even(count: Int) -> Bool effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { true } else { odd(count - 1) };
+}
+
+fn odd(count: Int) -> Bool effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { false } else { even(count - 1) };
+}
+
+fn unit(count: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0;
+  ensures result == 1;
+{
+  return if (count == 0) { 1 } else { 1 / unit(count - 1) };
+}
+"""
+
+unresolved = """module unresolved layer domain;
+
+fn unwind(count: Int, value: Int) -> Int effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { value } else { unwind(count - 1, value) };
+}
+
+fn read(count: Int, value: Int) -> Int effects {}
+  requires count >= 0;
+{
+  return unwind(count, value);
 }
 """
 
@@ -76,10 +133,41 @@ with tempfile.TemporaryDirectory(prefix="go-measured-", dir="build") as director
 
     amber_source.write_text(recursive, encoding="utf-8")
     invoke(native, "emit-go", amber_source, generated)
+    code = generated.read_text(encoding="utf-8")
+    decrease = 'amber.Sub(a_count, amber.Integer("1"))'
+    recursive_call = f"a_progress({decrease}, a_value)"
+    mutual_call = f"a_odd({decrease})"
+    base = 'return amber.Integer("7")'
+    assert all(code.count(fragment) == 1 for fragment in (recursive_call, mutual_call, base))
     for host in (native, wasi):
-        report = invoke(host, "validate-go", amber_source, generated)
-        assert "a_repeat" in report["unverified"]
-        invoke(host, "validate-go", amber_source, generated, "--strict", error=b"E_GO_UNVERIFIED")
+        report = invoke(host, "validate-go", amber_source, generated, "--strict")
+        assert report["unverified"] == {}
+        assert set(report["verified"]) == {
+            "a_repeat", "a_repeat_caller", "a_save_repeat", "a_progress", "a_even", "a_odd", "a_unit",
+        }
+        equivalent = f'a_odd(amber.Add({decrease}, amber.Integer("0")))'
+        candidate.write_text(code.replace(mutual_call, equivalent), encoding="utf-8")
+        assert invoke(host, "validate-go", amber_source, candidate, "--strict") == report
+        candidate.write_text(code.replace(base, 'return amber.Integer("8")'), encoding="utf-8")
+        invoke(host, "validate-go", amber_source, candidate, "--strict", error=b"E_GO_EQUIVALENCE")
+        # The return term is still zero. Only the lost decrease distinguishes this change.
+        candidate.write_text(code.replace(recursive_call, "a_progress(a_count, a_value)"), encoding="utf-8")
+        invoke(host, "validate-go", amber_source, candidate, "--strict", error=b"E_GO_EQUIVALENCE")
+        invalid = f'a_progress({decrease}, amber.Integer("-1"))'
+        candidate.write_text(code.replace(recursive_call, invalid), encoding="utf-8")
+        invoke(host, "validate-go", amber_source, candidate, "--strict", error=b"E_GO_EQUIVALENCE")
+
+    amber_source.write_text(unresolved, encoding="utf-8")
+    invoke(native, "emit-go", amber_source, generated)
+    code = generated.read_text(encoding="utf-8")
+    assert code.count("return a_value") == 1
+    candidate.write_text(code.replace("return a_value", "return amber.Mul(a_value, a_value)"), encoding="utf-8")
+    for host in (native, wasi):
+        report = invoke(host, "validate-go", amber_source, candidate)
+        assert report["verified"] == []
+        assert "a_unwind" in report["unverified"]
+        assert report["unverified"]["a_read"] == "induction depends on unverified a_unwind"
+        invoke(host, "validate-go", amber_source, candidate, "--strict", error=b"E_GO_UNVERIFIED")
 
     project = work / "task-project"
     project.mkdir()
@@ -99,4 +187,4 @@ fn read(handle: task.Handle) -> task.Status effects { Storage } {
     for function in ("task_decode", "task_finish", "task_request_cancel", "probe_read"):
         assert any(name.endswith(function) for name in task_report["verified"])
 
-    print("acyclic measured helpers and their callers pass strict Go equivalence on native and Preview 3")
+    print("measured and recursive Go equivalence agree on native and Preview 3")

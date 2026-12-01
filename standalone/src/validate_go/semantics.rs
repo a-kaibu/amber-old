@@ -1,6 +1,6 @@
 use super::syntax::{Block, Expression, Statement};
 use super::trace::{Capability, INITIAL_STORAGE, Trace, choose, implies};
-use super::{Function, Oracle, Sort, lex};
+use super::{Function, Measure, Oracle, Sort, induction, lex};
 use crate::ir::Answer;
 use crate::proof;
 use num_bigint::BigInt;
@@ -12,7 +12,7 @@ mod schedule;
 mod variants;
 mod vectors;
 
-const MAX_FORMULA_BYTES: usize = 1_048_576;
+pub(super) const MAX_FORMULA_BYTES: usize = 1_048_576;
 
 #[derive(Clone)]
 pub(super) struct Value {
@@ -61,8 +61,10 @@ pub(super) fn derive<'a>(
     name: &str,
     oracle: &'a Oracle,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
-) -> Answer<Value> {
-    interpret(name, oracle, bodies, Dialect::Go, false).map(|(value, _)| value)
+    induction: &'a induction::Induction,
+) -> Answer<(Value, induction::Facts)> {
+    interpret(name, oracle, bodies, Dialect::Go, false, induction)
+        .map(|(value, _, used)| (value, used))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,9 +78,10 @@ pub(super) fn derive_trace<'a>(
     oracle: &'a Oracle,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     dialect: Dialect,
-) -> Answer<(Value, Trace)> {
-    let (value, trace) = interpret(name, oracle, bodies, dialect, true)?;
-    Ok((value, trace.expect("trace was enabled")))
+    induction: &'a induction::Induction,
+) -> Answer<(Value, Trace, induction::Facts)> {
+    let (value, trace, used) = interpret(name, oracle, bodies, dialect, true, induction)?;
+    Ok((value, trace.expect("trace was enabled"), used))
 }
 
 fn interpret<'a>(
@@ -87,7 +90,8 @@ fn interpret<'a>(
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     dialect: Dialect,
     record_trace: bool,
-) -> Answer<(Value, Option<Trace>)> {
+    induction: &'a induction::Induction,
+) -> Answer<(Value, Option<Trace>, induction::Facts)> {
     let mut candidate = Candidate {
         oracle,
         bodies,
@@ -95,6 +99,9 @@ fn interpret<'a>(
         dialect,
         trace: None,
         capabilities: &[],
+        induction,
+        rank: induction.root_measure(oracle, name),
+        used: induction::Facts::default(),
     };
     let function = candidate.function(name)?;
     candidate.trace = record_trace.then(|| Trace::new(function.fault_safe.unwrap_or(true)));
@@ -104,7 +111,7 @@ fn interpret<'a>(
         .map(|parameter| Value::atom(&parameter.name, parameter.sort.clone()))
         .collect();
     let value = candidate.call(name, args, 0)?;
-    Ok((value, candidate.trace))
+    Ok((value, candidate.trace, candidate.used))
 }
 
 struct Candidate<'a> {
@@ -114,6 +121,9 @@ struct Candidate<'a> {
     dialect: Dialect,
     trace: Option<Trace>,
     capabilities: &'a [Capability],
+    induction: &'a induction::Induction,
+    rank: Option<&'a Measure>,
+    used: induction::Facts,
 }
 
 impl<'a> Candidate<'a> {
@@ -152,6 +162,34 @@ impl<'a> Candidate<'a> {
             values.insert(INITIAL_STORAGE.to_owned(), trace.cursor.storage.clone());
         }
         let precondition = proof::instantiate(&function.assumptions, &values)?;
+        if depth != 0 && self.induction.contains(name) {
+            let measure = function
+                .measure
+                .as_ref()
+                .ok_or("missing induction measure")?;
+            let next = proof::instantiate(&measure.value, &values)?;
+            let measure_safe = proof::instantiate(&measure.safe, &values)?;
+            let mut safe = and(safe, and(precondition.clone(), measure_safe));
+            safe = and(safe, format!("(<= 0 {next})"));
+            if let Some(rank) = self.rank {
+                safe = and(safe, rank.safe.clone());
+                safe = and(safe, format!("(< {next} {})", rank.value));
+            }
+            let arguments = function
+                .parameters
+                .iter()
+                .map(|parameter| values[&parameter.name].as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let term = format!("({} {arguments})", induction::symbol(name));
+            if measure.contract != "true" {
+                values.insert("a_result".into(), term.clone());
+                let contract = proof::instantiate(&measure.contract, &values)?;
+                self.used.assume(implies(&precondition, &contract))?;
+            }
+            self.used.functions.insert(name.to_owned());
+            return Value::bounded(term, function.sort.clone(), safe);
+        }
         if let Some(guarantee) = &function.foreign_guarantee {
             let arguments = function
                 .parameters
