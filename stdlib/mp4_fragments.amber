@@ -1,0 +1,156 @@
+module mp4_fragments layer stdlib;
+
+enum Search { Sample(Int, Int, Int, Int, Int, Int, Int, Bool), Counted(Int, Int), Invalid, Unsupported }
+enum Runs { Located(Int, Int, Int, Int, Int, Int, Int, Bool), Ended(Int, Int, Int), Invalid }
+enum Region { Window(Int, Int) }
+enum Query { Track(Int, Int) }
+
+private fn run_value(data: String, cursor: Int, first: Int, last: Int, base: Int, largest: Int, count: Int, number: Int,
+  defaults: mp4_fragment_runs.Defaults, read: mp4_fragment_runs.Run) -> Runs effects {}
+  decreases text.length(data) + last - cursor + 22;
+  requires 0 <= cursor && cursor + 8 <= first && first <= last && last <= text.length(data);
+{
+  return match (read) {
+    Invalid => Runs.Invalid,
+    Chosen(dts, pts, duration, flags, origin, start, size, ends_run) => Runs.Located(dts, pts, duration, flags, origin, start, size, ends_run),
+    Passed(added, data_end, decode_end) => runs(data, first, last, base, data_end,
+      if (added > 0 && data_end > largest) { data_end } else { largest },
+      decode_end, count + added, number, defaults, false),
+  };
+}
+
+private fn runs(data: String, cursor: Int, last: Int, base: Int, previous_end: Int, largest: Int, dts: Int, count: Int, number: Int,
+  defaults: mp4_fragment_runs.Defaults, empty: Bool) -> Runs effects {}
+  decreases text.length(data) + last - cursor + 23;
+  requires 0 <= cursor && cursor <= last && last <= text.length(data);
+{
+  return match (bmff.read(data, cursor, last)) {
+    End => Runs.Ended(count, dts, largest),
+    Invalid => Runs.Invalid,
+    Contents(kind, start, end) => if (kind != "trun") { runs(data, end, last, base, previous_end, largest, dts, count, number, defaults, empty) }
+    else { if (empty) { Runs.Invalid }
+      else { run_value(data, cursor, end, last, base, largest, count, number, defaults,
+          mp4_fragment_runs.read(data, start, end, if (number < 0) { -1 } else { number - count }, base, previous_end, dts, defaults)) } },
+  };
+}
+
+private fn continue_tracks(data: String, cursor: Int, following: Int, last: Int, moof: Int, implicit: Int, region: Region, query: Query,
+  count: Int, dts: Int, selected: Bool, read: Runs) -> Search effects {}
+  decreases 3 * text.length(data) - cursor + 28;
+  requires 0 <= cursor && cursor + 8 <= following && following <= last && last <= text.length(data);
+{
+  return match (read) {
+    Invalid => Search.Invalid,
+    Located(decode, presentation, duration, flags, origin, start, size, ends_run) => Search.Sample(decode, presentation, duration, flags, origin, start, size, ends_run),
+    Ended(added, decode_end, data_end) => tracks(data, following, last, moof,
+      if (data_end < 0) { implicit } else { data_end }, region, query,
+      if (selected) { count + added } else { count }, if (selected) { decode_end } else { dts }),
+  };
+}
+
+private fn selected_track(data: String, cursor: Int, first: Int, end: Int, last: Int, moof: Int, implicit: Int, region: Region, query: Query,
+  id: Int, number: Int, count: Int, dts: Int, header: mp4_fragment_header.Header) -> Search effects {}
+  decreases 3 * text.length(data) - cursor + 29;
+  requires 0 <= cursor && cursor + 8 <= first && first <= end && end <= last && last <= text.length(data);
+{
+  return match (header) {
+    Invalid => Search.Invalid,
+    Track(track_id, base, description, duration, size, flags, empty) => if (track_id == id && description != 1) { Search.Unsupported }
+    else { continue_tracks(data, cursor, end, last, moof, implicit, region, query, count, dts, track_id == id,
+        read_track(data, first, end, base, duration, size, flags,
+          if (track_id != id || number < 0) { -1 } else { number - count },
+          if (track_id == id) { mp4_fragment_header.dts(data, first, end, dts) } else { 0 }, empty)) },
+  };
+}
+
+private fn read_track(data: String, first: Int, end: Int, base: Int, duration: Int, size: Int, flags: Int, number: Int, dts: Int, empty: Bool) -> Runs effects {}
+  decreases 2 * text.length(data) + 25;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (dts < 0 || duration < 0 || size < 0 || flags < 0) { Runs.Invalid }
+  else { runs(data, first, end, base, base, -1, if (empty) { dts + duration } else { dts }, 0, number,
+      mp4_fragment_runs.Defaults.Sample(duration, size, flags), empty) };
+}
+
+private fn fragment_track(data: String, cursor: Int, first: Int, end: Int, last: Int, moof: Int, implicit: Int, region: Region, query: Query,
+  count: Int, dts: Int) -> Search effects {}
+  decreases 3 * text.length(data) - cursor + 30;
+  requires 0 <= cursor && cursor + 8 <= first && first <= end && end <= last && last <= text.length(data);
+{
+  return match (region) {
+    Window(mvex, mvex_end) => if (mvex < 0 || mvex > mvex_end || mvex_end > text.length(data)) { Search.Invalid }
+    else { match (query) {
+        Track(id, number) => selected_track(data, cursor, first, end, last, moof, implicit, region, query, id, number,
+          count, dts, mp4_fragment_header.read(data, first, end, mvex, mvex_end, moof, implicit)),
+    } },
+  };
+}
+
+private fn tracks(data: String, cursor: Int, last: Int, moof: Int, implicit: Int, region: Region, query: Query, count: Int, dts: Int) -> Search effects {}
+  decreases 3 * text.length(data) - cursor + 31;
+  requires 0 <= cursor && cursor <= last && last <= text.length(data);
+{
+  return match (bmff.read(data, cursor, last)) {
+    End => Search.Counted(count, dts),
+    Invalid => Search.Invalid,
+    Contents(kind, start, end) => if (kind == "traf") { fragment_track(data, cursor, start, end, last, moof, implicit, region, query, count, dts) }
+    else { tracks(data, end, last, moof, implicit, region, query, count, dts) },
+  };
+}
+
+private fn resume(data: String, position: Int, end: Int, region: Region, query: Query, fragment: Search) -> Search effects {}
+  decreases 4 * text.length(data) - position + 37;
+  requires 0 <= position && position + 8 <= end && end <= text.length(data);
+{
+  return match (fragment) {
+    Counted(count, dts) => movie(data, end, region, query, count, dts),
+    Sample(dts, pts, duration, flags, origin, start, size, ends_run) => Search.Sample(dts, pts, duration, flags, origin, start, size, ends_run),
+    Invalid => Search.Invalid,
+    Unsupported => Search.Unsupported,
+  };
+}
+
+private fn sequence(data: String, first: Int, end: Int) -> Bool effects {}
+  decreases 1;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return end == first + 8 && byteorder.decode_u32_be_at(data, first) == 0;
+}
+
+private fn movie_header(data: String, first: Int, end: Int) -> Bool effects {}
+  decreases text.length(data) + 13;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "mfhd")) {
+    Contents(kind, start, last) => sequence(data, start, last),
+    End => false,
+    Invalid => false,
+  };
+}
+
+private fn fragment(data: String, position: Int, start: Int, end: Int, region: Region, query: Query, count: Int, dts: Int) -> Search effects {}
+  decreases 4 * text.length(data) - position + 38;
+  requires 0 <= position && position + 8 <= start && start <= end && end <= text.length(data);
+{
+  return if (!movie_header(data, start, end)) { Search.Invalid }
+  else { resume(data, position, end, region, query, tracks(data, start, end, position, position, region, query, count, dts)) };
+}
+
+private fn movie(data: String, cursor: Int, region: Region, query: Query, count: Int, dts: Int) -> Search effects {}
+  decreases 4 * text.length(data) - cursor + 39;
+  requires 0 <= cursor && cursor <= text.length(data);
+{
+  return match (bmff.read(data, cursor, text.length(data))) {
+    End => Search.Counted(count, dts),
+    Invalid => Search.Invalid,
+    Contents(kind, start, end) => if (kind == "moof") { fragment(data, cursor, start, end, region, query, count, dts) }
+    else { movie(data, end, region, query, count, dts) },
+  };
+}
+
+fn inspect(data: String, mvex: Int, mvex_end: Int, track: Int, number: Int, initial_dts: Int) -> Search effects {}
+  decreases 4 * text.length(data) + 40;
+{
+  return if (mvex < 0 || mvex > mvex_end || mvex_end > text.length(data) || track <= 0 || initial_dts < 0) { Search.Invalid }
+  else { movie(data, 0, Region.Window(mvex, mvex_end), Query.Track(track, number), 0, initial_dts) };
+}

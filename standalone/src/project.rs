@@ -321,13 +321,20 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("mp4") {
         names.insert("mp4_chunks");
+        names.insert("mp4_fragments");
     }
     if names.contains("mp4_chunks") {
         names.insert("mp4_tables");
     }
+    if names.contains("mp4_fragments") {
+        names.insert("mp4_fragment_header");
+        names.insert("mp4_fragment_runs");
+    }
     if names.contains("avif_location")
         || names.contains("avif_properties")
         || names.contains("mp4_tables")
+        || names.contains("mp4_fragment_header")
+        || names.contains("mp4_fragment_runs")
     {
         names.insert("bmff");
     }
@@ -576,6 +583,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "metrics" => Ok(include_bytes!("../../stdlib/metrics.amber").as_slice()),
             "mp4" => Ok(include_bytes!("../../stdlib/mp4.amber").as_slice()),
             "mp4_chunks" => Ok(include_bytes!("../../stdlib/mp4_chunks.amber").as_slice()),
+            "mp4_fragment_header" => {
+                Ok(include_bytes!("../../stdlib/mp4_fragment_header.amber").as_slice())
+            }
+            "mp4_fragment_runs" => {
+                Ok(include_bytes!("../../stdlib/mp4_fragment_runs.amber").as_slice())
+            }
+            "mp4_fragments" => Ok(include_bytes!("../../stdlib/mp4_fragments.amber").as_slice()),
             "mp4_tables" => Ok(include_bytes!("../../stdlib/mp4_tables.amber").as_slice()),
             "path" => Ok(include_bytes!("../../stdlib/path.amber").as_slice()),
             "png" => Ok(include_bytes!("../../stdlib/png.amber").as_slice()),

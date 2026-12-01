@@ -1,0 +1,177 @@
+module mp4_fragment_runs layer stdlib;
+
+enum Run { Chosen(Int, Int, Int, Int, Int, Int, Int, Bool), Passed(Int, Int, Int), Invalid }
+enum Defaults { Sample(Int, Int, Int) }
+enum Columns { Flags(Int, Int, Int, Int, Bool) }
+enum Extent { Span(Int, Int), Invalid }
+
+private fn signed(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value >= 2147483648) { value - 4294967296 } else { value };
+}
+
+private fn override(value: Int, used: Int, fallback: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (used == 0) { fallback } else { value };
+}
+
+// Sum only samples whose size or duration is given per row.
+private fn span(data: String, cursor: Int, end: Int, stride: Int, duration_bytes: Int, size_bytes: Int,
+  baseline_duration: Int, baseline_size: Int, count: Int, elapsed: Int, bytes: Int) -> Extent effects {}
+  decreases end - cursor + 9;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+  requires stride > 0 && 0 <= duration_bytes && duration_bytes <= 4 && 0 <= size_bytes && size_bytes <= 4;
+  requires duration_bytes + size_bytes <= stride && count >= 0;
+{
+  return if (count == 0) { Extent.Span(elapsed, bytes) }
+  else { if (cursor + stride > end) { Extent.Invalid }
+    else { span(data, cursor + stride, end, stride, duration_bytes, size_bytes, baseline_duration, baseline_size, count - 1,
+        elapsed + override(bmff.uint(data, cursor, duration_bytes), duration_bytes, baseline_duration),
+        bytes + override(bmff.uint(data, cursor + duration_bytes, size_bytes), size_bytes, baseline_size)) } };
+}
+
+private fn prefix(data: String, first: Int, end: Int, columns: Columns, defaults: Defaults, count: Int) -> Extent effects {}
+  decreases text.length(data) + 11;
+  requires 0 <= first && first <= end && end <= text.length(data) && count >= 0;
+{
+  return match (columns) {
+    Flags(duration_bytes, size_bytes, flag_bytes, cto_bytes, signed_time) => match (defaults) {
+      Sample(duration, size, flags) => if (duration_bytes == 0 && size_bytes == 0) {
+        Extent.Span(bmff.mul(count, duration), bmff.mul(count, size))
+      } else { if (duration_bytes < 0 || duration_bytes > 4 || size_bytes < 0 || size_bytes > 4 || flag_bytes + cto_bytes < 0
+          || duration_bytes + size_bytes <= 0) { Extent.Invalid }
+        else { span(data, first, end, duration_bytes + size_bytes + flag_bytes + cto_bytes,
+            duration_bytes, size_bytes, duration, size, count, 0, 0) } },
+    },
+  };
+}
+
+private fn chosen(data: String, origin: Int, start: Int, size: Int, dts: Int, duration: Int, flags: Int, composition: Int, signed_time: Bool, ends_run: Bool) -> Run effects {}
+  decreases 1;
+{
+  return if (origin < 0 || start < origin || size < 0 || start + size > text.length(data) || dts < 0 || duration < 0 || flags < 0) { Run.Invalid }
+  else { Run.Chosen(dts, dts + (if (signed_time) { signed(composition) } else { composition }),
+      duration, flags, origin, start, size, ends_run) };
+}
+
+private fn member(data: String, slot: Int, end: Int, duration_bytes: Int, size_bytes: Int, flag_bytes: Int, cto_bytes: Int,
+  origin: Int, start: Int, dts: Int, first_flags: Int, defaults: Defaults, signed_time: Bool, ends_run: Bool) -> Run effects {}
+  decreases 8;
+  requires 0 <= slot && slot <= end && end <= text.length(data);
+{
+  let size_at = slot + duration_bytes;
+  let flags_at = size_at + size_bytes;
+  let cto_at = flags_at + flag_bytes;
+  return if (duration_bytes < 0 || duration_bytes > 4 || size_bytes < 0 || size_bytes > 4 || flag_bytes < 0 || flag_bytes > 4
+    || cto_bytes < 0 || cto_bytes > 4 || cto_at + cto_bytes > end) { Run.Invalid }
+  else { match (defaults) {
+      Sample(duration, size, flags) => chosen(data, origin, start,
+        override(bmff.uint(data, size_at, size_bytes), size_bytes, size), dts,
+        override(bmff.uint(data, slot, duration_bytes), duration_bytes, duration),
+        override(bmff.uint(data, flags_at, flag_bytes), flag_bytes, if (first_flags < 0) { flags } else { first_flags }),
+        bmff.uint(data, cto_at, cto_bytes), signed_time, ends_run),
+  } };
+}
+
+private fn seek(data: String, first: Int, end: Int, columns: Columns, defaults: Defaults, number: Int,
+  position: Int, decode_time: Int, first_flags: Int, elapsed: Int, bytes: Int, ends_run: Bool) -> Run effects {}
+  decreases 10;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (columns) {
+    Flags(d, s, f, c, signed_time) => seek_member(data, first, end, bmff.mul(number, d + s + f + c),
+      d, s, f, c, position, decode_time, if (number == 0) { first_flags } else { -1 }, defaults, signed_time, elapsed, bytes, ends_run),
+  };
+}
+
+private fn seek_member(data: String, first: Int, end: Int, offset: Int, d: Int, s: Int, f: Int, c: Int,
+  position: Int, decode_time: Int, first_flags: Int, defaults: Defaults, signed_time: Bool, elapsed: Int, bytes: Int, ends_run: Bool) -> Run effects {}
+  decreases 9;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (offset < 0 || first + offset > end || bytes < 0 || elapsed < 0) { Run.Invalid }
+  else { member(data, first + offset, end, d, s, f, c, position, position + bytes, decode_time + elapsed,
+      first_flags, defaults, signed_time, ends_run) };
+}
+
+private fn traverse(data: String, first: Int, end: Int, columns: Columns, defaults: Defaults, count: Int, number: Int,
+  position: Int, decode_time: Int, first_flags: Int) -> Run effects {}
+  decreases text.length(data) + 13;
+  requires 0 <= first && first <= end && end <= text.length(data) && count >= 0;
+{
+  let contains_sample = number >= 0 && number < count;
+  return match (prefix(data, first, end, columns, defaults, if (contains_sample) { number } else { count })) {
+    Invalid => Run.Invalid,
+    Span(elapsed, bytes) => if (contains_sample) {
+      seek(data, first, end, columns, defaults, number, position, decode_time, first_flags, elapsed, bytes, number + 1 == count)
+    } else { if (position < 0 || bytes < 0 || position + bytes > text.length(data) || elapsed < 0 || decode_time < 0) { Run.Invalid }
+      else { Run.Passed(count, position + bytes, decode_time + elapsed) } },
+  };
+}
+
+private fn row_layout(data: String, first: Int, end: Int, count: Int, number: Int, position: Int, dts: Int,
+  defaults: Defaults, first_flags: Int, d: Int, s: Int, f: Int, c: Int, signed_time: Bool) -> Run effects {}
+  decreases text.length(data) + 14;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  let stride = d + s + f + c;
+  return if (count < 0 || end - first != bmff.mul(stride, count) || (first_flags >= 0 && f != 0)) { Run.Invalid }
+  else { traverse(data, first, end, Columns.Flags(d, s, f, c, signed_time), defaults, count, number, position, dts, first_flags) };
+}
+
+private fn optional(data: String, first: Int, end: Int, count: Int, number: Int, position: Int, dts: Int,
+  defaults: Defaults, flags: Int, signed_time: Bool, first_flags: Int) -> Run effects {}
+  decreases text.length(data) + 15;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return row_layout(data, first, end, count, number, position, dts, defaults, first_flags,
+    4 * (flags / 256 % 2), 4 * (flags / 512 % 2), 4 * (flags / 1024 % 2), 4 * (flags / 2048 % 2), signed_time);
+}
+
+private fn records(data: String, first: Int, end: Int, count: Int, number: Int, position: Int, dts: Int,
+  defaults: Defaults, flags: Int, signed_time: Bool) -> Run effects {}
+  decreases text.length(data) + 16;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (flags / 4 % 2 == 0) { optional(data, first, end, count, number, position, dts, defaults, flags, signed_time, -1) }
+  else { if (first + 4 > end) { Run.Invalid }
+    else { optional(data, first + 4, end, count, number, position, dts, defaults, flags, signed_time, byteorder.decode_u32_be_at(data, first)) } };
+}
+
+private fn located(data: String, first: Int, end: Int, count: Int, number: Int, base: Int, previous_end: Int, dts: Int,
+  defaults: Defaults, flags: Int, signed_time: Bool) -> Run effects {}
+  decreases text.length(data) + 17;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (flags % 2 == 0) { records(data, first, end, count, number, previous_end, dts, defaults, flags, signed_time) }
+  else { if (first + 4 > end) { Run.Invalid }
+    else { records(data, first + 4, end, count, number, base + signed(byteorder.decode_u32_be_at(data, first)), dts, defaults, flags, signed_time) } };
+}
+
+private fn allowed(flags: Int) -> Bool effects {}
+  decreases 0;
+{
+  let prefix = flags % 256;
+  return flags >= 0 && flags < 4096 && (prefix == 0 || prefix == 1 || prefix == 4 || prefix == 5);
+}
+
+private fn version(data: String, first: Int, end: Int, count: Int, number: Int, base: Int, previous_end: Int, dts: Int,
+  defaults: Defaults, header: Int) -> Run effects {}
+  decreases text.length(data) + 18;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  let flags = header % 16777216;
+  return if (header / 16777216 > 1 || !allowed(flags)) { Run.Invalid }
+  else { located(data, first, end, count, number, base, previous_end, dts, defaults, flags, header / 16777216 == 1) };
+}
+
+fn read(data: String, first: Int, end: Int, number: Int, base: Int, previous_end: Int, dts: Int, defaults: Defaults) -> Run effects {}
+  decreases text.length(data) + 19;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (first + 8 > end) { Run.Invalid }
+  else { version(data, first + 8, end, byteorder.decode_u32_be_at(data, first + 4), number, base, previous_end,
+      dts, defaults, byteorder.decode_u32_be_at(data, first)) };
+}

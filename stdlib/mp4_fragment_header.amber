@@ -1,0 +1,119 @@
+module mp4_fragment_header layer stdlib;
+
+enum Defaults { Format(Int, Int, Int, Int), Missing, Invalid }
+enum Header { Track(Int, Int, Int, Int, Int, Int, Bool), Invalid }
+
+private fn read_defaults(data: String, first: Int, last: Int, id: Int) -> Defaults effects {}
+  decreases 1;
+  requires 0 <= first && first <= last && last <= text.length(data);
+{
+  return if (last != first + 24) { Defaults.Invalid }
+  else { if (byteorder.decode_u32_be_at(data, first) != 0) { Defaults.Invalid }
+    else { if (byteorder.decode_u32_be_at(data, first + 4) != id) { Defaults.Missing }
+      else { Defaults.Format(byteorder.decode_u32_be_at(data, first + 8), byteorder.decode_u32_be_at(data, first + 12),
+          byteorder.decode_u32_be_at(data, first + 16), byteorder.decode_u32_be_at(data, first + 20)) } } };
+}
+
+fn defaults(data: String, first: Int, last: Int, id: Int) -> Defaults effects {}
+  decreases last - first + 12;
+  requires 0 <= first && first <= last && last <= text.length(data);
+{
+  return match (bmff.read(data, first, last)) {
+    End => Defaults.Missing,
+    Invalid => Defaults.Invalid,
+    Contents(kind, start, end) => if (kind != "trex") { defaults(data, end, last, id) }
+    else { match (read_defaults(data, start, end, id)) {
+        Missing => defaults(data, end, last, id),
+        Invalid => Defaults.Invalid,
+        Format(description, duration, size, flags) => Defaults.Format(description, duration, size, flags),
+    } },
+  };
+}
+
+private fn flag(value: Int, width: Int, fallback: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (width == 0) { fallback } else { value };
+}
+
+private fn values(data: String, first: Int, end: Int, id: Int, inherited: Defaults, base: Int, empty: Bool,
+  desc_bytes: Int, dur_bytes: Int, size_bytes: Int, flag_bytes: Int) -> Header effects {}
+  decreases 10;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= desc_bytes && desc_bytes <= 4 && 0 <= dur_bytes && dur_bytes <= 4;
+  requires 0 <= size_bytes && size_bytes <= 4 && 0 <= flag_bytes && flag_bytes <= 4;
+{
+  let duration = first + desc_bytes;
+  let size = duration + dur_bytes;
+  let flags = size + size_bytes;
+  return if (flags + flag_bytes != end) { Header.Invalid }
+  else { match (inherited) {
+      Format(default_desc, default_duration, default_size, default_flags) => Header.Track(id, base,
+        flag(bmff.uint(data, first, desc_bytes), desc_bytes, default_desc),
+        flag(bmff.uint(data, duration, dur_bytes), dur_bytes, default_duration),
+        flag(bmff.uint(data, size, size_bytes), size_bytes, default_size),
+        flag(bmff.uint(data, flags, flag_bytes), flag_bytes, default_flags), empty),
+      Missing => Header.Invalid,
+      Invalid => Header.Invalid,
+  } };
+}
+
+private fn optional(data: String, first: Int, end: Int, id: Int, inherited: Defaults, offset: Int, flags: Int) -> Header effects {}
+  decreases 11;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return values(data, first, end, id, inherited, offset, flags / 65536 % 2 == 1,
+    4 * (flags / 2 % 2), 4 * (flags / 8 % 2), 4 * (flags / 16 % 2), 4 * (flags / 32 % 2));
+}
+
+private fn fields(data: String, first: Int, end: Int, id: Int, inherited: Defaults, moof: Int, implicit: Int, flags: Int) -> Header effects {}
+  decreases 12;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (flags >= 262144 || flags % 65536 >= 64 || flags / 4 % 2 != 0 || id <= 0) { Header.Invalid }
+  else { if (flags % 2 != 0) {
+      if (first + 8 > end) { Header.Invalid }
+      else { optional(data, first + 8, end, id, inherited, bmff.uint(data, first, 8), flags) }
+    } else { optional(data, first, end, id, inherited, if (flags / 131072 % 2 == 1) { moof } else { implicit }, flags) } };
+}
+
+private fn track_header(data: String, first: Int, end: Int, mvex: Int, mvex_end: Int, moof: Int, implicit: Int, id: Int) -> Header effects {}
+  decreases text.length(data) + 14;
+  requires 0 <= first && first + 8 <= end && end <= text.length(data);
+  requires 0 <= mvex && mvex <= mvex_end && mvex_end <= text.length(data);
+{
+  return fields(data, first + 8, end, id, defaults(data, mvex, mvex_end, id), moof, implicit, byteorder.decode_u32_be_at(data, first));
+}
+
+fn read(data: String, first: Int, end: Int, mvex: Int, mvex_end: Int, moof: Int, implicit: Int) -> Header effects {}
+  decreases text.length(data) + 16;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= mvex && mvex <= mvex_end && mvex_end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "tfhd")) {
+    Contents(kind, start, last) => if (start + 8 > last) { Header.Invalid }
+    else { track_header(data, start, last, mvex, mvex_end, moof, implicit, byteorder.decode_u32_be_at(data, start + 4)) },
+    End => Header.Invalid,
+    Invalid => Header.Invalid,
+  };
+}
+
+private fn clock(data: String, first: Int, last: Int, version: Int) -> Int effects {}
+  decreases 9;
+  requires 0 <= first && first + 4 <= last && last <= text.length(data);
+{
+  return if (version == 0 && last == first + 8) { byteorder.decode_u32_be_at(data, first + 4) }
+  else { if (version == 16777216 && last == first + 12) { bmff.uint(data, first + 4, 8) } else { -1 } };
+}
+
+fn dts(data: String, first: Int, end: Int, inherited: Int) -> Int effects {}
+  decreases text.length(data) + 14;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "tfdt")) {
+    Contents(kind, start, last) => if (start + 4 > last) { -1 }
+    else { clock(data, start, last, byteorder.decode_u32_be_at(data, start)) },
+    End => inherited,
+    Invalid => -1,
+  };
+}

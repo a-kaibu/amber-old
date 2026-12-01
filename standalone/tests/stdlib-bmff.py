@@ -147,23 +147,25 @@ def visual_entry(codec=b"avc1", reference=1):
     return box(codec, base + box(config_tag, b"\x01test"))
 
 
-def fixed_mp4(offset=16, fragment=False, reference=1, codec=b"avc1"):
+def mp4_movie(tables, extensions=b""):
     handle = full(b"hdlr", 0, bytes(4) + b"vide" + bytes(12) + b"\0")
+    local_url = full(b"url ", 1, b"")
+    external_url = full(b"url ", 0, b"remote\0")
+    data_info = box(b"dinf", full(b"dref", 0, uint(2) + local_url + external_url))
+    media_info = box(b"minf", data_info + box(b"stbl", tables))
+    clock = full(b"mdhd", 1 << 24, bytes(16) + uint(1000) + bytes(12))
+    track = full(b"tkhd", 1 << 24, bytes(16) + uint(7) + bytes(60))
+    return box(b"moov", extensions + box(b"trak", track + box(b"mdia", clock + handle + media_info)))
+
+
+def fixed_mp4(offset=16, reference=1, codec=b"avc1", extensions=b""):
     description = full(b"stsd", 0, uint(1) + visual_entry(codec, reference))
     locations = full(b"co64", 0, uint(1) + uint(offset, size=8))
     sizes = full(b"stsz", 0, uint(2, 3))
     mapping = full(b"stsc", 0, uint(1, 1, 3, 1))
     decode_time = full(b"stts", 0, uint(2, 1, 5, 2, 10))
     composition_time = full(b"ctts", 1 << 24, uint(2, 1, 0, 2, 4294967294))
-    tables = box(b"stbl", description + locations + sizes + mapping + decode_time + composition_time)
-    local_url = full(b"url ", 1, b"")
-    external_url = full(b"url ", 0, b"remote\0")
-    data_info = box(b"dinf", full(b"dref", 0, uint(2) + local_url + external_url))
-    media_info = box(b"minf", data_info + tables)
-    clock = full(b"mdhd", 1 << 24, bytes(16) + uint(1000) + bytes(12))
-    track = full(b"tkhd", 1 << 24, bytes(16) + uint(7) + bytes(60))
-    movie = box(b"moov", (box(b"mvex", b"") if fragment else b"")
-                + box(b"trak", track + box(b"mdia", clock + handle + media_info)))
+    movie = mp4_movie(description + locations + sizes + mapping + decode_time + composition_time, extensions)
     return box(b"mdat", b"abcdef", extended=True) + movie
 
 
@@ -209,13 +211,93 @@ def mp4_tests(command):
     assert request(command, "sample", fixed_mp4(offset=8), 0, 0, 2) == refused("Malformed")
     assert request(command, "sample", fixed_mp4(offset=14), 0, 1, 2) == refused("Malformed")
     assert request(command, "sample", fixed_mp4(offset=21), 0, 0, 2) == refused("Malformed")
-    assert request(command, "track", fixed_mp4(fragment=True), 0) == refused("Unsupported")
     assert request(command, "sample", fixed_mp4(reference=2), 0, 0, 2) == refused("Unsupported")
     for codec in (b"avc3", b"hvc1", b"hev1", b"av01", b"vp08", b"vp09"):
         video = fixed_mp4(codec=codec)
         track = ok(request(command, "track", video, 0), "Video")
         assert track[1] == codec.decode() and binary(track[6]) == b"\x01test"
         assert ok(request(command, "sample", video, 0, 2, 2), "Coded") == [15, 13, 10, True, "ef"]
+
+
+def fragment_mp4_tests(command):
+    # FFmpeg remuxes of avc-aac.mp4 with audio before video. The four mux modes
+    # use moof-relative, inherited, absolute and hybrid classic/fragment tables.
+    positions = {
+        "relative": (2975, 4334, 4405, 4418, 4960, 4994, 6490, 7222, 7274, 7293, 7927, 7965, 9260, 9939),
+        "implicit": (2983, 4342, 4413, 4426, 4968, 5002, 6498, 7230, 7282, 7301, 7935, 7973, 9268, 9947),
+        "absolute": (2999, 4358, 4429, 4442, 5000, 5034, 6546, 7278, 7330, 7349, 7999, 8037, 9348, 10027),
+        "hybrid": (1519, 3483, 3731, 3744, 4974, 5008, 6520, 7252, 7304, 7323, 7973, 8011, 9322, 10001),
+    }
+    # These sizes and presentation timestamps come from FFprobe -ignore_editlist 1.
+    sizes = (1359, 71, 13, 13, 34, 13, 732, 52, 19, 13, 38, 13, 679, 14)
+    timestamps = (2048, 5120, 3072, 4096, 7168, 6144, 8192, 11264, 9216, 10240, 13312, 12288, 14336, 15360)
+    for name, offsets in positions.items():
+        data = (fixtures / f"fragment-{name}.mp4").read_bytes()
+        track = ok(request(command, "track", data, 0), "Video")
+        assert track[:6] == [2, "avc1", 52, 34, 12288, len(sizes)], (name, track[:6])
+        for index, (offset, size, pts) in enumerate(zip(offsets, sizes, timestamps, strict=True)):
+            sample = ok(request(command, "sample", data, 0, index, size), "Coded")
+            assert sample[:4] == [1024 * index, pts, 1024, index in (0, 6, 12)], (name, index, sample[:4])
+            assert binary(sample[4]) == data[offset:offset + size], (name, index)
+
+
+def moof(sequence, track_header, *track_boxes):
+    return box(b"moof", full(b"mfhd", 0, uint(sequence)) + box(b"traf", track_header + b"".join(track_boxes)))
+
+
+def fragment_field_tests(command):
+    extensions = box(b"mvex", full(b"trex", 0, uint(7, 1, 5, 2, 0x10000)))
+    description = full(b"stsd", 0, uint(1) + visual_entry())
+    init = mp4_movie(description + full(b"stsz", 0, uint(0, 0)), extensions)
+    header = full(b"tfhd", 0x20000, uint(7))
+    start = (1 << 32) + 20
+    clock = full(b"tfdt", 1 << 24, uint(start, size=8))
+    # First run inherits sizes and durations from trex and overrides its first sync flag.
+    # Second run inherits the previous run's end and uses a signed composition offset.
+    second_run = full(b"trun", (1 << 24) | 0xF00, uint(1, 9, 3, 0, (-4) & 0xFFFFFFFF))
+
+    def first_fragment(offset):
+        first_run = full(b"trun", 5, uint(2, offset, 0))
+        return moof(1, header, clock, first_run, second_run)
+
+    first_moof = first_fragment(len(first_fragment(0)) + 16)
+    first = init + first_moof + box(b"mdat", b"abcdefg", extended=True)
+    # The signed data offset points backwards into the preceding mdat. A later tfdt
+    # sets the previous sample's duration when it supplies a later decode time.
+    second_header = full(b"tfhd", 0x20000 | 0x38, uint(7, 6, 1, 0))
+    second_clock = full(b"tfdt", 1 << 24, uint(start + 25, size=8))
+    second = box(b"mdat", b"h") + moof(2, second_header, second_clock, full(b"trun", 1, uint(1, 0xFFFFFFFF)))
+    third = box(b"mdat", b"ij") + moof(3, header, full(b"trun", 1, uint(1, 0xFFFFFFFE)))
+    terminal = moof(4, header, full(b"tfdt", 1 << 24, uint(start + 41, size=8)))
+    data = first + second + third + terminal
+    track = ok(request(command, "track", data, 0), "Video")
+    assert track[:6] == [7, "avc1", 32, 24, 1000, 5], track
+    samples = (
+        [start, start, 5, True, "ab"],
+        [start + 5, start + 5, 5, False, "cd"],
+        [start + 10, start + 6, 15, True, "efg"],
+        [start + 25, start + 25, 6, True, "h"],
+        [start + 31, start + 31, 10, False, "ij"],
+    )
+    for index, expected in enumerate(samples):
+        assert ok(request(command, "sample", data, 0, index, len(expected[4])), "Coded") == expected
+    assert request(command, "sample", data, 0, 2, 2) == refused("OutputLimit")
+    assert request(command, "sample", data, 0, len(samples), 2) == refused("OutOfRange")
+    assert request(command, "track", data[:-1], 0) == refused("Malformed")
+
+    not_media = init + first_fragment(0) + box(b"mdat", b"abcdefg", extended=True)
+    assert request(command, "sample", not_media, 0, 0, 2) == refused("Malformed")
+    both_flag_fields = moof(1, header, full(b"trun", 0x404, uint(1, 0, 0)))
+    assert request(command, "track", init + both_flag_fields, 0) == refused("Malformed")
+    other_description = full(b"tfhd", 0x20002, uint(7, 2))
+    assert request(command, "track", init + moof(1, other_description), 0) == refused("Unsupported")
+
+    # The first fragment can extend the last sample of the classic table as well.
+    classic = fixed_mp4(extensions=extensions)
+    hybrid = classic + box(b"mdat", b"kl") + moof(1, header, full(b"tfdt", 0, uint(40)),
+                                                 full(b"trun", 1, uint(1, 0xFFFFFFFE)))
+    assert ok(request(command, "sample", hybrid, 0, 2, 2), "Coded") == [15, 13, 25, True, "ef"]
+    assert ok(request(command, "sample", hybrid, 0, 3, 2), "Coded") == [40, 40, 5, False, "kl"]
 
 
 with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
@@ -259,5 +341,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         avif_tests(command)
         jxl_tests(command)
         mp4_tests(command)
+        fragment_mp4_tests(command)
+        fragment_field_tests(command)
 
 print("Amber AVIF, JPEG XL and MP4 payloads and metadata match independent fixtures")

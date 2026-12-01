@@ -6,6 +6,8 @@ enum Sample { Coded(Int, Int, Int, Bool, String) }
 enum Layout { Video(Int, Int, Int, Int, Int, Int), Missing, Malformed, Unsupported }
 enum Description { Video(String, Int, Int, String), Malformed, Unsupported }
 
+enum FragmentLayout { Fragmented(Int, Int), Flat, Invalid }
+
 private fn config_tag(codec: String) -> String effects {}
   decreases 0;
 {
@@ -233,35 +235,126 @@ private fn scan_tracks(data: String, cursor: Int, end: Int, ordinal: Int) -> Lay
   };
 }
 
-private fn movie(data: String, first: Int, end: Int, ordinal: Int) -> Layout effects {}
-  decreases 2 * text.length(data) + 26;
-  requires 0 <= first && first <= end && end <= text.length(data) && ordinal >= 0;
-{
-  return match (bmff.find(data, first, end, "mvex")) {
-    Contents(kind, start, last) => Layout.Unsupported,
-    End => scan_tracks(data, first, end, ordinal),
-    Invalid => Layout.Malformed,
-  };
-}
-
 private fn layout(data: String, ordinal: Int) -> Layout effects {}
   decreases 2 * text.length(data) + 27;
 {
   return if (ordinal < 0) { Layout.Missing }
   else { match (bmff.find(data, 0, text.length(data), "moov")) {
-      Contents(kind, first, end) => movie(data, first, end, ordinal),
+      Contents(kind, first, end) => scan_tracks(data, first, end, ordinal),
       End => Layout.Malformed,
       Invalid => Layout.Malformed,
   } };
 }
 
+private fn extension(data: String, first: Int, end: Int) -> FragmentLayout effects {}
+  decreases text.length(data) + 14;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "mvex")) {
+    Contents(kind, start, last) => FragmentLayout.Fragmented(start, last),
+    End => FragmentLayout.Flat,
+    Invalid => FragmentLayout.Invalid,
+  };
+}
+
+private fn extensions(data: String) -> FragmentLayout effects {}
+  decreases text.length(data) + 15;
+{
+  return match (bmff.find(data, 0, text.length(data), "moov")) {
+    Contents(kind, first, last) => extension(data, first, last),
+    End => FragmentLayout.Invalid,
+    Invalid => FragmentLayout.Invalid,
+  };
+}
+
+private fn track_count(data: String, id: Int, clock: Int, width: Int, height: Int, codec: String, configuration: String, initial: Int) -> Result<Track, Error> effects {}
+  decreases 4 * text.length(data) + 43;
+{
+  return match (extensions(data)) {
+    Invalid => Result::<Track, Error>.Err(Error.Malformed),
+    Flat => Result::<Track, Error>.Ok(Track.Video(id, codec, width, height, clock, initial, configuration)),
+    Fragmented(first, end) => match (mp4_fragments.inspect(data, first, end, id, -1, 0)) {
+      Counted(added, end_time) => Result::<Track, Error>.Ok(Track.Video(id, codec, width, height, clock, initial + added, configuration)),
+      Unsupported => Result::<Track, Error>.Err(Error.Unsupported),
+      Sample(dts, pts, duration, flags, origin, start, size, ends_run) => Result::<Track, Error>.Err(Error.Malformed),
+      Invalid => Result::<Track, Error>.Err(Error.Malformed),
+    },
+  };
+}
+
+// A later tfdt may extend the previous sample to the new decode time.
+private fn stretch(dts: Int, duration: Int, next_dts: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (next_dts > dts + duration) { next_dts - dts } else { duration };
+}
+
+private fn next_duration(data: String, mvex: Int, mvex_end: Int, id: Int, number: Int, initial_dts: Int, dts: Int, duration: Int) -> Int effects {}
+  decreases 4 * text.length(data) + 41;
+{
+  return match (mp4_fragments.inspect(data, mvex, mvex_end, id, number, initial_dts)) {
+    Sample(next_dts, pts, length, flags, origin, start, size, ends_run) => stretch(dts, duration, next_dts),
+    Counted(count, end_dts) => stretch(dts, duration, end_dts),
+    Invalid => duration,
+    Unsupported => duration,
+  };
+}
+
+private fn fragment_bytes(data: String, mvex: Int, mvex_end: Int, id: Int, number: Int, initial_dts: Int,
+  origin: Int, start: Int, size: Int, dts: Int, pts: Int, duration: Int, flags: Int, limit: Int, ends_run: Bool) -> Result<Sample, Error> effects {}
+  decreases 4 * text.length(data) + 43;
+{
+  return if (origin < 0 || start < origin || size < 0 || start + size > text.length(data)) { Result::<Sample, Error>.Err(Error.Malformed) }
+  // A run describes consecutive samples in the same media data box.
+  else { if (!bmff.media_range(data, origin, start + size - origin)) { Result::<Sample, Error>.Err(Error.Malformed) }
+    else { if (size > limit) { Result::<Sample, Error>.Err(Error.OutputLimit) }
+      else { Result::<Sample, Error>.Ok(Sample.Coded(dts, pts,
+            if (ends_run) { next_duration(data, mvex, mvex_end, id, number + 1, initial_dts, dts, duration) } else { duration },
+            flags / 65536 % 2 == 0, text.slice(data, start, start + size))) } } };
+}
+
+private fn fragment_sample(data: String, mvex: Int, mvex_end: Int, id: Int, number: Int, initial_dts: Int, limit: Int) -> Result<Sample, Error> effects {}
+  decreases 4 * text.length(data) + 44;
+{
+  return match (mp4_fragments.inspect(data, mvex, mvex_end, id, number, initial_dts)) {
+    Sample(dts, pts, duration, flags, origin, start, size, ends_run) => fragment_bytes(data, mvex, mvex_end, id, number, initial_dts,
+      origin, start, size, dts, pts, duration, flags, limit, ends_run),
+    Counted(count, end_dts) => Result::<Sample, Error>.Err(Error.OutOfRange),
+    Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Sample, Error>.Err(Error.Unsupported),
+  };
+}
+
+private fn after_classic(data: String, first: Int, end: Int, mvex: Int, mvex_end: Int, id: Int, number: Int, count: Int, limit: Int) -> Result<Sample, Error> effects {}
+  decreases 4 * text.length(data) + 45;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (count < 0 || number < count) { Result::<Sample, Error>.Err(Error.Malformed) }
+  else { if (count == 0) { fragment_sample(data, mvex, mvex_end, id, number, 0, limit) }
+    else { match (mp4_tables.time(data, first, end, count - 1, false)) {
+        Ticks(dts, duration) => fragment_sample(data, mvex, mvex_end, id, number - count, dts + duration, limit),
+        Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+  } } };
+}
+
+private fn beyond_classic(data: String, first: Int, end: Int, id: Int, number: Int, count: Int, limit: Int) -> Result<Sample, Error> effects {}
+  decreases 4 * text.length(data) + 46;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (extensions(data)) {
+    Fragmented(mvex, mvex_end) => after_classic(data, first, end, mvex, mvex_end, id, number, count, limit),
+    Flat => Result::<Sample, Error>.Err(Error.OutOfRange),
+    Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+  };
+}
+
 private fn track_details(data: String, id: Int, clock: Int, media_first: Int, media_end: Int, first: Int, end: Int) -> Result<Track, Error> effects {}
-  decreases text.length(data) + 23;
+  decreases 4 * text.length(data) + 44;
   requires 0 <= media_first && media_first <= first && first <= end && end <= media_end && media_end <= text.length(data);
 {
   return match (describe(data, first, end, media_first, media_end)) {
     Video(codec, width, height, codec_config) => match (mp4_tables.sizes(data, first, end)) {
-      Layout(count, fixed, start, last) => Result::<Track, Error>.Ok(Track.Video(id, codec, width, height, clock, count, codec_config)),
+      Layout(count, fixed, start, last) => track_count(data, id, clock, width, height, codec, codec_config, count),
       Invalid => Result::<Track, Error>.Err(Error.Malformed),
     },
     Malformed => Result::<Track, Error>.Err(Error.Malformed),
@@ -302,35 +395,53 @@ private fn sample_time(data: String, first: Int, end: Int, number: Int, bytes: S
   };
 }
 
-private fn sample_data(data: String, first: Int, end: Int, number: Int, limit: Int, count: Int, fixed: Int, size_first: Int, size_end: Int) -> Result<Sample, Error> effects {}
-  decreases 2 * text.length(data) + 26;
-  requires 0 <= first && first <= size_first && size_first <= size_end && size_end <= end && end <= text.length(data);
+private fn final_initial_sample(data: String, id: Int, parsed: Result<Sample, Error>) -> Result<Sample, Error> effects {}
+  decreases 4 * text.length(data) + 43;
 {
-  return if (number < 0 || number >= count) { Result::<Sample, Error>.Err(Error.OutOfRange) }
-  else { match (mp4_chunks.sample(data, first, end, number, fixed, size_first, size_end, limit)) {
-      Data(bytes) => sample_time(data, first, end, number, bytes),
-      Invalid => Result::<Sample, Error>.Err(Error.Malformed),
-      OutputLimit => Result::<Sample, Error>.Err(Error.OutputLimit),
-      Unsupported => Result::<Sample, Error>.Err(Error.Unsupported),
-  } };
+  return match (parsed) {
+    Err(error) => parsed,
+    Ok(sample) => match (sample) {
+      Coded(dts, pts, duration, key, bytes) => match (extensions(data)) {
+        Fragmented(first, end) => Result::<Sample, Error>.Ok(Sample.Coded(dts, pts,
+            next_duration(data, first, end, id, 0, dts + duration, dts, duration), key, bytes)),
+        Flat => parsed,
+        Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+      },
+    },
+  };
 }
 
-private fn sample_number(data: String, first: Int, end: Int, number: Int, limit: Int) -> Result<Sample, Error> effects {}
-  decreases 2 * text.length(data) + 27;
+private fn sample_data(data: String, first: Int, end: Int, id: Int, number: Int, limit: Int, count: Int, fixed: Int, size_first: Int, size_end: Int) -> Result<Sample, Error> effects {}
+  decreases 4 * text.length(data) + 47;
+  requires 0 <= first && first <= size_first && size_first <= size_end && size_end <= end && end <= text.length(data);
+{
+  return if (number < 0) { Result::<Sample, Error>.Err(Error.OutOfRange) }
+  else { if (number >= count) { beyond_classic(data, first, end, id, number, count, limit) }
+    else { match (mp4_chunks.sample(data, first, end, number, fixed, size_first, size_end, limit)) {
+        Data(bytes) => if (number + 1 == count) { final_initial_sample(data, id, sample_time(data, first, end, number, bytes)) }
+        else { sample_time(data, first, end, number, bytes) },
+        Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+        OutputLimit => Result::<Sample, Error>.Err(Error.OutputLimit),
+        Unsupported => Result::<Sample, Error>.Err(Error.Unsupported),
+  } } };
+}
+
+private fn sample_number(data: String, first: Int, end: Int, id: Int, number: Int, limit: Int) -> Result<Sample, Error> effects {}
+  decreases 4 * text.length(data) + 48;
   requires 0 <= first && first <= end && end <= text.length(data);
 {
   return match (mp4_tables.sizes(data, first, end)) {
-    Layout(count, fixed, size_first, size_end) => sample_data(data, first, end, number, limit, count, fixed, size_first, size_end),
+    Layout(count, fixed, size_first, size_end) => sample_data(data, first, end, id, number, limit, count, fixed, size_first, size_end),
     Invalid => Result::<Sample, Error>.Err(Error.Malformed),
   };
 }
 
-private fn sample_details(data: String, media_first: Int, media_end: Int, first: Int, end: Int, number: Int, limit: Int) -> Result<Sample, Error> effects {}
-  decreases 2 * text.length(data) + 28;
+private fn sample_details(data: String, media_first: Int, media_end: Int, first: Int, end: Int, id: Int, number: Int, limit: Int) -> Result<Sample, Error> effects {}
+  decreases 4 * text.length(data) + 49;
   requires 0 <= media_first && media_first <= first && first <= end && end <= media_end && media_end <= text.length(data);
 {
   return match (describe(data, first, end, media_first, media_end)) {
-    Video(codec, width, height, codec_config) => sample_number(data, first, end, number, limit),
+    Video(codec, width, height, codec_config) => sample_number(data, first, end, id, number, limit),
     Malformed => Result::<Sample, Error>.Err(Error.Malformed),
     Unsupported => Result::<Sample, Error>.Err(Error.Unsupported),
   };
@@ -341,7 +452,7 @@ fn video_sample(data: String, ordinal: Int, number: Int, byte_limit: Int) -> Res
 {
   return match (layout(data, ordinal)) {
     Video(id, clock, media_first, media_end, first, end) => if (media_first < 0 || first < media_first || first > end || end > media_end || media_end > text.length(data)) { Result::<Sample, Error>.Err(Error.Malformed) }
-    else { sample_details(data, media_first, media_end, first, end, number, byte_limit) },
+    else { sample_details(data, media_first, media_end, first, end, id, number, byte_limit) },
     Missing => Result::<Sample, Error>.Err(Error.OutOfRange),
     Malformed => Result::<Sample, Error>.Err(Error.Malformed),
     Unsupported => Result::<Sample, Error>.Err(Error.Unsupported),
