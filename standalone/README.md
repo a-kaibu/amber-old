@@ -470,7 +470,11 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `webp` を指定すると、`webp.decode(data, pixel_limit)` で可逆（VP8L）と非可逆（VP8）の WebP 静止画を読み込めます。行順の 8 ビット RGBA を `Image.Pixels(width, height, 4, pixels)` として返します。画素数は画像データの復号前に検査します。可逆画像は 4 種類の可逆変換、LZ77、カラーキャッシュ、画像内で切り替わるハフマン表に対応しています。 [VP8L 仕様](https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification)
 
-非可逆画像は、フィルター適用済みの YUV 4:2:0 の色差を補間して RGBA に変換します。`ALPH` チャンクがある場合は、非圧縮または VP8L 圧縮のアルファ値に水平・垂直・勾配フィルターの逆変換を適用し、ストレートアルファで返します。アニメーションは `Unsupported` を返します。ICC プロファイルによる色管理と Exif の向きの適用は今後の対応です。 [RIFF コンテナ仕様](https://developers.google.com/speed/webp/docs/riff_container)
+非可逆画像は、フィルター適用済みの YUV 4:2:0 の色差を補間して RGBA に変換します。`ALPH` チャンクがある場合は、非圧縮または VP8L 圧縮のアルファ値に水平・垂直・勾配フィルターの逆変換を適用し、ストレートアルファで返します。ICC プロファイルによる色管理と Exif の向きの適用は今後の対応です。 [RIFF コンテナ仕様](https://developers.google.com/speed/webp/docs/riff_container)
+
+`stdlib` に `webp_animation` を指定すると、`webp_animation.info(data)` は `Info.Header(width, height, loops, background, frames, duration)` を返します。背景色は 4 バイトの RGBA、`duration` は 1 周分の合計ミリ秒です。`loops == 0` は無限ループを表します。
+
+`webp_animation.open(data, pixel_limit, use_background)` はキャンバスの画素数を検査し、1 周分を読むカーソルを返します。`next(cursor)` は、合成済みキャンバスと次のカーソルを `Step.Display(duration, end_time, image, next_cursor)` として返し、1 周の終端で `Step.End` を返します。各フレームの時間はミリ秒で、`end_time` は周回開始からそのフレームの表示終了までの累積時間です。VP8・VP8L をフレームごとに復号し、上書き・アルファ合成・表示後の消去を反映します。`use_background` が真なら `ANIM` の背景色で初期化と消去を行い、偽なら透明な黒を使います。合成の丸めは libwebp の RGBA 出力に合わせています。 [RIFF アニメーション仕様](https://developers.google.com/speed/webp/docs/riff_container#animation)
 
 `vp8.keyframe(data)` は VP8 キーフレームの寸法、版、表示指定、圧縮ヘッダーと係数パーティションを読み取ります。`vp8.token_range(parts, number)` は 0 始まりのパーティション番号から `Range(offset, size)` をバイト単位で返します。ヘッダーにはセグメント設定、ループフィルター、量子化、係数確率表、係数のスキップ確率、マクロブロックの読み取り開始状態が含まれます。`Cursor(position, range, value)` の位置はビット単位です。符号付きの調整値は 128 を加えた 1 バイトで格納し、係数のスキップ指定がない場合は確率欄に `-1` を返します。 [RFC 6386 §7、§9、§13](https://www.rfc-editor.org/rfc/rfc6386)
 

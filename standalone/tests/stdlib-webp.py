@@ -47,7 +47,11 @@ def invoke(host, *arguments, request=None):
 
 
 def decode(host, image, limit):
-    request = json.dumps({"function": "picture.decode", "args": [{"bytes": image.hex()}, limit]}).encode()
+    return call(host, "decode", {"bytes": image.hex()}, limit)
+
+
+def call(host, function, *args):
+    request = json.dumps({"function": f"picture.{function}", "args": args}).encode()
     return json.loads(invoke(host, request=request))
 
 
@@ -57,9 +61,13 @@ def rgba(result, width, height):
     assert image["tag"] == "Pixels"
     w, h, channels, encoded = image["values"]
     assert (w, h, channels) == (width, height, 4)
-    pixels = bytes.fromhex(encoded["bytes"]) if isinstance(encoded, dict) else encoded.encode()
+    pixels = octets(encoded)
     assert len(pixels) == 4 * width * height
     return pixels
+
+
+def octets(encoded):
+    return bytes.fromhex(encoded["bytes"]) if isinstance(encoded, dict) else encoded.encode()
 
 
 def refused(error):
@@ -213,6 +221,82 @@ def verify_lossy(host):
     assert decode(host, riff(chunk(b"VP8 ", payload[:3] + b"\x00\x00\x00" + payload[6:])), count) == refused("Malformed")
 
 
+def animation_chunks(data):
+    start = 12
+    while start < len(data):
+        size = int.from_bytes(data[start + 4:start + 8], "little")
+        end = start + 8 + size + size % 2
+        yield data[start:end]
+        start = end
+    assert start == len(data)
+
+
+def unwrap(response):
+    assert response["tag"] == "Ok", response
+    value, = response["values"]
+    return value
+
+
+def animation_frames(host, data, width, height, background):
+    state = unwrap(call(host, "open", {"bytes": data.hex()}, width * height, background))
+    for _ in range(6):
+        shown = unwrap(call(host, "next", state))
+        assert shown["tag"] == "Display"
+        duration, elapsed, picture, state = shown["values"]
+        yield duration, elapsed, rgba({"tag": "Ok", "values": [picture]}, width, height)
+    assert unwrap(call(host, "next", state)) == "End"
+    assert unwrap(call(host, "next", state)) == "End"
+
+
+def verify_animation(host):
+    # WebPAnimDecoderGetNext (MODE_RGBA) on partial VP8/ALPH/VP8L frames,
+    # including a zero duration and a full frame that clears the next canvas.
+    expected = [
+        (37, 37, "fd42f789af2314ac83d9f3126c093fd46718137d397e3965ccee6f5417bbb207"),
+        (23, 60, "c9d29442954ba730eba875fcb80d5f8923d5bb298aaaf30f991a422a72178802"),
+        (0, 60, "580a7425e3280304f4fc2e717b26e8eac4741ad9d62ac4b75aedb3412e87c532"),
+        (9, 69, "6697a509628ced3eff295fec7cc8c48236ab46b3607a374fc7e44cb9c3370cb6"),
+        (111, 180, "edc7c31708a83f4a66899c7ce488cfc0804a240bda138304a5927160d9ab1325"),
+        (17, 197, "4e2be4b0067bbbfa098ce23f466ad2c29b46bbd9e861887d0ad05229d5b76289"),
+    ]
+    data = (fixtures / "animation-mixed.webp").read_bytes()
+    width, height = 40, 26
+    count = width * height
+    wire = {"bytes": data.hex()}
+    metadata = unwrap(call(host, "info", wire))
+    assert metadata["tag"] == "Header"
+    w, h, loops, color, frames, duration = metadata["values"]
+    background = bytes.fromhex("7953317f")
+    assert (w, h, loops, octets(color), frames, duration) == (width, height, 3, background, 6, 197)
+    assert call(host, "open", wire, count - 1, False) == refused("OutputLimit")
+    assert decode(host, data, count) == refused("Unsupported")
+    actual = [(duration, elapsed, sha256(pixels).hexdigest())
+              for duration, elapsed, pixels in animation_frames(host, data, width, height, False)]
+    assert actual == expected, actual
+
+    with_bg = [pixels for _, _, pixels in animation_frames(host, data, width, height, True)]
+    assert with_bg[0][:4] == with_bg[-1][:4] == background
+    disposed = 4 * (17 * width + 28)
+    assert with_bg[1][disposed:disposed + 4] != background
+    assert with_bg[2][disposed:disposed + 4] == background
+    assert sha256(with_bg[4]).hexdigest() == expected[4][2]
+
+    extended, anim, first, *_ = animation_chunks(data)
+    infinite = riff(extended, anim[:-2] + b"\0\0", first)
+    assert unwrap(call(host, "info", {"bytes": infinite.hex()}))["values"][2] == 0
+    rect_outside = first[:8] + b"\xff\xff\xff" + first[11:]
+    for broken in (data[:-1], riff(extended, first), riff(extended, anim),
+                   riff(extended, anim, anim, first), riff(extended, anim, rect_outside),
+                   riff(extended, anim, chunk(b"JUNK", b"x", pad=1), first)):
+        assert call(host, "info", {"bytes": broken.hex()}) == refused("Malformed")
+    assert call(host, "info", {"bytes": (fixtures / "solid.webp").read_bytes().hex()}) == refused("Unsupported")
+    # The declared frame rectangle fits the canvas, but disagrees with VP8.
+    mismatch = first[:14] + bytes([first[14] - 1]) + first[15:]
+    broken = riff(extended, anim, mismatch)
+    state = unwrap(call(host, "open", {"bytes": broken.hex()}, count, False))
+    assert call(host, "next", state) == refused("Malformed")
+
+
 def exercise(host):
     for name, width, height, digest in samples:
         picture = (fixtures / (name + ".webp")).read_bytes()
@@ -241,6 +325,7 @@ def exercise(host):
     assert noise[12:16] == b"VP8L" and length > 16
     assert decode(host, riff(chunk(b"VP8L", noise[20:20 + length - 8])), 37 * 19) == refused("Malformed")
     verify_lossy(host)
+    verify_animation(host)
 
 
 with tempfile.TemporaryDirectory(prefix="stdlib-webp-", dir="build") as scratch:
@@ -248,13 +333,27 @@ with tempfile.TemporaryDirectory(prefix="stdlib-webp-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["webp"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["webp_animation"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "picture.amber").write_text("""module picture layer app;
 fn decode(input: String, limit: Int) -> Result<webp.Image, webp.Error> effects {}
   requires limit >= 0;
 {
   return webp.decode(input, limit);
+}
+
+fn info(input: String) -> Result<webp_animation.Info, webp.Error> effects {} {
+  return webp_animation.info(input);
+}
+
+fn open(input: String, limit: Int, background: Bool) -> Result<webp_animation.Cursor, webp.Error> effects {}
+  requires limit >= 0;
+{
+  return webp_animation.open(input, limit, background);
+}
+
+fn next(cursor: webp_animation.Cursor) -> Result<webp_animation.Step, webp.Error> effects {} {
+  return webp_animation.next(cursor);
 }
 """)
     machine = work / ("webp.exe" if windows else "webp")
@@ -265,4 +364,4 @@ fn decode(input: String, limit: Int) -> Result<webp.Image, webp.Error> effects {
     exercise([str(machine)])
     exercise([wasmtime, "run", "--dir", ".", str(guest)])
 
-print("Amber VP8 and VP8L WebP match reference RGBA, including compressed and filtered alpha")
+print("Amber WebP stills and composited animation frames match reference RGBA and timing")

@@ -1,0 +1,263 @@
+module webp_animation layer stdlib;
+
+enum Info { Header(Int, Int, Int, String, Int, Int) }
+enum Cursor { Ready(Info, String, String, Int, Int, String, webp_canvas.History) }
+enum Step { Display(Int, Int, webp.Image, Cursor), End }
+enum Directory { Indexed(Info, String), Malformed, Unsupported }
+enum Control { Missing, Setup(Int, String) }
+enum Scan { Found(Int, Control, String, Int, Int), Invalid }
+enum Frame { Region(webp_canvas.Rect, Int, Bool, Bool), Invalid }
+
+private fn geometry(data: String, first: Int, x: Int, y: Int, width: Int, height: Int, canvas_width: Int, canvas_height: Int) -> Frame effects {}
+  decreases 1;
+  requires 0 <= first && first + 16 <= text.length(data);
+{
+  let flags = text.byte(data, first + 15);
+  return if (x + width > canvas_width || y + height > canvas_height || width > 16384 || height > 16384) { Frame.Invalid }
+  else { Frame.Region(webp_canvas.Rect.Area(x, y, width, height), webp.u24(data, first + 12), flags / 2 % 2 == 0, flags % 2 == 1) };
+}
+
+private fn frame(data: String, first: Int, end: Int, width: Int, height: Int) -> Frame effects {}
+  decreases 2;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (first + 16 >= end || (end - first) % 2 != 0) { Frame.Invalid }
+  else { geometry(data, first, 2 * webp.u24(data, first), 2 * webp.u24(data, first + 3),
+      webp.u24(data, first + 6) + 1, webp.u24(data, first + 9) + 1, width, height) };
+}
+
+private fn packed(control: Control, first: Int, end: Int, next_chunk: Int, spec: Frame) -> Scan effects {}
+  decreases 1;
+  requires 0 <= first && first <= end && end < 4294967296;
+{
+  return match (control) {
+    Missing => Scan.Invalid,
+    Setup(loops, color) => match (spec) {
+      Invalid => Scan.Invalid,
+      Region(rect, duration, blend, dispose) => Scan.Found(next_chunk, control,
+        byteorder.encode_u32_le(first) + byteorder.encode_u32_le(end), 1, duration),
+    },
+  };
+}
+
+private fn parameters(data: String, first: Int, end: Int, next_chunk: Int, control: Control) -> Scan effects {}
+  decreases 1;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (control) {
+    Setup(loops, color) => Scan.Invalid,
+    Missing => if (end - first != 6) { Scan.Invalid }
+    else { Scan.Found(next_chunk, Control.Setup(text.byte(data, first + 4) + 256 * text.byte(data, first + 5),
+          text.slice(data, first + 2, first + 3) + text.slice(data, first + 1, first + 2)
+          + text.slice(data, first, first + 1) + text.slice(data, first + 3, first + 4)), "", 0, 0) },
+  };
+}
+
+private fn visit(data: String, kind: String, first: Int, end: Int, next_chunk: Int, width: Int, height: Int, control: Control) -> Scan effects {}
+  decreases 3;
+  requires 0 <= first && first <= end && end <= next_chunk && next_chunk <= text.length(data);
+{
+  return if (end != next_chunk && text.byte(data, end) != 0) { Scan.Invalid }
+  else { if (kind == "ANIM") { parameters(data, first, end, next_chunk, control) }
+    else { if (kind == "ANMF") {
+        if (end >= 4294967296) { Scan.Invalid }
+        else { packed(control, first, end, next_chunk, frame(data, first, end, width, height)) }
+      } else { if (kind == "VP8X" || kind == "ALPH" || kind == "VP8 " || kind == "VP8L") { Scan.Invalid }
+        else { Scan.Found(next_chunk, control, "", 0, 0) } } } };
+}
+
+private fn one(data: String, width: Int, height: Int, offset: Int, control: Control) -> Scan effects {}
+  decreases 4;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return match (riff.read(data, offset, text.length(data))) {
+    End => Scan.Found(offset, control, "", 0, 0),
+    Invalid => Scan.Invalid,
+    Contents(kind, first, end, next_chunk) => visit(data, kind, first, end, next_chunk, width, height, control),
+  };
+}
+
+private fn join(prefix: String, count: Int, duration: Int, right: Scan) -> Scan effects {}
+  decreases 0;
+{
+  return match (right) {
+    Invalid => Scan.Invalid,
+    Found(offset, control, suffix, frames, time) => Scan.Found(offset, control, prefix + suffix, count + frames, duration + time),
+  };
+}
+
+private fn more(data: String, width: Int, height: Int, steps: Int, left: Scan) -> Scan effects {}
+  decreases 2 * steps + 10;
+  requires steps >= 1;
+{
+  return match (left) {
+    Invalid => Scan.Invalid,
+    Found(offset, control, locations, count, duration) => if (offset < 0 || offset > text.length(data)) { Scan.Invalid }
+    else { join(locations, count, duration, scan(data, width, height, offset, steps, control)) },
+  };
+}
+
+// Split the chunk traversal so clips with many frames use logarithmic stack space.
+private fn scan(data: String, width: Int, height: Int, offset: Int, steps: Int, control: Control) -> Scan effects {}
+  decreases 2 * steps + 9;
+  requires steps >= 1 && 0 <= offset && offset <= text.length(data);
+{
+  let half = steps / 2;
+  return if (offset == text.length(data)) { Scan.Found(offset, control, "", 0, 0) }
+  else { if (steps == 1) { one(data, width, height, offset, control) }
+    else { more(data, width, height, steps - half, scan(data, width, height, offset, half, control)) } };
+}
+
+private fn seal(width: Int, height: Int, end: Int, entries: Scan) -> Directory effects {}
+  decreases 0;
+{
+  return match (entries) {
+    Invalid => Directory.Malformed,
+    Found(offset, control, locations, count, time) => match (control) {
+      Missing => Directory.Malformed,
+      Setup(loops, color) => if (offset != end || count < 1 || text.length(locations) != 8 * count) { Directory.Malformed }
+      else { Directory.Indexed(Info.Header(width, height, loops, color, count, time), locations) },
+    },
+  };
+}
+
+private fn index_chunks(data: String, offset: Int, width: Int, height: Int) -> Directory effects {}
+  decreases 2 * text.length(data) + 20;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  let count = webp_math.mul(width, height);
+  return if (count < 1 || count >= 4294967296) { Directory.Malformed }
+  else { seal(width, height, text.length(data), scan(data, width, height, offset,
+        (text.length(data) - offset) / 8 + 1, Control.Missing)) };
+}
+
+private fn extended(data: String, first: Int, end: Int, next_chunk: Int) -> Directory effects {}
+  decreases 2 * text.length(data) + 21;
+  requires 0 <= first && first <= end && end <= next_chunk && next_chunk <= text.length(data);
+{
+  return if (end - first != 10) { Directory.Malformed }
+  else { if (text.byte(data, first) / 2 % 2 == 0) { Directory.Unsupported }
+    else { index_chunks(data, next_chunk, webp.u24(data, first + 4) + 1, webp.u24(data, first + 7) + 1) } };
+}
+
+private fn first_chunk(data: String) -> Directory effects {}
+  decreases 2 * text.length(data) + 22;
+  requires 12 <= text.length(data);
+{
+  return match (riff.read(data, 12, text.length(data))) {
+    End => Directory.Malformed,
+    Invalid => Directory.Malformed,
+    Contents(kind, first, end, next_chunk) => if (kind == "VP8X") { extended(data, first, end, next_chunk) }
+    else { Directory.Unsupported },
+  };
+}
+
+private fn directory(data: String) -> Directory effects {}
+  decreases 2 * text.length(data) + 23;
+{
+  return if (text.length(data) < 12 || text.length(data) > 4294967294 || text.slice(data, 0, 4) != "RIFF"
+    || text.slice(data, 8, 12) != "WEBP" || byteorder.decode_u32_le_at(data, 4) + 8 != text.length(data)) { Directory.Malformed }
+  else { first_chunk(data) };
+}
+
+fn info(data: String) -> Result<Info, webp.Error> effects {}
+  decreases 2 * text.length(data) + 24;
+{
+  return match (directory(data)) {
+    Malformed => Result::<Info, webp.Error>.Err(webp.Error.Malformed),
+    Unsupported => Result::<Info, webp.Error>.Err(webp.Error.Unsupported),
+    Indexed(header, locations) => Result::<Info, webp.Error>.Ok(header),
+  };
+}
+
+private fn start(data: String, locations: String, header: Info, limit: Int, use_background: Bool) -> Result<Cursor, webp.Error> effects {}
+  decreases 1;
+  requires limit >= 0;
+{
+  return match (header) {
+    Header(width, height, loops, color, count, time) => if (webp_math.mul(width, height) > limit) { Result::<Cursor, webp.Error>.Err(webp.Error.OutputLimit) }
+    else { Result::<Cursor, webp.Error>.Ok(Cursor.Ready(header, data, locations, 0, 0,
+          if (use_background) { color } else { "\x00\x00\x00\x00" }, webp_canvas.History.Clear)) },
+  };
+}
+
+fn open(data: String, pixel_limit: Int, use_background: Bool) -> Result<Cursor, webp.Error> effects {}
+  decreases 2 * text.length(data) + 24;
+  requires pixel_limit >= 0;
+{
+  return match (directory(data)) {
+    Malformed => Result::<Cursor, webp.Error>.Err(webp.Error.Malformed),
+    Unsupported => Result::<Cursor, webp.Error>.Err(webp.Error.Unsupported),
+    Indexed(header, locations) => start(data, locations, header, pixel_limit, use_background),
+  };
+}
+
+private fn displayed(cursor: Cursor, duration: Int, width: Int, height: Int, prepared: Option<webp_canvas.Presentation>) -> Result<Step, webp.Error> effects {}
+  decreases 0;
+{
+  return match (prepared) {
+    None => Result::<Step, webp.Error>.Err(webp.Error.Malformed),
+    Some(frame) => match (cursor) {
+      Ready(header, data, locations, index, stamp, color, previous) => match (frame) {
+        Drawn(pixels, after) => Result::<Step, webp.Error>.Ok(Step.Display(duration, stamp + duration,
+            webp.Image.Pixels(width, height, 4, pixels), Cursor.Ready(header, data, locations, index + 1, stamp + duration, color, after))),
+      },
+    },
+  };
+}
+
+private fn composite(cursor: Cursor, width: Int, height: Int, rect: webp_canvas.Rect, duration: Int, blend: Bool, dispose: Bool,
+  decoded: Result<webp.Image, webp.Error>) -> Result<Step, webp.Error> effects {}
+  decreases 4294967298;
+{
+  return match (decoded) {
+    Err(error) => Result::<Step, webp.Error>.Err(error),
+    Ok(image) => match (image) {
+      Pixels(w, h, channels, pixels) => match (cursor) {
+        Ready(header, data, locations, index, stamp, color, previous) => displayed(cursor, duration, width, height,
+          webp_canvas.present(previous, pixels, width, height, rect, color, blend, dispose)),
+      },
+    },
+  };
+}
+
+private fn subchunks(data: String, cursor: Cursor, first: Int, end: Int, width: Int, height: Int, spec: Frame) -> Result<Step, webp.Error> effects {}
+  decreases 4 * text.length(data) + 10000000105;
+  requires 0 <= first && first + 16 < end && end <= text.length(data);
+{
+  return match (spec) {
+    Invalid => Result::<Step, webp.Error>.Err(webp.Error.Malformed),
+    Region(rect, duration, blend, dispose) => match (rect) {
+      Area(x, y, w, h) => if (w < 1 || h < 1) { Result::<Step, webp.Error>.Err(webp.Error.Malformed) }
+      else { composite(cursor, width, height, rect, duration, blend, dispose,
+          webp.decode_frame(text.slice(data, first + 16, end), w, h, 268435456)) },
+    },
+  };
+}
+
+private fn read_frame(data: String, cursor: Cursor, first: Int, end: Int, width: Int, height: Int) -> Result<Step, webp.Error> effects {}
+  decreases 4 * text.length(data) + 10000000106;
+{
+  return if (first < 0 || first + 16 >= end || end > text.length(data)) { Result::<Step, webp.Error>.Err(webp.Error.Malformed) }
+  else { subchunks(data, cursor, first, end, width, height, frame(data, first, end, width, height)) };
+}
+
+private fn read_next(data: String, cursor: Cursor, locations: String, index: Int, header: Info) -> Result<Step, webp.Error> effects {}
+  decreases 27179869288;
+{
+  let slot = 8 * index;
+  return match (header) {
+    Header(width, height, loops, bg, count, total) => if (index == count) { Result::<Step, webp.Error>.Ok(Step.End) }
+    else { if (index < 0 || index > count || slot + 8 > text.length(locations) || text.length(data) > 4294967294) {
+        Result::<Step, webp.Error>.Err(webp.Error.Malformed)
+      } else { read_frame(data, cursor, byteorder.decode_u32_le_at(locations, slot), byteorder.decode_u32_le_at(locations, slot + 4), width, height) } },
+  };
+}
+
+fn next(cursor: Cursor) -> Result<Step, webp.Error> effects {}
+  decreases 27179869289;
+{
+  return match (cursor) {
+    Ready(header, data, locations, index, stamp, color, previous) => read_next(data, cursor, locations, index, header),
+  };
+}

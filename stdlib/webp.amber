@@ -5,7 +5,7 @@ enum Image { Pixels(Int, Int, Int, String) }
 enum Picture { Empty, Lossless(String), Lossy(String) }
 enum Chunks { Still(Picture, Int, Int, String), Invalid, Other }
 
-private fn u24(data: String, first: Int) -> Int effects {}
+fn u24(data: String, first: Int) -> Int effects {}
   decreases 0;
   requires 0 <= first && first + 3 <= text.length(data);
 {
@@ -20,7 +20,7 @@ private fn extended(data: String, first: Int, end: Int, next: Int) -> Chunks eff
   else { if (text.byte(data, first) % 4 >= 2) { Chunks.Other }
     else { if (text.byte(data, first) >= 64 || text.byte(data, first) % 2 != 0
         || text.slice(data, first + 1, first + 4) != "\x00\x00\x00") { Chunks.Invalid }
-      else { chunks(data, next, Picture.Empty, u24(data, first + 4) + 1, u24(data, first + 7) + 1, "") } } };
+      else { chunks(data, next, Picture.Empty, u24(data, first + 4) + 1, u24(data, first + 7) + 1, "", false) } } };
 }
 
 private fn chunk_type(tag: String) -> Int effects {}
@@ -32,36 +32,36 @@ private fn chunk_type(tag: String) -> Int effects {}
       else { if (tag == "ALPH") { 4 } else { if (tag == "ANIM" || tag == "ANMF") { 5 } else { 0 } } } } };
 }
 
-private fn frame_chunk(data: String, offset: Int, end: Int, next: Int, width: Int, height: Int, alpha: String, tag: Int) -> Chunks effects {}
+private fn frame_chunk(data: String, offset: Int, end: Int, next: Int, width: Int, height: Int, alpha: String, tag: Int, nested: Bool) -> Chunks effects {}
   decreases 4 * (text.length(data) - offset) + 9;
   requires 0 <= offset && offset + 8 <= end && end <= next && next <= text.length(data);
 {
   return if (tag == 1) {
     if (alpha != "" || end - offset < 13) { Chunks.Invalid }
-    else { chunks(data, next, Picture.Lossless(text.slice(data, offset + 8, end)), width, height, "") }
+    else { chunks(data, next, Picture.Lossless(text.slice(data, offset + 8, end)), width, height, "", nested) }
   } else { if (tag == 3) {
       if (end - offset < 18) { Chunks.Invalid }
-      else { chunks(data, next, Picture.Lossy(text.slice(data, offset + 8, end)), width, height, alpha) }
+      else { chunks(data, next, Picture.Lossy(text.slice(data, offset + 8, end)), width, height, alpha, nested) }
     } else { if (width == 0 || alpha != "" || end - offset < 10) { Chunks.Invalid }
-      else { chunks(data, next, Picture.Empty, width, height, text.slice(data, offset + 8, end)) } } };
+      else { chunks(data, next, Picture.Empty, width, height, text.slice(data, offset + 8, end), nested) } } };
 }
 
-private fn dispatch(data: String, offset: Int, end: Int, next: Int, picture: Picture, width: Int, height: Int, alpha: String) -> Chunks effects {}
+private fn dispatch(data: String, offset: Int, end: Int, next: Int, picture: Picture, width: Int, height: Int, alpha: String, nested: Bool) -> Chunks effects {}
   decreases 4 * (text.length(data) - offset) + 10;
   requires 0 <= offset && offset + 8 <= end && end <= next && next <= text.length(data);
 {
   let tag = chunk_type(text.slice(data, offset, offset + 4));
-  return if (tag == 0) { chunks(data, next, picture, width, height, alpha) }
-  else { if (tag == 2) { extended(data, offset + 8, end, next) }
-    else { if (tag == 5) { Chunks.Other }
+  return if (tag == 0) { chunks(data, next, picture, width, height, alpha, nested) }
+  else { if (tag == 2) { if (nested) { Chunks.Invalid } else { extended(data, offset + 8, end, next) } }
+    else { if (tag == 5) { if (nested) { Chunks.Invalid } else { Chunks.Other } }
       else { match (picture) {
-          Empty => frame_chunk(data, offset, end, next, width, height, alpha, tag),
+          Empty => frame_chunk(data, offset, end, next, width, height, alpha, tag, nested),
           Lossy(payload) => Chunks.Invalid,
           Lossless(payload) => Chunks.Invalid,
   } } } };
 }
 
-private fn chunk(data: String, offset: Int, size: Int, picture: Picture, width: Int, height: Int, alpha: String) -> Chunks effects {}
+private fn chunk(data: String, offset: Int, size: Int, picture: Picture, width: Int, height: Int, alpha: String, nested: Bool) -> Chunks effects {}
   decreases 4 * (text.length(data) - offset) + 11;
   requires 0 <= offset && offset + 8 <= text.length(data);
 {
@@ -69,10 +69,10 @@ private fn chunk(data: String, offset: Int, size: Int, picture: Picture, width: 
   let next = end + size % 2;
   return if (size < 0 || next > text.length(data)) { Chunks.Invalid }
   else { if (next != end && text.byte(data, end) != 0) { Chunks.Invalid }
-    else { dispatch(data, offset, end, next, picture, width, height, alpha) } };
+    else { dispatch(data, offset, end, next, picture, width, height, alpha, nested) } };
 }
 
-private fn chunks(data: String, offset: Int, picture: Picture, width: Int, height: Int, alpha: String) -> Chunks effects {}
+private fn chunks(data: String, offset: Int, picture: Picture, width: Int, height: Int, alpha: String, nested: Bool) -> Chunks effects {}
   decreases 4 * (text.length(data) - offset) + 12;
   requires 0 <= offset && offset <= text.length(data);
 {
@@ -83,7 +83,7 @@ private fn chunks(data: String, offset: Int, picture: Picture, width: Int, heigh
       Lossy(payload) => Chunks.Still(picture, width, height, alpha),
     }
   } else { if (offset + 8 > text.length(data)) { Chunks.Invalid }
-    else { chunk(data, offset, byteorder.decode_u32_le_at(data, offset + 4), picture, width, height, alpha) } };
+    else { chunk(data, offset, byteorder.decode_u32_le_at(data, offset + 4), picture, width, height, alpha, nested) } };
 }
 
 private fn riff(data: String) -> Chunks effects {}
@@ -91,7 +91,7 @@ private fn riff(data: String) -> Chunks effects {}
 {
   return if (text.length(data) < 12 || text.slice(data, 0, 4) != "RIFF" || text.slice(data, 8, 12) != "WEBP") { Chunks.Invalid }
   else { if (byteorder.decode_u32_le_at(data, 4) + 8 != text.length(data)) { Chunks.Invalid }
-    else { chunks(data, 12, Picture.Empty, 0, 0, "") } };
+    else { chunks(data, 12, Picture.Empty, 0, 0, "", false) } };
 }
 
 private fn decode_pixels(payload: String, width: Int, height: Int, limit: Int) -> Result<Image, Error> effects {}
@@ -179,10 +179,11 @@ private fn lossy_image(payload: String, width: Int, height: Int, alpha: String, 
   };
 }
 
-fn decode(data: String, pixel_limit: Int) -> Result<Image, Error> effects {}
+private fn decode_chunks(parsed: Chunks, pixel_limit: Int) -> Result<Image, Error> effects {}
+  decreases 10000000103;
   requires pixel_limit >= 0;
 {
-  return match (riff(data)) {
+  return match (parsed) {
     Invalid => Result::<Image, Error>.Err(Error.Malformed),
     Other => Result::<Image, Error>.Err(Error.Unsupported),
     Still(picture, width, height, alpha) => match (picture) {
@@ -191,4 +192,19 @@ fn decode(data: String, pixel_limit: Int) -> Result<Image, Error> effects {}
       Lossy(payload) => lossy_image(payload, width, height, alpha, pixel_limit),
     },
   };
+}
+
+fn decode(data: String, pixel_limit: Int) -> Result<Image, Error> effects {}
+  decreases 4 * text.length(data) + 10000000104;
+  requires pixel_limit >= 0;
+{
+  return decode_chunks(riff(data), pixel_limit);
+}
+
+// Decode the image subchunks of an ANMF frame with its declared dimensions.
+fn decode_frame(data: String, width: Int, height: Int, pixel_limit: Int) -> Result<Image, Error> effects {}
+  decreases 4 * text.length(data) + 10000000104;
+  requires width >= 1 && height >= 1 && pixel_limit >= 0;
+{
+  return decode_chunks(chunks(data, 0, Picture.Empty, width, height, "", true), pixel_limit);
 }

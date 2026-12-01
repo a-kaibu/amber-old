@@ -1,0 +1,182 @@
+module webp_canvas layer stdlib;
+
+enum Rect { Area(Int, Int, Int, Int) }
+enum History { Clear, Retained(String), Disposed(String, Rect) }
+enum Presentation { Drawn(String, History) }
+enum Paint { Frame(String, Bool, Rect), Fill(String) }
+enum Row { Patch(String, String, Int, Int, Rect) }
+enum Band { Patch(String, Int, Paint) }
+
+private fn span(data: String, first: Int, count: Int) -> String effects {}
+  decreases 0;
+{
+  return if (first < 0 || count < 0 || first + count > text.length(data)) { "" }
+  else { text.slice(data, first, first + count) };
+}
+
+private fn repeated(color: String, count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" } else { if (count == 1) { color }
+    else { repeated(color, half) + repeated(color, count - half) } };
+}
+
+private fn contains(rect: Rect, x: Int, y: Int) -> Bool effects {}
+  decreases 0;
+{
+  return match (rect) { Area(left, top, width, height) => left <= x && x < left + width && top <= y && y < top + height };
+}
+
+private fn channel(src: Int, dst: Int, a: Int, carried: Int, scale: Int) -> Int effects {}
+  decreases 1;
+{
+  let mixed = webp_math.mul(src, a) + webp_math.mul(dst, carried);
+  return webp_math.mul(mixed, scale) / 16777216;
+}
+
+// The fixed-point alpha and channel rounding used by libwebp's RGBA decoder.
+private fn blended(src: String, dst: String, a: Int, carried: Int) -> String effects {}
+  decreases 2;
+  requires a >= 1 && carried >= 0;
+{
+  let total = a + carried;
+  let scale = 16777216 / total;
+  return webp_math.pixel(channel(webp_math.component(src, 0), webp_math.component(dst, 0), a, carried, scale),
+    channel(webp_math.component(src, 1), webp_math.component(dst, 1), a, carried, scale),
+    channel(webp_math.component(src, 2), webp_math.component(dst, 2), a, carried, scale), total);
+}
+
+private fn over(src: String, dst: String, a: Int, dst_alpha: Int) -> String effects {}
+  decreases 3;
+{
+  let carried = webp_math.mul(dst_alpha, 256 - a) / 256;
+  return if (a <= 0) { dst } else { if (a >= 255) { src }
+    else { if (carried < 0) { "" } else { blended(src, dst, a, carried) } } };
+}
+
+private fn cell(src: String, dst: String, position: Int, skip: Bool) -> String effects {}
+  decreases 4;
+{
+  let pixel = webp_math.location(src, position);
+  let beneath = webp_math.location(dst, position);
+  return if (skip) { pixel } else { over(pixel, beneath, webp_math.component(pixel, 3), webp_math.component(beneath, 3)) };
+}
+
+private fn cell_at(row: Row, position: Int) -> String effects {}
+  decreases 5;
+{
+  return match (row) {
+    Patch(src, dst, x, y, excluded) => cell(src, dst, position, contains(excluded, x + position, y)),
+  };
+}
+
+private fn columns(row: Row, position: Int, count: Int) -> String effects {}
+  decreases count + 5;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { cell_at(row, position) }
+  else { columns(row, position, half) + columns(row, position + half, count - half) };
+}
+
+private fn patch_line(paint: Paint, canvas_row: String, x: Int, y: Int, row: Int, width: Int) -> String effects {}
+  decreases 16777222;
+  requires 1 <= width && width <= 16777216;
+{
+  return match (paint) {
+    Fill(color) => repeated(color, width),
+    Frame(source, blend, excluded) => if (!blend) { span(source, 4 * webp_math.mul(row, width), 4 * width) }
+    else { columns(Row.Patch(span(source, 4 * webp_math.mul(row, width), 4 * width), span(canvas_row, 4 * x, 4 * width),
+          x, y, excluded), 0, width) },
+  };
+}
+
+private fn splice_row(dst: String, stride: Int, x: Int, y: Int, width: Int, row: Int, paint: Paint) -> String effects {}
+  decreases 16777223;
+  requires 1 <= width && width <= 16777216;
+{
+  let line = span(dst, webp_math.mul(y, stride), stride);
+  return span(line, 0, 4 * x) + patch_line(paint, line, x, y, row, width)
+  + span(line, 4 * (x + width), stride - 4 * (x + width));
+}
+
+private fn line(band: Band, x: Int, y: Int, width: Int, row: Int) -> String effects {}
+  decreases 16777224;
+  requires 1 <= width && width <= 16777216;
+{
+  return match (band) { Patch(dst, stride, paint) => splice_row(dst, stride, x, y + row, width, row, paint) };
+}
+
+private fn scan(band: Band, x: Int, y: Int, width: Int, row: Int, count: Int) -> String effects {}
+  decreases count + 16777224;
+  requires 1 <= width && width <= 16777216 && count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { line(band, x, y, width, row) }
+  else { scan(band, x, y, width, row, half) + scan(band, x, y, width, row + half, count - half) };
+}
+
+private fn splice(dst: String, stride: Int, paint: Paint, x: Int, y: Int, width: Int, height: Int) -> String effects {}
+  decreases 33554441;
+  requires 1 <= width && width <= 16777216 && 1 <= height && height <= 16777216;
+{
+  let first = webp_math.mul(y, stride);
+  let last = webp_math.mul(y + height, stride);
+  return span(dst, 0, first) + scan(Band.Patch(dst, stride, paint), x, y, width, 0, height)
+  + span(dst, last, text.length(dst) - last);
+}
+
+private fn apply(dst: String, canvas_width: Int, rect: Rect, paint: Paint) -> String effects {}
+  decreases 33554442;
+{
+  return match (rect) {
+    Area(x, y, width, height) => if (width < 1 || width > 16777216 || height < 1 || height > 16777216) { "" }
+    else { splice(dst, 4 * canvas_width, paint, x, y, width, height) },
+  };
+}
+
+private fn history(pixels: String, width: Int, rect: Rect, color: String, clear: Bool, dispose: Bool) -> History effects {}
+  decreases 33554443;
+{
+  return if (!dispose) { History.Retained(pixels) }
+  else { if (clear) { History.Clear }
+    else { History.Disposed(apply(pixels, width, rect, Paint.Fill(color)), rect) } };
+}
+
+private fn positioned(pixels: String, current: String, width: Int, height: Int, rect: Rect, color: String,
+  blend: Bool, dispose: Bool, clear: Bool, excluded: Rect) -> Option<Presentation> effects {}
+  decreases 33554444;
+{
+  let display = apply(current, width, rect, Paint.Frame(pixels, blend, excluded));
+  return if (text.length(display) != 4 * webp_math.mul(width, height)) { Option::<Presentation>.None }
+  else { Option::<Presentation>.Some(Presentation.Drawn(display, history(display, width, rect, color, clear, dispose))) };
+}
+
+private fn paint_history(previous: History, source: String, width: Int, height: Int, rect: Rect, color: String,
+  blend: Bool, dispose: Bool, full: Bool, count: Int) -> Option<Presentation> effects {}
+  decreases 4294967296;
+  requires 1 <= count && count < 4294967296;
+{
+  let transparent = color == "\x00\x00\x00\x00";
+  let empty = Rect.Area(0, 0, 0, 0);
+  return match (previous) {
+    Clear => positioned(source, repeated(color, count), width, height, rect, color, blend && !transparent, dispose, true, empty),
+    Retained(canvas) => positioned(source, canvas, width, height, rect, color, blend, dispose, full, empty),
+    Disposed(canvas, removed) => positioned(source, canvas, width, height, rect, color, blend, dispose, full,
+      if (transparent) { removed } else { empty }),
+  };
+}
+
+fn present(previous: History, source: String, width: Int, height: Int, rect: Rect, color: String,
+  blend: Bool, dispose: Bool) -> Option<Presentation> effects {}
+  decreases 4294967297;
+{
+  let count = webp_math.mul(width, height);
+  return match (rect) {
+    Area(x, y, w, h) => if (count < 1 || count >= 4294967296 || text.length(color) != 4 || w < 1 || h < 1
+      || x < 0 || y < 0 || x + w > width || y + h > height || text.length(source) != 4 * webp_math.mul(w, h)) { Option::<Presentation>.None }
+    else { paint_history(previous, source, width, height, rect, color, blend, dispose, w == width && h == height, count) },
+  };
+}

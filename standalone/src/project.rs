@@ -281,6 +281,15 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("riff") {
         names.insert("byteorder");
     }
+    if names.contains("webp_animation") {
+        names.insert("webp");
+        names.insert("webp_canvas");
+        names.insert("riff");
+        names.insert("byteorder");
+    }
+    if names.contains("webp_canvas") {
+        names.insert("webp_math");
+    }
     if names.contains("webp") {
         names.insert("vp8_pixels");
         names.insert("webp_alpha");
@@ -718,6 +727,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "vp8_tree" => Ok(include_bytes!("../../stdlib/vp8_tree.amber").as_slice()),
             "webp" => Ok(include_bytes!("../../stdlib/webp.amber").as_slice()),
             "webp_alpha" => Ok(include_bytes!("../../stdlib/webp_alpha.amber").as_slice()),
+            "webp_animation" => Ok(include_bytes!("../../stdlib/webp_animation.amber").as_slice()),
+            "webp_canvas" => Ok(include_bytes!("../../stdlib/webp_canvas.amber").as_slice()),
             "webp_color" => Ok(include_bytes!("../../stdlib/webp_color.amber").as_slice()),
             "webp_entropy" => Ok(include_bytes!("../../stdlib/webp_entropy.amber").as_slice()),
             "webp_filters" => Ok(include_bytes!("../../stdlib/webp_filters.amber").as_slice()),
