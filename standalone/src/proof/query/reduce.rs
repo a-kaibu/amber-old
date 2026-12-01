@@ -190,6 +190,7 @@ struct Lowering<'a> {
     fuel: usize,
     bound_depth: usize,
     bound_index: usize,
+    conditions: Vec<(Scalar, bool)>,
     compact: bool,
     mode: Mode,
 }
@@ -278,6 +279,7 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
         fuel: MAX_TERMS,
         bound_depth: 0,
         bound_index: 0,
+        conditions: Vec::new(),
         compact: false,
         mode,
     };
@@ -467,6 +469,33 @@ impl<'a> Lowering<'a> {
             }
         }
         let (operator, operands) = term.prefix()?;
+        if self.bound_depth != 0 {
+            if let ("ite", [test, yes, no]) = (operator, operands) {
+                let test = self.term(test, scope, depth)?.of_sort(Sort::Bool)?;
+                if test.code == "true" {
+                    return self.term(yes, scope, depth);
+                }
+                if test.code == "false" {
+                    return self.term(no, scope, depth);
+                }
+                let yes = self.under_condition(&test, true, yes, scope, depth)?;
+                let no = self.under_condition(&test, false, no, scope, depth)?;
+                return choice(test, yes, no);
+            }
+            if let ("=>", [test, consequence]) = (operator, operands) {
+                let test = self.term(test, scope, depth)?.of_sort(Sort::Bool)?;
+                if test.code == "false" {
+                    return Ok(Value::Scalar(variant::boolean("true")));
+                }
+                let consequence = self.under_condition(&test, true, consequence, scope, depth)?;
+                return scalar_operation(
+                    "=>",
+                    vec![Value::Scalar(test), consequence],
+                    Sort::Bool,
+                    Sort::Bool,
+                );
+            }
+        }
         if self.mode == Mode::Bounds || self.mode.piecewise_tables() {
             if let Some(value) = bounds::comparison(operator, operands) {
                 return Ok(Value::Scalar(Scalar::new(
@@ -556,7 +585,7 @@ impl<'a> Lowering<'a> {
             };
             return self.text_length(&value.code, depth).map(Value::Scalar);
         }
-        if matches!(self.mode, Mode::Discriminants | Mode::LengthBounds)
+        if (self.bound_depth != 0 || matches!(self.mode, Mode::Discriminants | Mode::LengthBounds))
             && let (op @ ("=" | "distinct"), [left, right]) = (operator, operands)
         {
             for (subject, constructor) in [(left, right), (right, left)] {
@@ -924,11 +953,11 @@ impl<'a> Lowering<'a> {
             if let Type::Scalar(sort) = Type::parse(layout) {
                 let (binder, value) = self.bind(sort);
                 universal.push(binder);
-                scope.insert(*name, value);
+                scope.insert(*name, Value::Scalar(value));
             }
         }
         let (result, value) = self.bind(result);
-        scope.insert(axiom::RESULT, value);
+        scope.insert(axiom::RESULT, Value::Scalar(value));
         // Establish totality for as yet unseen calls as well as the concrete
         // instances. Without this check, finite instantiation preserves only UNSAT.
         self.bound_depth += 1;
@@ -994,6 +1023,7 @@ impl<'a> Lowering<'a> {
         let mut nested = scope.clone();
         let mut seen = std::collections::BTreeSet::new();
         let mut output = Vec::new();
+        let mut domains = Vec::new();
         for binder in binders {
             let Expr::List(pair) = binder else {
                 return Err("invalid proof binder".into());
@@ -1001,35 +1031,93 @@ impl<'a> Lowering<'a> {
             let [Expr::Atom(name), type_name] = pair.as_slice() else {
                 return Err("invalid proof binder".into());
             };
-            let kind = Type::parse(type_name);
-            let sort = match kind {
-                Type::Scalar(sort) => sort,
-                Type::Text => Sort::Int,
-                _ => return Err(format!("unsupported quantified sort at {name}")),
-            };
             if !seen.insert(*name) {
                 return Err(format!("duplicate proof binder {name}"));
             }
-            let (binder, value) = self.bind(sort);
-            output.push(binder);
-            nested.insert(
-                *name,
-                if kind == Type::Text {
-                    Value::Text(value.scalar()?)
-                } else {
-                    value
-                },
-            );
+            let shape = self
+                .data
+                .shape(type_name)
+                .map_err(|_| format!("unsupported quantified sort at {name}"))?;
+            let value = self.bind_shape(&shape, &mut output, &mut domains, depth)?;
+            nested.insert(*name, value);
         }
         self.bound_depth += 1;
         let value = self.term(body, &nested, depth);
         self.bound_depth -= 1;
         let body = value?.of_sort(Sort::Bool)?;
-        let formula = format!("({operator} ({}) {})", output.join(" "), body.code);
+        if output.is_empty() {
+            return Ok(Value::Scalar(body));
+        }
+        // Flattened tags only represent values of their declared datatype in range.
+        let body = if domains.is_empty() {
+            body.code
+        } else {
+            let domain = variant::combine("and", domains)?;
+            let connective = if operator == "exists" { "and" } else { "=>" };
+            format!("({connective} {} {})", domain.code, body.code)
+        };
+        let formula = format!("({operator} ({}) {body})", output.join(" "));
         Ok(Value::Scalar(Scalar::new(formula, Sort::Bool)))
     }
 
-    fn bind(&mut self, sort: Sort) -> (String, Value) {
+    fn bind_shape(
+        &mut self,
+        shape: &Rc<data::Shape>,
+        output: &mut Vec<String>,
+        domains: &mut Vec<Scalar>,
+        depth: usize,
+    ) -> Answer<Value> {
+        self.step(depth)?;
+        Ok(match shape.as_ref() {
+            data::Shape::Scalar(sort) => Value::Scalar(self.bind_scalar(*sort, output)),
+            data::Shape::Text => Value::Text(self.bind_scalar(Sort::Int, output)),
+            data::Shape::Opaque(name) => return Err(format!("unsupported quantified sort {name}")),
+            data::Shape::Data { variants, .. } => {
+                let discriminants = match variants.len() {
+                    0 => return Err("proof datatype has no constructors".into()),
+                    1 => vec![variant::boolean("true")],
+                    2 => {
+                        let tag = self.bind_scalar(Sort::Bool, output);
+                        vec![variant::boolean(format!("(not {})", tag.code)), tag]
+                    }
+                    count => {
+                        let tag = self.bind_scalar(Sort::Int, output).code;
+                        domains.push(variant::boolean(format!(
+                            "(and (<= 0 {tag}) (< {tag} {count}))"
+                        )));
+                        (0..count)
+                            .map(|case| variant::boolean(format!("(= {tag} {case})")))
+                            .collect()
+                    }
+                };
+                let mut cases = Vec::with_capacity(variants.len());
+                for (case, active) in variants.iter().zip(discriminants) {
+                    let fields = case
+                        .fields
+                        .iter()
+                        .map(|field| self.bind_shape(field, output, domains, depth + 1))
+                        .collect::<Answer<_>>()?;
+                    cases.push(variant::Case {
+                        tag: case.tag.clone(),
+                        fields,
+                        active,
+                    });
+                }
+                Value::Data(Rc::new(variant::Data {
+                    shape: Rc::clone(shape),
+                    cases,
+                }))
+            }
+        })
+    }
+
+    fn bind_scalar(&mut self, sort: Sort, output: &mut Vec<String>) -> Scalar {
+        let (binder, value) = self.bind(sort);
+        output.push(binder);
+        value
+    }
+
+    fn bind(&mut self, sort: Sort) -> (String, Scalar) {
         let symbol = loop {
             let symbol = format!("amber_bound_{}", self.bound_index);
             self.bound_index += 1;
@@ -1038,10 +1126,21 @@ impl<'a> Lowering<'a> {
             }
         };
         let kind = if sort == Sort::Bool { "Bool" } else { "Int" };
-        (
-            format!("({symbol} {kind})"),
-            Value::Scalar(Scalar::new(symbol, sort)),
-        )
+        (format!("({symbol} {kind})"), Scalar::new(symbol, sort))
+    }
+
+    fn under_condition(
+        &mut self,
+        condition: &Scalar,
+        expected: bool,
+        term: &Expr<'a>,
+        scope: &Scope<'a>,
+        depth: usize,
+    ) -> Answer<Value> {
+        self.conditions.push((condition.clone(), expected));
+        let value = self.term(term, scope, depth);
+        self.conditions.pop();
+        value
     }
 
     fn construct(
@@ -1159,7 +1258,11 @@ impl<'a> Lowering<'a> {
             .ok_or("missing proof selector shape")?;
         let mut alternatives = Vec::new();
         for alternative in &data.cases {
-            if alternative.active.code == "false" {
+            if alternative.active.code == "false"
+                || self.conditions.iter().rev().any(|(guard, expected)| {
+                    excludes_case(&guard.code, *expected, &alternative.active.code)
+                })
+            {
                 continue;
             }
             let value = if alternative.tag == owner {
@@ -1566,6 +1669,37 @@ fn field_shape<'a>(shape: &'a data::Shape, tag: &str) -> Answer<&'a data::CaseSh
         .iter()
         .find(|variant| variant.tag == tag)
         .ok_or("unknown case of proof datatype".into())
+}
+
+fn excludes_case(guard: &str, expected: bool, active: &str) -> bool {
+    fn polarity(mut formula: &str, mut positive: bool) -> (&str, bool) {
+        while let Some(inner) = formula
+            .strip_prefix("(not ")
+            .and_then(|inner| inner.strip_suffix(')'))
+        {
+            formula = inner;
+            positive = !positive;
+        }
+        (formula, positive)
+    }
+
+    let (guard, expected) = polarity(guard, expected);
+    let (active, positive) = polarity(active, true);
+    if guard == active {
+        return expected != positive;
+    }
+    if !(expected && positive && guard.starts_with("(= ") && active.starts_with("(= ")) {
+        return false;
+    }
+    let (Ok(guard), Ok(active)) = (parse_term(guard), parse_term(active)) else {
+        return false;
+    };
+    match (guard.prefix(), active.prefix()) {
+        (Ok(("=", [a, Expr::Atom(i)])), Ok(("=", [b, Expr::Atom(j)]))) if a == b => {
+            matches!((i.parse::<usize>(), j.parse::<usize>()), (Ok(i), Ok(j)) if i != j)
+        }
+        _ => false,
+    }
 }
 
 fn discriminant(value: &variant::Data, tag: &str) -> Answer<Scalar> {

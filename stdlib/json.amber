@@ -161,47 +161,6 @@ fn decode_string(value: String) -> Option<String> effects {} {
     };
 }
 
-private fn hex_character(nibble: Index<16>) -> String effects {} {
-    return bytes.from_byte(if nibble < 10 { 48 + nibble } else { 87 + nibble });
-}
-
-private fn escaped_byte(value: String, offset: Int) -> String effects {}
-    decreases 0;
-    requires 0 <= offset && offset < text.length(value);
-    ensures 1 <= text.length(result) && text.length(result) <= 6;
-{
-    let byte = text.byte(value, offset);
-    return if byte == 34 { "\\\"" }
-        else { if byte == 92 { "\\\\" }
-        else { if byte == 8 { "\\b" }
-        else { if byte == 9 { "\\t" }
-        else { if byte == 10 { "\\n" }
-        else { if byte == 12 { "\\f" }
-        else { if byte == 13 { "\\r" }
-        else { if byte < 32 { "\\u00" + hex_character(byte / 16) + hex_character(byte % 16) }
-        else { text.slice(value, offset, offset + 1) } } } } } } } };
-}
-
-private fn escape_range(value: String, start: Int, end: Int) -> String effects {}
-    decreases end - start;
-    requires 0 <= start && start <= end && end <= text.length(value);
-    ensures end - start <= text.length(result) && text.length(result) <= 6 * (end - start);
-{
-    let size = end - start;
-    let middle = start + size / 2;
-    return if size == 0 { "" }
-        else { if size == 1 { escaped_byte(value, start) }
-        else { escape_range(value, start, middle) + escape_range(value, middle, end) } };
-}
-
-private fn quoted_bytes(value: String) -> String effects {}
-    decreases text.length(value) + 1;
-    ensures text.length(value) + 2 <= text.length(result)
-        && text.length(result) <= 6 * text.length(value) + 2;
-{
-    return "\"" + escape_range(value, 0, text.length(value)) + "\"";
-}
-
 fn encode_string(value: String) -> Option<String> effects {}
     ensures match result {
         Some(token) => text.length(value) + 2 <= text.length(token)
@@ -209,9 +168,7 @@ fn encode_string(value: String) -> Option<String> effects {}
         None => true,
     };
 {
-    return if utf8.is_valid(value) {
-        Option::<String>.Some(quoted_bytes(value))
-    } else { Option::<String>.None };
+    return json_write.encode_string(value);
 }
 
 private fn digit(byte: Int) -> Bool effects {} {
@@ -634,43 +591,10 @@ fn decode_integer(value: String) -> Option<Int> effects {}
         else { signed_decimal(value, start, end, negative) };
 }
 
-private fn final_digit(value: Int) -> String effects {} {
-  return bytes.from_byte(48 + value % 10);
-}
-
-private fn decimal_chunk(value: Int, digits: Int) -> String effects {}
-  decreases digits;
-  requires 0 <= value && 0 <= digits && digits <= 18;
-  ensures text.length(result) == digits;
-{
-  return if (digits == 0) { "" } else { decimal_chunk(value / 10, digits - 1) + final_digit(value) };
-}
-
-private fn short_decimal(value: Int) -> String effects {}
-  decreases value;
-  requires 0 <= value && value < 1000000000000000000;
-  ensures text.length(result) > 0;
-{
-  let digit = final_digit(value);
-  return if (value < 10) { digit } else { short_decimal(value / 10) + digit };
-}
-
-private fn unsigned_decimal(value: Int) -> String effects {}
-  decreases value + 19;
-  requires value >= 0;
-  ensures text.length(result) > 0;
-{
-  // Only the leading base-10^18 chunk omits zero padding.
-  let radix = 1000000000000000000;
-  return if (value < radix) { short_decimal(value) } else {
-    unsigned_decimal(value / radix) + decimal_chunk(value % radix, 18)
-  };
-}
-
 fn encode_integer(value: Int) -> String effects {}
   ensures text.length(result) > 0;
 {
-  return if (value < 0) { "-" + unsigned_decimal(0 - value) } else { unsigned_decimal(value) };
+  return json_write.encode_integer(value);
 }
 
 fn encode_bool(value: Bool) -> String effects {}

@@ -1,0 +1,51 @@
+module trace_io layer stdlib_io;
+
+enum Stage { Staged, InvalidSpan, DestinationUnavailable }
+
+private fn status_name(status: trace.Status) -> String effects {} {
+  return match (status) {
+    Ok => "\"ok\"",
+    Error => "\"error\"",
+    Cancelled => "\"cancelled\"",
+  };
+}
+
+private fn parent_value(parent: trace.Parent) -> String effects {} {
+  return match (parent) {
+    Root => "null",
+    ChildOf(id) => json_write.encode_integer(id),
+  };
+}
+
+private fn parent_valid(span_id: trace.Id, parent: trace.Parent) -> Bool effects {} {
+  return match (parent) { Root => true, ChildOf(id) => id != span_id, };
+}
+
+private fn encode_span(trace_id: trace.Id, span_id: trace.Id, parent: trace.Parent,
+  name: String, started: Int, ended: Int, status: trace.Status) -> Option<String> effects {} {
+  return if (ended < started || !parent_valid(span_id, parent)) { Option::<String>.None }
+  else {
+    match (json_write.encode_string(name)) {
+      Some(label) => Option::<String>.Some("{\"trace_id\":" + json_write.encode_integer(trace_id)
+        + ",\"span_id\":" + json_write.encode_integer(span_id) + ",\"parent_id\":" + parent_value(parent)
+        + ",\"name\":" + label + ",\"start\":" + json_write.encode_integer(started)
+        + ",\"end\":" + json_write.encode_integer(ended) + ",\"status\":" + status_name(status) + "}\n"),
+      None => Option::<String>.None,
+    }
+  };
+}
+
+fn encode_line(span: trace.Span) -> Option<String> effects {} {
+  return match (span) {
+    Completed(context, parent, name, started, ended, status) => match (context) {
+      SpanId(trace_id, span_id) => encode_span(trace_id, span_id, parent, name, started, ended, status),
+    },
+  };
+}
+
+fn stage(name: String, span: trace.Span) -> Stage effects { FileSystem } {
+  return match (encode_line(span)) {
+    Some(line) => if (fs.stage(name, line)) { Stage.Staged } else { Stage.DestinationUnavailable },
+    None => Stage.InvalidSpan,
+  };
+}

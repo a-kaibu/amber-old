@@ -247,10 +247,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("log_io") {
         names.insert("log");
     }
-    if names.contains("log") {
-        names.insert("json");
+    if names.contains("trace_io") {
+        names.insert("trace");
     }
-    if names.contains("cbor") || names.contains("json") {
+    if names.contains("json") || names.contains("log") || names.contains("trace_io") {
+        names.insert("json_write");
+    }
+    if names.contains("cbor") || names.contains("json_write") {
         names.insert("utf8");
     }
     if names.contains("gzip") {
@@ -398,7 +401,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("tcp_io") {
         io_effects.extend(["Entropy", "Tcp"]);
     }
-    if names.contains("io") || names.contains("log_io") {
+    if names.contains("io") || names.contains("log_io") || names.contains("trace_io") {
         io_effects.push("FileSystem");
     }
     let modules = names
@@ -433,6 +436,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "io" => Ok(include_bytes!("../../stdlib/io.amber").as_slice()),
             "iter" => Ok(include_bytes!("../../stdlib/iter.amber").as_slice()),
             "json" => Ok(include_bytes!("../../stdlib/json.amber").as_slice()),
+            "json_write" => Ok(include_bytes!("../../stdlib/json_write.amber").as_slice()),
             "log" => Ok(include_bytes!("../../stdlib/log.amber").as_slice()),
             "log_io" => Ok(include_bytes!("../../stdlib/log_io.amber").as_slice()),
             "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
@@ -461,6 +465,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "tls13_session" => Ok(include_bytes!("../../stdlib/tls13_session.amber").as_slice()),
             "tls13_tcp" => Ok(include_bytes!("../../stdlib/tls13_tcp.amber").as_slice()),
             "tls13_traffic" => Ok(include_bytes!("../../stdlib/tls13_traffic.amber").as_slice()),
+            "trace" => Ok(include_bytes!("../../stdlib/trace.amber").as_slice()),
+            "trace_io" => Ok(include_bytes!("../../stdlib/trace_io.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
             "word32" => Ok(include_bytes!("../../stdlib/word32.amber").as_slice()),

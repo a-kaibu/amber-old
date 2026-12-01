@@ -19,10 +19,10 @@ private fn assemble_line(timestamp: String, level: String, target: String, messa
 }
 
 private fn encode_record(timestamp: Int, level: Level, target: String, message: String) -> Option<String> effects {} {
-  return match (json.encode_string(target)) {
-    Some(quoted_target) => match (json.encode_string(message)) {
+  return match (json_write.encode_string(target)) {
+    Some(quoted_target) => match (json_write.encode_string(message)) {
       Some(quoted_message) => Option::<String>.Some(
-        assemble_line(json.encode_integer(timestamp), level_name(level), quoted_target, quoted_message)),
+        assemble_line(json_write.encode_integer(timestamp), level_name(level), quoted_target, quoted_message)),
       None => Option::<String>.None,
     },
     None => Option::<String>.None,

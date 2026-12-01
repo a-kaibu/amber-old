@@ -284,6 +284,10 @@ fn count(n: Int, acc: Int) -> Int effects {}
 
 `stdlib` で `log_io` を選ぶと `log` も読み込みます。呼び出し元のレイヤーは `stdlib` と `stdlib_io` に依存し、`FileSystem` を許可します。`log_io.stage(name, event)` は1行を未確定出力へ追記し、`Staged`、`InvalidText`、`DestinationUnavailable` のいずれかを返します。複数行をまとめて公開するには `fs.begin(name)` で出力を確保し、各行の `Staged` を確認して `fs.commit(name)` を呼びます。中断時は `fs.discard(name)` で破棄できます。書き込みはネイティブ版と Preview 3 で実行でき、記録はブラウザー版でも再生できます。
 
+`stdlib` の `trace` は処理の区間を表すスパンを提供します。`trace.Context.SpanId(trace_id, span_id)` に正の整数 ID を入れ、ルートは `trace.begin(context, trace.Parent.Root, name, started)`、子は `trace.begin_child(parent_context, span_id, name, started)` で開始します。`trace.child_context` は同じトレース ID の子コンテキストを作ります。ID の割り当ては呼び出し元が行います。`trace.finish(open, ended, status)` は線形ハンドルを消費し、終了時刻が開始時刻以上であることを検証します。時刻は呼び出し元が同じ単位で指定します。`trace.duration` は2つの時刻の差を返します。
+
+`trace_io` は `trace` も読み込みます。`trace_io.encode_line` は完了したスパンの名前・ID・親 ID・開始時刻・終了時刻・結果を JSON Lines の1行に変換します。ルートの親 ID は `null` です。`trace_io.stage` で `FileSystem` の未確定出力に追記し、`fs.commit` で公開できます。書き込み記録は別の実行環境でも再生でき、出力する行の内容と順序を照合します。
+
 ネイティブ版のパッチ・整形・永続ストレージは OS のファイルロックを使い、中断されたネイティブ書き込みのマーカーを次回に回収します。ネイティブ版は、WASI 版と排他制御を共有するマーカーをハードリンクで公開します。WASI 上の中断や旧版から空のロックファイルが残った場合は、対象への書き込みをすべて停止してから、`E_CONCURRENT` が示すマーカーを削除して再実行します。WASI のマーカーには取得時刻が記録されます。
 
 `--wall-clock` を指定すると、ネイティブ実行器と Preview 3 の `Clock` はホストの Unix 時刻を秒単位で読みます。時刻の下限は既存の契約どおり 1700000000 秒です。`--replay` はトレースから時刻を復元します。
@@ -485,6 +489,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 `json.encode_integer(value)` は任意精度整数を十進表記に変換し、必要な場合だけマイナス符号を付けます。`json.encode_bool(value)` と `json.encode_null()` は対応するリテラルを返します。
 
 `json.encode_member(key, value)` は文字列のキーをエスケープして、検証済みの JSON 値と組み合わせます。`json.wrap_array(items)` と `json.wrap_object(members)` はカンマ区切りの要素列とメンバー列をそれぞれ囲み、文書全体を検査してから `Some` を返します。不正な入力には `None` を返します。値の数値表記、エスケープ、空白は保持します。 [RFC 8259 §4–§7](https://www.rfc-editor.org/rfc/rfc8259.html#section-4)
+
+文字列と整数の符号化だけを使うプロジェクトは `stdlib` で `json_write` を選び、`json_write.encode_string` と `json_write.encode_integer` を利用できます。入力と出力は `json` の同名関数と同じです。
 
 `base64.encode_block(value)` は、0〜3 バイトを標準 Base64 の1ブロックに変換します。空の入力は空の結果になり、1・2 バイトの入力には `=` が付きます。`base64.decode_block(value)` は空の入力または4文字のブロックを `Option<String>` に復号し、アルファベット外の文字、不正なパディング、非ゼロのパッドビットを `None` で拒否します。符号化結果と復号のバイト再構成を契約で検証し、0〜3 バイトすべての往復についても証明書を生成できます。`stdlib` で `base64` を選ぶと `bytes` も読み込みます。 [RFC 4648 §3.5・§4](https://www.rfc-editor.org/rfc/rfc4648.html#section-3.5)
 

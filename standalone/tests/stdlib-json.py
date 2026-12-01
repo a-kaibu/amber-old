@@ -243,11 +243,11 @@ fn make_count(value: Int, ready: Bool) -> Option<String> effects {} {
     mutation.mkdir()
     config["stdlib"] = ["utf8"]
     (mutation / "policy.json").write_text(json.dumps(config), encoding="utf-8")
-    source = Path("stdlib/json.amber").read_text(encoding="utf-8")
+    source = Path("stdlib/json_write.amber").read_text(encoding="utf-8")
     plain_byte = "else { text.slice(value, offset, offset + 1) }"
     assert source.count(plain_byte) == 1
-    (mutation / "json.amber").write_text(source.replace(plain_byte, 'else { "" }'), encoding="utf-8")
+    (mutation / "json_write.amber").write_text(source.replace(plain_byte, 'else { "" }'), encoding="utf-8")
     diagnostic, = invoke(native, "check", mutation, "--json", fails=True)["diagnostics"]
-    assert diagnostic["code"] == "E_MEASURE" and "json.escaped_byte" in diagnostic["message"], diagnostic
+    assert diagnostic["code"] == "E_MEASURE" and "json_write.escaped_byte" in diagnostic["message"], diagnostic
 
 print("JSON codecs, construction, validation and collection access agree on native, Preview 3 and browser AOT")

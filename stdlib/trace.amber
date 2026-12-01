@@ -1,0 +1,61 @@
+module trace layer stdlib;
+
+type Id = Int where self > 0;
+
+enum Context { SpanId(Id, Id) }
+enum Parent { Root, ChildOf(Id) }
+enum Status { Ok, Error, Cancelled }
+linear enum Open { Running(Context, Parent, String, Int) }
+enum Span { Completed(Context, Parent, String, Int, Int, Status) }
+
+protocol SpanLifecycle {
+  states { Open }
+  initial Open via begin;
+  terminal { Open }
+  finish finish: Open;
+}
+
+fn child_context(parent: Context, span_id: Id) -> Context effects {}
+  requires match (parent) { SpanId(trace_id, parent_id) => span_id != parent_id, };
+  ensures match (parent) { SpanId(trace_id, parent_id) => result == Context.SpanId(trace_id, span_id), };
+{
+  return match (parent) { SpanId(trace_id, parent_id) => Context.SpanId(trace_id, span_id), };
+}
+
+fn begin(context: Context, parent: Parent, name: String, started: Int) -> Open effects {}
+  requires match (context) {
+  SpanId(trace_id, span_id) => match (parent) { Root => true, ChildOf(parent_id) => span_id != parent_id, },
+};
+  ensures match (result) { Running(ctx, owner, label, beginning) => beginning == started, };
+{
+  return Open.Running(context, parent, name, started);
+}
+
+fn begin_child(parent: Context, span_id: Id, name: String, started: Int) -> Open effects {}
+  requires match (parent) { SpanId(trace_id, parent_id) => span_id != parent_id, };
+  ensures match (result) { Running(ctx, owner, label, beginning) => beginning == started, };
+{
+  return match (parent) {
+    SpanId(trace_id, parent_id) => begin(Context.SpanId(trace_id, span_id), Parent.ChildOf(parent_id), name, started),
+  };
+}
+
+fn finish(open: Open, ended: Int, status: Status) -> Span effects {}
+  requires match (open) { Running(context, parent, name, started) => started <= ended, };
+  ensures match (open) {
+  Running(context, parent, name, started) => match (result) {
+    Completed(ctx, owner, label, first, last, outcome) => first == started && last == ended,
+  },
+};
+{
+  return match (open) {
+    Running(context, parent, name, started) => Span.Completed(context, parent, name, started, ended, status),
+  };
+}
+
+fn duration(span: Span) -> Int effects {}
+  requires match (span) { Completed(context, parent, name, started, ended, status) => started <= ended, };
+  ensures match (span) { Completed(context, parent, name, started, ended, status) => result == ended - started && result >= 0, };
+{
+  return match (span) { Completed(context, parent, name, started, ended, status) => ended - started, };
+}
