@@ -1,0 +1,102 @@
+module avi_headers layer stdlib;
+
+enum Header { Video(Int, String, Int, Int, Int, Int, Int), Missing, Unsupported, Invalid }
+
+private fn signed(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value >= 2147483648) { value - 4294967296 } else { value };
+}
+
+private fn bitmap(data: String, first: Int, end: Int, stream: Int, scale: Int, rate: Int, start: Int) -> Header effects {}
+  decreases 2;
+  requires 0 <= first && first + 40 <= end && end <= text.length(data);
+{
+  let size = byteorder.decode_u32_le_at(data, first);
+  let width = signed(byteorder.decode_u32_le_at(data, first + 4));
+  let height = signed(byteorder.decode_u32_le_at(data, first + 8));
+  return if (size < 40 || size > end - first || width <= 0 || height == 0) { Header.Invalid }
+  else { Header.Video(stream, text.slice(data, first + 16, first + 20), width,
+      if (height < 0) { -height } else { height }, scale, rate, start) };
+}
+
+private fn format(data: String, first: Int, end: Int, stream: Int, scale: Int, rate: Int, start: Int) -> Header effects {}
+  decreases end - first + 5;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (scale <= 0 || rate <= 0) { Header.Invalid }
+  else { match (riff.find(data, first, end, "strf")) {
+      Contents(kind, begin, last, next) => if (begin + 40 > last) { Header.Invalid }
+      else { bitmap(data, begin, last, stream, scale, rate, start) },
+      End => Header.Invalid,
+      Invalid => Header.Invalid,
+  } };
+}
+
+private fn video(data: String, header: Int, next: Int, end: Int, stream: Int) -> Header effects {}
+  decreases end - next + 6;
+  requires 0 <= header && header + 56 <= next && next <= end && end <= text.length(data);
+{
+  return if (stream > 99 || byteorder.decode_u32_le_at(data, header + 44) != 0) { Header.Unsupported }
+  else { format(data, next, end, stream, byteorder.decode_u32_le_at(data, header + 20),
+      byteorder.decode_u32_le_at(data, header + 24), byteorder.decode_u32_le_at(data, header + 28)) };
+}
+
+private fn select_stream(data: String, first: Int, following: Int, end: Int, next: Int, last: Int, ordinal: Int, stream: Int) -> Header effects {}
+  decreases last - first + 8;
+  requires 0 <= first && first + 56 <= following && following <= end && end <= next && next <= last && last <= text.length(data);
+{
+  let is_video = text.slice(data, first, first + 4) == "vids";
+  return if (is_video && ordinal == 0) { video(data, first, following, end, stream) }
+  else { streams(data, next, last, ordinal - (if (is_video) { 1 } else { 0 }), stream + 1) };
+}
+
+private fn stream_header(data: String, cursor: Int, end: Int, last: Int, next: Int, ordinal: Int, stream: Int) -> Header effects {}
+  decreases last - cursor + 9;
+  requires 0 <= cursor && cursor <= end && end <= next && next <= last && last <= text.length(data);
+{
+  return match (riff.find(data, cursor, end, "strh")) {
+    Contents(kind, first, finish, following) => if (first + 56 > finish) { Header.Invalid }
+    else { select_stream(data, first, following, end, next, last, ordinal, stream) },
+    End => Header.Invalid,
+    Invalid => Header.Invalid,
+  };
+}
+
+private fn streams(data: String, cursor: Int, end: Int, ordinal: Int, stream: Int) -> Header effects {}
+  decreases end - cursor + 10;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+{
+  return match (riff.find_list(data, cursor, end, "strl")) {
+    Contents(kind, first, last, next) => if (first < cursor || first > last || last > next || next > end) { Header.Invalid }
+    else { stream_header(data, first, last, end, next, ordinal, stream) },
+    End => Header.Missing,
+    Invalid => Header.Invalid,
+  };
+}
+
+private fn main_header(data: String, first: Int, end: Int, ordinal: Int) -> Header effects {}
+  decreases end - first + 12;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (riff.find(data, first, end, "avih")) {
+    Contents(kind, body, last, next) => if (body + 56 > last) { Header.Invalid }
+    // AVIF_MUSTUSEINDEX means file order may differ from playback order.
+    else { if (text.byte(data, body + 12) / 32 % 2 != 0) { Header.Unsupported }
+      else { streams(data, next, end, ordinal, 0) } },
+    End => Header.Invalid,
+    Invalid => Header.Invalid,
+  };
+}
+
+fn read(data: String, first: Int, end: Int, ordinal: Int) -> Header effects {}
+  decreases end - first + 13;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (riff.find_list(data, first, end, "hdrl")) {
+    Contents(kind, body, last, next) => if (body < first || body > last || last > end) { Header.Invalid }
+    else { main_header(data, body, last, ordinal) },
+    End => Header.Invalid,
+    Invalid => Header.Invalid,
+  };
+}

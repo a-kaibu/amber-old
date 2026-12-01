@@ -1,0 +1,65 @@
+module riff layer stdlib;
+
+enum Chunk { Contents(String, Int, Int, Int), End, Invalid }
+
+private fn size(data: String, cursor: Int, bound: Int, length: Int) -> Chunk effects {}
+  decreases 1;
+  requires 0 <= cursor && cursor + 8 <= bound && bound <= text.length(data);
+  requires length >= 0;
+  ensures match (result) { Contents(kind, first, end, next) => cursor + 8 <= first && first <= end && end <= next && next <= bound, End => false, Invalid => true, };
+{
+  let end = cursor + 8 + length;
+  let next = end + length % 2;
+  return if (next > bound) { Chunk.Invalid }
+  else { Chunk.Contents(text.slice(data, cursor, cursor + 4), cursor + 8, end, next) };
+}
+
+fn read(data: String, cursor: Int, bound: Int) -> Chunk effects {}
+  decreases 2;
+  requires 0 <= cursor && cursor <= bound && bound <= text.length(data);
+  ensures match (result) { Contents(kind, first, end, next) => cursor + 8 <= first && first <= end && end <= next && next <= bound, End => true, Invalid => true, };
+{
+  return if (cursor == bound) { Chunk.End }
+  else { if (cursor + 8 > bound) { Chunk.Invalid }
+    else { size(data, cursor, bound, byteorder.decode_u32_le_at(data, cursor + 4)) } };
+}
+
+fn find(data: String, cursor: Int, bound: Int, wanted: String) -> Chunk effects {}
+  decreases bound - cursor + 3;
+  requires 0 <= cursor && cursor <= bound && bound <= text.length(data);
+  ensures match (result) { Contents(kind, first, end, next) => cursor + 8 <= first && first <= end && end <= next && next <= bound, End => true, Invalid => true, };
+{
+  return match (read(data, cursor, bound)) {
+    Contents(kind, first, end, next) => if (kind == wanted) { Chunk.Contents(kind, first, end, next) }
+    else { find(data, next, bound, wanted) },
+    End => Chunk.End,
+    Invalid => Chunk.Invalid,
+  };
+}
+
+private fn form_name(data: String, first: Int, wanted: String) -> Bool effects {}
+  decreases 0;
+  requires 0 <= first && first + 4 <= text.length(data);
+{
+  return text.slice(data, first, first + 4) == wanted;
+}
+
+private fn list_type(data: String, cursor: Int, first: Int, end: Int, next: Int, bound: Int, wanted: String) -> Chunk effects {}
+  decreases bound - cursor + 4;
+  requires 0 <= cursor && cursor + 8 <= first && first <= end && end <= next && next <= bound && bound <= text.length(data);
+{
+  return if (first + 4 > end) { Chunk.Invalid }
+  else { if (form_name(data, first, wanted)) { Chunk.Contents(wanted, first + 4, end, next) }
+    else { find_list(data, next, bound, wanted) } };
+}
+
+fn find_list(data: String, cursor: Int, bound: Int, wanted: String) -> Chunk effects {}
+  decreases bound - cursor + 5;
+  requires 0 <= cursor && cursor <= bound && bound <= text.length(data);
+{
+  return match (find(data, cursor, bound, "LIST")) {
+    Contents(kind, first, end, next) => list_type(data, cursor, first, end, next, bound, wanted),
+    End => Chunk.End,
+    Invalid => Chunk.Invalid,
+  };
+}

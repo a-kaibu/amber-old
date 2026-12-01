@@ -21,13 +21,14 @@ private fn config(data: String, codec: String, first: Int, end: Int, width: Int,
   decreases text.length(data) + 14;
   requires 0 <= first && first <= end && end <= text.length(data);
 {
-  return if (tag == "") { Description.Unsupported }
-  else { match (bmff.find(data, first, end, tag)) {
-      Contents(kind, start, last) => if (start == last) { Description.Malformed }
-      else { Description.Video(codec, width, height, text.slice(data, start, last)) },
-      End => Description.Malformed,
-      Invalid => Description.Malformed,
-  } };
+  return if (codec == "jpeg") { Description.Video(codec, width, height, "") }
+  else { if (tag == "") { Description.Unsupported }
+    else { match (bmff.find(data, first, end, tag)) {
+        Contents(kind, start, last) => if (start == last) { Description.Malformed }
+        else { Description.Video(codec, width, height, text.slice(data, start, last)) },
+        End => Description.Malformed,
+        Invalid => Description.Malformed,
+  } } };
 }
 
 private fn local_url(data: String, first: Int, end: Int) -> Bool effects {}

@@ -262,6 +262,20 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("gzip") {
         names.insert("strings");
     }
+    if names.contains("avi") {
+        names.insert("avi_data");
+        names.insert("avi_headers");
+        names.insert("mjpeg");
+    }
+    if names.contains("avi_data") || names.contains("avi_headers") {
+        names.insert("riff");
+    }
+    if names.contains("riff") {
+        names.insert("byteorder");
+    }
+    if names.contains("mjpeg") {
+        names.insert("jpeg");
+    }
     if names.contains("jpeg") {
         names.insert("jpeg_decode");
         names.insert("jpeg_entropy");
@@ -520,6 +534,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         .into_iter()
         .map(|name| match name {
             "atomic" => Ok(include_bytes!("../../stdlib/atomic.amber").as_slice()),
+            "avi" => Ok(include_bytes!("../../stdlib/avi.amber").as_slice()),
+            "avi_data" => Ok(include_bytes!("../../stdlib/avi_data.amber").as_slice()),
+            "avi_headers" => Ok(include_bytes!("../../stdlib/avi_headers.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),
             "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),
             "avif_properties" => Ok(include_bytes!("../../stdlib/avif_properties.amber").as_slice()),
@@ -581,6 +598,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "lz77" => Ok(include_bytes!("../../stdlib/lz77.amber").as_slice()),
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "metrics" => Ok(include_bytes!("../../stdlib/metrics.amber").as_slice()),
+            "mjpeg" => Ok(include_bytes!("../../stdlib/mjpeg.amber").as_slice()),
             "mp4" => Ok(include_bytes!("../../stdlib/mp4.amber").as_slice()),
             "mp4_chunks" => Ok(include_bytes!("../../stdlib/mp4_chunks.amber").as_slice()),
             "mp4_fragment_header" => {
@@ -595,6 +613,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "png" => Ok(include_bytes!("../../stdlib/png.amber").as_slice()),
             "poly1305" => Ok(include_bytes!("../../stdlib/poly1305.amber").as_slice()),
             "random" => Ok(include_bytes!("../../stdlib/random.amber").as_slice()),
+            "riff" => Ok(include_bytes!("../../stdlib/riff.amber").as_slice()),
             "rsa" => Ok(include_bytes!("../../stdlib/rsa.amber").as_slice()),
             "sha256" => Ok(include_bytes!("../../stdlib/sha256.amber").as_slice()),
             "sort" => Ok(include_bytes!("../../stdlib/sort.amber").as_slice()),

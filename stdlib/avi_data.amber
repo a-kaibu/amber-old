@@ -1,0 +1,104 @@
+module avi_data layer stdlib;
+
+enum Search { Found(Int, Int), Counted(Int), Invalid }
+
+private fn video_chunk(tag: String, prefix: String) -> Bool effects {}
+  decreases 0;
+{
+  return tag == prefix + "dc" || tag == prefix + "db";
+}
+
+private fn resume_record(data: String, cursor: Int, end: Int, prefix: String, number: Int, found: Search) -> Search effects {}
+  decreases end - cursor + 12;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+{
+  return match (found) {
+    Counted(count) => chunks(data, cursor, end, prefix, number, count, true),
+    Found(first, last) => found,
+    Invalid => found,
+  };
+}
+
+private fn record(data: String, cursor: Int, first: Int, last: Int, next: Int, end: Int, prefix: String, number: Int, count: Int, allow_record: Bool) -> Search effects {}
+  decreases end - cursor + 9;
+  requires 0 <= cursor && cursor + 8 <= first && first <= last && last <= next && next <= end && end <= text.length(data);
+{
+  return if (first + 4 > last) { Search.Invalid }
+  else { if (text.slice(data, first, first + 4) != "rec ") { chunks(data, next, end, prefix, number, count, allow_record) }
+    else { if (!allow_record) { Search.Invalid }
+      else { resume_record(data, next, end, prefix, number, chunks(data, first + 4, last, prefix, number, count, false)) } } };
+}
+
+private fn dispatch(data: String, cursor: Int, first: Int, last: Int, next: Int, end: Int, kind: String,
+  prefix: String, number: Int, count: Int, allow_record: Bool) -> Search effects {}
+  decreases end - cursor + 10;
+  requires 0 <= cursor && cursor + 8 <= first && first <= last && last <= next && next <= end && end <= text.length(data);
+{
+  let matched = video_chunk(kind, prefix);
+  return if (kind == "LIST") { record(data, cursor, first, last, next, end, prefix, number, count, allow_record) }
+  else { if (kind == "RIFF") { Search.Invalid }
+    else { if (matched && number == count) { Search.Found(first, last) }
+      else { chunks(data, next, end, prefix, number, count + (if (matched) { 1 } else { 0 }), allow_record) } } };
+}
+
+private fn chunks(data: String, cursor: Int, end: Int, prefix: String, number: Int, count: Int, allow_record: Bool) -> Search effects {}
+  decreases end - cursor + 11;
+  requires 0 <= cursor && cursor <= end && end <= text.length(data);
+{
+  return match (riff.read(data, cursor, end)) {
+    Contents(kind, first, last, next) => dispatch(data, cursor, first, last, next, end, kind, prefix, number, count, allow_record),
+    End => Search.Counted(count),
+    Invalid => Search.Invalid,
+  };
+}
+
+private fn movie(data: String, first: Int, end: Int, prefix: String, number: Int, count: Int) -> Search effects {}
+  decreases end - first + 12;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (riff.find_list(data, first, end, "movi")) {
+    Contents(kind, start, last, next) => if (start < first || start > last || last > end) { Search.Invalid }
+    else { chunks(data, start, last, prefix, number, count, true) },
+    End => Search.Invalid,
+    Invalid => Search.Invalid,
+  };
+}
+
+private fn resume_form(data: String, cursor: Int, prefix: String, number: Int, found: Search) -> Search effects {}
+  decreases text.length(data) - cursor + 15;
+  requires 0 <= cursor && cursor <= text.length(data);
+{
+  return match (found) {
+    Counted(count) => extensions(data, cursor, prefix, number, count),
+    Found(first, last) => found,
+    Invalid => found,
+  };
+}
+
+private fn avix(data: String, cursor: Int, kind: String, first: Int, last: Int, next: Int, prefix: String, number: Int, count: Int) -> Search effects {}
+  decreases text.length(data) - cursor + 13;
+  requires 0 <= cursor && cursor + 8 <= first && first <= last && last <= next && next <= text.length(data);
+{
+  return if (kind != "RIFF" || first + 4 > last || text.slice(data, first, first + 4) != "AVIX") { Search.Invalid }
+  else { resume_form(data, next, prefix, number, movie(data, first + 4, last, prefix, number, count)) };
+}
+
+private fn extensions(data: String, cursor: Int, prefix: String, number: Int, count: Int) -> Search effects {}
+  decreases text.length(data) - cursor + 14;
+  requires 0 <= cursor && cursor <= text.length(data);
+{
+  return match (riff.read(data, cursor, text.length(data))) {
+    Contents(kind, first, last, next) => avix(data, cursor, kind, first, last, next, prefix, number, count),
+    End => Search.Counted(count),
+    Invalid => Search.Invalid,
+  };
+}
+
+fn seek(data: String, first: Int, end: Int, next: Int, stream: Int, number: Int) -> Search effects {}
+  decreases text.length(data) + 16;
+  requires 0 <= first && first <= end && end <= next && next <= text.length(data);
+  requires 0 <= stream && stream <= 99;
+{
+  let prefix = bytes.from_byte(48 + stream / 10) + bytes.from_byte(48 + stream % 10);
+  return resume_form(data, next, prefix, number, movie(data, first, end, prefix, number, 0));
+}

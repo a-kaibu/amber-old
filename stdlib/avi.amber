@@ -1,0 +1,119 @@
+module avi layer stdlib;
+
+enum Error { Malformed, Unsupported, OutOfRange, OutputLimit, Dropped }
+enum Track { Video(Int, String, Int, Int, Int, Int, Int, Int) }
+enum Sample { Coded(Int, Int, String) }
+enum Frame { Pixels(Int, Int, Int, Int, Int, String) }
+enum Source { Video(Int, String, Int, Int, Int, Int, Int, Int, Int, Int), Missing, Unsupported, Invalid }
+enum Payload { Bytes(String), Rejected(Error) }
+
+private fn avi_source(data: String, kind: String, first: Int, end: Int, next: Int, ordinal: Int) -> Source effects {}
+  decreases text.length(data) + 19;
+  requires 0 <= first && first <= end && end <= next && next <= text.length(data);
+{
+  return if (kind != "RIFF" || first + 4 > end || text.slice(data, first, first + 4) != "AVI ") { Source.Invalid }
+  else { match (avi_headers.read(data, first + 4, end, ordinal)) {
+      Video(stream, codec, width, height, scale, rate, start) => Source.Video(stream, codec, width, height, scale, rate, start, first + 4, end, next),
+      Missing => Source.Missing,
+      Unsupported => Source.Unsupported,
+      Invalid => Source.Invalid,
+  } };
+}
+
+private fn source(data: String, ordinal: Int) -> Source effects {}
+  decreases text.length(data) + 20;
+{
+  return if (ordinal < 0) { Source.Missing }
+  else { match (riff.read(data, 0, text.length(data))) {
+      Contents(kind, first, end, next) => avi_source(data, kind, first, end, next, ordinal),
+      End => Source.Invalid,
+      Invalid => Source.Invalid,
+  } };
+}
+
+private fn seek(data: String, first: Int, end: Int, next: Int, stream: Int, number: Int) -> avi_data.Search effects {}
+  decreases text.length(data) + 17;
+{
+  return if (first < 0 || first > end || end > next || next > text.length(data) || stream < 0 || stream > 99) { avi_data.Search.Invalid }
+  else { avi_data.seek(data, first, end, next, stream, number) };
+}
+
+fn video_track(data: String, ordinal: Int) -> Result<Track, Error> effects {}
+  decreases text.length(data) + 21;
+{
+  return match (source(data, ordinal)) {
+    Video(stream, codec, width, height, scale, rate, start, first, end, next) =>
+    match (seek(data, first, end, next, stream, -1)) {
+      Counted(count) => Result::<Track, Error>.Ok(Track.Video(stream, codec, width, height, rate, scale, start * scale, count)),
+      Found(position, finish) => Result::<Track, Error>.Err(Error.Malformed),
+      Invalid => Result::<Track, Error>.Err(Error.Malformed),
+    },
+    Missing => Result::<Track, Error>.Err(Error.OutOfRange),
+    Unsupported => Result::<Track, Error>.Err(Error.Unsupported),
+    Invalid => Result::<Track, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn sample_bytes(data: String, first: Int, end: Int, next: Int, stream: Int, number: Int, limit: Int) -> Payload effects {}
+  decreases text.length(data) + 18;
+  requires limit >= 0;
+{
+  return match (seek(data, first, end, next, stream, number)) {
+    Found(start, last) => if (start < 0 || last < start || last > text.length(data)) { Payload.Rejected(Error.Malformed) }
+    else { if (last - start > limit) { Payload.Rejected(Error.OutputLimit) }
+      else { Payload.Bytes(text.slice(data, start, last)) } },
+    Counted(count) => Payload.Rejected(Error.OutOfRange),
+    Invalid => Payload.Rejected(Error.Malformed),
+  };
+}
+
+fn video_sample(data: String, ordinal: Int, number: Int, byte_limit: Int) -> Result<Sample, Error> effects {}
+  decreases text.length(data) + 21;
+  requires byte_limit >= 0;
+{
+  return if (number < 0) { Result::<Sample, Error>.Err(Error.OutOfRange) }
+  else { match (source(data, ordinal)) {
+      Video(stream, codec, width, height, scale, rate, start, first, end, next) =>
+      match (sample_bytes(data, first, end, next, stream, number, byte_limit)) {
+        Bytes(encoded) => Result::<Sample, Error>.Ok(Sample.Coded((start + number) * scale, scale, encoded)),
+        Rejected(error) => Result::<Sample, Error>.Err(error),
+      },
+      Missing => Result::<Sample, Error>.Err(Error.OutOfRange),
+      Unsupported => Result::<Sample, Error>.Err(Error.Unsupported),
+      Invalid => Result::<Sample, Error>.Err(Error.Malformed),
+  } };
+}
+
+private fn frame(data: String, time: Int, duration: Int, width: Int, height: Int, limit: Int) -> Result<Frame, Error> effects {}
+  requires limit >= 0;
+{
+  return if (text.length(data) == 0) { Result::<Frame, Error>.Err(Error.Dropped) }
+  else { match (mjpeg.decode_frame(data, limit)) {
+      Ok(image) => match (image) {
+        Pixels(w, h, channels, pixels) => if (w != width || h != height) { Result::<Frame, Error>.Err(Error.Malformed) }
+        else { Result::<Frame, Error>.Ok(Frame.Pixels(time, duration, width, height, channels, pixels)) },
+      },
+      Err(error) => match (error) {
+        Malformed => Result::<Frame, Error>.Err(Error.Malformed),
+        Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
+        OutputLimit => Result::<Frame, Error>.Err(Error.OutputLimit),
+      },
+  } };
+}
+
+fn video_frame(data: String, ordinal: Int, number: Int, byte_limit: Int, pixel_limit: Int) -> Result<Frame, Error> effects {}
+  requires byte_limit >= 0 && pixel_limit >= 0;
+{
+  return if (number < 0) { Result::<Frame, Error>.Err(Error.OutOfRange) }
+  else { match (source(data, ordinal)) {
+      Video(stream, codec, width, height, scale, rate, start, first, end, next) => if (codec != "MJPG") {
+        Result::<Frame, Error>.Err(Error.Unsupported)
+      } else { match (sample_bytes(data, first, end, next, stream, number, byte_limit)) {
+          Bytes(encoded) => frame(encoded, (start + number) * scale, scale, width, height, pixel_limit),
+          Rejected(error) => Result::<Frame, Error>.Err(error),
+      } },
+      Missing => Result::<Frame, Error>.Err(Error.OutOfRange),
+      Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
+      Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+  } };
+}
