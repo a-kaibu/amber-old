@@ -1,7 +1,7 @@
 use crate::value::{Builtin, Kind, Solver, Value};
 use serde_json::Value as Json;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod aot;
 pub(crate) mod command_arithmetic;
@@ -735,7 +735,7 @@ impl Program {
             return Err("E_AOT_ENTRY: incorrect command arity".into());
         }
         let imports = self.command_imports(command.imports.iter().copied())?;
-        let managed = command.guard.is_none();
+        let managed = command.fixed.is_none();
         let mut module = ssa::Module::lower_with_imports(self, entry, imports, managed)?;
         if managed || command.imports.contains(&CommandImport::Schedule) {
             aot::integer_words::lower(&mut module, managed)?;
@@ -744,34 +744,30 @@ impl Program {
                 self,
                 &module,
                 command
-                    .guard
+                    .fixed
                     .as_ref()
-                    .expect("fixed-width command guard")
+                    .expect("fixed-width entry")
+                    .guard
                     .branches
                     .iter()
-                    .map(|branch| branch.ranges.as_slice()),
+                    .map(|branch| (module.entry, branch.ranges.as_slice())),
             )?;
         }
         let encoder = aot::Encoder { compiler, cache };
-        if command.guard.is_some()
+        if let Some(entry) = &command.fixed
+            && matches!(target, "x86_64-linux" | "aarch64-linux")
             && !module
                 .imports
                 .values()
                 .copied()
                 .any(CommandImport::needs_shared_runner)
         {
-            match target {
-                "x86_64-linux" => return aot::verified_command::emit(&module, command, &encoder),
-                "aarch64-linux" => {
-                    return aot::verified_command::arm64::emit(&module, command, &encoder);
-                }
-                _ => {}
-            }
+            return aot::verified_command::emit(&module, [entry], false, target, &encoder);
         }
         if command
-            .guard
+            .fixed
             .as_ref()
-            .is_some_and(|guard| guard.has_booleans())
+            .is_some_and(|entry| entry.guard.has_booleans())
         {
             return Err("E_AOT_ENTRY: Boolean words require the freestanding Linux runner".into());
         }
@@ -785,6 +781,41 @@ impl Program {
                 .map_or(&[], |words| words.text.as_slice()),
         )?;
         Self::emit_managed(&module, &descriptor, target, &encoder)
+    }
+
+    pub(crate) fn emit_fixed_application(
+        &self,
+        target: &str,
+        entries: &[(&str, crate::proof::FixedEntry<'_>)],
+        imports: &BTreeSet<CommandImport>,
+        compiler: &Program,
+        cache: Option<&crate::artifact_cache::Cache<'_>>,
+    ) -> Answer<Vec<u8>> {
+        let imports = self.command_imports(imports.iter().copied())?;
+        if imports.values().any(|import| import.needs_shared_runner()) {
+            return Err("E_AOT_ENTRY: effect requires the managed command runtime".into());
+        }
+        let mut roots = entries
+            .iter()
+            .map(|(symbol, _)| self.symbols.lookup_function(symbol))
+            .collect::<Answer<Vec<_>>>()?;
+        let mut module = ssa::Module::lower_roots(self, &mut roots, imports, false)?;
+        let ranges = roots.iter().zip(entries).flat_map(|(&root, (_, entry))| {
+            entry
+                .guard
+                .branches
+                .iter()
+                .map(move |branch| (root, branch.ranges.as_slice()))
+        });
+        aot::bounds::check_inputs(self, &module, ranges)?;
+        module.dispatch_commands(self.functions.len(), &roots);
+        aot::verified_command::emit(
+            &module,
+            entries.iter().map(|(_, entry)| entry),
+            true,
+            target,
+            &aot::Encoder { compiler, cache },
+        )
     }
 
     pub(crate) fn emit_verified_application(

@@ -115,16 +115,22 @@ impl ApplicationDescriptor {
 
 pub(crate) struct VerifiedCommand<'a> {
     pub name: &'a str,
-    pub guard: Option<IntegerGuard>,
+    pub fixed: Option<FixedEntry<'a>>,
     pub arity: usize,
     pub imports: BTreeSet<CommandImport>,
-    pub output: Vec<u8>,
     pub fault_safe: bool,
     layout: &'a Layout,
     precise_inputs: Option<Vec<Layout>>,
     input_domain: Option<InputDomain>,
     foreign: Vec<ForeignCall>,
     status: bool,
+}
+
+pub(crate) struct FixedEntry<'a> {
+    pub name: &'a str,
+    pub guard: IntegerGuard,
+    pub output: Vec<u8>,
+    pub fault_safe: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -172,8 +178,9 @@ impl VerifiedCommand<'_> {
                 arity: self.arity,
                 words,
                 output: self.layout.clone(),
-                guard: self.guard.as_ref().map(|guard| {
-                    guard
+                guard: self.fixed.as_ref().map(|entry| {
+                    entry
+                        .guard
                         .branches
                         .iter()
                         .map(|branch| branch.rows.clone())
@@ -223,6 +230,7 @@ impl Executable {
     pub(crate) fn verified_application(
         &self,
         target: &str,
+        try_fixed: bool,
         compiler: &Program,
         cache: Option<&Cache<'_>>,
     ) -> Answer<Option<Vec<u8>>> {
@@ -240,6 +248,12 @@ impl Executable {
             .collect::<Vec<_>>();
         if public.is_empty() {
             return Ok(None);
+        }
+        if try_fixed
+            && matches!(target, "x86_64-linux" | "aarch64-linux")
+            && let Ok(image) = self.fixed_application(&public, target, compiler, cache)
+        {
+            return Ok(Some(image));
         }
         let Lowered {
             program,
@@ -291,6 +305,43 @@ impl Executable {
             .map(Some)
     }
 
+    fn fixed_application(
+        &self,
+        functions: &[(&str, &str, &Function)],
+        target: &str,
+        compiler: &Program,
+        cache: Option<&Cache<'_>>,
+    ) -> Answer<Vec<u8>> {
+        let mut names = BTreeSet::new();
+        let entries = functions
+            .iter()
+            .map(|&(symbol, name, function)| {
+                if !names.insert(name) {
+                    return Err(format!("E_AOT_ENTRY: duplicate public function {name}"));
+                }
+                let entry = fixed_entry(name, function, output::describe(&function.layout)?)?;
+                Ok((symbol, entry))
+            })
+            .collect::<Answer<Vec<_>>>()?;
+        let Lowered {
+            program,
+            imports,
+            uses_text,
+            ..
+        } = Lower::for_entries(
+            &self.0,
+            entries.iter().map(|(symbol, _)| *symbol),
+            None,
+            Some(target),
+            false,
+        )
+        .program()?;
+        if uses_text {
+            return Err("E_AOT_ENTRY: fixed-width commands require a word layout".into());
+        }
+        program.emit_fixed_application(target, &entries, &imports, compiler, cache)
+    }
+
     pub(crate) fn verified_command(
         &self,
         target: &str,
@@ -311,7 +362,7 @@ impl Executable {
             self.main_function().ok().flatten()
         };
         let Some((entry, main)) = choice else {
-            return self.verified_application(target, compiler, cache);
+            return self.verified_application(target, true, compiler, cache);
         };
         let name = main.label.as_deref().ok_or("missing command name")?;
         if selected.is_none()
@@ -322,7 +373,7 @@ impl Executable {
                 .flatten()
                 .any(|function| function.label.as_deref().is_some_and(|label| label != name))
         {
-            return self.verified_application(target, compiler, cache);
+            return self.verified_application(target, true, compiler, cache);
         }
         self.compile_command((entry, main), target, false, compiler, cache)
             .map(Some)
@@ -381,34 +432,10 @@ impl Executable {
             lowered = Lower::new(&self.0, entry, Some(target), precise).program()?;
         }
         let output = output::describe(&main.layout)?;
-        let names = main
-            .parameters
-            .iter()
-            .map(|parameter| parameter.name.as_str())
-            .collect::<Vec<_>>();
-        let guard = if precise {
+        let fixed = if precise {
             None
         } else {
-            let requirement = if reads_storage(&main.requires) {
-                argument_guard(&main.requires, &names)
-            } else {
-                scalar_condition(&main.requires, &names)?
-            };
-            let predicate = format!("(and {} {requirement})", main.domain);
-            let scalar_inputs = names
-                .iter()
-                .copied()
-                .zip(&inputs)
-                .map(|(name, layout)| {
-                    let sort = if *layout == bool_layout() {
-                        Sort::Bool
-                    } else {
-                        Sort::Int
-                    };
-                    (name, sort)
-                })
-                .collect::<Vec<_>>();
-            Some(IntegerGuard::compile(&scalar_inputs, &predicate)?)
+            Some(fixed_entry(name, main, output)?)
         };
         let Lowered {
             program,
@@ -418,9 +445,8 @@ impl Executable {
         } = lowered;
         let command = VerifiedCommand {
             name,
-            guard,
+            fixed,
             imports,
-            output,
             fault_safe: main.fault_safe != Some(false),
             layout: &main.layout,
             arity: inputs.len(),
@@ -431,6 +457,34 @@ impl Executable {
         };
         program.emit_verified_command(target, &command, compiler, cache)
     }
+}
+
+fn fixed_entry<'a>(name: &'a str, function: &Function, output: Vec<u8>) -> Answer<FixedEntry<'a>> {
+    let inputs = function
+        .parameters
+        .iter()
+        .map(|parameter| {
+            let sort = match &parameter.layout {
+                Layout::Scalar(kind) if kind == "Bool" => Sort::Bool,
+                Layout::Scalar(kind) if kind == "Int" => Sort::Int,
+                _ => return Err("E_AOT_ENTRY: fixed-width input must be Int or Bool".into()),
+            };
+            Ok((parameter.name.as_str(), sort))
+        })
+        .collect::<Answer<Vec<_>>>()?;
+    let names = inputs.iter().map(|&(name, _)| name).collect::<Vec<_>>();
+    let requirement = if reads_storage(&function.requires) {
+        argument_guard(&function.requires, &names)
+    } else {
+        scalar_condition(&function.requires, &names)?
+    };
+    let predicate = format!("(and {} {requirement})", function.domain);
+    Ok(FixedEntry {
+        name,
+        guard: IntegerGuard::compile(&inputs, &predicate)?,
+        output,
+        fault_safe: function.fault_safe != Some(false),
+    })
 }
 
 impl InputDomain {

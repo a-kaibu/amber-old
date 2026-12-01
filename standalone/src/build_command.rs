@@ -252,7 +252,7 @@ impl Codegen<'_> {
                 let artifact = if self.aot_only {
                     executable.verified_command(target, self.entry, compiler, artifacts.as_ref())
                 } else {
-                    executable.verified_application(target, compiler, artifacts.as_ref())
+                    executable.verified_application(target, false, compiler, artifacts.as_ref())
                 }?;
                 artifact.ok_or_else(|| "E_AOT_ENTRY: no runnable public functions".into())
             }

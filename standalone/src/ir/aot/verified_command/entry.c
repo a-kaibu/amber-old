@@ -59,6 +59,16 @@ struct runtime {
 
 typedef int (*checked_fn)(const i64 *, i64 *, struct runtime *);
 
+/* Addresses are offsets from the start of the read-only table. */
+struct command {
+    u64 name, layout, arity, guard;
+};
+
+struct command_table {
+    u64 inputs, results, count, dispatch, name_bytes;
+    struct command entries[];
+};
+
 static inline i64 io(i64 service, i64 fd, const char *bytes, u64 length) {
     return syscall3(service, (u64)fd, (u64)bytes, length);
 }
@@ -262,8 +272,25 @@ struct request {
 
 static struct cell *read_faults(struct stream *stream);
 
-static void request(struct stream *stream, const char *name, i64 *inputs, u64 arity,
-                    const unsigned char *input_types, struct request *call) {
+static u64 select_command(struct stream *stream, const struct command_table *table) {
+    const char *base = (const char *)table;
+    if (!table->dispatch) {
+        expect_name(stream, base + table->entries[0].name);
+        return 0;
+    }
+    char name[table->name_bytes ? table->name_bytes : 1];
+    const unsigned length = name_token(stream, name, sizeof(name));
+    for (u64 index = 0; index < table->count; index++) {
+        if (equal(name, length, base + table->entries[index].name)) return index;
+    }
+    stream_error(stream);
+}
+
+static const struct command *request(struct stream *stream, const struct command_table *table,
+                                      i64 *inputs, struct request *call) {
+    const u64 capacity = table->inputs - table->dispatch;
+    unsigned char types[capacity ? capacity : 1];
+    u64 count = 0, selection = 0;
     int seen = 0;
     *call = (struct request){.seed = 1};
     expect(stream, '{');
@@ -273,14 +300,24 @@ static void request(struct stream *stream, const char *name, i64 *inputs, u64 ar
         seen |= field;
         expect(stream, ':');
         if (field == 1) {
-            expect_name(stream, name);
+            selection = select_command(stream, table);
         } else if (field == 2) {
-            expect(stream, '[');
-            for (u64 index = 0; index < arity; index++) {
-                if (index) expect(stream, ',');
-                inputs[index] = input_types[index] ? boolean(stream) : integer(stream);
+            if (table->dispatch && space(stream) == 'n') {
+                word(stream, "null");
+            } else {
+                expect(stream, '[');
+                if (space(stream) != ']') {
+                    do {
+                        if (count) expect(stream, ',');
+                        if (count == capacity) stream_error(stream);
+                        const int token = space(stream);
+                        const int is_bool = token == 't' || token == 'f';
+                        types[count] = (unsigned char)is_bool;
+                        inputs[table->dispatch + count++] = is_bool ? boolean(stream) : integer(stream);
+                    } while (space(stream) != ']');
+                }
+                expect(stream, ']');
             }
-            expect(stream, ']');
         } else if (field == 4) {
             if (space(stream) == 'n') {
                 word(stream, "null");
@@ -301,7 +338,16 @@ static void request(struct stream *stream, const char *name, i64 *inputs, u64 ar
         expect(stream, ',');
     } while (1);
     expect(stream, '}');
-    if ((seen & 3) != 3 || space(stream) != -1) stream_error(stream);
+    if (!(seen & 1) || (!table->dispatch && !(seen & 2)) || space(stream) != -1) stream_error(stream);
+    const struct command *entry = &table->entries[selection];
+    if (count != entry->arity) stream_error(stream);
+    const unsigned char *layout = (const unsigned char *)table + entry->layout;
+    for (u64 index = 0; index < count; index++) {
+        if (types[index] != layout[1 + index]) stream_error(stream);
+    }
+    if (table->dispatch) inputs[0] = (i64)selection;
+    for (u64 index = table->dispatch + count; index < table->inputs; index++) inputs[index] = 0;
+    return entry;
 }
 
 static char *decimal(char *end, i64 number) {
@@ -604,7 +650,6 @@ static void select_sources(struct runtime *runtime, const u64 *stack) {
     runtime->require = require_precondition;
 }
 
-#ifdef __aarch64__
 static int accepts(const u64 *guard, const i64 *inputs) {
     const u64 branches = *guard++;
     for (u64 branch = 0; branch < branches; branch++) {
@@ -625,15 +670,8 @@ static int accepts(const u64 *guard, const i64 *inputs) {
     }
     return 0;
 }
-#endif
-
 __attribute__((noreturn, section(".text.amber_entry")))
-void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *stack,
-                 const unsigned char *layout, u64 words
-#ifdef __aarch64__
-                 , const u64 *guard
-#endif
-) {
+void amber_entry(checked_fn checked, const struct command_table *table, const u64 *stack) {
     struct runtime runtime = {0};
     runtime.storage.kernel_lock = -1;
     select_sources(&runtime, stack);
@@ -643,9 +681,11 @@ void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *sta
     stream.memory = 0;
     stream.runtime = &runtime;
     stream.mode = REQUEST;
-    i64 inputs[arity ? arity : 1];
+    i64 inputs[table->inputs ? table->inputs : 1];
     struct request call;
-    request(&stream, name, inputs, arity, layout + 1, &call);
+    const struct command *entry = request(&stream, table, inputs, &call);
+    const unsigned char *base = (const unsigned char *)table;
+    const unsigned char *layout = base + entry->layout;
     struct replay replay = {0};
     if (runtime.replay_path) {
         load_replay(&runtime, &replay, &call);
@@ -658,16 +698,14 @@ void amber_entry(checked_fn checked, const char *name, u64 arity, const u64 *sta
         FAIL(&runtime, "amber: E_FAULT_CONTRACT: storage write failures could violate a contract or call precondition");
     }
     if (runtime.storage.path) storage_open(&runtime);
-    i64 result[words ? words : 1];
-#ifdef __aarch64__
-    if (!accepts(guard, inputs)) {
+    i64 result[table->results ? table->results : 1];
+    if (!accepts((const u64 *)(base + entry->guard), inputs + table->dispatch)) {
         FAIL(&runtime, "amber: E_PRECONDITION: arguments violate the verified input contract");
     }
-#endif
     if (!checked(inputs, result, &runtime)) {
         FAIL(&runtime, "amber: E_PRECONDITION: arguments violate the verified input contract");
     }
-    const unsigned char *output_layout = layout + 1 + arity;
+    const unsigned char *output_layout = layout + 1 + entry->arity;
     if (runtime.replay) validate_replay(&runtime, call.seed, output_layout, result);
     if (runtime.storage.path && runtime.changed) storage_commit(&runtime);
     storage_release(&runtime);

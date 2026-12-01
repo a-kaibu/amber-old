@@ -181,6 +181,62 @@ fn main(enabled: Bool, amount: Amount) -> Bool effects {Network} {
     assert invoke([machine], request=for_arguments(True, 7)).stdout == b"true\n"
     assert invoke([machine], request=for_arguments(False, 7)).stdout == b"false\n"
 
+    source.write_text("""module dispatch layer app;
+type Small = Int where 0 <= self && self <= 100;
+enum Summary { Paid(Int, Bool), Pending }
+fn charge(enabled: Bool, amount: Small) -> Summary effects {}
+  requires enabled && amount >= 10;
+{
+  return Summary.Paid(amount, enabled);
+}
+fn tick() -> Int effects {Clock} { return sim.now(); }
+fn larger(value: Small) -> Int effects {}
+  requires value >= 20;
+{ return value; }
+fn smaller(value: Small) -> Int effects {}
+  requires value <= 10;
+{ return value; }
+""")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    assert_freestanding(machine)
+    if wasi:
+        invoke(wasi, "build", source, "--aot", "--target", target, "-o", cross)
+        assert cross.read_bytes() == machine.read_bytes()
+    invoke(native, "build", source, *options, "-o", normal)
+    for request, expected in [
+        (br'{"args":[true,12],"function":"ch\u0061rge"}', {"tag": "Paid", "values": [12, True]}),
+        (b'{"function":"tick"}', 1700000000),
+        (b'{"function":"tick","args":null}', 1700000000),
+        (b'{"function":"larger","args":[20]}', 20),
+        (b'{"function":"smaller","args":[10]}', 10),
+    ]:
+        observed = invoke([machine], request=request).stdout
+        assert observed == invoke([normal], request=request).stdout
+        assert json.loads(observed) == expected
+    for request in [
+        b'{"function":"charge","args":[false,12]}',
+        b'{"function":"larger","args":[10]}',
+        b'{"function":"smaller","args":[20]}',
+    ]:
+        denied = invoke([machine], request=request, success=False)
+        assert b"E_PRECONDITION" in denied.stderr and not denied.stdout
+    for request in [
+        b'{"function":"charge","args":[1,12]}',
+        b'{"args":[true,12],"function":"tick"}',
+        b'{"function":"charge","args":[true]}',
+        b'{"function":"charge","args":[true,12,12]}',
+        b'{"function":"absent","args":[]}',
+    ]:
+        denied = invoke([machine], request=request, success=False)
+        assert b"E_INPUT" in denied.stderr and not denied.stdout
+    request = b'{"function":"tick","trace":true,"seed":17}'
+    record.write_bytes(invoke([normal], request=request).stdout)
+    assert invoke([machine], "--replay", record, request=request).stdout == record.read_bytes()
+    source.write_text(source.read_text() + "fn uncapped(value: Int) -> Int effects {} { return value; }\n")
+    invoke(native, "build", source, "--aot", *options, "-o", machine)
+    request = json.dumps(dict(function="uncapped", args=[2**200])).encode()
+    assert invoke([machine], request=request).stdout == f"{2**200}\n".encode()
+
     project = work / "identity"
     project.mkdir()
     (project / "policy.json").write_text('{"layers":{"app":{"depends_on":[],"effects":[]}}}')
