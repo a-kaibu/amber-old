@@ -1,0 +1,189 @@
+module vp8_tile layer stdlib;
+
+enum Tile { Pixels(String), Invalid }
+enum Edges { Border(String, String, Int, Bool, Bool) }
+enum Encoding { Plane(Int, Int, Int, Int, String, String) }
+enum Setup { Work(String, Int, Encoding, Edges) }
+
+private fn octet(data: String, index: Int, fallback: Int) -> String effects {}
+  decreases 1;
+{
+  return bytes.from_byte(vp8_predict.clip(vp8_predict.sample(data, index, fallback)));
+}
+
+private fn horizontal(data: String, first: Int, fallback: Int) -> String effects {}
+  decreases 2;
+{
+  return octet(data, first, fallback) + octet(data, first + 1, fallback)
+  + octet(data, first + 2, fallback) + octet(data, first + 3, fallback);
+}
+
+private fn vertical(data: String, first: Int) -> String effects {}
+  decreases 2;
+{
+  return octet(data, first, 129) + octet(data, first + 4, 129) + octet(data, first + 8, 129) + octet(data, first + 12, 129);
+}
+
+private fn bottom(data: String, first: Int, size: Int) -> String effects {}
+  decreases 3;
+{
+  let begin = first + (if (size == 16) { 204 } else { 44 });
+  let first_half = horizontal(data, begin, 127) + horizontal(data, begin + 16, 127);
+  return if (size == 16) { first_half + horizontal(data, begin + 32, 127) + horizontal(data, begin + 48, 127) }
+  else { first_half };
+}
+
+private fn right(data: String, first: Int, size: Int) -> String effects {}
+  decreases 3;
+{
+  let start = first + (if (size == 16) { 51 } else { 19 });
+  let step = if (size == 16) { 64 } else { 32 };
+  let top = vertical(data, start) + vertical(data, start + step);
+  return if (size == 16) { top + vertical(data, start + 128) + vertical(data, start + 192) } else { top };
+}
+
+private fn above_right(row: String, first: Int, column: Int, count: Int) -> String effects {}
+  decreases 3;
+{
+  let last = octet(row, first + 255, 127);
+  return if (column + 1 >= count) { last + last + last + last }
+  else { horizontal(row, first + 384 + 204, 127) };
+}
+
+private fn edges(row: String, left: String, column: Int, count: Int, offset: Int, size: Int) -> Edges effects {}
+  decreases 4;
+{
+  let first = 384 * column + offset;
+  let top = bottom(row, first, size);
+  let extra = if (size == 16) { above_right(row, first, column, count) } else { "" };
+  let corner = if (text.length(row) == 0) { 127 } else { if (column == 0) { 129 }
+    else { vp8_predict.sample(row, first - 384 + (if (size == 16) { 255 } else { 63 }), 129) } };
+  return Edges.Border(top + extra, right(left, offset, size), corner, text.length(row) != 0, column > 0);
+}
+
+private fn block_corner(above: String, left: String, corner: Int, pixels: String, row: Int, col: Int, index: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (row == 0 && col == 0) { corner }
+  else { if (row == 0) { vp8_predict.sample(above, 4 * col - 1, 127) }
+    else { if (col == 0) { vp8_predict.sample(left, 4 * row - 1, 129) }
+      else { vp8_predict.sample(pixels, 16 * (index - 5) + 15, 127) } } };
+}
+
+private fn plane_corner(above: String, left: String, pixels: String, row: Int, col: Int, corner: Int, index: Int) -> String effects {}
+  decreases 3;
+{
+  let side = if (col == 0) { horizontal(left, 4 * row, 129) } else { vertical(pixels, 16 * (index - 1) + 3) };
+  let top = if (row == 0) { horizontal(above, 4 * col, 127) } else { horizontal(pixels, 16 * (index - 4) + 12, 127) };
+  let next = if (row == 0 || col == 3) { horizontal(above, 4 * (col + 1), 127) } else { horizontal(pixels, 16 * (index - 3) + 12, 127) };
+  return octet(side, 3, 129) + octet(side, 2, 129) + octet(side, 1, 129) + octet(side, 0, 129)
+  + bytes.from_byte(vp8_predict.clip(block_corner(above, left, corner, pixels, row, col, index))) + top + next;
+}
+
+private fn predictor(mode: Int, sub_modes: String, dc: Int, index: Int, width: Int, border: Edges, pixels: String) -> vp8_predict.Plan effects {}
+  decreases 19;
+  requires width > 0;
+{
+  return match (border) {
+    Border(above, left, corner, has_above, has_left) =>
+    if (mode != 4) { vp8_predict.Plan.Whole(mode, dc, 4 * (index / width), 4 * (index % width), above, left, corner) }
+    else { block_plan(vp8_predict.sample(sub_modes, index, 0), plane_corner(above, left, pixels, index / width, index % width, corner, index)) },
+  };
+}
+
+private fn block_plan(mode: Int, corner: String) -> vp8_predict.Plan effects {}
+  decreases 1;
+{
+  let sum = vp8_predict.sample(corner, 0, 129) + vp8_predict.sample(corner, 1, 129)
+  + vp8_predict.sample(corner, 2, 129) + vp8_predict.sample(corner, 3, 129) + vp8_predict.sample(corner, 5, 127)
+  + vp8_predict.sample(corner, 6, 127) + vp8_predict.sample(corner, 7, 127) + vp8_predict.sample(corner, 8, 127);
+  return vp8_predict.Plan.Subblock(mode, (sum + 4) / 8, corner);
+}
+
+private fn residual(coefficients: String, first: Int, dc: Int, ac: Int, y2: String, index: Int) -> String effects {}
+  decreases 6;
+  requires 0 <= first && first + 32 <= text.length(coefficients);
+{
+  return if (index < 0 || 2 * index + 2 > text.length(y2)) { vp8_inverse.block(coefficients, first, dc, ac, false, 0, false) }
+  else { vp8_inverse.block(coefficients, first, dc, ac, true, vp8_inverse.signed(y2, 2 * index), false) };
+}
+
+private fn painted(config: Setup, index: Int, count: Int, dc: Int, pixels: String, painted: String) -> Tile effects {}
+  decreases 3 * (count - index) + 35;
+  requires 0 <= index && index <= count;
+{
+  return if (text.length(painted) != 16) { Tile.Invalid }
+  else { blocks(config, index, count, dc, pixels + painted) };
+}
+
+private fn paint_block(config: Setup, index: Int, count: Int, dc: Int, pixels: String, first: Int, coefficients: String,
+  width: Int, mode: Int, dc_factor: Int, ac_factor: Int, sub_modes: String, y2: String, border: Edges) -> Tile effects {}
+  decreases 3 * (count - index) + 33;
+  requires 0 <= index && index < count;
+{
+  return if (first < 0 || first + 32 > text.length(coefficients) || width <= 0) { Tile.Invalid }
+  else { painted(config, index + 1, count, dc, pixels, vp8_predict.add(residual(coefficients, first, dc_factor, ac_factor, y2, index),
+        predictor(mode, sub_modes, dc, index, width, border, pixels))) };
+}
+
+private fn blocks(config: Setup, index: Int, count: Int, dc: Int, pixels: String) -> Tile effects {}
+  decreases 3 * (count - index) + 34;
+  requires 0 <= index && index <= count;
+{
+  return if (index == count) { Tile.Pixels(pixels) }
+  else { match (config) {
+      Work(coefficients, first, encoding, border) => match (encoding) {
+        Plane(width, mode, dc_factor, ac_factor, sub_modes, y2) => paint_block(config, index, count, dc, pixels, first + 32 * index,
+          coefficients, width, mode, dc_factor, ac_factor, sub_modes, y2, border),
+      },
+  } };
+}
+
+private fn plane(coefficients: String, first: Int, encoding: Encoding, border: Edges, size: Int) -> Tile effects {}
+  decreases 83;
+{
+  return match (border) {
+    Border(above, left, corner, has_above, has_left) => blocks(Setup.Work(coefficients, first, encoding, border),
+      0, if (size == 16) { 16 } else { 4 }, vp8_predict.dc(above, left, size, has_above, has_left), ""),
+  };
+}
+
+private fn merge(y: Tile, u: Tile, v: Tile) -> Tile effects {}
+  decreases 0;
+{
+  return match (y) {
+    Pixels(ys) => match (u) {
+      Pixels(us) => match (v) {
+        Pixels(vs) => Tile.Pixels(ys + us + vs),
+        Invalid => Tile.Invalid,
+      },
+      Invalid => Tile.Invalid,
+    },
+    Invalid => Tile.Invalid,
+  };
+}
+
+private fn assemble(coefficients: String, first: Int, y_mode: Int, uv: Int, sub_modes: String, above: String,
+  left: String, col: Int, count: Int, factors: vp8_inverse.Factors) -> Tile effects {}
+  decreases 84;
+  requires 0 <= first && first + 800 <= text.length(coefficients);
+{
+  return match (factors) {
+    Values(ydc, yac, y2dc, y2ac, uvdc, uvac) =>
+    merge(plane(coefficients, first + 32, Encoding.Plane(4, y_mode, ydc, yac, sub_modes,
+          if (y_mode == 4) { "" } else { vp8_inverse.block(coefficients, first, y2dc, y2ac, false, 0, true) }),
+        edges(above, left, col, count, 0, 16), 16),
+      plane(coefficients, first + 544, Encoding.Plane(2, uv, uvdc, uvac, "", ""), edges(above, left, col, count, 256, 8), 8),
+      plane(coefficients, first + 672, Encoding.Plane(2, uv, uvdc, uvac, "", ""), edges(above, left, col, count, 320, 8), 8)),
+  };
+}
+
+fn recover(coefficients: String, first: Int, modes: String, record: Int, above: String, left: String,
+  col: Int, count: Int, q: vp8_control.Quantizer, segment: vp8_control.Segment) -> Tile effects {}
+  decreases 85;
+{
+  return if (first < 0 || first + 800 > text.length(coefficients) || record < 0 || record + 20 > text.length(modes)) { Tile.Invalid }
+  else { assemble(coefficients, first, text.byte(modes, record + 2), text.byte(modes, record + 3),
+      text.slice(modes, record + 4, record + 20), above, left, col, count,
+      vp8_inverse.factors(q, segment, text.byte(modes, record))) };
+}

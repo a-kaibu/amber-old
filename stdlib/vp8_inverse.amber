@@ -1,0 +1,207 @@
+module vp8_inverse layer stdlib;
+
+enum Quad { Values(Int, Int, Int, Int) }
+enum Factors { Values(Int, Int, Int, Int, Int, Int) }
+
+// RFC 6386 section 14.1: two 128-entry tables of 16-bit quantizers.
+private fn dc_table() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 256;
+{
+  return "\x04\x00\x05\x00\x06\x00\x07\x00\x08\x00\x09\x00\x0a\x00\x0a\x00\x0b\x00\x0c\x00\x0d\x00\x0e\x00\x0f\x00\x10\x00\x11\x00\x11\x00"
+  + "\x12\x00\x13\x00\x14\x00\x14\x00\x15\x00\x15\x00\x16\x00\x16\x00\x17\x00\x17\x00\x18\x00\x19\x00\x19\x00\x1a\x00\x1b\x00\x1c\x00"
+  + "\x1d\x00\x1e\x00\x1f\x00\x20\x00\x21\x00\x22\x00\x23\x00\x24\x00\x25\x00\x25\x00\x26\x00\x27\x00\x28\x00\x29\x00\x2a\x00\x2b\x00"
+  + "\x2c\x00\x2d\x00\x2e\x00\x2e\x00\x2f\x00\x30\x00\x31\x00\x32\x00\x33\x00\x34\x00\x35\x00\x36\x00\x37\x00\x38\x00\x39\x00\x3a\x00"
+  + "\x3b\x00\x3c\x00\x3d\x00\x3e\x00\x3f\x00\x40\x00\x41\x00\x42\x00\x43\x00\x44\x00\x45\x00\x46\x00\x47\x00\x48\x00\x49\x00\x4a\x00"
+  + "\x4b\x00\x4c\x00\x4c\x00\x4d\x00\x4e\x00\x4f\x00\x50\x00\x51\x00\x52\x00\x53\x00\x54\x00\x55\x00\x56\x00\x57\x00\x58\x00\x59\x00"
+  + "\x5b\x00\x5d\x00\x5f\x00\x60\x00\x62\x00\x64\x00\x65\x00\x66\x00\x68\x00\x6a\x00\x6c\x00\x6e\x00\x70\x00\x72\x00\x74\x00\x76\x00"
+  + "\x7a\x00\x7c\x00\x7e\x00\x80\x00\x82\x00\x84\x00\x86\x00\x88\x00\x8a\x00\x8c\x00\x8f\x00\x91\x00\x94\x00\x97\x00\x9a\x00\x9d\x00";
+}
+
+private fn ac_table() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 256;
+{
+  return "\x04\x00\x05\x00\x06\x00\x07\x00\x08\x00\x09\x00\x0a\x00\x0b\x00\x0c\x00\x0d\x00\x0e\x00\x0f\x00\x10\x00\x11\x00\x12\x00\x13\x00"
+  + "\x14\x00\x15\x00\x16\x00\x17\x00\x18\x00\x19\x00\x1a\x00\x1b\x00\x1c\x00\x1d\x00\x1e\x00\x1f\x00\x20\x00\x21\x00\x22\x00\x23\x00"
+  + "\x24\x00\x25\x00\x26\x00\x27\x00\x28\x00\x29\x00\x2a\x00\x2b\x00\x2c\x00\x2d\x00\x2e\x00\x2f\x00\x30\x00\x31\x00\x32\x00\x33\x00"
+  + "\x34\x00\x35\x00\x36\x00\x37\x00\x38\x00\x39\x00\x3a\x00\x3c\x00\x3e\x00\x40\x00\x42\x00\x44\x00\x46\x00\x48\x00\x4a\x00\x4c\x00"
+  + "\x4e\x00\x50\x00\x52\x00\x54\x00\x56\x00\x58\x00\x5a\x00\x5c\x00\x5e\x00\x60\x00\x62\x00\x64\x00\x66\x00\x68\x00\x6a\x00\x6c\x00"
+  + "\x6e\x00\x70\x00\x72\x00\x74\x00\x77\x00\x7a\x00\x7d\x00\x80\x00\x83\x00\x86\x00\x89\x00\x8c\x00\x8f\x00\x92\x00\x95\x00\x98\x00"
+  + "\x9b\x00\x9e\x00\xa1\x00\xa4\x00\xa7\x00\xaa\x00\xad\x00\xb1\x00\xb5\x00\xb9\x00\xbd\x00\xc1\x00\xc5\x00\xc9\x00\xcd\x00\xd1\x00"
+  + "\xd5\x00\xd9\x00\xdd\x00\xe1\x00\xe5\x00\xea\x00\xef\x00\xf5\x00\xf9\x00\xfe\x00\x03\x01\x08\x01\x0d\x01\x12\x01\x17\x01\x1c\x01";
+}
+
+private fn clip_index(value: Int) -> Int effects {}
+  decreases 0;
+  ensures 0 <= result && result < 128;
+{
+  return if (value < 0) { 0 } else { if (value > 127) { 127 } else { value } };
+}
+
+private fn delta(bytes: String, index: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (index < 0 || index >= text.length(bytes)) { 0 }
+  else { text.byte(bytes, index) - 128 };
+}
+
+private fn segment_index(segment: vp8_control.Segment, number: Int, base: Int) -> Int effects {}
+  decreases 1;
+{
+  return match (segment) {
+    Disabled => clip_index(base),
+    Setup(update_map, absolute, offsets, probabilities) => if (number < 0 || number > 3) { clip_index(base) }
+    else { clip_index((if (absolute) { 0 } else { base }) + delta(offsets, number)) },
+  };
+}
+
+private fn lookup(table: String, index: Int) -> Int effects {}
+  decreases 1;
+  requires text.length(table) == 256;
+{
+  let first = 2 * clip_index(index);
+  return text.byte(table, first) + 256 * text.byte(table, first + 1);
+}
+
+private fn multiplier(q: Int, deltas: String, dc: String, ac: String) -> Factors effects {}
+  decreases 2;
+  requires text.length(dc) == 256 && text.length(ac) == 256;
+{
+  let y2_ac = 155 * lookup(ac, q + delta(deltas, 2)) / 100;
+  let uv_dc = lookup(dc, q + delta(deltas, 3));
+  return Factors.Values(lookup(dc, q + delta(deltas, 0)), lookup(ac, q), 2 * lookup(dc, q + delta(deltas, 1)),
+    if (y2_ac < 8) { 8 } else { y2_ac }, if (uv_dc > 132) { 132 } else { uv_dc }, lookup(ac, q + delta(deltas, 4)));
+}
+
+fn factors(q: vp8_control.Quantizer, segment: vp8_control.Segment, number: Int) -> Factors effects {}
+  decreases 3;
+{
+  return match (q) {
+    Setup(base, deltas) => multiplier(segment_index(segment, number, base), deltas, dc_table(), ac_table()),
+  };
+}
+
+private fn as_short(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return (value + 32768) % 65536 - 32768;
+}
+
+private fn word(value: Int) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 2;
+{
+  return bytes.from_byte(value % 256) + bytes.from_byte((value / 256) % 256);
+}
+
+fn signed(data: String, first: Int) -> Int effects {}
+  decreases 1;
+  requires 0 <= first && first + 2 <= text.length(data);
+{
+  return as_short(text.byte(data, first) + 256 * text.byte(data, first + 1));
+}
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn in_order(data: String, first: Int, dc: Int, ac: Int, use_dc: Bool, override: Int, position: Int) -> Int effects {}
+  decreases 3;
+  requires 0 <= first && first + 32 <= text.length(data) && 0 <= position && position < 16;
+{
+  return if (position == 0 && use_dc) { override }
+  else { coefficient(data, first, if (position == 0) { dc } else { ac },
+      text.byte("\x00\x01\x05\x06\x02\x04\x07\x0c\x03\x08\x0b\x0d\x09\x0a\x0e\x0f", position)) };
+}
+
+private fn coefficient(data: String, first: Int, factor: Int, index: Int) -> Int effects {}
+  decreases 2;
+  requires 0 <= first && first + 32 <= text.length(data);
+{
+  return if (index < 0 || index >= 16) { 0 }
+  else { as_short(product(factor, signed(data, first + 2 * index))) };
+}
+
+private fn butterfly(a: Int, b: Int, c: Int, d: Int, walsh: Bool) -> Quad effects {}
+  decreases 0;
+{
+  return if (walsh) { Quad.Values(a + d + b + c, b - c + a - d, a + d - b - c, a - d - b + c) }
+  else { dct(a + c, a - c,
+      35468 * b / 65536 - d - 20091 * d / 65536,
+      b + 20091 * b / 65536 + 35468 * d / 65536) };
+}
+
+private fn dct(sum: Int, diff: Int, odd_a: Int, odd_b: Int) -> Quad effects {} {
+  return Quad.Values(sum + odd_b, diff + odd_a, diff - odd_a, sum - odd_b);
+}
+
+private fn pack(values: Quad, final: Bool, round: Int) -> String effects {}
+  decreases 1;
+  ensures text.length(result) == 8;
+{
+  return match (values) {
+    Values(a, b, c, d) => if (final) { word((a + round) / 8) + word((b + round) / 8) + word((c + round) / 8) + word((d + round) / 8) }
+    else { word(a) + word(b) + word(c) + word(d) },
+  };
+}
+
+private fn column(data: String, first: Int, dc: Int, ac: Int, use_dc: Bool, override: Int, col: Int, walsh: Bool) -> String effects {}
+  decreases 4;
+  requires 0 <= first && first + 32 <= text.length(data) && 0 <= col && col < 4;
+  ensures text.length(result) == 8;
+{
+  return pack(butterfly(in_order(data, first, dc, ac, use_dc, override, col),
+      in_order(data, first, dc, ac, use_dc, override, col + 4),
+      in_order(data, first, dc, ac, use_dc, override, col + 8),
+      in_order(data, first, dc, ac, use_dc, override, col + 12), walsh), false, 0);
+}
+
+private fn row(columns: String, position: Int, walsh: Bool) -> String effects {}
+  decreases 2;
+  requires text.length(columns) == 32 && 0 <= position && position <= 6;
+  ensures text.length(result) == 8;
+{
+  return pack(butterfly(signed(columns, position), signed(columns, position + 8),
+      signed(columns, position + 16), signed(columns, position + 24), walsh), true, if (walsh) { 3 } else { 4 });
+}
+
+private fn rows(columns: String, walsh: Bool) -> String effects {}
+  decreases 3;
+  requires text.length(columns) == 32;
+  ensures text.length(result) == 32;
+{
+  return row(columns, 0, walsh) + row(columns, 2, walsh) + row(columns, 4, walsh) + row(columns, 6, walsh);
+}
+
+private fn constant(data: String, first: Int, dc: Int, use_dc: Bool, override: Int, walsh: Bool) -> String effects {}
+  decreases 3;
+  requires 0 <= first && first + 32 <= text.length(data);
+  ensures text.length(result) == 32;
+{
+  let value = if (use_dc) { as_short(override) } else { coefficient(data, first, dc, 0) };
+  let sample = word((value + (if (walsh) { 3 } else { 4 })) / 8);
+  let pair = sample + sample;
+  let four = pair + pair;
+  let eight = four + four;
+  return eight + eight;
+}
+
+private fn only_dc(data: String, first: Int) -> Bool effects {}
+  decreases 0;
+  requires 0 <= first && first + 32 <= text.length(data);
+{
+  return text.slice(data, first + 2, first + 32) == "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+}
+
+fn block(data: String, first: Int, dc: Int, ac: Int, use_dc: Bool, override: Int, walsh: Bool) -> String effects {}
+  decreases 5;
+  requires 0 <= first && first + 32 <= text.length(data);
+  ensures text.length(result) == 32;
+{
+  return if (only_dc(data, first)) { constant(data, first, dc, use_dc, override, walsh) }
+  else { rows(column(data, first, dc, ac, use_dc, override, 0, walsh) + column(data, first, dc, ac, use_dc, override, 1, walsh)
+      + column(data, first, dc, ac, use_dc, override, 2, walsh) + column(data, first, dc, ac, use_dc, override, 3, walsh), walsh) };
+}

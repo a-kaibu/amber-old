@@ -225,8 +225,9 @@ private fn controls(data: String, width: Int, height: Int, end: Int, parts: vp8.
   };
 }
 
-private fn bounded(data: String, header: vp8.Keyframe, pixel_limit: Int) -> Result<Frame, Error> effects {}
+fn from_header(data: String, header: vp8.Keyframe, pixel_limit: Int) -> Result<Frame, Error> effects {}
   decreases 4306;
+  requires pixel_limit >= 0;
 {
   return match (header) {
     Frame(width, height, version, xs, ys, show, end, parts, coding) => if (product(width, height) > pixel_limit) {
@@ -240,7 +241,7 @@ fn decode(data: String, pixel_limit: Int) -> Result<Frame, Error> effects {}
   requires pixel_limit >= 0;
 {
   return match (vp8.keyframe(data)) {
-    Ok(header) => bounded(data, header, pixel_limit),
+    Ok(header) => from_header(data, header, pixel_limit),
     Err(error) => match (error) {
       Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
       Malformed => Result::<Frame, Error>.Err(Error.Malformed),

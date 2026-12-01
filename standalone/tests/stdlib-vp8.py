@@ -141,12 +141,41 @@ def verify_blocks(command):
     assert request(command, "blocks", short_modes, w * h) == refused("Malformed")
 
 
+def verify_pixels(command):
+    # FFmpeg decodes the same keyframes with its loop filter disabled.
+    headers = json.loads((fixtures / "headers.json").read_text())
+    pictures = json.loads((fixtures / "unfiltered.json").read_text())
+    for name, reference in pictures.items():
+        file = (fixtures / name).read_bytes()
+        if name in headers:
+            first, size = headers[name]["payload"]
+        else:
+            first, size = 44, int.from_bytes(file[32:36], "little")
+        coded = file[first:first + size]
+        w, h = (word & 16383 for word in struct.unpack_from("<HH", coded, 6))
+        width, height, y, u, v = ok(request(command, "image", coded, w * h), "Yuv420")["values"]
+        assert (width, height) == (w, h), name
+        planes = [binary(value) for value in (y, u, v)]
+        chroma = ((w + 1) // 2) * ((h + 1) // 2)
+        assert [len(plane) for plane in planes] == [w * h, chroma, chroma], name
+        assert [hashlib.sha256(plane).hexdigest() for plane in planes] == reference["sha256"], name
+        assert request(command, "image", coded, w * h - 1) == refused("OutputLimit")
+
+    # Independently computed in natural coefficient order according to RFC 6386 §14.
+    zigzag = (0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15)
+    for name, vector in json.loads((fixtures / "inverse.json").read_text()).items():
+        coded = struct.pack("<16h", *(vector["coefficients"][position] for position in zigzag))
+        for walsh, algorithm in ((False, "idct"), (True, "wht")):
+            decoded = binary(request(command, "inverse", coded, walsh))
+            assert list(struct.unpack("<16h", decoded)) == vector[algorithm], (name, algorithm)
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-vp8-", dir="build") as scratch:
     work = Path(scratch).resolve().relative_to(Path.cwd())
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["webp_vp8","vp8_blocks"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["webp_vp8","vp8_pixels"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "video.amber").write_text("""module video layer app;
 
@@ -162,6 +191,16 @@ fn blocks(data: String, limit: Int) -> Result<vp8_blocks.Frame, vp8_blocks.Error
   requires limit >= 0;
 {
   return vp8_blocks.decode(data, limit);
+}
+
+fn image(data: String, limit: Int) -> Result<vp8_pixels.Image, vp8_blocks.Error> effects {}
+  requires limit >= 0;
+{
+  return vp8_pixels.reconstruct(data, limit);
+}
+
+fn inverse(data: String, walsh: Bool) -> String effects {} {
+  return if (text.length(data) != 32) { "" } else { vp8_inverse.block(data, 0, 1, 1, false, 0, walsh) };
 }
 
 fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
@@ -182,5 +221,6 @@ fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         verify(command)
         verify_blocks(command)
+        verify_pixels(command)
 
-print("Amber VP8 keyframe headers, prediction modes, and residual coefficients match reference fixtures")
+print("Amber VP8 keyframe headers, coefficients and unfiltered YUV planes match reference fixtures")

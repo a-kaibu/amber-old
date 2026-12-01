@@ -281,6 +281,19 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("riff") {
         names.insert("byteorder");
     }
+    if names.contains("vp8_pixels") {
+        names.insert("vp8_blocks");
+        names.insert("vp8_tile");
+    }
+    if names.contains("vp8_tile") {
+        names.insert("vp8_predict");
+    }
+    if names.contains("vp8_predict") {
+        names.insert("vp8_inverse");
+    }
+    if names.contains("vp8_inverse") {
+        names.insert("vp8_control");
+    }
     if names.contains("vp8_blocks") {
         names.insert("vp8");
         names.insert("vp8_modes");
@@ -676,9 +689,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "vp8_blocks" => Ok(include_bytes!("../../stdlib/vp8_blocks.amber").as_slice()),
             "vp8_bool" => Ok(include_bytes!("../../stdlib/vp8_bool.amber").as_slice()),
             "vp8_control" => Ok(include_bytes!("../../stdlib/vp8_control.amber").as_slice()),
+            "vp8_inverse" => Ok(include_bytes!("../../stdlib/vp8_inverse.amber").as_slice()),
             "vp8_modes" => Ok(include_bytes!("../../stdlib/vp8_modes.amber").as_slice()),
+            "vp8_pixels" => Ok(include_bytes!("../../stdlib/vp8_pixels.amber").as_slice()),
+            "vp8_predict" => Ok(include_bytes!("../../stdlib/vp8_predict.amber").as_slice()),
             "vp8_prob" => Ok(include_bytes!("../../stdlib/vp8_prob.amber").as_slice()),
             "vp8_residual" => Ok(include_bytes!("../../stdlib/vp8_residual.amber").as_slice()),
+            "vp8_tile" => Ok(include_bytes!("../../stdlib/vp8_tile.amber").as_slice()),
             "vp8_token" => Ok(include_bytes!("../../stdlib/vp8_token.amber").as_slice()),
             "vp8_tree" => Ok(include_bytes!("../../stdlib/vp8_tree.amber").as_slice()),
             "webp" => Ok(include_bytes!("../../stdlib/webp.amber").as_slice()),

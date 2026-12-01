@@ -1,0 +1,129 @@
+module vp8_predict layer stdlib;
+
+enum Plan { Whole(Int, Int, Int, Int, String, String, Int), Subblock(Int, Int, String) }
+
+fn sample(data: String, index: Int, fallback: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (index < 0 || index >= text.length(data)) { fallback } else { text.byte(data, index) };
+}
+
+fn clip(value: Int) -> Index<256> effects {}
+  decreases 0;
+{
+  return if (value < 0) { 0 } else { if (value > 255) { 255 } else { value } };
+}
+
+private fn edge_line(edges: String, index: Int) -> Int effects {}
+  decreases 1;
+{
+  return sample(edges, if (index < 0) { 0 } else { if (index > 12) { 12 } else { index } }, 127);
+}
+
+private fn average2(edges: String, first: Int, last: Int) -> Int effects {}
+  decreases 2;
+{
+  return (edge_line(edges, first) + edge_line(edges, last) + 1) / 2;
+}
+
+private fn average3(edges: String, index: Int) -> Int effects {}
+  decreases 2;
+{
+  return (edge_line(edges, index - 1) + 2 * edge_line(edges, index) + edge_line(edges, index + 1) + 2) / 4;
+}
+
+private fn directional(edges: String, map: String, position: Int) -> Int effects {}
+  decreases 3;
+{
+  let index = sample(map, position, 0);
+  return if (index < 16) { average3(edges, index) }
+  else { average2(edges, index - 16, index - 15) };
+}
+
+private fn horizontal_up(edges: String, step: Int) -> Int effects {}
+  decreases 3;
+{
+  return if (step >= 6) { edge_line(edges, 0) }
+  else { if (step % 2 == 0) { average2(edges, 3 - step / 2, 2 - step / 2) }
+    else { average3(edges, 3 - (step + 1) / 2) } };
+}
+
+private fn diagonal(edges: String, mode: Int, x: Int, y: Int) -> Int effects {}
+  decreases 4;
+{
+  let position = 4 * y + x;
+  return if (mode == 4) { average3(edges, 6 + x + y) }
+  else { if (mode == 5) { average3(edges, 4 + x - y) }
+    else { if (mode == 6) { directional(edges, "\x14\x15\x16\x17\x04\x05\x06\x07\x03\x14\x15\x16\x02\x04\x05\x06", position) }
+      else { if (mode == 7) { directional(edges, "\x15\x16\x17\x18\x06\x07\x08\x09\x16\x17\x18\x0a\x07\x08\x09\x0b", position) }
+        else { if (mode == 8) { directional(edges, "\x13\x04\x05\x06\x12\x03\x13\x04\x11\x02\x12\x03\x10\x01\x11\x02", position) }
+          else { horizontal_up(edges, 2 * y + x) } } } } };
+}
+
+private fn subblock(edges: String, mode: Int, dc: Int, x: Int, y: Int) -> Int effects {}
+  decreases 5;
+{
+  return if (mode == 0) { dc }
+  else { if (mode == 1) { clip(edge_line(edges, 5 + x) + edge_line(edges, 3 - y) - edge_line(edges, 4)) }
+    else { if (mode == 2) { average3(edges, 5 + x) }
+      else { if (mode == 3) { average3(edges, 3 - y) } else { diagonal(edges, mode, x, y) } } } };
+}
+
+private fn whole(mode: Int, dc: Int, a: String, l: String, corner: Int, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (mode == 0) { dc }
+  else { if (mode == 1) { sample(a, x, 127) }
+    else { if (mode == 2) { sample(l, y, 129) } else { clip(sample(a, x, 127) + sample(l, y, 129) - corner) } } };
+}
+
+private fn predicted(plan: Plan, x: Int, y: Int) -> Int effects {}
+  decreases 6;
+{
+  return match (plan) {
+    Whole(mode, dc, left_offset, top_offset, above, left, corner) => whole(mode, dc, above, left, corner, x + top_offset, y + left_offset),
+    Subblock(mode, dc, edges) => subblock(edges, mode, dc, x, y),
+  };
+}
+
+private fn sum(data: String, first: Int, count: Int) -> Int effects {}
+  decreases count;
+  requires 0 <= first && count >= 0 && first + count <= text.length(data);
+{
+  return if (count == 0) { 0 } else { text.byte(data, first) + sum(data, first + 1, count - 1) };
+}
+
+private fn mean(value: Int, count: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (count <= 0) { 128 } else { (value + count / 2) / count };
+}
+
+fn dc(above: String, left: String, size: Int, has_above: Bool, has_left: Bool) -> Int effects {}
+  decreases 18;
+{
+  return if (size < 1 || size > 16 || text.length(above) < size || text.length(left) < size) { 128 }
+  else { mean((if (has_above) { sum(above, 0, size) } else { 0 }) + (if (has_left) { sum(left, 0, size) } else { 0 }),
+      (if (has_above) { size } else { 0 }) + (if (has_left) { size } else { 0 })) };
+}
+
+private fn pixel(residual: String, index: Int, plan: Plan) -> String effects {}
+  decreases 7;
+  requires text.length(residual) == 32 && 0 <= index && index < 16;
+{
+  return bytes.from_byte(clip(vp8_inverse.signed(residual, 2 * index) + predicted(plan, index % 4, index / 4)));
+}
+
+private fn pixels(residual: String, index: Int, plan: Plan, prefix: String) -> String effects {}
+  decreases 16 - index + 8;
+  requires text.length(residual) == 32 && 0 <= index && index <= 16;
+{
+  return if (index == 16) { prefix }
+  else { pixels(residual, index + 1, plan, prefix + pixel(residual, index, plan)) };
+}
+
+fn add(residual: String, plan: Plan) -> String effects {}
+  decreases 25;
+{
+  return if (text.length(residual) != 32) { "" } else { pixels(residual, 0, plan, "") };
+}

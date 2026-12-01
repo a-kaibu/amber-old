@@ -1,0 +1,204 @@
+module vp8_pixels layer stdlib;
+
+enum Image { Yuv420(Int, Int, String, String, String) }
+enum Grid { Layout(String, String, Int, vp8_control.Quantizer, vp8_control.Segment) }
+enum Tiles { Decoded(String, String), Invalid }
+enum Plane { Shape(Int, Int, Int, Int, Int) }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn tile(grid: Grid, row: Int, column: Int, above: String, left: String) -> Tiles effects {}
+  decreases 86;
+{
+  return match (grid) {
+    Layout(coefficients, modes, count, q, segment) =>
+    single(vp8_tile.recover(coefficients, 800 * (product(row, count) + column),
+        modes, 20 * (product(row, count) + column), above, left, column, count, q, segment)),
+  };
+}
+
+private fn single(tile: vp8_tile.Tile) -> Tiles effects {}
+  decreases 0;
+{
+  return match (tile) {
+    Pixels(pixels) => Tiles.Decoded(pixels, pixels),
+    Invalid => Tiles.Invalid,
+  };
+}
+
+private fn join(prefix: String, next: Tiles) -> Tiles effects {}
+  decreases 0;
+{
+  return match (next) {
+    Decoded(body, edge) => Tiles.Decoded(prefix + body, edge),
+    Invalid => Tiles.Invalid,
+  };
+}
+
+private fn more_columns(grid: Grid, row: Int, column: Int, count: Int, above: String, previous: Tiles) -> Tiles effects {}
+  decreases 2 * count + 88;
+  requires 1 <= count && count <= 1024;
+{
+  return match (previous) {
+    Decoded(prefix, left) => join(prefix, columns(grid, row, column, count, above, left)),
+    Invalid => Tiles.Invalid,
+  };
+}
+
+private fn columns(grid: Grid, row: Int, column: Int, count: Int, above: String, left: String) -> Tiles effects {}
+  decreases 2 * count + 87;
+  requires 1 <= count && count <= 1024;
+{
+  let half = count / 2;
+  return if (count == 1) { tile(grid, row, column, above, left) }
+  else { more_columns(grid, row, column + half, count - half, above, columns(grid, row, column, half, above, left)) };
+}
+
+private fn one_row(tiles: Tiles) -> Tiles effects {}
+  decreases 0;
+{
+  return match (tiles) {
+    Decoded(body, edge) => Tiles.Decoded(body, body),
+    Invalid => Tiles.Invalid,
+  };
+}
+
+private fn more_rows(grid: Grid, width: Int, row: Int, count: Int, previous: Tiles) -> Tiles effects {}
+  decreases 2 * count + 2137;
+  requires 1 <= count && count <= 1024 && 1 <= width && width <= 1024;
+{
+  return match (previous) {
+    Decoded(prefix, above) => join(prefix, rows(grid, width, row, count, above)),
+    Invalid => Tiles.Invalid,
+  };
+}
+
+private fn rows(grid: Grid, width: Int, row: Int, count: Int, above: String) -> Tiles effects {}
+  decreases 2 * count + 2136;
+  requires 1 <= count && count <= 1024 && 1 <= width && width <= 1024;
+{
+  let half = count / 2;
+  return if (count == 1) { one_row(columns(grid, row, 0, width, above, "")) }
+  else { more_rows(grid, width, row + half, count - half, rows(grid, width, row, half, above)) };
+}
+
+private fn line_piece(data: String, first: Int) -> String effects {}
+  decreases 0;
+{
+  return if (first < 0 || first + 4 > text.length(data)) { "" } else { text.slice(data, first, first + 4) };
+}
+
+private fn line(data: String, first: Int, size: Int) -> String effects {}
+  decreases 1;
+{
+  return line_piece(data, first) + line_piece(data, first + 16)
+  + (if (size == 16) { line_piece(data, first + 32) + line_piece(data, first + 48) } else { "" });
+}
+
+private fn portion(data: String, requested: Int) -> String effects {}
+  decreases 0;
+{
+  return if (requested < 0) { "" }
+  else { if (requested < text.length(data)) { text.slice(data, 0, requested) } else { data } };
+}
+
+private fn crop_columns(data: String, first: Int, width: Int, size: Int, col: Int, count: Int) -> String effects {}
+  decreases 2 * count + 2;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { portion(line(data, first + 384 * col, size), (if (size == 16) { width - 16 * col } else { width - 8 * col })) }
+  else { crop_columns(data, first, width, size, col, half) + crop_columns(data, first, width, size, col + half, count - half) };
+}
+
+private fn crop_row(data: String, plane: Plane, row: Int) -> String effects {}
+  decreases 2052;
+{
+  return match (plane) {
+    Shape(width, stride, count, size, offset) => if (count < 1 || count > 1024 || size <= 0) { "" }
+    else { crop_columns(data, 384 * product(row / size, stride) + offset + 4 * (row % 4)
+        + (if (size == 16) { 64 } else { 32 }) * (row % size / 4), width, size, 0, count) },
+  };
+}
+
+private fn crop(data: String, plane: Plane, row: Int, height: Int) -> String effects {}
+  decreases height + 2053;
+  requires height >= 1;
+{
+  let half = height / 2;
+  return if (height == 1) { crop_row(data, plane, row) }
+  else { crop(data, plane, row, half) + crop(data, plane, row + half, height - half) };
+}
+
+private fn planar(width: Int, height: Int, u_width: Int, u_height: Int, y: String, u: String, v: String) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 1;
+{
+  return if (text.length(y) != product(width, height) || text.length(u) != product(u_width, u_height)
+    || text.length(v) != text.length(u)) { Result::<Image, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed) }
+  else { Result::<Image, vp8_blocks.Error>.Ok(Image.Yuv420(width, height, y, u, v)) };
+}
+
+private fn output(width: Int, height: Int, cols: Int, tiles: Tiles) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18440;
+  requires 1 <= width && width <= 16383 && 1 <= height && height <= 16383;
+{
+  let u_width = (width + 1) / 2;
+  let u_height = (height + 1) / 2;
+  return match (tiles) {
+    Invalid => Result::<Image, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed),
+    Decoded(buffer, bottom) => planar(width, height, u_width, u_height,
+      crop(buffer, Plane.Shape(width, cols, (width + 15) / 16, 16, 0), 0, height),
+      crop(buffer, Plane.Shape(u_width, cols, (u_width + 7) / 8, 8, 256), 0, u_height),
+      crop(buffer, Plane.Shape(u_width, cols, (u_width + 7) / 8, 8, 320), 0, u_height)),
+  };
+}
+
+private fn recovered(q: vp8_control.Quantizer, segment: vp8_control.Segment,
+  coded: Result<vp8_blocks.Frame, vp8_blocks.Error>) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18441;
+{
+  return match (coded) {
+    Err(error) => Result::<Image, vp8_blocks.Error>.Err(error),
+    Ok(frame) => match (frame) {
+      Coded(width, height, cols, lines, modes, coefficients) => if (width < 1 || width > 16383 || height < 1 || height > 16383
+        || cols < 1 || cols > 1024 || lines < 1 || lines > 1024) { Result::<Image, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed) }
+      else { output(width, height, cols, rows(Grid.Layout(coefficients, modes, cols, q, segment), cols, 0, lines, "")) },
+    },
+  };
+}
+
+private fn configured(coding: vp8.Coding, frame: Result<vp8_blocks.Frame, vp8_blocks.Error>) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18442;
+{
+  return match (coding) {
+    Header(clamp, segments, filter, q, refresh, probabilities, skip, cursor) => recovered(q, segments, frame),
+  };
+}
+
+private fn keyframe(data: String, header: vp8.Keyframe, limit: Int) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18443;
+  requires limit >= 0;
+{
+  return match (header) {
+    Frame(width, height, version, xs, ys, show, end, partitions, coding) =>
+    configured(coding, vp8_blocks.from_header(data, header, limit)),
+  };
+}
+
+// Reconstruct the original Y, U and V sample grids before the in-loop filter.
+fn reconstruct(data: String, pixel_limit: Int) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18444;
+  requires pixel_limit >= 0;
+{
+  return match (vp8.keyframe(data)) {
+    Ok(header) => keyframe(data, header, pixel_limit),
+    Err(error) => match (error) {
+      Unsupported => Result::<Image, vp8_blocks.Error>.Err(vp8_blocks.Error.Unsupported),
+      Malformed => Result::<Image, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed),
+    },
+  };
+}
