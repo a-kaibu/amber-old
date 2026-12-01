@@ -1,0 +1,205 @@
+module jxl layer stdlib;
+
+enum Error { Malformed, Unsupported, OutputLimit }
+enum Image { Coded(Int, Int, String) }
+enum Payload { Stream(String), Malformed, Unsupported, OutputLimit }
+enum Parts { Awaiting, Joining(Int), Done }
+
+private fn bits(data: String, cursor: Int, count: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 42;
+{
+  return zstd_bits.forward(data, cursor, 8 * text.length(data), count);
+}
+
+private fn digit_count(selector: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (selector == 0) { 9 }
+  else { if (selector == 1) { 13 }
+    else { if (selector == 2) { 18 } else { 30 } } };
+}
+
+private fn offset_dimension(data: String, cursor: Int, width: Int, scale: Int) -> Option<Pair<Int, Int>> effects {}
+  decreases 44;
+{
+  return match (bits(data, cursor, width)) {
+    Some(field) => match (field) { Both(value, next) => Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(bmff.mul(scale, value + 1), next)), },
+    None => Option::<Pair<Int, Int>>.None,
+  };
+}
+
+private fn dimension(data: String, cursor: Int, small: Bool) -> Option<Pair<Int, Int>> effects {}
+  decreases 45;
+{
+  return if (small) { offset_dimension(data, cursor, 5, 8) }
+  else { match (bits(data, cursor, 2)) {
+      Some(field) => match (field) { Both(selector, next) => offset_dimension(data, next, digit_count(selector), 1), },
+      None => Option::<Pair<Int, Int>>.None,
+  } };
+}
+
+// JPEG XL SizeHeader ratio codes describe width divided by height.
+private fn aspect_width(height: Int, ratio: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (ratio == 1) { height }
+  else { if (ratio == 2) { 6 * height / 5 }
+    else { if (ratio == 3) { 4 * height / 3 }
+      else { if (ratio == 4) { 3 * height / 2 }
+        else { if (ratio == 5) { 16 * height / 9 }
+          else { if (ratio == 6) { 5 * height / 4 }
+            else { if (ratio == 7) { 2 * height } else { 0 } } } } } } };
+}
+
+private fn size(data: String, width: Int, height: Int) -> Result<Image, Error> effects {}
+  decreases 0;
+{
+  return if (width <= 0 || height <= 0) { Result::<Image, Error>.Err(Error.Malformed) }
+  else { Result::<Image, Error>.Ok(Image.Coded(width, height, data)) };
+}
+
+private fn image_width(data: String, cursor: Int, small: Bool, height: Int, ratio: Int) -> Result<Image, Error> effects {}
+  decreases 46;
+{
+  return if (ratio != 0) { size(data, aspect_width(height, ratio), height) }
+  else { match (dimension(data, cursor, small)) {
+      Some(width) => match (width) { Both(value, next) => size(data, value, height), },
+      None => Result::<Image, Error>.Err(Error.Malformed),
+  } };
+}
+
+private fn image_height(data: String, cursor: Int, small: Bool) -> Result<Image, Error> effects {}
+  decreases 48;
+{
+  return match (dimension(data, cursor, small)) {
+    Some(height) => match (height) {
+      Both(value, next) => match (bits(data, next, 3)) {
+        Some(ratio) => match (ratio) { Both(code, following) => image_width(data, following, small, value, code), },
+        None => Result::<Image, Error>.Err(Error.Malformed),
+      },
+    },
+    None => Result::<Image, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn dimensions(data: String) -> Result<Image, Error> effects {}
+  decreases 49;
+{
+  return if (text.length(data) < 2 || text.slice(data, 0, 2) != "\xff\x0a") { Result::<Image, Error>.Err(Error.Malformed) }
+  else { match (bits(data, 16, 1)) {
+      Some(mode) => match (mode) { Both(flag, next) => image_height(data, next, flag == 1), },
+      None => Result::<Image, Error>.Err(Error.Malformed),
+  } };
+}
+
+private fn append(data: String, first: Int, end: Int, parts: Parts, contents: String, limit: Int, minor: Int) -> Payload effects {}
+  decreases text.length(data) - first + 13;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (text.length(contents) + end - first > limit) { Payload.OutputLimit }
+  else { scan(data, end, parts, contents + text.slice(data, first, end), limit, minor) };
+}
+
+private fn fragment(data: String, first: Int, end: Int, expected: Int, contents: String, limit: Int, minor: Int, header: Int) -> Payload effects {}
+  decreases text.length(data) - first + 11;
+  requires 0 <= first && first + 4 <= end && end <= text.length(data);
+{
+  let counter = header % 2147483648;
+  let parts = if (header >= 2147483648) { Parts.Done } else { Parts.Joining(expected + 1) };
+  return if (counter > expected && minor == 1) { Payload.Unsupported }
+  else { if (counter != expected) { Payload.Malformed }
+    else { append(data, first + 4, end, parts, contents, limit, minor) } };
+}
+
+private fn box_content(data: String, tag: String, first: Int, end: Int, parts: Parts, contents: String, limit: Int, minor: Int) -> Payload effects {}
+  decreases text.length(data) - first + 14;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (tag == "jxlc") {
+    match (parts) {
+      Awaiting => append(data, first, end, Parts.Done, contents, limit, minor),
+      Joining(counter) => Payload.Malformed,
+      Done => Payload.Malformed,
+    }
+  } else { if (tag == "jxlp") {
+      if (first + 4 > end) { Payload.Malformed }
+      else { match (parts) {
+          Awaiting => fragment(data, first, end, 0, contents, limit, minor, byteorder.decode_u32_be_at(data, first)),
+          Joining(counter) => fragment(data, first, end, counter, contents, limit, minor, byteorder.decode_u32_be_at(data, first)),
+          Done => Payload.Malformed,
+      } }
+    } else { if (tag == "ftyp" || tag == "JXL ") { Payload.Malformed }
+      else { scan(data, end, parts, contents, limit, minor) } } };
+}
+
+private fn scan(data: String, cursor: Int, parts: Parts, contents: String, limit: Int, minor: Int) -> Payload effects {}
+  decreases text.length(data) - cursor + 12;
+  requires 0 <= cursor && cursor <= text.length(data);
+{
+  return match (bmff.read(data, cursor, text.length(data))) {
+    Contents(tag, first, end) => box_content(data, tag, first, end, parts, contents, limit, minor),
+    End => match (parts) {
+      Done => Payload.Stream(contents),
+      Awaiting => Payload.Malformed,
+      Joining(counter) => Payload.Malformed,
+    },
+    Invalid => Payload.Malformed,
+  };
+}
+
+private fn compatible(data: String, first: Int, end: Int) -> Bool effects {}
+  decreases end - first;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (first + 4 > end) { false }
+  else { text.slice(data, first, first + 4) == "jxl " || compatible(data, first + 4, end) };
+}
+
+private fn begin(data: String, first: Int, end: Int, limit: Int, minor: Int) -> Payload effects {}
+  decreases text.length(data) + 13;
+  requires 0 <= first && first + 8 <= end && end <= text.length(data);
+{
+  return if (minor > 1) { Payload.Unsupported }
+  else { if (!compatible(data, first + 8, end)) { Payload.Malformed }
+    else { scan(data, end, Parts.Awaiting, "", limit, minor) } };
+}
+
+private fn file_type(data: String, first: Int, end: Int, limit: Int) -> Payload effects {}
+  decreases text.length(data) + 14;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (end - first < 12 || (end - first) % 4 != 0) { Payload.Malformed }
+  else { if (text.slice(data, first, first + 4) != "jxl ") { Payload.Malformed }
+    else { begin(data, first, end, limit, byteorder.decode_u32_be_at(data, first + 4)) } };
+}
+
+private fn container(data: String, limit: Int) -> Payload effects {}
+  decreases text.length(data) + 15;
+{
+  return if (text.length(data) < 12 || text.slice(data, 0, 12) != "\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a") { Payload.Malformed }
+  else { match (bmff.read(data, 12, text.length(data))) {
+      Contents(tag, first, end) => if (tag != "ftyp") { Payload.Malformed } else { file_type(data, first, end, limit) },
+      End => Payload.Malformed,
+      Invalid => Payload.Malformed,
+  } };
+}
+
+private fn wrapped(data: String, limit: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 50;
+{
+  return match (container(data, limit)) {
+    Stream(value) => dimensions(value),
+    Malformed => Result::<Image, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Image, Error>.Err(Error.Unsupported),
+    OutputLimit => Result::<Image, Error>.Err(Error.OutputLimit),
+  };
+}
+
+fn codestream(data: String, byte_limit: Int) -> Result<Image, Error> effects {}
+  requires byte_limit >= 0;
+{
+  return if (text.length(data) >= 2 && text.slice(data, 0, 2) == "\xff\x0a") {
+    if (text.length(data) > byte_limit) { Result::<Image, Error>.Err(Error.OutputLimit) }
+    else { dimensions(data) }
+  } else { wrapped(data, byte_limit) };
+}

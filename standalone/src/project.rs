@@ -317,6 +317,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     {
         names.insert("bmff");
     }
+    if names.contains("jxl") {
+        names.insert("bmff");
+        names.insert("zstd_bits");
+    }
     if names.contains("bmff") {
         names.insert("byteorder");
     }
@@ -530,6 +534,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jpeg_entropy" => Ok(include_bytes!("../../stdlib/jpeg_entropy.amber").as_slice()),
             "jpeg_headers" => Ok(include_bytes!("../../stdlib/jpeg_headers.amber").as_slice()),
             "jpeg_read_bits" => Ok(include_bytes!("../../stdlib/jpeg_read_bits.amber").as_slice()),
+            "jxl" => Ok(include_bytes!("../../stdlib/jxl.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),
             "hmac_sha256" => Ok(include_bytes!("../../stdlib/hmac_sha256.amber").as_slice()),
             "http" => Ok(include_bytes!("../../stdlib/http.amber").as_slice()),

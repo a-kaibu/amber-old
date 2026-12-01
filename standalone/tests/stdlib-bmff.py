@@ -99,6 +99,47 @@ def avif_tests(command):
     assert request(command, "image", box(b"ftyp", b"avis" + bytes(4)), len(coded)) == refused("Unsupported")
 
 
+def jxl_container(*contents, minor=0, brand=b"jxl "):
+    return box(b"JXL ", b"\x0d\x0a\x87\x0a") + box(b"ftyp", brand + uint(minor) + brand) + b"".join(contents)
+
+
+def jxl_parts(coded):
+    return box(b"jxlp", uint(0) + coded[:1]), box(b"jxlp", uint((1 << 31) + 1) + coded[1:])
+
+
+def jxl_tests(command):
+    # Raw libjxl fixtures exercise compact aspect ratio, compact explicit width,
+    # large-width selector and an image that uses the non-compact height field.
+    for name, width, height in (("ratio", 32, 24), ("explicit-small", 24, 32),
+                                ("long", 537, 7), ("odd", 19, 13)):
+        coded = (fixtures / (name + ".jxl")).read_bytes()
+        assert coded.startswith(b"\xff\x0a")
+        size = len(coded)
+        first, last = jxl_parts(coded)
+        catchall = box(b"uuid", bytes(16) + b"metadata")
+        endings = (coded, jxl_container(box(b"jxlc", coded, extended=True)),
+                   jxl_container(first, catchall, last), jxl_container(first, last, minor=1))
+        for data in endings:
+            w, h, stream = ok(request(command, "jpeg_xl", data, size), "Coded")
+            assert (w, h) == (width, height), (name, w, h)
+            assert binary(stream) == coded
+            assert request(command, "jpeg_xl", data, size - 1) == refused("OutputLimit")
+
+    coded = (fixtures / "ratio.jxl").read_bytes()
+    first, last = jxl_parts(coded)
+    size = len(coded)
+    assert request(command, "jpeg_xl", jxl_container(first), size) == refused("Malformed")
+    assert request(command, "jpeg_xl", jxl_container(first, first, last), size) == refused("Malformed")
+    assert request(command, "jpeg_xl", jxl_container(first, last, first), size) == refused("Malformed")
+    assert request(command, "jpeg_xl", jxl_container(first, box(b"jxlc", coded)), size) == refused("Malformed")
+    assert request(command, "jpeg_xl", jxl_container(last, first), size) == refused("Malformed")
+    assert request(command, "jpeg_xl", jxl_container(last, first, minor=1), size) == refused("Unsupported")
+    assert request(command, "jpeg_xl", jxl_container(first, last, minor=2), size) == refused("Unsupported")
+    assert request(command, "jpeg_xl", jxl_container(first, last, brand=b"avif"), size) == refused("Malformed")
+    assert request(command, "jpeg_xl", jxl_container(box(b"jxlc", coded))[:-1], size) == refused("Malformed")
+    assert request(command, "jpeg_xl", coded[:2], size) == refused("Malformed")
+
+
 def visual_entry(codec=b"avc1", reference=1):
     base = bytes(6) + uint(reference, size=2) + bytes(16) + uint(32, 24, size=2) + bytes(50)
     config_tag = {b"avc1": b"avcC", b"avc3": b"avcC", b"hvc1": b"hvcC", b"hev1": b"hvcC",
@@ -182,13 +223,19 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
   requires limit >= 0;
 {
   return avif.primary(input, limit);
+}
+
+fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
+  requires limit >= 0;
+{
+  return jxl.codestream(input, limit);
 }
 
 fn track(input: String, ordinal: Int) -> Result<mp4.Track, mp4.Error> effects {} {
@@ -210,6 +257,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
            "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix())
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         avif_tests(command)
+        jxl_tests(command)
         mp4_tests(command)
 
-print("Amber AVIF and MP4 coded bytes, metadata and media times match independent fixtures")
+print("Amber AVIF, JPEG XL and MP4 payloads and metadata match independent fixtures")
