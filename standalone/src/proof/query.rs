@@ -17,6 +17,7 @@ pub(super) mod text;
 
 const BRANCH_LIMIT: usize = 128;
 const ROW_LIMIT: usize = 1024;
+const ROW_LIMIT_ERROR: &str = "too many proof inequalities";
 const VARIABLE_LIMIT: usize = 1024;
 // A reconstructed vector can place a chain of pairs between two sequences of projections.
 const PARSE_DEPTH_LIMIT: usize = 1024;
@@ -241,18 +242,31 @@ pub fn read(input: &[u8]) -> Answer<Query> {
 }
 
 pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
-    read_linear::<false>(input)
+    normalize(input, names, true).or_else(|error| {
+        if error != ROW_LIMIT_ERROR {
+            return Err(error);
+        }
+        // Existing certificates refer to the original branch and row indices.
+        // Use a separate Boolean domain budget only when that path fails.
+        normalize(input, names, false).or(Err(error))
+    })
+}
+
+fn normalize(input: &[u8], names: &[&str], inline_boolean_bounds: bool) -> Answer<Query> {
+    let read = |reduced| read_reduced_with_finite_cases(reduced, false, inline_boolean_bounds);
+    let read_with_cases =
+        |reduced| read_reduced_with_finite_cases(reduced, true, inline_boolean_bounds);
+    read_linear::<false>(input, inline_boolean_bounds)
         .or_else(|_| {
             let reduced = reduce::lower(input, names, reduce::Mode::Plain)?;
             let has_byte_reads = reduced.text.has_reads();
-            read_reduced(reduced).or_else(|original| {
+            read(reduced).or_else(|original| {
                 if !has_byte_reads {
                     return Err(original);
                 }
                 // Keep the original rows for existing certificates. If their
                 // expansion fails, share each byte's range check across its uses.
-                read_reduced(reduce::lower(input, names, reduce::Mode::AliasByteReads)?)
-                    .or(Err(original))
+                read(reduce::lower(input, names, reduce::Mode::AliasByteReads)?).or(Err(original))
             })
         })
         .or_else(|original| {
@@ -262,13 +276,13 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
             // Preserve the normalized rows used by existing certificates.
             // Try bounds only when the original normalization hits a limit.
             reduce::lower(input, names, reduce::Mode::Bounds)
-                .and_then(read_reduced)
+                .and_then(read)
                 .or_else(|error| {
                     if !normalization_limit(&error) {
                         return Err(original);
                     }
                     reduce::lower(input, names, reduce::Mode::AffineTables)
-                        .and_then(read_reduced)
+                        .and_then(read)
                         .or(Err(original))
                 })
         })
@@ -280,7 +294,7 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 return Err(original);
             }
             reduce::lower(input, names, reduce::Mode::BoundedText)
-                .and_then(read_reduced)
+                .and_then(read)
                 .or(Err(original))
         })
         .or_else(|original| {
@@ -294,10 +308,9 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 return Err(original);
             }
             reduce::lower(input, names, reduce::Mode::SharedTerms)
-                .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                .and_then(read_with_cases)
                 .or_else(|_| {
-                    reduce::lower(input, names, reduce::Mode::FusedTables)
-                        .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                    reduce::lower(input, names, reduce::Mode::FusedTables).and_then(read_with_cases)
                 })
                 .or(Err(original))
         })
@@ -306,7 +319,7 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 return Err(original);
             }
             reduce::lower(input, names, reduce::Mode::MeasuredRelations)
-                .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                .and_then(read_with_cases)
                 .map(|mut query| {
                     query.independent_measured_results = true;
                     query
@@ -319,7 +332,7 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
             }
             // Preserve existing proof rows when their normalization succeeds.
             reduce::lower(input, names, reduce::Mode::Discriminants)
-                .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                .and_then(read_with_cases)
                 .or(Err(original))
         })
         .or_else(|original| {
@@ -329,7 +342,7 @@ pub(super) fn read_with_values(input: &[u8], names: &[&str]) -> Answer<Query> {
                 return Err(original);
             }
             reduce::lower(input, names, reduce::Mode::LengthBounds)
-                .and_then(|reduced| read_reduced_with_finite_cases(reduced, true))
+                .and_then(read_with_cases)
                 .or(Err(original))
         })
 }
@@ -357,18 +370,16 @@ fn branch_expansion_limit(error: &str) -> bool {
     )
 }
 
-fn read_reduced(reduced: reduce::Lowered) -> Answer<Query> {
-    read_reduced_with_finite_cases(reduced, false)
-}
-
 fn read_reduced_with_finite_cases(
     reduced: reduce::Lowered,
     try_finite_cases: bool,
+    inline_boolean_bounds: bool,
 ) -> Answer<Query> {
+    let compact = || read_linear::<true>(&reduced.bytes, inline_boolean_bounds);
     let linear = if reduced.compact {
-        read_linear::<true>(&reduced.bytes)
+        compact()
     } else {
-        read_linear::<false>(&reduced.bytes).or_else(|_| read_linear::<true>(&reduced.bytes))
+        read_linear::<false>(&reduced.bytes, inline_boolean_bounds).or_else(|_| compact())
     };
     let mut query = linear.or_else(|error| {
         if try_finite_cases && branch_expansion_limit(&error) {
@@ -393,10 +404,14 @@ fn read_reduced_with_finite_cases(
     Ok(query)
 }
 
-fn read_linear<const COMPACT: bool>(input: &[u8]) -> Answer<Query> {
+fn read_linear<const COMPACT: bool>(input: &[u8], inline_boolean_bounds: bool) -> Answer<Query> {
     let (variables, assertions) = parse_linear(input)?;
-    let branches =
-        expand_assertions::<COMPACT>(&variables, &assertions, initial_bounds(&variables))?;
+    let branches = if inline_boolean_bounds {
+        expand_assertions::<COMPACT>(&variables, &assertions, initial_bounds(&variables))?
+    } else {
+        let branches = expand_assertions::<COMPACT>(&variables, &assertions, Vec::new())?;
+        attach_boolean_bounds::<COMPACT>(branches, &variables)
+    };
     Ok(linear_query(variables, branches))
 }
 
@@ -481,6 +496,38 @@ fn initial_bounds(variables: &BTreeMap<String, Sort>) -> Branch {
         .collect()
 }
 
+fn attach_boolean_bounds<const COMPACT: bool>(
+    branches: Choices,
+    variables: &BTreeMap<String, Sort>,
+) -> Choices {
+    let mut bounded = BTreeSet::new();
+    for branch in branches {
+        // Unmentioned Boolean variables are free to take any Boolean value.
+        // Keep their declarations for model reconstruction.
+        let used: BTreeSet<_> = branch
+            .iter()
+            .flat_map(|row| row.coefficients.keys())
+            .collect();
+        let bounds = used
+            .into_iter()
+            .filter(|name| variables.get(*name) == Some(&Sort::Bool))
+            .flat_map(|name| [row(name, -1, 0), row(name, 1, 1)])
+            .collect::<Vec<_>>();
+        let rows = join_rows(branch.iter().chain(&bounds));
+        if !COMPACT || !inconsistent(&rows) {
+            bounded.insert(
+                rows.into_iter()
+                    .map(|(coefficients, bound)| Row {
+                        coefficients,
+                        bound,
+                    })
+                    .collect(),
+            );
+        }
+    }
+    bounded.into_iter().collect()
+}
+
 fn row(name: &str, coefficient: i32, bound: i32) -> Row {
     Row {
         coefficients: BTreeMap::from([(name.to_owned(), coefficient.into())]),
@@ -508,18 +555,8 @@ fn meet_pruned<const COMPACT: bool>(
     let mut combos = BTreeSet::new();
     for first in left {
         for second in right {
-            let mut row_limits = BTreeMap::new();
-            for row in first.iter().chain(second) {
-                row_limits
-                    .entry(row.coefficients.clone())
-                    .and_modify(|limit: &mut BigInt| {
-                        if row.bound < *limit {
-                            *limit = row.bound.clone();
-                        }
-                    })
-                    .or_insert_with(|| row.bound.clone());
-            }
-            check_limit(row_limits.len(), ROW_LIMIT, "too many proof inequalities")?;
+            let mut row_limits = join_rows(first.iter().chain(second));
+            check_limit(row_limits.len(), ROW_LIMIT, ROW_LIMIT_ERROR)?;
             if COMPACT {
                 if inconsistent(&row_limits) {
                     continue;
@@ -546,6 +583,27 @@ fn meet_pruned<const COMPACT: bool>(
         }
     }
     Ok(combos.into_iter().collect())
+}
+
+fn join_rows<'a>(
+    rows: impl IntoIterator<Item = &'a Row>,
+) -> BTreeMap<BTreeMap<String, BigInt>, BigInt> {
+    let mut limits = BTreeMap::new();
+    for Row {
+        coefficients,
+        bound,
+    } in rows
+    {
+        limits
+            .entry(coefficients.clone())
+            .and_modify(|limit: &mut BigInt| {
+                if bound < limit {
+                    *limit = bound.clone();
+                }
+            })
+            .or_insert_with(|| bound.clone());
+    }
+    limits
 }
 
 fn inconsistent(row_limits: &BTreeMap<BTreeMap<String, BigInt>, BigInt>) -> bool {
