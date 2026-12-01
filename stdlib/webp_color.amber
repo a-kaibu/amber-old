@@ -1,0 +1,75 @@
+module webp_color layer stdlib;
+
+enum Planes { Yuva(String, String, String, String) }
+enum Row { Samples(Planes, Int, Int, Int, Int) }
+
+private fn adjacent(position: Int, count: Int) -> Int effects {}
+  decreases 0;
+{
+  let other = position / 2 + (if (position % 2 == 0) { -1 } else { 1 });
+  return if (other < 0) { 0 } else { if (other >= count) { count - 1 } else { other } };
+}
+
+// Center-sited 4:2:0, with a 3:1 interpolation on each axis and replicated image edges.
+private fn chroma(data: String, base: Int, other_row: Int, near: Int, far: Int) -> Int effects {}
+  decreases 1;
+{
+  return (9 * webp_math.component(data, base + near) + 3 * webp_math.component(data, base + far)
+    + 3 * webp_math.component(data, other_row + near) + webp_math.component(data, other_row + far) + 8) / 16;
+}
+
+// BT.601 limited-range conversion with the rounding used by the WebP reference decoder.
+private fn channels(y: Int, u: Int, v: Int, a: Int) -> String effects {}
+  decreases 1;
+{
+  let luminance = 19077 * y / 256;
+  let red = vp8_predict.clip((luminance + 26149 * v / 256 - 14234) / 64);
+  let green = vp8_predict.clip((luminance - 6419 * u / 256 - 13320 * v / 256 + 8708) / 64);
+  let blue = vp8_predict.clip((luminance + 33050 * u / 256 - 17685) / 64);
+  return bytes.from_byte(red) + bytes.from_byte(green) + bytes.from_byte(blue) + bytes.from_byte(vp8_predict.clip(a));
+}
+
+private fn sample(planes: Planes, position: Int, near_row: Int, far_row: Int, near: Int, far: Int) -> String effects {}
+  decreases 2;
+{
+  return match (planes) {
+    Yuva(y, u, v, a) => channels(webp_math.component(y, position), chroma(u, near_row, far_row, near, far),
+      chroma(v, near_row, far_row, near, far), if (a == "") { 255 } else { webp_math.component(a, position) }),
+  };
+}
+
+private fn pixel(row: Row, x: Int) -> String effects {}
+  decreases 3;
+{
+  return match (row) {
+    Samples(planes, luma_start, chroma_start, adjacent_start, stride) =>
+    sample(planes, luma_start + x, chroma_start, adjacent_start, x / 2, adjacent(x, stride)),
+  };
+}
+
+private fn columns(row: Row, x: Int, count: Int) -> String effects {}
+  decreases count + 3;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { pixel(row, x) }
+  else { columns(row, x, half) + columns(row, x + half, count - half) };
+}
+
+private fn rows(planes: Planes, width: Int, height: Int, y: Int, count: Int) -> String effects {}
+  decreases count + 16387;
+  requires 1 <= width && width <= 16384 && count >= 1;
+{
+  let stride = (width + 1) / 2;
+  let half = count / 2;
+  return if (count == 1) { columns(Row.Samples(planes, webp_math.mul(y, width), webp_math.mul(y / 2, stride),
+        webp_math.mul(adjacent(y, (height + 1) / 2), stride), stride), 0, width) }
+  else { rows(planes, width, height, y, half) + rows(planes, width, height, y + half, count - half) };
+}
+
+fn rgba(y: String, u: String, v: String, a: String, width: Int, height: Int) -> String effects {}
+  decreases 32772;
+  requires 1 <= width && width <= 16384 && 1 <= height && height <= 16384;
+{
+  return rows(Planes.Yuva(y, u, v, a), width, height, 0, height);
+}

@@ -1,0 +1,132 @@
+module webp_alpha layer stdlib;
+
+enum Row { Input(String, Int, String, Int) }
+enum Part { Restored(String, Int) }
+enum Rows { Restored(String, String) }
+
+private fn green(data: String, position: Int, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { bytes.from_byte(vp8_predict.clip(webp_math.component(data, 4 * position + 1))) }
+  else { green(data, position, half) + green(data, position + half, count - half) };
+}
+
+private fn predictor(above: String, left: Int, x: Int, filter: Int) -> Int effects {}
+  decreases 1;
+{
+  let top = webp_math.component(above, x);
+  return if (x == 0) { top }
+  else { if (filter == 1 || above == "") { left }
+    else { if (filter == 2) { top } else { vp8_predict.clip(left + top - webp_math.component(above, x - 1)) } } };
+}
+
+private fn byte(row: Row, x: Int, left: Int) -> Part effects {}
+  decreases 2;
+{
+  return match (row) {
+    Input(data, first, above, filter) => restored((webp_math.component(data, first + x) + predictor(above, left, x, filter)) % 256),
+  };
+}
+
+private fn restored(value: Index<256>) -> Part effects {}
+  decreases 0;
+{
+  return Part.Restored(bytes.from_byte(value), value);
+}
+
+private fn merge_columns(prefix: String, next: Part) -> Part effects {}
+  decreases 0;
+{
+  return match (next) { Restored(suffix, last) => Part.Restored(prefix + suffix, last) };
+}
+
+private fn more_columns(row: Row, x: Int, count: Int, first: Part) -> Part effects {}
+  decreases 2 * count + 4;
+  requires 1 <= count && count <= 16384;
+{
+  return match (first) { Restored(prefix, last) => merge_columns(prefix, columns(row, x, count, last)) };
+}
+
+private fn columns(row: Row, x: Int, count: Int, left: Int) -> Part effects {}
+  decreases 2 * count + 3;
+  requires 1 <= count && count <= 16384;
+{
+  let half = count / 2;
+  return if (count == 1) { byte(row, x, left) }
+  else { more_columns(row, x + half, count - half, columns(row, x, half, left)) };
+}
+
+private fn line(part: Part) -> Rows effects {}
+  decreases 0;
+{
+  return match (part) { Restored(data, last) => Rows.Restored(data, data) };
+}
+
+private fn merge_rows(prefix: String, next: Rows) -> Rows effects {}
+  decreases 0;
+{
+  return match (next) { Restored(suffix, last) => Rows.Restored(prefix + suffix, last) };
+}
+
+private fn more_rows(data: String, width: Int, first: Int, count: Int, filter: Int, previous: Rows) -> Rows effects {}
+  decreases 2 * count + 32773;
+  requires 1 <= width && width <= 16384 && 1 <= count && count <= 16384;
+{
+  return match (previous) {
+    Restored(prefix, above) => merge_rows(prefix, rows(data, width, first, count, filter, above)),
+  };
+}
+
+private fn rows(data: String, width: Int, first: Int, count: Int, filter: Int, above: String) -> Rows effects {}
+  decreases 2 * count + 32772;
+  requires 1 <= width && width <= 16384 && 1 <= count && count <= 16384;
+{
+  let half = count / 2;
+  return if (count == 1) { line(columns(Row.Input(data, webp_math.mul(first, width), above, filter), 0, width, 0)) }
+  else { more_rows(data, width, first + half, count - half, filter, rows(data, width, first, half, filter, above)) };
+}
+
+private fn unfiltered(data: String, width: Int, height: Int, filter: Int) -> Option<String> effects {}
+  decreases 65541;
+  requires 1 <= width && width <= 16384 && 1 <= height && height <= 16384;
+{
+  return if (filter == 0) { Option::<String>.Some(data) }
+  else { match (rows(data, width, 0, height, filter, "")) { Restored(pixels, last) => Option::<String>.Some(pixels) } };
+}
+
+private fn decompressed(image: webp_entropy.Image, width: Int, height: Int, count: Int, filter: Int) -> Option<String> effects {}
+  decreases 268435458;
+  requires 1 <= width && width <= 16384 && 1 <= height && height <= 16384;
+  requires 1 <= count && count <= 268435456;
+{
+  return match (image) {
+    Malformed => Option::<String>.None,
+    Pixels(bgra, end) => if (text.length(bgra) != 4 * count) { Option::<String>.None }
+    else { unfiltered(green(bgra, 0, count), width, height, filter) },
+  };
+}
+
+private fn payload(data: String, width: Int, height: Int, count: Int, header: Int) -> Option<String> effects {}
+  decreases 10000000098;
+  requires 1 <= width && width <= 16384 && 1 <= height && height <= 16384;
+  requires 1 <= count && count <= 268435456 && text.length(data) >= 2;
+{
+  let method = header % 4;
+  let filter = header / 4 % 4;
+  return if (header >= 32 || method > 1) { Option::<String>.None }
+  else { if (method == 0) {
+      if (text.length(data) != count + 1) { Option::<String>.None }
+      else { unfiltered(text.slice(data, 1, text.length(data)), width, height, filter) }
+    } else { decompressed(webp_stream.transforms(data, 8, width, height, 0, 4), width, height, count, filter) } };
+}
+
+fn decode(data: String, width: Int, height: Int) -> Option<String> effects {}
+  decreases 10000000099;
+  requires 1 <= width && width <= 16384 && 1 <= height && height <= 16384;
+{
+  let count = webp_math.mul(width, height);
+  return if (text.length(data) < 2 || count < 1 || count > 268435456) { Option::<String>.None }
+  else { payload(data, width, height, count, text.byte(data, 0)) };
+}

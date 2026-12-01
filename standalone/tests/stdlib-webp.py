@@ -14,6 +14,7 @@ windows = sys.platform == "win32"
 target = "x86_64-windows" if windows else "x86_64-linux"
 environment = {**os.environ, "PATH": ""}
 fixtures = Path(__file__).resolve().with_name("webp-fixtures")
+vp8_fixtures = fixtures.with_name("vp8-fixtures")
 
 # The files were encoded independently by ImageMagick's WebP delegate. The
 # hashes refer to the row-major RGBA that ImageMagick recovered from them.
@@ -24,6 +25,17 @@ samples = [
     ("noise", 37, 19, "c10ab2607e74b33ee6bc9d441bfd6edd413e72d6553a594caf9a3aa8f53b44b5"),
     ("repeat", 47, 31, "b793ab934035450a5d7d1d301b422a2b5a2477986f6c3f62b323bc3454f2986c"),
     ("blocks", 128, 96, "045d0a3315a4ff1b8cf8004b30f6516dae52428b7be9aa9d7ce0cf633caa97e0"),
+]
+
+# libwebp's WebPDecodeRGBA, including filtered chroma and straight alpha.
+lossy_samples = [
+    (vp8_fixtures / "odd.webp", 31, 19, "5b9210569c9878113a2a6e1aad01a9a9e499a4a08adfdc0307e13ce795881e50"),
+    (vp8_fixtures / "alpha.webp", 29, 21, "2220cca243eec6287252163c6eaabceef9b72ce69bb03feef17a785bd2afed28"),
+    (fixtures / "vp8-1x1.webp", 1, 1, "ea8485fd83e52e9e6c5316bb75aae2dbb5c10dcb3694c9d113b3c1b5ae443bdc"),
+    (fixtures / "vp8-1x9.webp", 1, 9, "f229747539df647fd5121b6fc3846f115f7ee9453271a0c5f569734c702465ac"),
+    (fixtures / "vp8-8x1.webp", 8, 1, "720dfe26e232e341c30433e2109aecd190fff5318f8b7ebb5b44a137f0b118d3"),
+    (fixtures / "vp8-18x12.webp", 18, 12, "e879c90a46f8fabf4ea920943b62d59233662edec764a7b21d3beb140f5fe840"),
+    (fixtures / "vp8-alpha-gradient.webp", 31, 19, "d25151b06cd309f63cd37173c93e5468302686c4ce86e6294ed10569c84d8878"),
 ]
 
 
@@ -144,6 +156,63 @@ def transformed_image():
     return riff(chunk(b"VP8L", b"\x2f" + header + bits.finish())), bytes((67, 20, 42, 0)) * 2
 
 
+def alpha_deltas(alpha, width, height, mode):
+    for y in range(height):
+        for x in range(width):
+            i = y * width + x
+            above = alpha[i - width] if y else 0
+            left = alpha[i - 1] if x else above
+            if mode == 0:
+                prediction = 0
+            elif mode == 1 or y == 0:
+                prediction = left
+            elif mode == 2 or x == 0:
+                prediction = above
+            else:
+                prediction = min(255, max(0, left + above - alpha[i - width - 1]))
+            yield (alpha[i] - prediction) % 256
+
+
+def verify_lossy(host):
+    for path, width, height, digest in lossy_samples:
+        picture = path.read_bytes()
+        pixels = rgba(decode(host, picture, width * height), width, height)
+        assert sha256(pixels).hexdigest() == digest, path.name
+        assert decode(host, picture, width * height - 1) == refused("OutputLimit"), path.name
+
+    opaque = (vp8_fixtures / "odd.webp").read_bytes()
+    width, height = 31, 19
+    count = width * height
+    color = opaque[12:]
+    canvas = b"\x10\0\0\0" + (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
+    header = chunk(b"VP8X", canvas)
+    alpha = bytes((37 * x + 79 * y + 53 * (x * y % 5)) % 256 for y in range(height) for x in range(width))
+    pixels = bytearray(rgba(decode(host, opaque, count), width, height))
+    assert pixels[3::4] == b"\xff" * count
+    pixels[3::4] = alpha
+    for mode in range(4):
+        deltas = bytes(alpha_deltas(alpha, width, height, mode))
+        preprocessed = 16 if mode == 3 else 0
+        payload = bytes([4 * mode + preprocessed]) + deltas
+        picture = riff(header, chunk(b"ALPH", payload), color)
+        assert rgba(decode(host, picture, count), width, height) == pixels, mode
+
+    alphas = chunk(b"ALPH", b"\0" + alpha)
+    assert decode(host, riff(alphas, color), count) == refused("Malformed")
+    assert decode(host, riff(header, color, alphas), count) == refused("Malformed")
+    assert decode(host, riff(header, alphas, alphas, color), count) == refused("Malformed")
+    assert decode(host, riff(header, alphas, (fixtures / "solid.webp").read_bytes()[12:]), count) == refused("Malformed")
+    assert decode(host, riff(header, alphas, color, color), count) == refused("Malformed")
+    assert decode(host, riff(chunk(b"VP8X", canvas[:4] + b"\x1f" + canvas[5:]), alphas, color), count) == refused("Malformed")
+    for payload in (b"", b"\0", b"\0" + alpha[:-1], b"\0" + alpha + b"\0", b"\x01\xff", b"\x02" + alpha):
+        assert decode(host, riff(header, chunk(b"ALPH", payload), color), count) == refused("Malformed")
+    size = int.from_bytes(color[4:8], "little")
+    payload = color[8:8 + size]
+    interframe = bytes([payload[0] | 1]) + payload[1:]
+    assert decode(host, riff(chunk(b"VP8 ", interframe)), count) == refused("Unsupported")
+    assert decode(host, riff(chunk(b"VP8 ", payload[:3] + b"\x00\x00\x00" + payload[6:])), count) == refused("Malformed")
+
+
 def exercise(host):
     for name, width, height, digest in samples:
         picture = (fixtures / (name + ".webp")).read_bytes()
@@ -165,12 +234,13 @@ def exercise(host):
     assert decode(host, riff(chunk(b"JUNK", b"x", pad=1), chunks), 21) == refused("Malformed")
     assert decode(host, riff(chunks, chunks), 21) == refused("Malformed")
     assert decode(host, solid[:-1], 21) == refused("Malformed")
-    assert decode(host, riff(chunk(b"VP8 ", b"lossy")), 21) == refused("Unsupported")
+    assert decode(host, riff(chunk(b"VP8 ", b"short")), 21) == refused("Malformed")
     assert decode(host, riff(chunk(b"VP8X", bytes([2]) + canvas[1:]), chunks), 21) == refused("Unsupported")
     noise = (fixtures / "noise.webp").read_bytes()
     length = int.from_bytes(noise[16:20], "little")
     assert noise[12:16] == b"VP8L" and length > 16
     assert decode(host, riff(chunk(b"VP8L", noise[20:20 + length - 8])), 37 * 19) == refused("Malformed")
+    verify_lossy(host)
 
 
 with tempfile.TemporaryDirectory(prefix="stdlib-webp-", dir="build") as scratch:
@@ -195,4 +265,4 @@ fn decode(input: String, limit: Int) -> Result<webp.Image, webp.Error> effects {
     exercise([str(machine)])
     exercise([wasmtime, "run", "--dir", ".", str(guest)])
 
-print("Amber VP8L matches external RGBA and handles spatial groups and the full color-cache alphabet")
+print("Amber VP8 and VP8L WebP match reference RGBA, including compressed and filtered alpha")

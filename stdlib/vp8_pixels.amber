@@ -242,3 +242,10 @@ fn decode(data: String, pixel_limit: Int) -> Result<Image, vp8_blocks.Error> eff
 {
   return image(data, pixel_limit, true);
 }
+
+fn from_header(data: String, header: vp8.Keyframe, pixel_limit: Int) -> Result<Image, vp8_blocks.Error> effects {}
+  decreases 18445;
+  requires pixel_limit >= 0;
+{
+  return keyframe(data, header, pixel_limit, true);
+}
