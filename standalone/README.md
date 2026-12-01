@@ -466,6 +466,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `zstd_fse` は確率分布ヘッダーを読み、状態ごとのシンボル、消費ビット数、次の状態の基準値を持つ FSE 復号表を生成します。`step` は表と後方ビット列からシンボル、次の状態、次のビット位置を返します。入力の欠落やシンボル数・精度の上限超過は `None` です。 [RFC 8878 §4.1](https://www.rfc-editor.org/rfc/rfc8878.html#section-4.1)
 
+`stdlib` で `dns` を選ぶと、DNS のワイヤー形式を読み書きできます。`dns.dotted_name` はドット区切りのラベルを未圧縮の名前に変換し、`dns.query` はその名前から質問を1件含むメッセージを生成します。`header` は ID・フラグ・件数、`message` は検証したメッセージの各レコード区分の開始位置を返します。`question_at` と `record_at` は指定位置から1件読み、`name_at` と `name_data` は圧縮名を展開します。展開結果には長さ付きラベルと終端のゼロを含めます。`name_data` は NS・CNAME・PTR のデータ範囲を検査します。 [RFC 1035 §4.1](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.1)
+
 `collections` は `Vector<T, 2>` の `first`、`second`、`swap` と、整数を昇順に並べる `ordered_pair` を提供します。型引数とベクターの境界は呼び出し時に検証します。
 
 `metrics` は `counter_add` で非負の任意精度カウンターを加算します。`histogram(lower, upper)` は `lower < upper` を満たす2つの境界で、`lower` 未満、`lower` 以上 `upper` 未満、`upper` 以上の3区間を作ります。`observe` は観測値が属する区間だけを1増やし、`count` は全区間の合計を返します。`merge` は同じ境界を持つヒストグラムの区間ごとの件数を加算し、境界が異なる場合は `None` を返します。集計は純粋関数で、観測値と集計値を呼び出し元が管理します。

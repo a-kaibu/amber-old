@@ -1,0 +1,256 @@
+module dns layer stdlib;
+
+enum Header { Fields(Index<65536>, Index<65536>, Index<65536>, Index<65536>, Index<65536>, Index<65536>) }
+enum Name { Expanded(String, Int) }
+enum Question { Item(String, Index<65536>, Index<65536>, Int) }
+enum Record { Data(String, Index<65536>, Index<65536>, Index<4294967296>, Int, Int) }
+enum Message { Sections(Header, Int, Int, Int) }
+
+fn header(data: String) -> Option<Header> effects {}
+  decreases 1;
+{
+  return if (text.length(data) < 12) { Option::<Header>.None }
+  else { Option::<Header>.Some(Header.Fields(
+        byteorder.decode_u16_be_at(data, 0), byteorder.decode_u16_be_at(data, 2),
+        byteorder.decode_u16_be_at(data, 4), byteorder.decode_u16_be_at(data, 6),
+        byteorder.decode_u16_be_at(data, 8), byteorder.decode_u16_be_at(data, 10))) };
+}
+
+private fn labels(data: String, cursor: Int, ceiling: Int, end: Int, wire: String, room: Int, compressed: Bool)
+-> Option<Name> effects {}
+  decreases ceiling + room;
+  requires 0 <= cursor && cursor <= ceiling && ceiling <= text.length(data);
+  requires room >= 0;
+{
+  let tag = text.byte(data, cursor);
+  let next = cursor + 1 + tag;
+  let target = (tag - 192) * 256 + text.byte(data, cursor + 1);
+  return if (cursor == ceiling) { Option::<Name>.None }
+  else { if (tag == 0) {
+      Option::<Name>.Some(Name.Expanded(wire + "\x00", if (end < 0) { cursor + 1 } else { end }))
+    } else {
+      if (0 < tag && tag <= 63 && next <= ceiling && tag + 1 <= room) {
+        labels(data, next, ceiling, end, wire + text.slice(data, cursor, next), room - tag - 1, compressed)
+      } else {
+        // The expanded suffix must end before the pointer that referred to it.
+        if (compressed && tag >= 192 && cursor + 2 <= ceiling && 12 <= target && target < cursor) {
+          labels(data, target, cursor, if (end < 0) { cursor + 2 } else { end }, wire, room, true)
+        } else { Option::<Name>.None }
+      }
+  } };
+}
+
+fn name_at(data: String, first: Int, limit: Int) -> Option<Name> effects {}
+  decreases text.length(data) + 255;
+  ensures match (result) {
+  Some(name) => match (name) { Expanded(value, next) =>
+    0 <= first && first < next && next <= limit && limit <= text.length(data)
+    && 1 <= text.length(value) && text.length(value) <= 255, },
+  None => true,
+};
+{
+  return if (first < 0 || first >= limit || limit > text.length(data)) { Option::<Name>.None }
+  else { match (labels(data, first, limit, -1, "", 254, true)) {
+      Some(name) => match (name) { Expanded(value, next) =>
+        if (first < next && next <= limit && 1 <= text.length(value) && text.length(value) <= 255) {
+          Option::<Name>.Some(name)
+        } else { Option::<Name>.None }, },
+      None => Option::<Name>.None,
+  } };
+}
+
+fn question_at(data: String, first: Int) -> Option<Question> effects {}
+  decreases text.length(data) + 256;
+  ensures match (result) {
+  Some(item) => match (item) { Item(wire, kind, class, end) =>
+    0 <= first && first + 5 <= end && end <= text.length(data), },
+  None => true,
+};
+{
+  return match (name_at(data, first, text.length(data))) {
+    Some(name) => match (name) { Expanded(wire, next) =>
+      if (next + 4 <= text.length(data)) {
+        Option::<Question>.Some(Question.Item(wire, byteorder.decode_u16_be_at(data, next),
+            byteorder.decode_u16_be_at(data, next + 2), next + 4))
+      } else { Option::<Question>.None }, },
+    None => Option::<Question>.None,
+  };
+}
+
+fn record_at(data: String, first: Int) -> Option<Record> effects {}
+  decreases text.length(data) + 256;
+  ensures match (result) {
+  Some(record) => match (record) { Data(owner, kind, class, ttl, start, end) =>
+    0 <= first && first + 11 <= start && start <= end && end <= text.length(data), },
+  None => true,
+};
+{
+  return match (name_at(data, first, text.length(data))) {
+    Some(name) => match (name) { Expanded(owner, next) =>
+      if (next + 10 <= text.length(data)) { record_fields(data, owner, next) }
+      else { Option::<Record>.None }, },
+    None => Option::<Record>.None,
+  };
+}
+
+private fn record_fields(data: String, owner: String, next: Int) -> Option<Record> effects {}
+  decreases 1;
+  requires 0 <= next && next + 10 <= text.length(data);
+  ensures match (result) {
+  Some(record) => match (record) { Data(name, kind, class, ttl, start, end) =>
+    start == next + 10 && start <= end && end <= text.length(data), },
+  None => true,
+};
+{
+  let start = next + 10;
+  let end = start + byteorder.decode_u16_be_at(data, next + 8);
+  return if (end <= text.length(data)) {
+    Option::<Record>.Some(Record.Data(owner, byteorder.decode_u16_be_at(data, next),
+        byteorder.decode_u16_be_at(data, next + 2), bytes.decode_u32_be(text.slice(data, next + 4, next + 8)),
+        start, end))
+  } else { Option::<Record>.None };
+}
+
+private fn section_end(data: String, first: Int, count: Int, questions: Bool) -> Option<Int> effects {}
+  decreases text.length(data) + 257 + count;
+  requires 0 <= count && 0 <= first && first <= text.length(data);
+  ensures match (result) { Some(end) => first <= end && end <= text.length(data), None => true, };
+{
+  return if (count == 0) { Option::<Int>.Some(first) }
+  else { if (questions) {
+      match (question_at(data, first)) {
+        Some(item) => match (item) { Item(wire, kind, class, end) =>
+          section_end(data, end, count - 1, true), },
+        None => Option::<Int>.None,
+      }
+    } else { match (record_at(data, first)) {
+        Some(record) => match (record) { Data(owner, kind, class, ttl, start, end) =>
+          section_end(data, end, count - 1, false), },
+        None => Option::<Int>.None,
+  } } };
+}
+
+private fn additional_section(data: String, fields: Header, answers: Int, authority: Int,
+  additional: Int, count: Index<65536>) -> Option<Message> effects {}
+  decreases text.length(data) + 65793;
+  requires 0 <= additional && additional <= text.length(data);
+{
+  return match (section_end(data, additional, count, false)) {
+    Some(end) => if (end == text.length(data)) {
+      Option::<Message>.Some(Message.Sections(fields, answers, authority, additional))
+    } else { Option::<Message>.None },
+    None => Option::<Message>.None,
+  };
+}
+
+private fn authority_section(data: String, fields: Header, answers: Int, authority: Int,
+  count: Index<65536>, additional: Index<65536>) -> Option<Message> effects {}
+  decreases text.length(data) + 65794;
+  requires 0 <= authority && authority <= text.length(data);
+{
+  return match (section_end(data, authority, count, false)) {
+    Some(start) => additional_section(data, fields, answers, authority, start, additional),
+    None => Option::<Message>.None,
+  };
+}
+
+private fn answer_section(data: String, fields: Header, answers: Int, count: Index<65536>,
+  authority: Index<65536>, additional: Index<65536>) -> Option<Message> effects {}
+  decreases text.length(data) + 65795;
+  requires 0 <= answers && answers <= text.length(data);
+{
+  return match (section_end(data, answers, count, false)) {
+    Some(start) => authority_section(data, fields, answers, start, authority, additional),
+    None => Option::<Message>.None,
+  };
+}
+
+private fn question_section(data: String, fields: Header) -> Option<Message> effects {}
+  decreases text.length(data) + 65796;
+  requires 12 <= text.length(data);
+{
+  return match (fields) { Fields(id, flags, qd, an, ns, ar) =>
+    match (section_end(data, 12, qd, true)) {
+      Some(answers) => answer_section(data, fields, answers, an, ns, ar),
+      None => Option::<Message>.None,
+    }, };
+}
+
+fn message(data: String) -> Option<Message> effects {} {
+  return if (text.length(data) < 12 || text.length(data) > 65535) { Option::<Message>.None }
+  else { match (header(data)) {
+      Some(fields) => question_section(data, fields),
+      None => Option::<Message>.None,
+  } };
+}
+
+fn name_data(data: String, record: Record) -> Option<String> effects {}
+  decreases text.length(data) + 256;
+{
+  return match (record) { Data(owner, kind, class, ttl, start, end) =>
+    if (kind == 2 || kind == 5 || kind == 12) {
+      match (name_at(data, start, end)) {
+        Some(name) => match (name) { Expanded(value, next) =>
+          if (next == end) { Option::<String>.Some(value) } else { Option::<String>.None }, },
+        None => Option::<String>.None,
+      }
+    } else { Option::<String>.None }, };
+}
+
+private fn label_end(value: String, cursor: Int) -> Int effects {}
+  decreases text.length(value) - cursor;
+  requires 0 <= cursor && cursor <= text.length(value);
+  ensures cursor <= result && result <= text.length(value);
+{
+  return if (cursor == text.length(value) || text.byte(value, cursor) == 46) { cursor }
+  else { label_end(value, cursor + 1) };
+}
+
+private fn dotted_labels(value: String, cursor: Int, wire: String, room: Int) -> Option<String> effects {}
+  decreases text.length(value) - cursor + 1;
+  requires 0 <= cursor && cursor < text.length(value);
+  requires room >= 0;
+{
+  let end = label_end(value, cursor);
+  let size = end - cursor;
+  let next = if (0 < size && size <= 63 && size + 1 <= room) {
+    wire + bytes.from_byte(size) + text.slice(value, cursor, end)
+  } else { "" };
+  return if (size == 0 || size > 63 || size + 1 > room) { Option::<String>.None }
+  else { if (end + 1 >= text.length(value)) { Option::<String>.Some(next + "\x00") }
+    else { dotted_labels(value, end + 1, next, room - size - 1) } };
+}
+
+fn dotted_name(value: String) -> Option<String> effects {}
+  ensures match (result) { Some(name) => 1 <= text.length(name) && text.length(name) <= 255, None => true, };
+{
+  return if (value == ".") { Option::<String>.Some("\x00") }
+  else { if (text.length(value) == 0 || text.length(value) > 254) { Option::<String>.None }
+    else { match (dotted_labels(value, 0, "", 254)) {
+        Some(wire) => if (1 <= text.length(wire) && text.length(wire) <= 255) {
+          Option::<String>.Some(wire)
+        } else { Option::<String>.None },
+        None => Option::<String>.None,
+  } } };
+}
+
+fn query(id: Index<65536>, name: String, kind: Index<65536>, class: Index<65536>, recursive: Bool)
+-> Option<String> effects {}
+  decreases text.length(name) + 255;
+  ensures match (result) {
+  Some(packet) => text.length(packet) == text.length(name) + 16 && 17 <= text.length(packet)
+  && text.length(packet) <= 271,
+  None => true,
+};
+{
+  let flags = if (recursive) { "\x01\x00" } else { "\x00\x00" };
+  return if (text.length(name) == 0 || text.length(name) > 255) { Option::<String>.None }
+  else { match (labels(name, 0, text.length(name), -1, "", 254, false)) {
+      Some(checked) => match (checked) { Expanded(value, next) =>
+        if (next == text.length(name)) {
+          Option::<String>.Some(bytes.encode_u16_be(id) + flags + "\x00\x01\x00\x00\x00\x00\x00\x00"
+            + name + bytes.encode_u16_be(kind) + bytes.encode_u16_be(class))
+        } else { Option::<String>.None }, },
+      None => Option::<String>.None,
+  } };
+}
