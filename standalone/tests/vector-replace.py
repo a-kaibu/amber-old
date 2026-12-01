@@ -66,6 +66,15 @@ fn wide_refined(values: Vector<Index<10>, 256>, position: Index<256>,
   return Vector.replace_at(values, position, value);
 }
 
+fn wide_optional(values: Vector<Option<Int>, 256>, position: Index<256>,
+    value: Option<Int>) -> Vector<Option<Int>, 256> effects {} {
+  return Vector.replace_at(values, position, value);
+}
+
+fn wide_optional_at(values: Vector<Option<Int>, 256>, position: Index<256>) -> Option<Int> effects {} {
+  return at(values, position);
+}
+
 fn wide_concat(left: Vector<Int, 128>, right: Vector<Int, 128>) -> Vector<Int, 256> effects {} {
   return concat(left, right);
 }
@@ -154,6 +163,17 @@ with tempfile.TemporaryDirectory(prefix="vector-replace-", dir="build") as direc
         )
         digits[-1] = 10
         call(host, "wide_refined", tag("Items", *digits), 0, 9, error=b"E_PRECONDITION")
+        options = ["None"] * 256
+        original = tag("Some", -(2**100))
+        options[0] = original
+        replacement = tag("Some", 2**110 + 7)
+        initial = tag("Items", *options)
+        assert call(host, "wide_optional_at", initial, 0) == original
+        assert call(host, "wide_optional_at", initial, 255) == "None"
+        updated = call(host, "wide_optional", initial, 255, replacement)
+        assert updated == tag("Items", *options[:255], replacement)
+        assert call(host, "wide_optional", updated, 0, "None") == tag("Items", *options[1:], replacement)
+        call(host, "wide_optional", initial, 256, replacement, error=b"E_PRECONDITION")
 
     candidate = work / "equivalent.go"
     invoke(native, "emit-go", project, candidate)
@@ -167,6 +187,28 @@ with tempfile.TemporaryDirectory(prefix="vector-replace-", dir="build") as direc
         changed.write_text(go.replace(operation, f"amber.VectorReplaceAt(a_values, {position}, a_value)", 1),
                            encoding="utf-8")
         invoke(native, "validate-go", project, changed, "--strict", error=b"E_GO_EQUIVALENCE")
+
+    large = work / "large"
+    large.mkdir()
+    (large / "policy.json").write_text(
+        '{"layers":{"app":{"depends_on":[],"effects":[]}}}', encoding="utf-8"
+    )
+    (large / "edit.amber").write_text(
+        """module edit layer app;
+fn echo(values: Vector<Pair<Int, Pair<Int, Int>>, 256>) -> Vector<Pair<Int, Pair<Int, Int>>, 256> effects {} {
+  return values;
+}
+""", encoding="utf-8"
+    )
+    large_exe = work / ("large.exe" if windows else "large-command")
+    invoke(native, "build", large, "--aot", "--target", target, "-o", large_exe)
+    large_input = tag("Items", *(tag("Both", value, tag("Both", -value, 2**100)) for value in range(256)))
+    assert call([str(large_exe.resolve())], "echo", large_input) == large_input
+    for compiler, wasm_target in ((native, "wasm32-browser"), (wasi, "wasm32-wasip3")):
+        output = work / (wasm_target + ".wasm")
+        invoke(compiler, "build", large, "--aot", "--target", wasm_target, "-o", output,
+               error=b"E_AOT_WASM_SIGNATURE")
+        assert not output.exists()
 
     negative = work / "negative.amber"
     for case, error in (

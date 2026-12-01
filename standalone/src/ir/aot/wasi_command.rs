@@ -180,6 +180,7 @@ fn link(
     });
     let app_base = added.len();
     for (i, (&index, function)) in module.functions.iter().enumerate() {
+        wasm_code::check_signature(index, function)?;
         indexes.insert(index, function_base + app_base + i);
         function_type(&mut types, function.parameters, function.returns.len());
         uleb(&mut functions, type_count + app_base + i);

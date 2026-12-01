@@ -131,6 +131,7 @@ pub(super) fn wasm(
         bodies.extend(runtime.bodies.data);
     }
     for (number, (&source_index, function)) in module.functions.iter().enumerate() {
+        wasm_code::check_signature(source_index, function)?;
         function_indexes.insert(source_index, function_base + number);
         let arity = function.parameters;
         types.push(0x60); // function type

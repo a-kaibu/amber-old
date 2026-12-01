@@ -2,6 +2,18 @@ use super::{Answer, Builtin, Encoder, Value, numeric_tag, ssa, wide::Wide};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
+pub(super) fn check_signature(symbol: usize, function: &Function) -> Answer<()> {
+    const PORTABLE_WASM_WORDS: usize = 1000;
+    let results = function.returns.len();
+    if function.parameters > PORTABLE_WASM_WORDS || results > PORTABLE_WASM_WORDS {
+        return Err(format!(
+            "E_AOT_WASM_SIGNATURE: function {symbol} has {} parameter words and {results} result words; the portable Wasm limit is {PORTABLE_WASM_WORDS} per list",
+            function.parameters
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn emit(
     function: &Function,
     functions: &BTreeMap<usize, usize>,

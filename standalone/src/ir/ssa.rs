@@ -12,6 +12,8 @@ pub(super) type Id = usize;
 
 const INLINE_LEAF_LIMIT: usize = 16;
 const INLINE_FUNCTION_BUDGET: usize = 64;
+// The ARM64 command adapter addresses 16-byte result slots with scaled loads.
+const MAX_RECORD_SCALARS: usize = 2048;
 
 pub(super) struct Module {
     pub(super) entry: usize,
@@ -170,8 +172,8 @@ impl Records {
                 let mut shape = Vec::new();
                 for field in &program.symbols.fields[record] {
                     shape.extend(self.shape(program, field.kind, depth + 1)?);
-                    if shape.len() > 256 {
-                        return Err("AOT record exceeds 256 scalar fields".into());
+                    if shape.len() > MAX_RECORD_SCALARS {
+                        return Err(format!("AOT record exceeds {MAX_RECORD_SCALARS} scalar fields"));
                     }
                 }
                 self.shapes.insert(record, shape.clone());
