@@ -281,10 +281,31 @@ fn compare(
         )
         .map(|queries| (queries, used));
     }
-    let (original, expected, mut used) =
-        semantics::derive_trace(name, reference, amber, semantics::Dialect::Amber, induction)?;
-    let (candidate, proposed, used_by_go) =
-        semantics::derive_trace(name, reference, go, semantics::Dialect::Go, induction)?;
+    let terms = trace::Terms::default();
+    let (original, expected, mut used) = semantics::derive_trace(
+        name,
+        reference,
+        amber,
+        semantics::Dialect::Amber,
+        induction,
+        terms.clone(),
+    )?;
+    let (candidate, proposed, used_by_go) = semantics::derive_trace(
+        name,
+        reference,
+        go,
+        semantics::Dialect::Go,
+        induction,
+        terms.clone(),
+    )?;
+    // The compiler has already checked the source's safety. An identical
+    // check in Go follows from it unless the source interpretation assumed
+    // induction hypotheses, in which case we discharge that check below.
+    let candidate_safe = if candidate.safe == original.safe {
+        "true".into()
+    } else {
+        candidate.safe
+    };
     let original_safe = if used.functions.is_empty() {
         "true".into()
     } else {
@@ -297,8 +318,8 @@ fn compare(
     obligations(
         &reference.schema,
         function,
-        [same_trace, original_safe, candidate.safe, equality],
-        Some(&assumptions),
+        [same_trace, original_safe, candidate_safe, equality],
+        Some((&assumptions, &terms)),
         induction,
         &used,
     )
@@ -309,7 +330,7 @@ fn obligations<const N: usize>(
     schema: &str,
     function: &Function,
     conditions: [String; N],
-    environment: Option<&str>,
+    environment: Option<(&str, &trace::Terms)>,
     induction: &Induction,
     used: &Facts,
 ) -> Answer<Vec<String>> {
@@ -335,11 +356,14 @@ fn obligations<const N: usize>(
         )
         .map_err(|error| error.to_string())?;
     }
+    if let Some((_, terms)) = environment {
+        terms.append_to(&mut header);
+    }
     for contract in &used.contracts {
         writeln!(header, "(assert {contract})").map_err(|error| error.to_string())?;
     }
     let assumptions = &function.assumptions;
-    let environment = environment.unwrap_or("true");
+    let environment = environment.map_or("true", |(assumptions, _)| assumptions);
     // The ordered trace, call safety and return value each have to agree.
     // Check them separately so one large formula cannot mask a mismatch.
     Ok(conditions

@@ -441,6 +441,9 @@ impl<'a> Lowering<'a> {
                         let shape = self.data.shape(layout)?;
                         self.data_binding(name, &shape, depth + 1)
                     }
+                    Some(Declaration::Definition(formals, ..)) if formals.is_empty() => {
+                        self.application(name, Vec::new(), depth + 1)
+                    }
                     _ if self.data.variant(name).is_some() => {
                         self.construct(name, None, Vec::new())
                     }

@@ -430,6 +430,8 @@ jobs:
             exit 1
           fi
           grep -q E_GO_EQUIVALENCE build/schedule-error
+      - name: Prove Go equivalence for typed parallel results and lane locals
+        run: python3 standalone/tests/go-scheduled-values.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Run independent lanes concurrently with the same seeded trace
         run: |
           set -eu

@@ -3,8 +3,6 @@ use crate::ir::Answer;
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 
-const PAIR: &str = "\"Pair$<Bool,Bool>\"";
-
 pub(in crate::validate_go) enum LaneStep<'a> {
     Bind(&'a str, Option<Sort>, Expression<'a>),
     Return(Expression<'a>),
@@ -28,13 +26,13 @@ pub(super) fn amber_lane(body: &Json) -> Answer<Vec<LaneStep<'_>>> {
 impl<'a> Parser<'a, '_> {
     pub(super) fn parallel(&mut self, depth: usize) -> Answer<Expression<'a>> {
         self.take("(")?;
-        self.take(PAIR)?;
+        let kind = super::variants::label(self.token()?)?;
         self.take(",")?;
         let left = self.lane(depth + 1)?;
         self.take(",")?;
         let right = self.lane(depth + 1)?;
         self.take(")")?;
-        Ok(Expression::Parallel([left, right]))
+        Ok(Expression::Parallel(kind, [left, right]))
     }
 
     fn lane(&mut self, depth: usize) -> Answer<Vec<LaneStep<'a>>> {
@@ -56,7 +54,6 @@ impl<'a> Parser<'a, '_> {
                         | "nil"
                         | "panic"
                 )
-                || !matches!(kind, Sort::Int | Sort::Bool | Sort::String)
                 || variables.insert(name, kind).is_some()
             {
                 return Err("invalid or duplicate Go lane local".into());

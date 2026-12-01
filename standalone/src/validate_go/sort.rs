@@ -150,9 +150,12 @@ pub(super) fn index(sort: &Sort, types: &mut BTreeMap<String, Sort>) {
 pub(super) fn index_constructors(value: &Json, types: &mut BTreeMap<String, Sort>) {
     let Some(list) = value.as_array() else { return };
     if let [tag, layout, ..] = list.as_slice()
-        && tag
-            .as_str()
-            .is_some_and(|tag| matches!(tag, "typed-variant" | "typed-vector" | "typed-concat"))
+        && tag.as_str().is_some_and(|tag| {
+            matches!(
+                tag,
+                "typed-variant" | "typed-vector" | "typed-concat" | "typed-parallel"
+            )
+        })
         && let Ok(sort) = serde_json::from_value(layout.clone())
     {
         index(&sort, types);

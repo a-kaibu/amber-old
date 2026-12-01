@@ -105,6 +105,10 @@ fn parallel_result(ctx: Core, at: Token, lowered: ParallelBody) -> Term effects 
 }
 
 fn parallel_code(ctx: Core, kind: String, lanes_code: ParallelBody) -> String effects {} {
-    if ctx.portable { return ir_node("parallel", join_comma(ir_list(lanes_code.left.steps), ir_list(lanes_code.right.steps))); }
+    if (ctx.portable) {
+        let steps = join_comma(ir_list(lanes_code.left.steps), ir_list(lanes_code.right.steps));
+        if (ctx.trace) { return ir_node("typed-parallel", join_comma(translation_layout(ctx, kind), steps)); }
+        return ir_node("parallel", steps);
+    }
     return three(pair("amber_sim.Parallel(", text.quote(index_representation(kind))), ", ", three(lane_code(lanes_code.left), ", ", pair(lane_code(lanes_code.right), ")")));
 }

@@ -21,7 +21,7 @@ pub(super) enum Expression<'a> {
     VectorAt([Box<Expression<'a>>; 2], Option<Sort>),
     VectorReplaceAt([Box<Expression<'a>>; 3]),
     VectorConcat(String, [Box<Expression<'a>>; 2]),
-    Parallel([Vec<LaneStep<'a>>; 2]),
+    Parallel(String, [Vec<LaneStep<'a>>; 2]),
     VariantTest(&'a str, String, String),
     VariantField(&'a str, usize, Sort),
     Match(Box<Expression<'a>>, Vec<Arm<'a>>),
@@ -110,9 +110,14 @@ fn amber_expression(value: &Json) -> Answer<Expression<'_>> {
         ("effect", [name, values @ ..]) => {
             Expression::Effect(Effect::amber(string(name)?)?, amber_arguments(values)?)
         }
-        ("parallel", [left, right]) => {
-            Expression::Parallel([schedule::amber_lane(left)?, schedule::amber_lane(right)?])
-        }
+        ("typed-parallel", [layout, left, right]) => Expression::Parallel(
+            string(&layout["kind"])?.to_owned(),
+            [schedule::amber_lane(left)?, schedule::amber_lane(right)?],
+        ),
+        ("parallel", [left, right]) => Expression::Parallel(
+            "Pair$<Bool,Bool>".into(),
+            [schedule::amber_lane(left)?, schedule::amber_lane(right)?],
+        ),
         ("match" | "match-vector", [subject, arms]) => variants::amber_match(subject, arms)?,
         ("typed-variant", [layout, tag, fields @ ..]) => {
             variants::amber_construct(layout, string(tag)?, fields)?

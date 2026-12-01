@@ -16,11 +16,14 @@ struct Lane<'a> {
 struct State<'a> {
     lanes: [Lane<'a>; 2],
     safe: String,
+    sort: &'a Sort,
+    fields: &'a [Sort; 2],
 }
 
 impl<'a> Candidate<'a> {
     pub(super) fn parallel(
         &mut self,
+        kind: &str,
         code: &[Vec<LaneStep<'a>>; 2],
         scope: &Scope<'a>,
         depth: usize,
@@ -28,6 +31,18 @@ impl<'a> Candidate<'a> {
         if !self.capabilities.contains(&Capability::Schedule) || scope.contains_key("any") {
             return Err("parallel Go expression needs the Schedule context".into());
         }
+        let sort = self
+            .oracle
+            .types
+            .get(kind)
+            .ok_or("unknown parallel result type")?;
+        let fields = sort
+            .datatype()
+            .filter(|layout| layout.kind.starts_with("Pair$<"))
+            .and_then(|layout| layout.variants.get("Both"))
+            .filter(|case| case.symbol == "amber_both")
+            .and_then(|case| <&[Sort; 2]>::try_from(case.fields.as_slice()).ok())
+            .ok_or("parallel result must be a pair")?;
         if code.iter().map(Vec::len).sum::<usize>() > MAX_STEPS {
             return Err("Go parallel group exceeds the step limit".into());
         }
@@ -53,6 +68,8 @@ impl<'a> Candidate<'a> {
                 result: None,
             }),
             safe: "true".into(),
+            sort,
+            fields,
         };
         self.interleave(code, &group, state, depth)
     }
@@ -68,7 +85,7 @@ impl<'a> Candidate<'a> {
         if let (Some(left), Some(right)) = (&left.result, &right.result) {
             return Value::bounded(
                 format!("(amber_both {} {})", left.term, right.term),
-                Sort::PairBool,
+                state.sort.clone(),
                 state.safe,
             );
         }
@@ -93,7 +110,7 @@ impl<'a> Candidate<'a> {
                 )?;
                 Value::bounded(
                     choose(&choice, &left.term, &right.term),
-                    Sort::PairBool,
+                    left.sort,
                     choose(&choice, &left.safe, &right.safe),
                 )
             }
@@ -130,8 +147,8 @@ impl<'a> Candidate<'a> {
             }
             LaneStep::Return(expression) => {
                 let value = self.expression(expression, &lane.scope, depth)?;
-                if value.sort != Sort::Bool {
-                    return Err("checked Go parallel lanes must return Bool".into());
+                if value.sort != state.fields[use_lane] {
+                    return Err("Go lane return type differs from its parallel pair field".into());
                 }
                 lane.result = Some(Value::atom(&value.term, value.sort.clone()));
                 value

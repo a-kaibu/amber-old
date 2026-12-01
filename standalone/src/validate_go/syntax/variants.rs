@@ -138,7 +138,7 @@ impl<'a> Parser<'a, '_> {
     }
 }
 
-fn label(token: &str) -> Answer<String> {
+pub(super) fn label(token: &str) -> Answer<String> {
     String::from_utf8(lex::string_literal(token)?)
         .map_err(|_| "Go variant label is not UTF-8".into())
 }

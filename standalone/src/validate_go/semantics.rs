@@ -1,5 +1,5 @@
 use super::syntax::{Block, Expression, Statement};
-use super::trace::{Capability, INITIAL_STORAGE, Trace, choose, implies};
+use super::trace::{Capability, INITIAL_STORAGE, Terms, Trace, choose, implies};
 use super::{Function, Measure, Oracle, Sort, induction, lex};
 use crate::ir::Answer;
 use crate::proof;
@@ -63,7 +63,7 @@ pub(super) fn derive<'a>(
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     induction: &'a induction::Induction,
 ) -> Answer<(Value, induction::Facts)> {
-    interpret(name, oracle, bodies, Dialect::Go, false, induction)
+    interpret(name, oracle, bodies, Dialect::Go, None, induction)
         .map(|(value, _, used)| (value, used))
 }
 
@@ -79,8 +79,9 @@ pub(super) fn derive_trace<'a>(
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     dialect: Dialect,
     induction: &'a induction::Induction,
+    terms: Terms,
 ) -> Answer<(Value, Trace, induction::Facts)> {
-    let (value, trace, used) = interpret(name, oracle, bodies, dialect, true, induction)?;
+    let (value, trace, used) = interpret(name, oracle, bodies, dialect, Some(terms), induction)?;
     Ok((value, trace.expect("trace was enabled"), used))
 }
 
@@ -89,7 +90,7 @@ fn interpret<'a>(
     oracle: &'a Oracle,
     bodies: &'a BTreeMap<&'a str, Block<'a>>,
     dialect: Dialect,
-    record_trace: bool,
+    terms: Option<Terms>,
     induction: &'a induction::Induction,
 ) -> Answer<(Value, Option<Trace>, induction::Facts)> {
     let mut candidate = Candidate {
@@ -104,7 +105,7 @@ fn interpret<'a>(
         used: induction::Facts::default(),
     };
     let function = candidate.function(name)?;
-    candidate.trace = record_trace.then(|| Trace::new(function.fault_safe.unwrap_or(true)));
+    candidate.trace = terms.map(|terms| Trace::new(function.fault_safe.unwrap_or(true), terms));
     let args = function
         .parameters
         .iter()
@@ -307,7 +308,7 @@ impl<'a> Candidate<'a> {
             .fuel
             .checked_sub(1)
             .ok_or("Go candidate proof evaluation exceeded the expression budget")?;
-        match expression {
+        let value = match expression {
             Expression::Name(name) => {
                 if let Some(binding) = scope.get(name) {
                     binding.used.set(true);
@@ -412,7 +413,7 @@ impl<'a> Candidate<'a> {
                     .ok_or("unknown Go concatenation result type")?;
                 vectors::concat(left, right, sort)
             }
-            Expression::Parallel(lanes) => self.parallel(lanes, scope, depth),
+            Expression::Parallel(kind, lanes) => self.parallel(kind, lanes, scope, depth),
             Expression::VariantTest(name, kind, tag) => {
                 self.variant_test(name, kind, tag, scope, depth)
             }
@@ -490,7 +491,17 @@ impl<'a> Candidate<'a> {
                 }
                 Value::bounded(value.term, value.sort, and(safety, value.safe))
             }
-        }
+        }?;
+        self.share_value(value)
+    }
+
+    fn share_value(&self, value: Value) -> Answer<Value> {
+        let Some(trace) = &self.trace else {
+            return Ok(value);
+        };
+        let term = trace.terms().share(value.sort.smt(), value.term)?;
+        let safe = trace.terms().share("Bool", value.safe)?;
+        Value::bounded(term, value.sort, safe)
     }
 
     fn context_argument<'b>(
