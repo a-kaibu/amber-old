@@ -1,4 +1,4 @@
-use super::{Answer, Encoder, sleb, ssa, uleb, wasm_code};
+use super::{Answer, Encoder, sleb, ssa, tail::argument_words, uleb, wasm_code};
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use crate::proof::STATUS_COMMAND;
 use crate::wasm_format::{section, unsigned};
@@ -196,6 +196,7 @@ fn link(
             first_function: function_base + added.len(),
             push,
             pop: push + 1,
+            module,
         })
     } else {
         None
@@ -210,9 +211,14 @@ fn link(
         }
         uleb(&mut functions, type_count + app_base + i);
     }
-    for function in module.functions.values() {
+    for (&index, function) in &module.functions {
         added.push(wasm_code::emit(
-            function, &indexes, &mut None, failure, frames, encoder,
+            (index, function),
+            &indexes,
+            &mut None,
+            failure,
+            frames,
+            encoder,
         )?);
     }
 
@@ -239,6 +245,7 @@ fn link(
                     global_count,
                     function,
                     wasm_code::frame_bytes(entry.parameters)?,
+                    wasm_code::frame_bytes(argument_words(module, module.entry, entry.parameters))?,
                     frames,
                 )
             } else {
@@ -328,7 +335,8 @@ fn invoke_indirect(
     global: usize,
     function: usize,
     argument_bytes: u32,
-    frames: wasm_code::Frames,
+    capacity_bytes: u32,
+    frames: wasm_code::Frames<'_>,
 ) -> Vec<u8> {
     // Locals 3 and 4 store the previous context and the input frame.
     let mut body = vec![2, 1, 0x7f, 1, 0x7e, 0x23];
@@ -336,7 +344,7 @@ fn invoke_indirect(
     body.extend([0x21, 3, 0x20, 2, 0x24]);
     uleb(&mut body, global);
     body.push(0x42);
-    sleb(&mut body, i64::from((argument_bytes / 8).max(1)));
+    sleb(&mut body, i64::from((capacity_bytes / 8).max(1)));
     body.push(0x10);
     uleb(&mut body, frames.push);
     body.extend([0x22, 4, 0x50, 0x04, 0x40]); // local.tee frame; i64.eqz; if

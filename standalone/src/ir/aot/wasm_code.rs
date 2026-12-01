@@ -1,4 +1,4 @@
-use super::{Answer, Builtin, Encoder, Value, numeric_tag, ssa, wide::Wide};
+use super::{Answer, Builtin, Encoder, Value, numeric_tag, ssa, tail::argument_words, wide::Wide};
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
 
@@ -20,10 +20,11 @@ pub(super) fn check_signature(symbol: usize, function: &Function) -> Answer<()> 
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Frames {
+pub(super) struct Frames<'a> {
     pub first_function: usize,
     pub push: usize,
     pub pop: usize,
+    pub module: &'a ssa::Module,
 }
 
 pub(super) fn frame_bytes(words: usize) -> Answer<u32> {
@@ -34,11 +35,11 @@ pub(super) fn frame_bytes(words: usize) -> Answer<u32> {
 }
 
 pub(super) fn emit(
-    function: &Function,
+    (symbol, function): (usize, &Function),
     functions: &BTreeMap<usize, usize>,
     runtime: &mut Option<Wide>,
     failure: Option<usize>,
-    frames: Option<Frames>,
+    frames: Option<Frames<'_>>,
     encoder: &Encoder<'_, '_>,
 ) -> Answer<Vec<u8>> {
     let slots = function.slots();
@@ -51,6 +52,7 @@ pub(super) fn emit(
     };
     let mut lowering = Lowering {
         function,
+        symbol,
         functions,
         slots,
         runtime,
@@ -104,11 +106,12 @@ fn record(operations: &mut Vec<u8>, tag: u8, operand: i64) {
 
 struct Lowering<'a, 'runtime> {
     function: &'a Function,
+    symbol: usize,
     functions: &'a BTreeMap<usize, usize>,
     slots: Slots,
     runtime: &'runtime mut Option<Wide>,
     failure: Option<usize>,
-    frames: Option<Frames>,
+    frames: Option<Frames<'a>>,
     uses_division: bool,
 }
 
@@ -122,7 +125,7 @@ impl Lowering<'_, '_> {
                     self.save(code, &[*result]);
                 }
                 Instruction::Call(results, function, arguments) => {
-                    self.call(code, self.functions[function], arguments, results)?;
+                    self.call(code, *function, arguments, results)?;
                     if let Some(failure) = self.failure {
                         Operation::Call.encode(code, failure as i64);
                         Operation::If.encode(code, 0);
@@ -170,7 +173,9 @@ impl Lowering<'_, '_> {
                     if target < frames.first_function {
                         return Err("cannot restart a Wasm command import".into());
                     }
-                    if arguments.len() > self.function.parameters {
+                    let capacity =
+                        argument_words(frames.module, self.symbol, self.function.parameters);
+                    if arguments.len() > capacity {
                         return Err("Wasm tail call exceeds its input frame".into());
                     }
                     // The SSA arguments have already been loaded into locals.
@@ -190,10 +195,11 @@ impl Lowering<'_, '_> {
     fn call(
         &mut self,
         code: &mut Vec<u8>,
-        target: usize,
+        callee: usize,
         args: &[Id],
         results: &[Id],
     ) -> Answer<()> {
+        let target = self.functions[&callee];
         let Some(frames) = self.frames.filter(|frames| target >= frames.first_function) else {
             self.arguments(code, args)?;
             Operation::Call.encode(code, target as i64);
@@ -201,7 +207,7 @@ impl Lowering<'_, '_> {
             return Ok(());
         };
 
-        let input_bytes = frame_bytes(args.len())?;
+        let input_bytes = frame_bytes(argument_words(frames.module, callee, args.len()))?;
         let bytes = input_bytes
             .checked_add(frame_bytes(results.len())?)
             .ok_or("Wasm call frame is too large")?;

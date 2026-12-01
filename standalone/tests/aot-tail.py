@@ -35,7 +35,7 @@ fn walk(count: Int, left: Int, right: Int, label: String) -> Pair<Int, String> e
   return first(count, left, right, label);
 }
 
-private fn fewer(count: Int, total: Int, label: String) -> Pair<Int, String> effects {}
+fn fewer(count: Int, total: Int, label: String) -> Pair<Int, String> effects {}
   decreases count;
   requires count >= 0;
 {
@@ -60,26 +60,26 @@ fn mixed(count: Int, total: Int, label: String) -> Pair<Int, String> effects {}
 
 wide_source = """module wide_tail_calls layer app;
 
-private fn first(count: Int, a: Vector<Int, 251>, b: Vector<Int, 251>, c: Vector<Int, 251>, d: Vector<Int, 251>) -> Int effects {}
+fn first(count: Int, values: Vector<Int, 251>) -> Int effects {}
   decreases count;
   requires count >= 0;
 {
-  return if (count == 0) { at(a, 0) }
-  else { second(count - 1, b, c, d, a) };
+  return if (count == 0) { at(values, 0) }
+  else { second(count - 1, values, values, values, values, 2) };
 }
 
-private fn second(count: Int, a: Vector<Int, 251>, b: Vector<Int, 251>, c: Vector<Int, 251>, d: Vector<Int, 251>) -> Int effects {}
+private fn second(count: Int, a: Vector<Int, 251>, b: Vector<Int, 251>, c: Vector<Int, 251>, d: Vector<Int, 251>, bump: Int) -> Int effects {}
   decreases count;
   requires count >= 0;
 {
-  return if (count == 0) { at(a, 0) }
-  else { first(count - 1, b, c, d, a) };
+  return if (count == 0) { at(a, 0) + at(b, 1) + at(c, 2) + at(d, 3) + bump }
+  else { first(count - 1, d) };
 }
 
-fn walk(count: Int, a: Vector<Int, 251>, b: Vector<Int, 251>, c: Vector<Int, 251>, d: Vector<Int, 251>) -> Int effects {}
+fn walk(count: Int, values: Vector<Int, 251>) -> Int effects {}
   requires count >= 0;
 {
-  return first(count, a, b, c, d);
+  return first(count, values) + 1;
 }
 """
 
@@ -93,17 +93,23 @@ def run(host, *arguments, request=None):
     return result.stdout
 
 
+initial = -(2**200)
+label = "Amber 日本"
+
+
+def call(host, name, args):
+    request = json.dumps({"function": name, "args": args}).encode()
+    return json.loads(run(host, request=request))
+
+
 def check(host):
-    initial = -(2**200)
-    label = "Amber 日本"
     for name, args, expected in (
         ("walk", [0, initial, 42, label], initial),
         ("walk", [120_000, initial, 42, label], initial + 180_000),
         ("walk", [120_001, initial, 42, label], initial + 180_001),
-        ("mixed", [35, initial, label], initial + 36),
+        ("mixed", [120_001, initial, label], initial + 120_002),
     ):
-        request = json.dumps({"function": name, "args": args}).encode()
-        result = json.loads(run(host, request=request))
+        result = call(host, name, args)
         assert result == {"tag": "Both", "values": [expected, label]}, (name, result, expected)
 
 
@@ -114,6 +120,10 @@ with tempfile.TemporaryDirectory(prefix="aot-tail-", dir="build") as directory:
     executable = work / ("tail.exe" if target.endswith("-windows") else "tail")
     run(native, "build", program, "--aot", "--target", target, "-o", executable)
     check([str(executable.resolve())])
+    run(native, "build", program, "--aot", "--entry", "fewer", "--target", target, "-o", executable)
+    assert call([str(executable.resolve())], "fewer", [120_000, initial, label]) == {
+        "tag": "Both", "values": [initial + 120_000, label],
+    }
     if preview:
         runtime, compiler = (str(Path(arg).resolve()) for arg in preview)
         component = work / "tail.component.wasm"
@@ -121,12 +131,17 @@ with tempfile.TemporaryDirectory(prefix="aot-tail-", dir="build") as directory:
         run([*host, compiler], "build", program.as_posix(), "--aot",
             "--target", "wasm32-wasip3", "-o", component.as_posix())
         check([*host, component.as_posix()])
-        program.write_text(wide_source, encoding="utf-8")
-        run([*host, compiler], "build", program.as_posix(), "--aot",
-            "--target", "wasm32-wasip3", "-o", component.as_posix())
-        empty = {"tag": "Items", "values": [0] * 251}
-        selected = -(2**200)
-        values = {"tag": "Items", "values": [selected, *([0] * 250)]}
-        request = json.dumps({"function": "walk", "args": [2001, empty, values, empty, empty]}).encode()
-        assert json.loads(run(host, component.as_posix(), request=request)) == selected
+
+    program.write_text(wide_source, encoding="utf-8")
+    values = {"tag": "Items", "values": [5, 7, initial, 11, *([0] * 247)]}
+    args = [2001, values]
+    runners = [(native, target, executable, [str(executable.resolve())])]
+    if preview:
+        runners.append(([*host, compiler], "wasm32-wasip3", component, [*host, component.as_posix()]))
+    for generator, artifact_target, artifact, runner in runners:
+        run(generator, "build", program.as_posix(), "--aot", "--target", artifact_target, "-o", artifact.as_posix())
+        assert call(runner, "walk", args) == initial + 26
+        run(generator, "build", program.as_posix(), "--aot",
+            "--entry", "first", "--target", artifact_target, "-o", artifact.as_posix())
+        assert call(runner, "first", args) == initial + 25
     print(f"mutual tail recursion preserves results on {target}" + (" and WASI Preview 3" if preview else ""))

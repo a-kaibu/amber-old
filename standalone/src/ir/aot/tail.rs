@@ -38,12 +38,13 @@ pub(super) fn groups(module: &Module) -> BTreeMap<usize, usize> {
         .map(|(&index, function)| {
             let mut calls = BTreeSet::new();
             tail_calls(&function.body, false, &mut calls);
-            // A native caller owns the argument and result area. It must remain
-            // compatible with whichever function eventually returns to that caller.
+            // The result area belongs to the original caller. Each member of
+            // a group must write the same result layout to it.
             calls.retain(|callee| {
-                module.functions.get(callee).is_some_and(|target| {
-                    target.parameters == function.parameters && target.returns == function.returns
-                })
+                module
+                    .functions
+                    .get(callee)
+                    .is_some_and(|target| target.returns == function.returns)
             });
             (index, calls)
         })
@@ -89,6 +90,33 @@ pub(super) fn groups(module: &Module) -> BTreeMap<usize, usize> {
         }
     }
     groups
+}
+
+pub(super) fn argument_capacities(
+    module: &Module,
+    groups: &BTreeMap<usize, usize>,
+) -> BTreeMap<usize, usize> {
+    let mut sizes = BTreeMap::<usize, usize>::new();
+    for (&symbol, &group) in groups {
+        let size = sizes.entry(group).or_default();
+        *size = (*size).max(module.functions[&symbol].parameters);
+    }
+    groups
+        .iter()
+        .filter_map(|(&symbol, group)| {
+            let size = sizes[group];
+            (size > module.functions[&symbol].parameters).then_some((symbol, size))
+        })
+        .collect()
+}
+
+// Imports and synthetic dispatchers have their own calling conventions.
+pub(super) fn argument_words(module: &Module, callee: usize, actual: usize) -> usize {
+    module
+        .integer_words
+        .as_ref()
+        .and_then(|words| words.argument_capacities.get(&callee).copied())
+        .unwrap_or(actual)
 }
 
 pub(super) struct NativeFrames {

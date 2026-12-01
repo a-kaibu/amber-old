@@ -1,6 +1,8 @@
 use super::{
-    Answer, Encoder, FAILURE_IMPORT, Value, Width, operations::Operations, relocations, ssa,
-    tail::NativeFrames,
+    Answer, Encoder, FAILURE_IMPORT, Value, Width,
+    operations::Operations,
+    relocations, ssa,
+    tail::{NativeFrames, argument_words},
 };
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
@@ -39,10 +41,11 @@ pub(super) fn emit_entry(
     for (&index, function) in &module.functions {
         labels.insert(index, code.index());
         let slots = &frames.slots[&index];
+        let argument_capacity = argument_words(module, index, function.parameters);
         code.push(Operation::Frame);
         reserve_frame(&mut code, frames.capacity(index) * width.bytes());
         for local in 0..function.parameters {
-            let offset = (16 + (function.parameters - 1 - local) * width.bytes()) as i32;
+            let offset = (16 + (argument_capacity - 1 - local) * width.bytes()) as i32;
             access(&mut code, Operation::ReadFrame, 0, offset);
             if width == Width::Double {
                 access(&mut code, Operation::ReadFrame, 2, offset + 8);
@@ -57,6 +60,8 @@ pub(super) fn emit_entry(
             restarts: &mut restarts,
             frames: &frames,
             function,
+            module,
+            argument_capacity,
             slots,
             width,
             check_failure: imports.contains_key(&FAILURE_IMPORT),
@@ -143,6 +148,8 @@ struct Lowering<'a> {
     jumps: &'a mut Vec<(usize, usize)>,
     restarts: &'a mut Vec<(usize, usize)>,
     function: &'a Function,
+    module: &'a ssa::Module,
+    argument_capacity: usize,
     slots: &'a Slots,
     frames: &'a NativeFrames,
     width: Width,
@@ -170,6 +177,7 @@ impl Lowering<'_> {
                     store(self.code, self.slots.get(*result), self.width);
                 }
                 Instruction::Call(results, function, arguments) => {
+                    let capacity = argument_words(self.module, *function, arguments.len());
                     if results.len() > 1 {
                         reserve_frame(self.code, results.len() * self.width.bytes());
                     }
@@ -180,12 +188,13 @@ impl Lowering<'_> {
                         }
                         self.code.push(Operation::PushLow);
                     }
+                    reserve_frame(self.code, (capacity - arguments.len()) * self.width.bytes());
                     self.calls
                         .push((self.code.push(Operation::Call), *function));
                     stack_adjust(
                         self.code,
                         Operation::StackFree,
-                        arguments.len() * self.width.bytes(),
+                        capacity * self.width.bytes(),
                     );
                     self.receive(results);
                     if self.check_failure {
@@ -227,9 +236,8 @@ impl Lowering<'_> {
                         for (index, &field) in fields.iter().enumerate() {
                             self.value(field, 0)?;
                             // The caller reserves the result area above the argument block.
-                            let offset = (16
-                                + (self.function.parameters + index) * self.width.bytes())
-                                as i32;
+                            let offset =
+                                (16 + (self.argument_capacity + index) * self.width.bytes()) as i32;
                             access(self.code, Operation::WriteFrame, 0, offset);
                             if self.width == Width::Double {
                                 access(self.code, Operation::WriteFrame, 2, offset + 8);
@@ -289,7 +297,7 @@ impl Lowering<'_> {
         self.code.operand(Operation::Immediate, 0, 0);
         if words > 1 {
             for index in 0..words {
-                let offset = (16 + (self.function.parameters + index) * self.width.bytes()) as i32;
+                let offset = (16 + (self.argument_capacity + index) * self.width.bytes()) as i32;
                 access(self.code, Operation::WriteFrame, 0, offset);
             }
         }

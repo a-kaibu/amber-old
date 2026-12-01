@@ -142,9 +142,9 @@ pub(super) fn wasm(
         types.extend(std::iter::repeat_n(0x7e, function.returns.len()));
         uleb(&mut functions, type_base + number);
     }
-    for function in module.functions.values() {
+    for (&index, function) in &module.functions {
         let body = wasm_code::emit(
-            function,
+            (index, function),
             &function_indexes,
             &mut runtime,
             None,

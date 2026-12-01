@@ -47,12 +47,17 @@ pub(in crate::ir) fn emit(
     prefix.extend([0x49, 0x89, 0xd2]); // mov r10, rdx (guards also use rdx)
     conditions(&mut prefix, guard)?;
     prefix.extend([0x4c, 0x89, 0xd2]); // restore rdx (runtime context)
-    let result = entry_abi(&mut prefix, arity, words);
+    let result = entry_abi(&mut prefix, arity, arity, words);
     let code = x86_code::emit_entry(module, prefix, &result, &imports, Width::Word, encoder)?;
     link_elf(encoder.compiler, &code, b"x86_64")
 }
 
-pub(super) fn entry_abi(prefix: &mut Vec<u8>, arity: usize, words: usize) -> Vec<u8> {
+pub(super) fn entry_abi(
+    prefix: &mut Vec<u8>,
+    arity: usize,
+    capacity: usize,
+    words: usize,
+) -> Vec<u8> {
     prefix.extend([0x41, 0x54, 0x49, 0x89, 0xd4]); // save r12; mov r12, rdx (runtime context)
     prefix.push(0x56); // save the result pointer in rsi across the Amber call
     if words > 1 {
@@ -62,8 +67,11 @@ pub(super) fn entry_abi(prefix: &mut Vec<u8>, arity: usize, words: usize) -> Vec
         prefix.extend([0xff, 0xb7]); // push qword [rdi + index * 8]
         prefix.extend(((index * 8) as i32).to_le_bytes());
     }
+    for _ in arity..capacity {
+        prefix.extend([0x6a, 0]); // push a padding word
+    }
     let mut result = Vec::new();
-    adjust_stack(&mut result, 0xc4, arity); // discard Amber arguments
+    adjust_stack(&mut result, 0xc4, capacity); // discard Amber arguments and padding
     if words > 1 {
         result.extend([0x48, 0x8b, 0xbc, 0x24]); // mov rdi, [rsp + result bytes]
         result.extend(((words * 8) as i32).to_le_bytes());

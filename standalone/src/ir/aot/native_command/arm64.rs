@@ -1,3 +1,4 @@
+use super::super::tail::argument_words;
 use super::{Answer, Encoder, FAILURE_IMPORT, Image, Width, ssa};
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use std::collections::BTreeMap;
@@ -36,7 +37,13 @@ pub(super) fn link(
     }
     code[0] = branch(0x14000000, base, address(base, &code))?;
     let function = &module.functions[&module.entry];
-    let startup = entry_abi(&mut code, function.parameters, function.returns.len())?;
+    let capacity = argument_words(module, module.entry, function.parameters);
+    let startup = entry_abi(
+        &mut code,
+        function.parameters,
+        capacity,
+        function.returns.len(),
+    )?;
     let mut code =
         super::super::aarch64::emit_entry(module, &code, &startup, &imports, Width::Word, encoder)?;
     let data = base + code.len();
@@ -71,7 +78,12 @@ pub(super) fn link(
     )
 }
 
-fn entry_abi(code: &mut Vec<u32>, arguments: usize, words: usize) -> Answer<Vec<u32>> {
+fn entry_abi(
+    code: &mut Vec<u32>,
+    arguments: usize,
+    capacity: usize,
+    words: usize,
+) -> Answer<Vec<u32>> {
     code.extend([
         0xa9bf53f3, // stp x19,x20,[sp,#-16]!
         FRAME_ENTER,
@@ -86,9 +98,10 @@ fn entry_abi(code: &mut Vec<u32>, arguments: usize, words: usize) -> Answer<Vec<
         code.push(access(true, 9, 0, argument * 8)?); // ldr x9,[x0,#offset]
         code.push(0xf81f0fe9); // str x9,[sp,#-16]!
     }
+    stack(code, (capacity - arguments) * 16, true);
 
     let mut startup = Vec::new();
-    stack(&mut startup, arguments * 16, false);
+    stack(&mut startup, capacity * 16, false);
     if words == 1 {
         startup.push(access(false, 0, 20, 0)?);
     } else if words > 1 {

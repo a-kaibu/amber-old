@@ -1,4 +1,7 @@
-use super::{Answer, Encoder, FAILURE_IMPORT, Width, ssa, verified_command::entry_abi, x86_code};
+use super::{
+    Answer, Encoder, FAILURE_IMPORT, Width, ssa, tail::argument_words, verified_command::entry_abi,
+    x86_code,
+};
 use crate::ir::{COMMAND_FAILED, COMMAND_PAYLOAD};
 use std::collections::BTreeMap;
 
@@ -172,7 +175,8 @@ pub(in crate::ir) fn link_template(
             0x4c, 0x89, 0xc2, // mov rdx,r8 (runtime context)
         ]);
     }
-    let mut startup = entry_abi(&mut code, function.parameters, words);
+    let capacity = argument_words(module, module.entry, function.parameters);
+    let mut startup = entry_abi(&mut code, function.parameters, capacity, words);
     if windows {
         startup.pop(); // restore the host registers before returning
         startup.extend([0x5e, 0x5f, 0xc3]);

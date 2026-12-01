@@ -1,6 +1,8 @@
 use super::{
-    Answer, Encoder, FAILURE_IMPORT, Value, Width, link_elf, operations::Operations, relocations,
-    ssa, tail::NativeFrames,
+    Answer, Encoder, FAILURE_IMPORT, Value, Width, link_elf,
+    operations::Operations,
+    relocations, ssa,
+    tail::{NativeFrames, argument_words},
 };
 use ssa::{Block, Exit, Function, Id, Instruction, Slots};
 use std::collections::BTreeMap;
@@ -54,6 +56,7 @@ pub(super) fn emit_entry(
         labels.insert(index, code.index());
         let slots = &frames.slots[&index];
         let params = function.parameters;
+        let argument_capacity = argument_words(module, index, params);
         code.push(Operation::Frame);
         reserve_frame(&mut code, frames.capacity(index));
         for local in 0..params {
@@ -61,7 +64,7 @@ pub(super) fn emit_entry(
                 &mut code,
                 SCRATCH,
                 FRAME,
-                (16 + (params - 1 - local) * 16) as i32,
+                (16 + (argument_capacity - 1 - local) * 16) as i32,
             );
             load_pair(&mut code, 0, width);
             store(&mut code, slots.get(local), width);
@@ -74,6 +77,8 @@ pub(super) fn emit_entry(
             restarts: &mut restarts,
             frames: &frames,
             function,
+            module,
+            argument_capacity,
             slots,
             width,
             check_failure: imports.contains_key(&FAILURE_IMPORT),
@@ -163,6 +168,8 @@ struct Lowering<'a> {
     jumps: &'a mut Vec<(usize, usize, bool)>,
     restarts: &'a mut Vec<(usize, usize)>,
     function: &'a Function,
+    module: &'a ssa::Module,
+    argument_capacity: usize,
     slots: &'a Slots,
     frames: &'a NativeFrames,
     width: Width,
@@ -191,6 +198,7 @@ impl Lowering<'_> {
                     store(self.code, self.slots.get(*result), self.width);
                 }
                 Instruction::Call(results, function, arguments) => {
+                    let capacity = argument_words(self.module, *function, arguments.len());
                     if results.len() > 1 {
                         reserve_frame(self.code, results.len());
                     }
@@ -199,9 +207,10 @@ impl Lowering<'_> {
                         self.code
                             .operand(Operation::PushArg, wide(self.width), 0, 0);
                     }
+                    reserve_frame(self.code, capacity - arguments.len());
                     self.calls
                         .push((self.code.push(Operation::Call), *function));
-                    adjust(self.code, STACK, STACK, arguments.len() as i32 * 16);
+                    adjust(self.code, STACK, STACK, capacity as i32 * 16);
                     self.receive(results);
                     if self.check_failure {
                         self.check_call_failure();
@@ -242,7 +251,7 @@ impl Lowering<'_> {
                         for (index, &field) in fields.iter().enumerate() {
                             self.value(field, 0)?;
                             // The caller reserves the result area above the argument block.
-                            let offset = (16 + (self.function.parameters + index) * 16) as i32;
+                            let offset = (16 + (self.argument_capacity + index) * 16) as i32;
                             adjust(self.code, SCRATCH, FRAME, offset);
                             store_pair(self.code, self.width);
                         }
@@ -286,7 +295,7 @@ impl Lowering<'_> {
         let words = self.function.returns.len();
         if words > 1 {
             for index in 0..words {
-                let offset = (16 + (self.function.parameters + index) * 16) as i32;
+                let offset = (16 + (self.argument_capacity + index) * 16) as i32;
                 adjust(self.code, SCRATCH, FRAME, offset);
                 store_pair(self.code, Width::Word);
             }

@@ -12,19 +12,22 @@ pub(in crate::ir) struct IntegerWords {
     pub text: Vec<Vec<u8>>,
     pub operations: BTreeMap<usize, (i32, usize)>,
     pub(super) tail_groups: BTreeMap<usize, usize>,
+    pub(super) argument_capacities: BTreeMap<usize, usize>,
 }
 
 // Int and byte words index invocation-owned values. Bool words carry their value.
 pub(in crate::ir) fn lower(module: &mut Module, managed: bool) -> Answer<()> {
+    let tail_groups = if managed {
+        tail::groups(module)
+    } else {
+        BTreeMap::new()
+    };
     let mut state = IntegerWords {
         constants: vec!["0".into()],
         text: vec![Vec::new()],
         operations: BTreeMap::new(),
-        tail_groups: if managed {
-            tail::groups(module)
-        } else {
-            BTreeMap::new()
-        },
+        argument_capacities: tail::argument_capacities(module, &tail_groups),
+        tail_groups,
     };
     let mut integers = BTreeMap::from([(Rc::new(0.into()), 0)]);
     let mut texts = BTreeMap::from([(Rc::<[u8]>::from([]), 0)]);
