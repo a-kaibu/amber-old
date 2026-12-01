@@ -198,24 +198,43 @@ private fn headers(width: Index<65536>, height: Index<65536>, components: Int, l
   return jfif + quant + frame + huffman_tables() + scan;
 }
 
+private fn finish_file(width: Index<65536>, height: Index<65536>, components: Int, luma: String, chroma: String, scan: Scan) -> Result<String, Error> effects {}
+  decreases 12;
+{
+  return match (scan) {
+    Encoded(writer, _prior) => match (jpeg_entropy.finish(writer)) {
+      Some(payload) => Result::<String, Error>.Ok(headers(width, height, components, luma, chroma) + payload + "\xff\xd9"),
+      None => Result::<String, Error>.Err(Error.EncodingFailed),
+    },
+  };
+}
+
+private fn encode_scan(width: Index<65536>, height: Index<65536>, components: Int, pixels: String,
+  luma: String, chroma: String, columns: Int, total: Int) -> Result<String, Error> effects {}
+  decreases 2 * 8192 * 8192 + 255;
+  requires columns > 0 && total > 0 && total <= 8192 * 8192;
+{
+  return finish_file(width, height, components, luma, chroma,
+    range(Frame.Pixels(pixels, width, height, components, luma, chroma),
+      columns, 0, total, jpeg_entropy.Writer.Pending("", 0, 0), Predictors.Prior(0, 0, 0)));
+}
+
 private fn file(width: Index<65536>, height: Index<65536>, components: Int, pixels: String, scale: Int) -> Result<String, Error> effects {}
+  decreases 2 * 8192 * 8192 + 256;
   requires width > 0 && height > 0;
 {
   let luma = quant_table(quant_base(false), 0, scale);
   let chroma = quant_table(quant_base(true), 0, scale);
   let columns = (width + 7) / 8;
   let total = jpeg_dct.mul(columns, (height + 7) / 8);
-  return if (total <= 0) { Result::<String, Error>.Err(Error.EncodingFailed) }
-  else { match (range(Frame.Pixels(pixels, width, height, components, luma, chroma),
-        columns, 0, total, jpeg_entropy.Writer.Pending("", 0, 0), Predictors.Prior(0, 0, 0))) {
-      Encoded(writer, _prior) => match (jpeg_entropy.finish(writer)) {
-        Some(payload) => Result::<String, Error>.Ok(headers(width, height, components, luma, chroma) + payload + "\xff\xd9"),
-        None => Result::<String, Error>.Err(Error.EncodingFailed),
-      },
-  } };
+  // Even the largest 16-bit dimensions fit in 8192 by 8192 blocks of eight pixels.
+  return if (total <= 0 || total > 8192 * 8192) { Result::<String, Error>.Err(Error.EncodingFailed) }
+  else { encode_scan(width, height, components, pixels, luma, chroma, columns, total) };
 }
 
-fn encode_quality(width: Int, height: Int, components: Int, pixels: String, quality: Int) -> Result<String, Error> effects {} {
+fn encode_quality(width: Int, height: Int, components: Int, pixels: String, quality: Int) -> Result<String, Error> effects {}
+  decreases 2 * 8192 * 8192 + 257;
+{
   let expected = jpeg_dct.mul(jpeg_dct.mul(width, height), components);
   return if (width <= 0 || width > 65535 || height <= 0 || height > 65535 || (components != 1 && components != 3)
     || text.length(pixels) != expected) { Result::<String, Error>.Err(Error.InvalidImage) }

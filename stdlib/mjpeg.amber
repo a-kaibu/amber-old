@@ -22,7 +22,9 @@ private fn default_tables() -> String effects {} {
   + "\xe8\xe9\xea\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa";
 }
 
-fn encode_frame(width: Int, height: Int, channels: Int, pixels: String, quality: Int) -> Result<String, jpeg.Error> effects {} {
+fn encode_frame(width: Int, height: Int, channels: Int, pixels: String, quality: Int) -> Result<String, jpeg.Error> effects {}
+  decreases 2 * 8192 * 8192 + 258;
+{
   return jpeg.encode_quality(width, height, channels, pixels, quality);
 }
 

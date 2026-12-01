@@ -480,7 +480,9 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `avi` を指定すると、`avi.video_track(data, ordinal)` は `Track.Video(stream, codec, width, height, timescale, frame_duration, start_time, sample_count)` を返します。`ordinal` は映像トラック内の 0 始まりの番号で、`stream` は音声などを含むファイル内のストリーム番号です。`avi.video_sample(data, ordinal, number, byte_limit)` は `Sample.Coded(time, duration, bytes)` を返します。`avi.video_frame(data, ordinal, number, byte_limit, pixel_limit)` は `MJPG` を復号し、`Frame.Pixels(time, duration, width, height, channels, pixels)` を返します。ドロップされたフレームは生サンプルでは空のバイト列、画素の取得では `Dropped` になります。時刻は `timescale` 単位です。
 
-AVI は `movi`、その中の `rec ` リスト、後続の OpenDML `AVIX` をファイル順に読みます。サンプルをチャンクごとに格納した映像ストリームを扱います。インデックスで指定された並び順が必須のファイルは `Unsupported` を返します。音声、インターレース Motion JPEG、AVI への書き出しは今後の対応です。 [AVI RIFF 仕様](https://learn.microsoft.com/en-us/windows/win32/directshow/avi-riff-file-reference) [OpenDML 拡張](https://www.jmcgowan.com/odmlff2.pdf)
+AVI は `movi`、その中の `rec ` リスト、後続の OpenDML `AVIX` をファイル順に読みます。サンプルをチャンクごとに格納した映像ストリームを扱います。インデックスで指定された並び順が必須のファイルは `Unsupported` を返します。音声とインターレース Motion JPEG は今後の対応です。 [AVI RIFF 仕様](https://learn.microsoft.com/en-us/windows/win32/directshow/avi-riff-file-reference) [OpenDML 拡張](https://www.jmcgowan.com/odmlff2.pdf)
+
+`stdlib` に `avi_writer` を指定すると、`avi_writer.encode_mjpeg(width, height, channels, pixels, rate, scale, quality, byte_limit)` が、映像 1 トラックと `idx1` インデックスを含む AVI のバイト列を返します。入力は同じ寸法の 8 ビットのグレースケールまたは RGB フレームを詰めて連結したものです。フレームレートは `rate / scale`、JPEG の品質は 1〜100 です。チャンクのパディングとインデックスを含むファイル全体に出力上限を適用します。書き出しは単一 RIFF の AVI 1.0 形式に対応しています。 [AVI RIFF 仕様](https://learn.microsoft.com/en-us/windows/win32/directshow/avi-riff-file-reference) [AVI 1.0 のインデックス](https://learn.microsoft.com/en-us/previous-versions/ms779634(v=vs.85))
 
 `stdlib` に `mjpeg` を指定すると、`mjpeg.decode_frame(data, pixel_limit)` はベースライン JPEG で符号化された1フレームを復号します。AVI の Motion JPEG DIB でハフマン表が省略されている場合は既定表を使います。`mjpeg.encode_frame(width, height, channels, pixels, quality)` は 8 ビットのグレースケールまたは RGB ラスターから、復号時に必要な表を含む JPEG フレームを生成します。 [OpenDML の Motion JPEG DIB](https://www.jmcgowan.com/odmlff2.pdf#page=36) [JPEG T.81 附属書 K](https://www.w3.org/Graphics/JPEG/itu-t81.pdf)
 

@@ -2,6 +2,15 @@ module riff layer stdlib;
 
 enum Chunk { Contents(String, Int, Int, Int), End, Invalid }
 
+fn pack(kind: String, data: String) -> String effects {}
+  decreases 1;
+  requires text.length(kind) == 4 && text.length(data) < 4294967296;
+  ensures text.length(result) == 8 + text.length(data) + text.length(data) % 2;
+{
+  return kind + byteorder.encode_u32_le(text.length(data)) + data
+  + (if (text.length(data) % 2 == 1) { "\x00" } else { "" });
+}
+
 private fn size(data: String, cursor: Int, bound: Int, length: Int) -> Chunk effects {}
   decreases 1;
   requires 0 <= cursor && cursor + 8 <= bound && bound <= text.length(data);

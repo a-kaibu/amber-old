@@ -111,6 +111,61 @@ def synthetic(command, encoded, reference):
     assert request(command, "avi_frame", wrong_codec, 0, 0, len(encoded), 768) == refused("Unsupported")
 
 
+def read_chunks(data, start, end):
+    chunks = []
+    while start < end:
+        tag, size = struct.unpack_from("<4sI", data, start)
+        first = start + 8
+        stop = first + size
+        assert stop + size % 2 <= end
+        if size % 2:
+            assert data[stop] == 0
+        chunks.append((tag, start, data[first:stop]))
+        start = stop + size % 2
+    assert start == end
+    return chunks
+
+
+def writer_tests(command):
+    width, height, count = 17, 9, 3
+    colors = (bytes((16, 100, 214)), bytes((128, 128, 128)), bytes((40, 219, 53)))
+    pixels = b"".join(color * (width * height) for color in colors)
+    args = (width, height, 3, pixels, 30000, 1001, 90)
+    response = request(command, "encode_avi", *args, 20000)
+    assert response["tag"] == "Ok", response
+    contents = octets(response["values"][0])
+    [(riff, start, body)] = read_chunks(contents, 0, len(contents))
+    assert (riff, start, body[:4]) == (b"RIFF", 0, b"AVI ")
+    [(hdr, _, header), (movie, _, movi), (idx, _, index)] = read_chunks(body, 4, len(body))
+    assert (hdr, header[:4], movie, movi[:4], idx) == (b"LIST", b"hdrl", b"LIST", b"movi", b"idx1")
+    packets = read_chunks(movi, 4, len(movi))
+    entries = list(struct.iter_unpack("<4sIII", index))
+    assert len(packets) == len(entries) == count
+    assert {len(encoded) % 2 for _, _, encoded in packets} == {0, 1}, "The fixture must cover both padding cases"
+    assert ok(request(command, "avi_track", contents, 0), "Video") == [0, "MJPG", width, height, 30000, 1001, 0, count]
+    for number, ((tag, offset, encoded), entry) in enumerate(zip(packets, entries, strict=True)):
+        assert tag == b"00dc" and entry == (tag, 0x10, offset, len(encoded))
+        assert encoded.startswith(b"\xff\xd8") and encoded.endswith(b"\xff\xd9")
+        frame = ok(request(command, "avi_frame", contents, 0, number, len(encoded), width * height), "Pixels")
+        assert frame[:5] == [number * 1001, 1001, width, height, 3]
+        compare_rgb(octets(frame[5]), colors[number] * (width * height))
+
+    exact = request(command, "encode_avi", *args, len(contents))
+    assert exact["tag"] == "Ok" and octets(exact["values"][0]) == contents
+    assert request(command, "encode_avi", *args, len(contents) - 1) == refused("OutputLimit")
+    assert request(command, "encode_avi", *args, 231) == refused("OutputLimit")
+    assert request(command, "encode_avi", width, height, 3, pixels[:-1], 30000, 1001, 90, 20000) == refused("InvalidVideo")
+    assert request(command, "encode_avi", width, height, 3, pixels, 0, 1001, 90, 20000) == refused("InvalidVideo")
+    assert request(command, "encode_avi", *args[:-1], 101, 20000) == refused("InvalidQuality")
+
+    gray = bytes((79,)) * 64
+    mono = request(command, "encode_avi", 8, 8, 1, gray, 5, 1, 85, 20000)
+    assert mono["tag"] == "Ok", mono
+    frame = ok(request(command, "avi_frame", octets(mono["values"][0]), 0, 0, 4096, 64), "Pixels")
+    assert frame[:5] == [0, 1, 8, 8, 1]
+    compare_rgb(octets(frame[5]), gray)
+
+
 def verify(command):
     # FFmpeg testsrc, 32x24 at 5 fps, encoded as 4:4:4 Motion JPEG. The MOV is
     # a lossless remux of the AVI video stream. FFprobe supplies packet ranges.
@@ -148,6 +203,7 @@ def verify(command):
     raster = ok(request(command, "decode", octets(encoded["values"][0]), 64), "Pixels")
     assert raster[:3] == [8, 8, 3]
     compare_rgb(octets(raster[3]), solid)
+    writer_tests(command)
 
 
 with tempfile.TemporaryDirectory(prefix="stdlib-video-", dir="build") as scratch:
@@ -155,7 +211,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-video-", dir="build") as scratch
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avi","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avi","avi_writer","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "video.amber").write_text("""module video layer app;
 
@@ -194,6 +250,12 @@ fn decode(input: String, limit: Int) -> Result<jpeg.Image, jpeg.DecodeError> eff
 fn encode(width: Int, height: Int, channels: Int, pixels: String, quality: Int) -> Result<String, jpeg.Error> effects {} {
   return mjpeg.encode_frame(width, height, channels, pixels, quality);
 }
+
+fn encode_avi(width: Int, height: Int, channels: Int, pixels: String, rate: Int, scale: Int, quality: Int, limit: Int) -> Result<String, avi_writer.Error> effects {}
+  requires limit >= 0;
+{
+  return avi_writer.encode_mjpeg(width, height, channels, pixels, rate, scale, quality, limit);
+}
 """)
     native = work / ("video.exe" if windows else "video")
     guest = work / "video.wasm"
@@ -205,4 +267,4 @@ fn encode(width: Int, height: Int, channels: Int, pixels: String, quality: Int) 
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         verify(command)
 
-print("Amber AVI and QuickTime Motion JPEG samples and decoded pixels match independent fixtures")
+print("Amber AVI and QuickTime Motion JPEG reads match independent fixtures, and AVI output preserves frames and index")

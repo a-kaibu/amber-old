@@ -1,0 +1,165 @@
+module avi_writer layer stdlib;
+
+enum Error { InvalidVideo, InvalidQuality, EncodingFailed, OutputLimit }
+enum Raster { Frame(Int, Int, Int, Int, Int) }
+enum Packets { Data(String, String, Int), Failed(Error) }
+
+private fn product(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+private fn u32(value: Int) -> String effects {}
+  decreases 1;
+  ensures text.length(result) == 4;
+{
+  return if (value < 0) { "\x00\x00\x00\x00" }
+  else { if (value >= 4294967296) { "\xff\xff\xff\xff" }
+    else { byteorder.encode_u32_le(value) } };
+}
+
+private fn rectangle(width: Int, height: Int) -> String effects {}
+  decreases 2;
+  ensures text.length(result) == 8;
+{
+  // rcFrame is optional. Leave it empty when the signed 16-bit fields cannot hold the size.
+  return if (width < 0 || height < 0 || width >= 32768 || height >= 32768) { "\x00\x00\x00\x00\x00\x00\x00\x00" }
+  else { "\x00\x00\x00\x00" + u32(width + 65536 * height) };
+}
+
+private fn stream_header(width: Int, height: Int, channels: Int, rate: Int, scale: Int, count: Int, max_frame: Int) -> String effects {}
+  decreases 10;
+  ensures text.length(result) == 124;
+{
+  // dwSampleSize is zero since a compressed frame may have any byte length.
+  let strh = "vidsMJPG" + u32(0) + u32(0) + u32(0) + u32(scale) + u32(rate) + u32(0)
+  + u32(count) + u32(max_frame) + u32(4294967295) + u32(0) + rectangle(width, height);
+  let strf = u32(40) + u32(width) + u32(height) + u32(1 + 65536 * 8 * channels)
+  + "MJPG" + u32(max_frame) + u32(0) + u32(0) + u32(0) + u32(0);
+  return riff.pack("LIST", "strl" + riff.pack("strh", strh) + riff.pack("strf", strf));
+}
+
+private fn main_header(width: Int, height: Int, channels: Int, rate: Int, scale: Int, count: Int, max_frame: Int) -> String effects {}
+  decreases 11;
+  requires rate > 0 && scale > 0;
+  ensures text.length(result) == 200;
+{
+  let microseconds = (1000000 * scale + rate / 2) / rate;
+  let interval = if (microseconds < 1) { 1 } else { microseconds };
+  let peak_rate = (product(max_frame + 8 + max_frame % 2, rate) + scale - 1) / scale;
+  // The AVI 1.0 index follows the movi list, so set AVIF_HASINDEX.
+  let avih = u32(interval) + u32(peak_rate) + u32(0) + u32(16) + u32(count) + u32(0)
+  + u32(1) + u32(max_frame) + u32(width) + u32(height) + u32(0) + u32(0) + u32(0) + u32(0);
+  return riff.pack("LIST", "hdrl" + riff.pack("avih", avih)
+    + stream_header(width, height, channels, rate, scale, count, max_frame));
+}
+
+private fn packet(encoded: String, offset: Int, budget: Int) -> Packets effects {}
+  decreases 3;
+{
+  let size = text.length(encoded);
+  return if (size <= 0) { Packets.Failed(Error.EncodingFailed) }
+  else { if (offset < 4 || offset >= 4294967296 || size >= 4294967296 || 24 + size + size % 2 > budget) {
+      Packets.Failed(Error.OutputLimit)
+    } else { Packets.Data(riff.pack("00dc", encoded), "00dc" + u32(16) + u32(offset) + u32(size), size) } };
+}
+
+private fn encode_frame(pixels: String, first: Int, format: Raster, offset: Int, budget: Int) -> Packets effects {}
+  decreases 2 * 8192 * 8192 + 259;
+{
+  return match (format) {
+    Frame(width, height, channels, quality, stride) => if (first < 0 || stride <= 0 || first + stride > text.length(pixels)) {
+      Packets.Failed(Error.InvalidVideo)
+    } else { match (mjpeg.encode_frame(width, height, channels, text.slice(pixels, first, first + stride), quality)) {
+        Ok(encoded) => packet(encoded, offset, budget),
+        Err(error) => Packets.Failed(Error.EncodingFailed),
+    } },
+  };
+}
+
+private fn frames(pixels: String, format: Raster, first: Int, count: Int, offset: Int, budget: Int) -> Packets effects {}
+  decreases 2 * 8192 * 8192 + 2 * count + 260;
+  requires count > 0;
+{
+  let half = count / 2;
+  // Each entry costs eight bytes of chunk header and sixteen bytes of index.
+  return if (budget < 24 * count) { Packets.Failed(Error.OutputLimit) }
+  else { if (count == 1) { encode_frame(pixels, first, format, offset, budget) }
+    else { match (format) {
+        Frame(width, height, channels, quality, stride) => append(pixels, format,
+          first + product(half, stride), count - half, offset, budget, frames(pixels, format, first, half, offset, budget)),
+  } } };
+}
+
+private fn append(pixels: String, format: Raster, first: Int, count: Int, offset: Int, budget: Int, left: Packets) -> Packets effects {}
+  decreases 2 * 8192 * 8192 + 2 * count + 261;
+  requires count > 0;
+{
+  return match (left) {
+    Failed(error) => left,
+    Data(chunks, index, max_frame) => merge(chunks, index, max_frame,
+      frames(pixels, format, first, count, offset + text.length(chunks), budget - text.length(chunks) - text.length(index))),
+  };
+}
+
+private fn merge(chunks: String, index: String, max_frame: Int, right: Packets) -> Packets effects {}
+  decreases 0;
+{
+  return match (right) {
+    Failed(error) => right,
+    Data(suffix, next, peak) => Packets.Data(chunks + suffix, index + next, if (max_frame >= peak) { max_frame } else { peak }),
+  };
+}
+
+private fn pack_file(body: String, limit: Int) -> Result<String, Error> effects {} {
+  let size = text.length(body);
+  return if (size >= 4294967296 || size + 8 + size % 2 > limit) {
+    Result::<String, Error>.Err(Error.OutputLimit)
+  } else { Result::<String, Error>.Ok(riff.pack("RIFF", body)) };
+}
+
+private fn assemble(header: String, chunks: String, index: String, limit: Int) -> Result<String, Error> effects {} {
+  return if (text.length(chunks) + 4 >= 4294967296 || text.length(index) >= 4294967296) {
+    Result::<String, Error>.Err(Error.OutputLimit)
+  } else { pack_file("AVI " + header + riff.pack("LIST", "movi" + chunks) + riff.pack("idx1", index), limit) };
+}
+
+private fn finish(width: Int, height: Int, channels: Int, rate: Int, scale: Int, count: Int, limit: Int, encoded: Packets) -> Result<String, Error> effects {}
+  requires rate > 0 && scale > 0;
+{
+  return match (encoded) {
+    Failed(error) => Result::<String, Error>.Err(error),
+    Data(chunks, index, max_frame) => assemble(main_header(width, height, channels, rate, scale, count, max_frame), chunks, index, limit),
+  };
+}
+
+private fn encode_frames(width: Int, height: Int, channels: Int, pixels: String, rate: Int, scale: Int, quality: Int,
+  limit: Int, stride: Int, count: Int) -> Result<String, Error> effects {}
+  requires rate > 0 && scale > 0;
+{
+  return if (count <= 0) { Result::<String, Error>.Err(Error.InvalidVideo) }
+  else { if (count >= 4294967296 || limit < 232) { Result::<String, Error>.Err(Error.OutputLimit) }
+    else { finish(width, height, channels, rate, scale, count, limit,
+        frames(pixels, Raster.Frame(width, height, channels, quality, stride), 0, count, 4, limit - 232)) } };
+}
+
+private fn sequence(width: Int, height: Int, channels: Int, pixels: String,
+  rate: Int, scale: Int, quality: Int, limit: Int, stride: Int) -> Result<String, Error> effects {}
+  requires rate > 0 && scale > 0;
+{
+  let size = text.length(pixels);
+  return if (stride <= 0 || size % stride != 0) { Result::<String, Error>.Err(Error.InvalidVideo) }
+  else { encode_frames(width, height, channels, pixels, rate, scale, quality, limit, stride, size / stride) };
+}
+
+fn encode_mjpeg(width: Int, height: Int, channels: Int, pixels: String,
+  rate: Int, scale: Int, quality: Int, byte_limit: Int) -> Result<String, Error> effects {}
+  requires byte_limit >= 0;
+{
+  return if (width <= 0 || width > 65535 || height <= 0 || height > 65535 || (channels != 1 && channels != 3)
+    || rate <= 0 || rate >= 4294967296 || scale <= 0 || scale >= 4294967296) { Result::<String, Error>.Err(Error.InvalidVideo) }
+  else { if (quality < 1 || quality > 100) { Result::<String, Error>.Err(Error.InvalidQuality) }
+    else { sequence(width, height, channels, pixels, rate, scale, quality,
+        if (byte_limit > 4294967303) { 4294967303 } else { byte_limit }, product(product(width, height), channels)) } };
+}
