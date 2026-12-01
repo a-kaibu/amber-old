@@ -405,31 +405,228 @@ private fn unpack(filtered: String, width: Int, height: Int, kind: Int, depth: I
   };
 }
 
-private fn inflate_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, stride: Int, expected: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
-  decreases 24 * text.length(payload) + 3 * expected + width + height + 3300;
-  requires stride > 0 && expected >= 0 && width >= 0 && height >= 0;
+private fn inflate(payload: String, expected: Int) -> Result<String, Error> effects {}
+  decreases 24 * text.length(payload) + 3 * expected + 3300;
+  requires expected >= 0;
 {
   return match (zlib.decompress(payload, expected)) {
     Err(error) => match (error) {
-      Malformed => Result::<Raster, Error>.Err(Error.Malformed),
-      Dictionary => Result::<Raster, Error>.Err(Error.Malformed),
-      OutputLimit => Result::<Raster, Error>.Err(Error.Malformed),
-      ChecksumMismatch => Result::<Raster, Error>.Err(Error.ChecksumMismatch),
+      Malformed => Result::<String, Error>.Err(Error.Malformed),
+      Dictionary => Result::<String, Error>.Err(Error.Malformed),
+      OutputLimit => Result::<String, Error>.Err(Error.Malformed),
+      ChecksumMismatch => Result::<String, Error>.Err(Error.ChecksumMismatch),
     },
+    Ok(filtered) => Result::<String, Error>.Ok(filtered),
+  };
+}
+
+private fn inflate_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, stride: Int, expected: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
+  decreases 24 * text.length(payload) + 3 * expected + width + height + 3301;
+  requires stride > 0 && expected >= 0 && width >= 0 && height >= 0;
+{
+  return match (inflate(payload, expected)) {
+    Err(error) => Result::<Raster, Error>.Err(error),
     Ok(filtered) => if (text.length(filtered) != expected) { Result::<Raster, Error>.Err(Error.Malformed) }
     else { unpack(filtered, width, height, kind, depth, step, stride, palette, transparency) },
   };
 }
 
-private fn read_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
+enum Geometry { Pass(Int, Int, Int, Int) }
+enum Plane { Data(Int, String), Invalid }
+enum Planes { Adam7(Plane, Plane, Plane, Plane, Plane, Plane, Plane) }
+
+private fn extent(length: Int, origin: Int, period: Int) -> Int effects {}
+  decreases 0;
+  requires period > 0;
+{
+  return if (length <= origin) { 0 } else { (length - origin + period - 1) / period };
+}
+
+private fn stride_for(width: Int, depth: Int, step: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (depth >= 8) { product(width, step) } else { (product(width, depth) + 7) / 8 };
+}
+
+private fn geometry(width: Int, height: Int, x: Int, y: Int, dx: Int, dy: Int, depth: Int, step: Int) -> Geometry effects {}
+  decreases 2;
+  requires dx > 0 && dy > 0;
+{
+  let columns = extent(width, x, dx);
+  let rows = extent(height, y, dy);
+  let stride = stride_for(columns, depth, step);
+  let size = if (columns == 0 || rows == 0) { 0 } else { product(stride + 1, rows) };
+  return Geometry.Pass(columns, rows, stride, size);
+}
+
+private fn pass_size(geometry: Geometry) -> Int effects {}
+  decreases 0;
+{
+  return match (geometry) { Pass(columns, rows, stride, size) => size, };
+}
+
+private fn pass_pixels(filtered: String, first: Int, geometry: Geometry, kind: Int, depth: Int, step: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
+  decreases 2 * text.length(filtered) + 4294967340;
+{
+  return match (geometry) {
+    Pass(width, height, stride, size) => if (width < 0 || height < 0 || width >= 2147483648 || height >= 2147483648) {
+      Result::<Raster, Error>.Err(Error.Malformed)
+    } else { if (width == 0 || height == 0) { Result::<Raster, Error>.Ok(Raster.Native(0, 0, 0, 8, "")) }
+      else { if (stride <= 0 || first < 0 || size <= 0 || first + size > text.length(filtered)) {
+          Result::<Raster, Error>.Err(Error.Malformed)
+        } else { unpack(text.slice(filtered, first, first + size), width, height, kind, depth, step, stride, palette, transparency) } } },
+  };
+}
+
+private fn plane(value: Result<Raster, Error>) -> Plane effects {}
+  decreases 0;
+{
+  return match (value) {
+    Ok(native) => match (native) { Native(width, height, channels, depth, samples) => Plane.Data(width, samples), },
+    Err(error) => Plane.Invalid,
+  };
+}
+
+private fn plane_bytes(data: String, first: Int, size: Int) -> Samples effects {}
+  decreases 0;
+{
+  return if (first < 0 || size <= 0 || first + size > text.length(data)) { Samples.Invalid }
+  else { Samples.Data(text.slice(data, first, first + size)) };
+}
+
+private fn plane_pixel(value: Plane, column: Int, row: Int, step: Int) -> Samples effects {}
+  decreases 1;
+{
+  return match (value) {
+    Data(width, data) => if (column < 0 || column >= width || row < 0) { Samples.Invalid }
+    else { plane_bytes(data, product(product(width, row) + column, step), step) },
+    Invalid => Samples.Invalid,
+  };
+}
+
+// The low coordinate bits select the pass. Division locates the pixel inside that pass.
+private fn scatter_pixel(planes: Planes, x: Int, y: Int, step: Int) -> Samples effects {}
+  decreases 2;
+{
+  return match (planes) {
+    Adam7(first, second, third, fourth, fifth, sixth, seventh) => if (y % 2 != 0) { plane_pixel(seventh, x, y / 2, step) }
+    else { if (x % 2 != 0) { plane_pixel(sixth, x / 2, y / 2, step) }
+      else { if (y % 4 != 0) { plane_pixel(fifth, x / 2, y / 4, step) }
+        else { if (x % 4 != 0) { plane_pixel(fourth, x / 4, y / 4, step) }
+          else { if (y % 8 != 0) { plane_pixel(third, x / 4, y / 8, step) }
+            else { if (x % 8 != 0) { plane_pixel(second, x / 8, y / 8, step) }
+              else { plane_pixel(first, x / 8, y / 8, step) } } } } } },
+  };
+}
+
+private fn scatter_row(planes: Planes, x: Int, y: Int, count: Int, step: Int) -> Samples effects {}
+  decreases count + 3;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { Samples.Data("") }
+  else { if (count == 1) { scatter_pixel(planes, x, y, step) }
+    else { join(scatter_row(planes, x, y, half, step), scatter_row(planes, x + half, y, count - half, step)) } };
+}
+
+private fn scatter_rows(planes: Planes, width: Int, row: Int, count: Int, step: Int) -> Samples effects {}
+  decreases width + count + 4;
+  requires width >= 0 && count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { Samples.Data("") }
+  else { if (count == 1) { scatter_row(planes, 0, row, width, step) }
+    else { join(scatter_rows(planes, width, row, half, step), scatter_rows(planes, width, row + half, count - half, step)) } };
+}
+
+private fn scatter(planes: Planes, width: Int, height: Int, channels: Int, depth: Int) -> Result<Raster, Error> effects {}
+  decreases width + height + 6;
+  requires width >= 0 && height >= 0;
+{
+  let step = if (depth == 16) { 2 * channels } else { channels };
+  return match (scatter_rows(planes, width, 0, height, step)) {
+    Data(samples) => Result::<Raster, Error>.Ok(Raster.Native(width, height, channels, depth, samples)),
+    Invalid => Result::<Raster, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn compose(width: Int, height: Int, first: Result<Raster, Error>, second: Plane, third: Plane, fourth: Plane, fifth: Plane, sixth: Plane, seventh: Plane) -> Result<Raster, Error> effects {}
+  decreases width + height + 8;
+  requires width >= 0 && height >= 0;
+{
+  return match (first) {
+    Err(error) => Result::<Raster, Error>.Err(error),
+    Ok(native) => match (native) {
+      Native(columns, rows, channels, depth, samples) => scatter(Planes.Adam7(Plane.Data(columns, samples), second, third,
+          fourth, fifth, sixth, seventh), width, height, channels, depth),
+    },
+  };
+}
+
+private fn pass_group(filtered: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, palette: String, transparency: Transparency,
+  first: Geometry, second: Geometry, third: Geometry, fourth: Geometry, fifth: Geometry, sixth: Geometry, seventh: Geometry) -> Result<Raster, Error> effects {}
+  decreases 2 * text.length(filtered) + width + height + 4294967342;
+  requires width >= 0 && height >= 0;
+{
+  let end1 = pass_size(first);
+  let end2 = end1 + pass_size(second);
+  let end3 = end2 + pass_size(third);
+  let end4 = end3 + pass_size(fourth);
+  let end5 = end4 + pass_size(fifth);
+  let end6 = end5 + pass_size(sixth);
+  return compose(width, height, pass_pixels(filtered, 0, first, kind, depth, step, palette, transparency),
+    plane(pass_pixels(filtered, end1, second, kind, depth, step, palette, transparency)),
+    plane(pass_pixels(filtered, end2, third, kind, depth, step, palette, transparency)),
+    plane(pass_pixels(filtered, end3, fourth, kind, depth, step, palette, transparency)),
+    plane(pass_pixels(filtered, end4, fifth, kind, depth, step, palette, transparency)),
+    plane(pass_pixels(filtered, end5, sixth, kind, depth, step, palette, transparency)),
+    plane(pass_pixels(filtered, end6, seventh, kind, depth, step, palette, transparency)));
+}
+
+private fn inflate_passes(payload: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, palette: String, transparency: Transparency, expected: Int,
+  first: Geometry, second: Geometry, third: Geometry, fourth: Geometry, fifth: Geometry, sixth: Geometry, seventh: Geometry) -> Result<Raster, Error> effects {}
+  decreases 24 * text.length(payload) + 3 * expected + width + height + 4294970840;
+  requires width >= 0 && height >= 0 && expected >= 0;
+{
+  return match (inflate(payload, expected)) {
+    Err(error) => Result::<Raster, Error>.Err(error),
+    Ok(filtered) => if (text.length(filtered) != expected) { Result::<Raster, Error>.Err(Error.Malformed) }
+    else { pass_group(filtered, width, height, kind, depth, step, palette, transparency, first, second, third, fourth, fifth, sixth, seventh) },
+  };
+}
+
+private fn adam7(payload: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
+  requires width >= 0 && height >= 0;
+{
+  let first = geometry(width, height, 0, 0, 8, 8, depth, step);
+  let second = geometry(width, height, 4, 0, 8, 8, depth, step);
+  let third = geometry(width, height, 0, 4, 4, 8, depth, step);
+  let fourth = geometry(width, height, 2, 0, 4, 4, depth, step);
+  let fifth = geometry(width, height, 0, 2, 2, 4, depth, step);
+  let sixth = geometry(width, height, 1, 0, 2, 2, depth, step);
+  let seventh = geometry(width, height, 0, 1, 1, 2, depth, step);
+  let expected = pass_size(first) + pass_size(second) + pass_size(third) + pass_size(fourth) + pass_size(fifth) + pass_size(sixth) + pass_size(seventh);
+  return if (expected <= 0) { Result::<Raster, Error>.Err(Error.Malformed) }
+  else { inflate_passes(payload, width, height, kind, depth, step, palette, transparency, expected,
+      first, second, third, fourth, fifth, sixth, seventh) };
+}
+
+private fn read_linear(payload: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
+  requires width >= 0 && height >= 0;
+{
+  let stride = stride_for(width, depth, step);
+  let expected = product(stride + 1, height);
+  return if (stride <= 0 || expected < 0) { Result::<Raster, Error>.Err(Error.Malformed) }
+  else { inflate_pixels(payload, width, height, kind, depth, step, stride, expected, palette, transparency) };
+}
+
+private fn read_pixels(payload: String, width: Int, height: Int, kind: Int, depth: Int, interlaced: Bool, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
   requires width >= 0 && height >= 0;
 {
   let components = if (kind == 3) { 1 } else { channels(kind) };
   let step = if (depth == 16) { 2 * components } else { components };
-  let stride = if (depth >= 8) { product(width, step) } else { (product(width, depth) + 7) / 8 };
-  let expected = product(stride + 1, height);
-  return if (stride <= 0 || expected < 0) { Result::<Raster, Error>.Err(Error.Malformed) }
-  else { inflate_pixels(payload, width, height, kind, depth, step, stride, expected, palette, transparency) };
+  return if (interlaced) { adam7(payload, width, height, kind, depth, step, palette, transparency) }
+  else { read_linear(payload, width, height, kind, depth, step, palette, transparency) };
 }
 
 private fn supported(kind: Int, depth: Int) -> Bool effects {}
@@ -443,13 +640,14 @@ private fn supported(kind: Int, depth: Int) -> Bool effects {}
 private fn raster(input: String, width: Int, height: Int, limit: Int, kind: Int, depth: Int) -> Result<Raster, Error> effects {}
   requires text.length(input) >= 33 && width >= 0 && height >= 0;
 {
-  return if (!supported(kind, depth) || text.slice(input, 26, 29) != "\x00\x00\x00") {
+  let interlace = text.byte(input, 28);
+  return if (!supported(kind, depth) || text.slice(input, 26, 28) != "\x00\x00" || interlace > 1) {
     Result::<Raster, Error>.Err(Error.Unsupported)
   } else { if (product(width, height) > limit) { Result::<Raster, Error>.Err(Error.OutputLimit) }
     else { match (chunks(input, 33, 0, kind, depth, "", "", Transparency.Opaque)) {
         Err(error) => Result::<Raster, Error>.Err(error),
         Ok(chunks_read) => match (chunks_read) {
-          ImageData(payload, palette, transparency) => read_pixels(payload, width, height, kind, depth, palette, transparency),
+          ImageData(payload, palette, transparency) => read_pixels(payload, width, height, kind, depth, interlace == 1, palette, transparency),
         },
   } } };
 }

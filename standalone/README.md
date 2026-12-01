@@ -460,7 +460,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `zlib.compress(value)` は DEFLATE と Adler-32 を含む単一の zlib ストリームを生成します。`zlib.decompress(input, limit)` はヘッダー、ストリームの終端、Adler-32 を検査し、出力を指定バイト数に制限します。辞書指定は `Dictionary` を返します。プロジェクトポリシーの `stdlib` に `zlib` を指定すると利用できます。 [RFC 1950](https://www.rfc-editor.org/rfc/rfc1950.html)
 
-`stdlib` に `png` を指定すると、`png.decode(input, pixel_limit)` と `png.decode_native(input, pixel_limit)` を使えます。画素は上から行順に並び、各行に余白はありません。チャネル数 1、2、3、4 は順にグレースケール、グレースケールとアルファ、RGB、RGBA を表します。`decode` は 8 ビットの `Image.Pixels(width, height, channels, pixels)` を返し、16 ビット入力は最も近い 8 ビット値へ丸めます。`decode_native` は `Raster.Native(width, height, channels, depth, pixels)` を返します。16 ビット入力にはビッグエンディアンの 16 ビットサンプルを返し、1・2・4 ビットのグレースケールとパレットは 8 ビットに展開します。`tRNS` は元のサンプル精度で適用し、パレット画像は RGB または RGBA になります。走査線フィルターの全 5 種類と分割された `IDAT` に対応し、チャンクの CRC、展開後の長さ、画素数の上限を検査します。Adam7 は `Unsupported` になります。 [PNG 第3版](https://www.w3.org/TR/png/)
+`stdlib` に `png` を指定すると、`png.decode(input, pixel_limit)` と `png.decode_native(input, pixel_limit)` を使えます。画素は上から行順に並び、各行に余白はありません。チャネル数 1、2、3、4 は順にグレースケール、グレースケールとアルファ、RGB、RGBA を表します。`decode` は 8 ビットの `Image.Pixels(width, height, channels, pixels)` を返し、16 ビット入力は最も近い 8 ビット値へ丸めます。`decode_native` は `Raster.Native(width, height, channels, depth, pixels)` を返します。16 ビット入力にはビッグエンディアンの 16 ビットサンプルを返し、1・2・4 ビットのグレースケールとパレットは 8 ビットに展開します。`tRNS` は元のサンプル精度で適用し、パレット画像は RGB または RGBA になります。Adam7 の各パスを個別にフィルター解除し、行順に復元します。走査線フィルターの全 5 種類と分割された `IDAT` に対応し、チャンクの CRC、展開後の長さ、画素数の上限を検査します。 [PNG 第3版](https://www.w3.org/TR/png/)
 
 `png.encode(width, height, channels, pixels)` は 8 ビット PNG を生成します。`png.encode16(width, height, channels, pixels)` はビッグエンディアンの 16 ビットサンプルを受け取り、16 ビット PNG を生成します。どちらも非インターレースです。
 

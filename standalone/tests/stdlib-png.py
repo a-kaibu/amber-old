@@ -219,6 +219,77 @@ def precision_tests(host):
     }
 
 
+adam7_grid = (
+    (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+    (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2),
+)
+
+
+def adam7_stream(rows, depth):
+    passes = []
+    for left, top, columns, lines in adam7_grid:
+        selected = [row[left::columns] for row in rows[top::lines]]
+        if not selected or not selected[0]:
+            continue
+        if depth < 8:
+            pixel_size = 1
+            raw = pack_rows(selected, depth)
+        else:
+            pixel_size = len(selected[0][0])
+            raw = b"".join(pixel for row in selected for pixel in row)
+        passes.append(filtered_rows(len(raw) // (len(selected) * pixel_size), len(selected), pixel_size, raw))
+    return passes
+
+
+def adam7_tests(host):
+    end = chunk(b"IEND")
+    for width, height, channels, depth in (
+        (1, 1, 3, 8), (1, 13, 1, 8), (13, 1, 2, 8), (17, 13, 4, 8),
+        (2, 2, 1, 16), (17, 13, 2, 16), (17, 13, 3, 16), (7, 11, 4, 16),
+    ):
+        bits = bytes if depth == 8 else word_bytes
+        rows = [[bits([(y * 51 + x * 73 + c * 3497) % (1 << depth) for c in range(channels)])
+                 for x in range(width)] for y in range(height)]
+        original = b"".join(pixel for row in rows for pixel in row)
+        passes = adam7_stream(rows, depth)
+        if width >= 8 and height >= 8:
+            assert len(passes) == 7
+        compressed = zlib.compress(b"".join(passes))
+        prefix = signature + header(width, height, channels, depth, interlace=1)
+        image = prefix + chunk(b"IDAT", compressed[:12]) + chunk(b"IDAT", compressed[12:]) + end
+        fields = call(host, "decode_native", image, width * height)["values"][0]["values"]
+        assert fields[:4] == [width, height, channels, depth] and binary(fields[4]) == original
+        expected = original if depth == 8 else word_preview(original)
+        assert decoded_pixels(host, image, width, height, channels) == expected
+        assert call(host, "decode", image, width * height - 1) == error("OutputLimit")
+
+    width, height = 13, 11
+    for depth in (1, 2, 4):
+        count = 1 << depth
+        rows = [[(5 * x + 7 * y) % count for x in range(width)] for y in range(height)]
+        passes = adam7_stream(rows, depth)
+        stream = chunk(b"IDAT", zlib.compress(b"".join(passes)))
+        key = count - 1
+        gray = signature + ihdr(width, height, 0, depth, interlace=1) + chunk(b"tRNS", word_bytes([key]))
+        values = [value for row in rows for value in row]
+        expected_gray = b"".join(bytes([v * 255 // key, 0 if v == key else 255]) for v in values)
+        assert decoded_pixels(host, gray + stream + end, width, height, 2) == expected_gray
+
+        palette = [bytes([i * 13, (i * 81) & 255, 255 - i]) for i in range(count)]
+        alpha = bytes([0, 127][:count - 1])
+        indexed = signature + ihdr(width, height, 3, depth, interlace=1)
+        indexed += chunk(b"PLTE", b"".join(palette)) + chunk(b"tRNS", alpha)
+        rgba = b"".join(palette[v] + bytes([alpha[v] if v < len(alpha) else 255]) for v in values)
+        assert decoded_pixels(host, indexed + stream + end, width, height, 4) == rgba
+
+    truncated = b"".join(passes)[:-1]
+    assert call(host, "decode", indexed + chunk(b"IDAT", zlib.compress(truncated)) + end,
+                width * height) == error("Malformed")
+    invalid_filter = b"".join(passes[:-1]) + b"\x05" + passes[-1][1:]
+    assert call(host, "decode", indexed + chunk(b"IDAT", zlib.compress(invalid_filter)) + end,
+                width * height) == error("Malformed")
+
+
 def exercise(host):
     width, height = 7, 6
     for channels in range(1, 5):
@@ -256,11 +327,12 @@ def exercise(host):
         (prefix + pixels + chunk(b"tEXt", b"Test\0break") + chunk(b"IDAT") + end, "Malformed"),
         (prefix + chunk(b"PLTE", b"abc") * 2 + pixels + end, "Malformed"),
         (prefix + chunk(b"ABCD") + pixels + end, "Unsupported"),
-        (signature + header(1, 1, 3, interlace=1) + pixels + end, "Unsupported"),
+        (signature + header(1, 1, 3, interlace=2) + pixels + end, "Unsupported"),
     ]:
         assert call(host, "decode", framed, 1) == error(expected), (framed.hex(), expected)
     color_tests(host)
     precision_tests(host)
+    adam7_tests(host)
 
 
 with tempfile.TemporaryDirectory(prefix="stdlib-png-", dir="build") as scratch:
@@ -299,4 +371,4 @@ fn decode_native(value: String, limit: Int) -> Result<png.Raster, png.Error> eff
     exercise([str(machine)])
     exercise([wasmtime, "run", "--dir", ".", str(guest)])
 
-print("Amber PNG handles packed and 16-bit samples, filters and transparency on native and Preview 3")
+print("Amber PNG handles packed and 16-bit samples, transparency and Adam7 on native and Preview 3")
