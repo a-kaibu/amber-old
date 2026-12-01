@@ -2,8 +2,8 @@ module jpeg_headers layer stdlib;
 
 enum Header { Image(Int, Int, Int, Int, Plane, Plane, Plane), Malformed, Unsupported }
 enum Plane { Component(Int, Int, String, String, String), Absent }
-enum State { Segments(String, String, String, Int, Int) }
-enum Parsed { Scan(String, String, String, String, Int, Int, Int), Malformed, Unsupported }
+enum State { Segments(String, String, String, Int, Int, Int) }
+enum Parsed { Scan(String, String, String, String, Int, Int, Int, Int), End, Malformed, Unsupported }
 enum Counts { Entries(Int), Invalid }
 
 private fn quant_entries(data: String, first: Int, end: Int) -> Bool effects {}
@@ -169,17 +169,17 @@ private fn marker(data: String, first: Int, last: Int, kind: Int, metadata: Stat
 {
   let segment = text.slice(data, first, last);
   return match (metadata) {
-    Segments(frame, quant, huffman, interval, adobe) => if (kind == 218) {
-      Parsed.Scan(frame, segment, quant, huffman, last, interval, adobe)
-    } else { if (kind == 192) {
+    Segments(frame, quant, huffman, interval, adobe, mode) => if (kind == 218) {
+      Parsed.Scan(frame, segment, quant, huffman, last, interval, adobe, mode)
+    } else { if (kind == 192 || kind == 194) {
         if (text.length(frame) != 0 || text.length(segment) < 6) { Parsed.Malformed }
-        else { headers(data, last, State.Segments(segment, quant, huffman, interval, adobe)) }
+        else { headers(data, last, State.Segments(segment, quant, huffman, interval, adobe, kind)) }
       } else { if (kind == 219) {
           if (text.length(segment) == 0 || !valid_quant(segment, 0)) { Parsed.Malformed }
-          else { headers(data, last, State.Segments(frame, quant + segment, huffman, interval, adobe)) }
+          else { headers(data, last, State.Segments(frame, quant + segment, huffman, interval, adobe, mode)) }
         } else { if (kind == 196) {
             if (text.length(segment) == 0 || !valid_huffman(segment, 0)) { Parsed.Malformed }
-            else { headers(data, last, State.Segments(frame, quant, huffman + segment, interval, adobe)) }
+            else { headers(data, last, State.Segments(frame, quant, huffman + segment, interval, adobe, mode)) }
           } else { optional_marker(data, first, last, kind, metadata, segment) } } } },
   };
 }
@@ -189,11 +189,11 @@ private fn optional_marker(data: String, first: Int, last: Int, kind: Int, metad
   requires 0 <= first && first <= last && last <= text.length(data);
 {
   return match (metadata) {
-    Segments(frame, quant, huffman, interval, adobe) => if (kind == 221) {
+    Segments(frame, quant, huffman, interval, adobe, mode) => if (kind == 221) {
       if (text.length(segment) != 2) { Parsed.Malformed }
-      else { headers(data, last, State.Segments(frame, quant, huffman, byteorder.decode_u16_be_at(segment, 0), adobe)) }
+      else { headers(data, last, State.Segments(frame, quant, huffman, byteorder.decode_u16_be_at(segment, 0), adobe, mode)) }
     } else { if (kind == 238 && text.length(segment) >= 12 && text.slice(segment, 0, 5) == "Adobe") {
-        headers(data, last, State.Segments(frame, quant, huffman, interval, text.byte(segment, 11)))
+        headers(data, last, State.Segments(frame, quant, huffman, interval, text.byte(segment, 11), mode))
       } else { if ((224 <= kind && kind <= 239) || kind == 254) { headers(data, last, metadata) }
         else { Parsed.Unsupported } } },
   };
@@ -222,19 +222,52 @@ private fn next_marker(data: String, offset: Int, kind: Int, metadata: State) ->
   decreases 3 * (text.length(data) - offset) + 45;
   requires 0 <= offset && offset <= text.length(data);
 {
-  return if (kind < 192 || (208 <= kind && kind <= 217) || offset + 4 > text.length(data)) { Parsed.Malformed }
-  else { segment_at(data, offset, kind, metadata) };
+  return if (kind == 217) { Parsed.End }
+  else { if (kind < 192 || (208 <= kind && kind <= 216) || offset + 4 > text.length(data)) { Parsed.Malformed }
+    else { segment_at(data, offset, kind, metadata) } };
+}
+
+fn first(data: String) -> Parsed effects {}
+  decreases 3 * text.length(data) + 50;
+{
+  return if (text.length(data) < 2 || text.slice(data, 0, 2) != "\xff\xd8") { Parsed.Malformed }
+  else { headers(data, 2, State.Segments("", "", "", 0, -1, 0)) };
+}
+
+fn more(data: String, offset: Int, frame: String, quant: String, huffman: String, interval: Int, adobe: Int) -> Parsed effects {}
+  decreases 3 * text.length(data) + 48;
+{
+  return if (offset < 0 || offset > text.length(data)) { Parsed.Malformed }
+  else { headers(data, offset, State.Segments(frame, quant, huffman, interval, adobe, 194)) };
+}
+
+fn quantization(tables: String, selector: Int) -> String effects {}
+  decreases text.length(tables) + 2;
+{
+  return quant_table(tables, 0, selector, "");
+}
+
+fn entropy(tables: String, selector: Int) -> String effects {}
+  decreases text.length(tables) + 21;
+{
+  return huffman_table(tables, 0, selector, "");
+}
+
+fn baseline(data: String, parsed: Parsed) -> Header effects {}
+  decreases text.length(data) + 40;
+{
+  return match (parsed) {
+    Scan(frame, scan, quant, huffman, offset, interval, adobe, mode) => if (mode == 194) { Header.Unsupported }
+    else { if (text.length(quant) + text.length(huffman) > text.length(data)) { Header.Malformed }
+      else { frame_header(frame, scan, quant, huffman, offset, interval, adobe) } },
+    End => Header.Malformed,
+    Malformed => Header.Malformed,
+    Unsupported => Header.Unsupported,
+  };
 }
 
 fn read(data: String) -> Header effects {}
-  decreases 3 * text.length(data) + 50;
+  decreases 3 * text.length(data) + 51;
 {
-  return if (text.length(data) < 2 || text.slice(data, 0, 2) != "\xff\xd8") { Header.Malformed }
-  else { match (headers(data, 2, State.Segments("", "", "", 0, -1))) {
-      Scan(frame, scan, quant, huffman, offset, interval, adobe) => if (text.length(quant) + text.length(huffman) > text.length(data)) {
-        Header.Malformed
-      } else { frame_header(frame, scan, quant, huffman, offset, interval, adobe) },
-      Malformed => Header.Malformed,
-      Unsupported => Header.Unsupported,
-  } };
+  return baseline(data, first(data));
 }

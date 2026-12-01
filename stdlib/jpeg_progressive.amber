@@ -1,0 +1,403 @@
+module jpeg_progressive layer stdlib;
+
+enum Initial { Ready(jpeg_progressive_image.Frame, jpeg_progressive_image.Components), Malformed, Unsupported, OutputLimit }
+enum ScanHeader { Band(String, Int, jpeg_progressive_bits.Band), Invalid }
+enum Choice { Selected(jpeg_progressive_scan.Job, jpeg_progressive_image.Component), Invalid }
+enum Tables { Current(String, String, Int, Int) }
+
+private fn maximum(first: Int, second: Int, third: Int) -> Int effects {}
+  decreases 0;
+{
+  let widest = if (first > second) { first } else { second };
+  return if (widest > third) { widest } else { third };
+}
+
+private fn sampling_ok(value: Int) -> Bool effects {}
+  decreases 0;
+{
+  return value / 16 >= 1 && value / 16 <= 4 && value % 16 >= 1 && value % 16 <= 4;
+}
+
+private fn unseen() -> String effects {}
+  decreases 0;
+{
+  let octets = "\xff\xff\xff\xff\xff\xff\xff\xff";
+  let group = octets + octets + octets + octets;
+  return group + group;
+}
+
+private fn plane(id: Int, selector: Int, sampling: Int, width: Int, height: Int, max_h: Int, max_v: Int, columns: Int, rows: Int) -> jpeg_progressive_image.Component effects {}
+  decreases 1;
+  requires max_h > 0 && max_v > 0;
+{
+  let h = sampling / 16;
+  let v = sampling % 16;
+  let width_blocks = (jpeg_dct.mul(width, h) + 8 * max_h - 1) / (8 * max_h);
+  let height_blocks = (jpeg_dct.mul(height, v) + 8 * max_v - 1) / (8 * max_v);
+  return jpeg_progressive_image.Component.Plane(id, selector,
+    jpeg_progressive_scan.Grid.Shape(h, v, width_blocks, height_blocks, jpeg_dct.mul(columns, h), jpeg_dct.mul(rows, v)),
+    "", unseen(), "");
+}
+
+private fn initial_plane(frame: String, slot: Int, width: Int, height: Int, max_h: Int, max_v: Int, columns: Int, rows: Int) -> jpeg_progressive_image.Component effects {}
+  decreases 2;
+  requires max_h > 0 && max_v > 0;
+{
+  return if (slot < 0 || slot + 3 > text.length(frame)) { jpeg_progressive_image.Component.Absent }
+  else { if (text.byte(frame, slot + 2) > 3) { jpeg_progressive_image.Component.Absent }
+    else { plane(text.byte(frame, slot), text.byte(frame, slot + 2), text.byte(frame, slot + 1), width, height, max_h, max_v, columns, rows) } };
+}
+
+private fn frame_shape(frame: String, width: Int, height: Int, mode: Int, horizontal: Int, vertical: Int) -> Initial effects {}
+  decreases 3;
+  requires horizontal > 0 && vertical > 0;
+{
+  let columns = (width + 8 * horizontal - 1) / (8 * horizontal);
+  let rows = (height + 8 * vertical - 1) / (8 * vertical);
+  let metadata = jpeg_progressive_image.Frame.Size(width, height, columns, rows, horizontal, vertical, mode);
+  return Initial.Ready(metadata, jpeg_progressive_image.Components.Planes(
+      initial_plane(frame, 6, width, height, horizontal, vertical, columns, rows),
+      initial_plane(frame, 9, width, height, horizontal, vertical, columns, rows),
+      initial_plane(frame, 12, width, height, horizontal, vertical, columns, rows)));
+}
+
+private fn color_mode(frame: String, adobe: Int) -> Int effects {}
+  decreases 0;
+  requires text.length(frame) == 15;
+{
+  return if (adobe == 0 || (adobe < 0 && text.byte(frame, 6) == 82 && text.byte(frame, 9) == 71 && text.byte(frame, 12) == 66)) { 2 } else { 1 };
+}
+
+private fn color_frame(frame: String, width: Int, height: Int, adobe: Int, first: Int, second: Int, third: Int) -> Initial effects {}
+  decreases 5;
+  requires text.length(frame) == 15;
+{
+  let max_h = maximum(first / 16, second / 16, third / 16);
+  let max_v = maximum(first % 16, second % 16, third % 16);
+  return if (!sampling_ok(first) || !sampling_ok(second) || !sampling_ok(third) || max_h <= 0 || max_v <= 0) { Initial.Malformed }
+  else { if (text.byte(frame, 6) == text.byte(frame, 9) || text.byte(frame, 6) == text.byte(frame, 12) || text.byte(frame, 9) == text.byte(frame, 12)) {
+      Initial.Malformed
+    } else { frame_shape(frame, width, height, color_mode(frame, adobe), max_h, max_v) } };
+}
+
+private fn gray_frame(frame: String, width: Int, height: Int, sampling: Int) -> Initial effects {}
+  decreases 4;
+{
+  return if (!sampling_ok(sampling) || sampling / 16 < 1 || sampling % 16 < 1) { Initial.Malformed }
+  else { frame_shape(frame, width, height, 0, sampling / 16, sampling % 16) };
+}
+
+private fn init_frame(frame: String, limit: Int, adobe: Int, width: Int, height: Int, count: Int) -> Initial effects {}
+  decreases 6;
+  requires text.length(frame) >= 6;
+{
+  return if (width <= 0 || height <= 0) { Initial.Malformed }
+  else { if (text.byte(frame, 0) != 8 || (count != 1 && count != 3) || (count == 3 && adobe > 1)) { Initial.Unsupported }
+    else { if (text.length(frame) != 6 + 3 * count) { Initial.Malformed }
+      else { if (jpeg_dct.mul(width, height) > limit) { Initial.OutputLimit }
+        else { if (count == 1) { gray_frame(frame, width, height, text.byte(frame, 7)) }
+          else { color_frame(frame, width, height, adobe, text.byte(frame, 7), text.byte(frame, 10), text.byte(frame, 13)) } } } } };
+}
+
+private fn new_frame(frame: String, limit: Int, adobe: Int) -> Initial effects {}
+  decreases 7;
+{
+  return if (text.length(frame) < 6) { Initial.Malformed }
+  else { init_frame(frame, limit, adobe, byteorder.decode_u16_be_at(frame, 3), byteorder.decode_u16_be_at(frame, 1), text.byte(frame, 5)) };
+}
+
+private fn frame_order(frame: String, id: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (text.length(frame) >= 9 && text.byte(frame, 6) == id) { 1 }
+  else { if (text.length(frame) >= 12 && text.byte(frame, 9) == id) { 2 }
+    else { if (text.length(frame) >= 15 && text.byte(frame, 12) == id) { 3 } else { 0 } } };
+}
+
+private fn following_order(frame: String, selectors: String, cursor: Int, last: Int, position: Int) -> Bool effects {}
+  decreases text.length(selectors) - cursor + 1;
+  requires 0 <= cursor && cursor + 2 <= text.length(selectors);
+{
+  let table = text.byte(selectors, cursor + 1);
+  return if (position <= last || table / 16 > 3 || table % 16 > 3) { false }
+  else { ordered(frame, selectors, cursor + 2, position) };
+}
+
+private fn ordered(frame: String, selectors: String, cursor: Int, last: Int) -> Bool effects {}
+  decreases text.length(selectors) - cursor + 2;
+  requires 0 <= cursor && cursor <= text.length(selectors);
+{
+  return if (cursor == text.length(selectors)) { true }
+  else { if (cursor + 2 > text.length(selectors)) { false }
+    else { following_order(frame, selectors, cursor, last, frame_order(frame, text.byte(selectors, cursor))) } };
+}
+
+private fn range_header(frame: String, selectors: String, count: Int, start: Int, last: Int, approximation: Int) -> ScanHeader effects {}
+  decreases text.length(selectors) + 3;
+{
+  let high = approximation / 16;
+  let low = approximation % 16;
+  return if (start < 0 || start > last || last > 63 || (start == 0 && last != 0) || (start != 0 && count != 1)
+    || low > 13 || high > 13 || (high != 0 && high != low + 1) || !ordered(frame, selectors, 0, 0)) { ScanHeader.Invalid }
+  else { ScanHeader.Band(selectors, count, jpeg_progressive_bits.Band.Range(start, last + 1, high, low)) };
+}
+
+private fn band_header(frame: String, header: String, count: Int) -> ScanHeader effects {}
+  decreases text.length(header) + 5;
+{
+  let field = 1 + 2 * count;
+  return if (count < 1 || count > 3 || field + 3 != text.length(header)) { ScanHeader.Invalid }
+  else { range_header(frame, text.slice(header, 1, field), count, text.byte(header, field),
+      text.byte(header, field + 1), text.byte(header, field + 2)) };
+}
+
+private fn read_band(frame: String, header: String) -> ScanHeader effects {}
+  decreases text.length(header) + 6;
+{
+  return if (text.length(header) < 1) { ScanHeader.Invalid }
+  else { band_header(frame, header, text.byte(header, 0)) };
+}
+
+private fn selection(selectors: String, cursor: Int, id: Int) -> Int effects {}
+  decreases text.length(selectors) - cursor;
+  requires 0 <= cursor && cursor <= text.length(selectors);
+{
+  return if (cursor + 2 > text.length(selectors)) { -1 }
+  else { if (text.byte(selectors, cursor) == id) { text.byte(selectors, cursor + 1) }
+    else { selection(selectors, cursor + 2, id) } };
+}
+
+private fn consistent(precision: String, first: Int, end: Int, want: Int) -> Bool effects {}
+  decreases end - first;
+  requires 0 <= first && first <= end && end <= text.length(precision);
+{
+  return first == end || (text.byte(precision, first) == want && consistent(precision, first + 1, end, want));
+}
+
+private fn fill(count: Int, octet: Index<256>) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { bytes.from_byte(octet) + fill(count - 1, octet) };
+}
+
+private fn new_precision(precision: String, first: Int, end: Int, high: Int, low: Int) -> String effects {}
+  decreases 65;
+{
+  return if (text.length(precision) != 64 || first < 0 || first >= end || end > 64 || low < 0 || low > 13) { "" }
+  else { if ((first != 0 && text.byte(precision, 0) == 255)
+      || !consistent(precision, first, end, if (high == 0) { 255 } else { high })) { "" }
+    else { text.slice(precision, 0, first) + fill(end - first, low) + text.slice(precision, end, 64) } };
+}
+
+private fn selected(quant: String, precision: String, coefficients: String, id: Int, selector: Int,
+  grid: jpeg_progressive_scan.Grid, table: String, needs_huffman: Bool) -> Choice effects {}
+  decreases 0;
+{
+  return if (text.length(quant) != 64 || text.length(precision) != 64 || (needs_huffman && text.length(table) < 17)) { Choice.Invalid }
+  else { Choice.Selected(jpeg_progressive_scan.Job.Active(grid, table, coefficients),
+      jpeg_progressive_image.Component.Plane(id, selector, grid, quant, precision, coefficients)) };
+}
+
+private fn select_plane(id: Int, selector: Int, grid: jpeg_progressive_scan.Grid, quant: String, precision: String, coefficients: String,
+  choice: Int, band: jpeg_progressive_bits.Band, q: String, h: String) -> Choice effects {}
+  decreases text.length(q) + text.length(h) + 90;
+{
+  return match (band) {
+    Range(first, end, high, low) => selected(
+      if (text.length(quant) != 0) { quant } else { jpeg_headers.quantization(q, selector) },
+      new_precision(precision, first, end, high, low), coefficients, id, selector, grid,
+      if (first == 0 && high != 0) { "" } else { jpeg_headers.entropy(h, if (first == 0) { choice / 16 } else { 16 + choice % 16 }) },
+      first != 0 || high == 0),
+  };
+}
+
+private fn choose(component: jpeg_progressive_image.Component, selectors: String, band: jpeg_progressive_bits.Band, q: String, h: String) -> Choice effects {}
+  decreases text.length(q) + text.length(h) + text.length(selectors) + 92;
+{
+  return match (component) {
+    Absent => Choice.Selected(jpeg_progressive_scan.Job.Idle, component),
+    Plane(id, quant_id, grid, quant, precision, coefficients) => choice_at(component, band, q, h, selection(selectors, 0, id)),
+  };
+}
+
+private fn choice_at(component: jpeg_progressive_image.Component, band: jpeg_progressive_bits.Band, q: String, h: String, choice: Int) -> Choice effects {}
+  decreases text.length(q) + text.length(h) + 91;
+{
+  return if (choice < 0) { Choice.Selected(jpeg_progressive_scan.Job.Idle, component) }
+  else { match (component) {
+      Absent => Choice.Invalid,
+      Plane(id, quant_id, grid, quant, precision, coefficients) => select_plane(id, quant_id, grid, quant, precision, coefficients, choice, band, q, h),
+  } };
+}
+
+private fn active(job: jpeg_progressive_scan.Job) -> Int effects {}
+  decreases 0;
+{
+  return match (job) { Active(grid, table, data) => 1, Idle => 0, };
+}
+
+private fn units(job: jpeg_progressive_scan.Job, interleaved: Bool) -> Int effects {}
+  decreases 1;
+{
+  return match (job) {
+    Idle => 0,
+    Active(grid, table, data) => match (grid) {
+      Shape(horizontal, vertical, vc, vr, columns, rows) => if (interleaved) { jpeg_dct.mul(horizontal, vertical) } else { jpeg_dct.mul(vc, vr) },
+    },
+  };
+}
+
+private fn update(component: jpeg_progressive_image.Component, coefficients: String) -> jpeg_progressive_image.Component effects {}
+  decreases 0;
+{
+  return if (text.length(coefficients) == 0) { component }
+  else { match (component) {
+      Absent => component,
+      Plane(id, quant_id, grid, quant, precision, old) => jpeg_progressive_image.Component.Plane(id, quant_id, grid, quant, precision, coefficients),
+  } };
+}
+
+private fn after_scan(data: String, offset: Int, frame_header: String, frame: jpeg_progressive_image.Frame,
+  components: jpeg_progressive_image.Components, tables: Tables, scan: jpeg_progressive_scan.Outcome) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 5 * text.length(data) + 8 * (text.length(data) - offset) + 140000033;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return match (scan) {
+    Invalid => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Finished(a, b, c, following) => if (following <= offset || following >= text.length(data)) {
+      Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed)
+    } else { match (components) {
+        Planes(first, second, third) => match (tables) {
+          Current(quant, huffman, interval, adobe) => decode_scans(data, following,
+            jpeg_headers.more(data, following, frame_header, quant, huffman, interval, adobe), frame,
+            jpeg_progressive_image.Components.Planes(update(first, a), update(second, b), update(third, c))),
+        },
+    } },
+  };
+}
+
+private fn execute(data: String, offset: Int, frame_header: String, frame: jpeg_progressive_image.Frame, components: jpeg_progressive_image.Components,
+  tables: Tables, jobs: jpeg_progressive_scan.Jobs, band: jpeg_progressive_bits.Band, frame_columns: Int, count: Int) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 5 * text.length(data) + 8 * (text.length(data) - offset) + 140000034;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return match (tables) {
+    Current(quant, huffman, interval, adobe) => after_scan(data, offset, frame_header, frame, components, tables,
+      jpeg_progressive_scan.execute(data, jobs, band, offset, interval, frame_columns, count)),
+  };
+}
+
+private fn execute_plan(data: String, offset: Int, frame_header: String, frame: jpeg_progressive_image.Frame, tables: Tables,
+  band: jpeg_progressive_bits.Band, scan_count: Int, jobs: jpeg_progressive_scan.Jobs, components: jpeg_progressive_image.Components) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 5 * text.length(data) + 8 * (text.length(data) - offset) + 140000035;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return match (jobs) {
+    Plan(job1, job2, job3) => if (active(job1) + active(job2) + active(job3) != scan_count) {
+      Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed)
+    } else { match (frame) {
+        Size(width, height, columns, rows, max_h, max_v, mode) => if (scan_count == 1) {
+          execute(data, offset, frame_header, frame, components, tables, jobs, band, 0, units(job1, false) + units(job2, false) + units(job3, false))
+        } else { if (columns <= 0 || units(job1, true) + units(job2, true) + units(job3, true) > 10) {
+            Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed)
+          } else { execute(data, offset, frame_header, frame, components, tables, jobs, band, columns, jpeg_dct.mul(columns, rows)) } },
+    } },
+  };
+}
+
+private fn third_choice(data: String, offset: Int, frame_header: String, frame: jpeg_progressive_image.Frame, tables: Tables,
+  band: jpeg_progressive_bits.Band, scan_count: Int, job1: jpeg_progressive_scan.Job, job2: jpeg_progressive_scan.Job,
+  first: jpeg_progressive_image.Component, second: jpeg_progressive_image.Component, third: Choice) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 5 * text.length(data) + 8 * (text.length(data) - offset) + 140000036;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return match (third) {
+    Invalid => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Selected(job3, ready) => execute_plan(data, offset, frame_header, frame, tables, band, scan_count,
+      jpeg_progressive_scan.Jobs.Plan(job1, job2, job3), jpeg_progressive_image.Components.Planes(first, second, ready)),
+  };
+}
+
+private fn second_choice(data: String, offset: Int, frame_header: String, frame: jpeg_progressive_image.Frame, tables: Tables,
+  band: jpeg_progressive_bits.Band, scan_count: Int, job1: jpeg_progressive_scan.Job, first: jpeg_progressive_image.Component,
+  second: Choice, third: Choice) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 5 * text.length(data) + 8 * (text.length(data) - offset) + 140000037;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return match (second) {
+    Invalid => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Selected(job2, ready) => third_choice(data, offset, frame_header, frame, tables, band, scan_count, job1, job2, first, ready, third),
+  };
+}
+
+private fn first_choice(data: String, offset: Int, frame_header: String, frame: jpeg_progressive_image.Frame, tables: Tables,
+  band: jpeg_progressive_bits.Band, scan_count: Int, first: Choice, second: Choice, third: Choice) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 5 * text.length(data) + 8 * (text.length(data) - offset) + 140000038;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return match (first) {
+    Invalid => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Selected(job1, ready) => second_choice(data, offset, frame_header, frame, tables, band, scan_count, job1, ready, second, third),
+  };
+}
+
+private fn segment(data: String, offset: Int, frame_header: String, frame: jpeg_progressive_image.Frame,
+  components: jpeg_progressive_image.Components, tables: Tables, header: ScanHeader) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 5 * text.length(data) + 8 * (text.length(data) - offset) + 140000039;
+  requires 0 <= offset && offset <= text.length(data);
+{
+  return match (header) {
+    Invalid => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Band(selectors, count, band) => match (tables) {
+      Current(q, h, interval, adobe) => if (text.length(q) + text.length(h) + text.length(selectors) > text.length(data)) {
+        Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed)
+      } else { match (components) {
+          Planes(first, second, third) => first_choice(data, offset, frame_header, frame, tables, band, count,
+            choose(first, selectors, band, q, h), choose(second, selectors, band, q, h), choose(third, selectors, band, q, h)),
+      } },
+    },
+  };
+}
+
+private fn decode_scans(data: String, cursor: Int, parsed: jpeg_headers.Parsed, frame: jpeg_progressive_image.Frame,
+  components: jpeg_progressive_image.Components) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 5 * text.length(data) + 8 * (text.length(data) - cursor) + 140000040;
+  requires 0 <= cursor && cursor <= text.length(data);
+{
+  return match (parsed) {
+    End => jpeg_progressive_image.render(frame, components),
+    Malformed => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Unsupported => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Unsupported),
+    Scan(frame_header, header, q, h, offset, interval, adobe, mode) => if (mode != 194 || offset < cursor || offset >= text.length(data)
+      || text.length(header) > text.length(data)) {
+      Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed)
+    } else { segment(data, offset, frame_header, frame, components, Tables.Current(q, h, interval, adobe),
+        read_band(frame_header, header)) },
+  };
+}
+
+private fn start(data: String, parsed: jpeg_headers.Parsed, initial: Initial) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 13 * text.length(data) + 140000041;
+{
+  return match (initial) {
+    Ready(frame, components) => decode_scans(data, 0, parsed, frame, components),
+    Malformed => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Unsupported => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Unsupported),
+    OutputLimit => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.OutputLimit),
+  };
+}
+
+fn decode(data: String, limit: Int, parsed: jpeg_headers.Parsed) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 13 * text.length(data) + 140000042;
+  requires limit >= 0;
+{
+  return match (parsed) {
+    Scan(frame, header, q, h, offset, interval, adobe, mode) => if (mode != 194) {
+      Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Unsupported)
+    } else { start(data, parsed, new_frame(frame, limit, adobe)) },
+    End => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Malformed => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Unsupported => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Unsupported),
+  };
+}

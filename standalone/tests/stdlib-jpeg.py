@@ -332,7 +332,133 @@ def exercise_external(hosts):
                 assert decode_amber(host, changed, limit) == {"tag": "Err", "values": ["Malformed"]}
     progressive = image.replace(b"\xff\xc0", b"\xff\xc2", 1)
     for host in hosts:
-        assert decode_amber(host, progressive, limit) == {"tag": "Err", "values": ["Unsupported"]}
+        assert decode_amber(host, progressive, limit) == {"tag": "Err", "values": ["Malformed"]}
+
+
+def scan_markers(image):
+    scans = []
+    cursor = 2
+    while cursor + 1 < len(image):
+        assert image[cursor] == 255
+        marker = cursor
+        cursor += 1
+        while image[cursor] == 255:
+            cursor += 1
+        tag = image[cursor]
+        cursor += 1
+        if tag == 217:
+            return scans
+        length, = struct.unpack_from(">H", image, cursor)
+        cursor += length
+        if tag != 218:
+            continue
+        entropy = cursor
+        restarts = []
+        while True:
+            position = image.index(255, cursor)
+            cursor = position + 1
+            while image[cursor] == 255:
+                cursor += 1
+            octet = image[cursor]
+            cursor += 1
+            if 208 <= octet <= 215:
+                restarts.append(cursor - 1)
+            elif octet != 0:
+                scans.append((marker, entropy, position, restarts))
+                cursor = position
+                break
+    raise AssertionError("missing EOI in fixture")
+
+
+def jpeg_segment(marker, payload):
+    return bytes([255, marker]) + struct.pack(">H", len(payload) + 2) + payload
+
+
+def zero_scan(selectors, first, last, bits):
+    participants = bytes([len(selectors)]) + b"".join(bytes([component, 0]) for component in selectors)
+    # All fixture Huffman codes and EOB run extension bits are zero.
+    entropy = bytes([0]) * (bits // 8)
+    if bits % 8:
+        entropy += bytes([(1 << (8 - bits % 8)) - 1])
+    return jpeg_segment(218, participants + bytes([first, last, 0])) + entropy
+
+
+def zero_frame(width, channels, ac_symbol):
+    quantization = jpeg_segment(219, bytes([0]) + bytes([1]) * 64)
+    comps = b"".join(bytes([component, 0x11, 0]) for component in range(1, channels + 1))
+    shape = jpeg_segment(194, struct.pack(">BHHB", 8, 8, width, channels) + comps)
+    lengths = b"\x01" + bytes(15)
+    tables = jpeg_segment(196, b"\x00" + lengths + b"\x00" + b"\x10" + lengths + bytes([ac_symbol]))
+    return b"\xff\xd8" + quantization + shape + tables
+
+
+def exercise_progressive(hosts):
+    fixtures = Path(__file__).resolve().with_name("jpeg-progressive-fixtures")
+    # Each pair is an ImageMagick encode from the same raster, sampling and quality.
+    shapes = {"gray": (19, 17, 1), "rgb444": (23, 21, 3), "rgb422": (29, 19, 3),
+              "rgb420": (35, 27, 3), "sparse": (97, 49, 1)}
+    malformed = {"tag": "Err", "values": ["Malformed"]}
+    limited = {"tag": "Err", "values": ["OutputLimit"]}
+    for name, (width, height, components) in shapes.items():
+        baseline = (fixtures / f"{name}-baseline.jpg").read_bytes()
+        progressive = (fixtures / f"{name}-progressive.jpg").read_bytes()
+        scans = scan_markers(progressive)
+        assert b"\xff\xc2" in progressive and len(scans) >= 6
+        assert any((progressive[entropy - 1] >> 4) > 0 for _, entropy, _, _ in scans)
+        count = width * height
+        for host in hosts:
+            reference = decode_amber(host, baseline, count)
+            result = decode_amber(host, progressive, count)
+            assert reference["tag"] == "Ok" and result == reference, (name, result["tag"], reference["tag"])
+            assert result["values"][0]["values"][:3] == [width, height, components]
+            assert decode_amber(host, progressive, count - 1) == limited
+            assert decode_amber(host, progressive[:-2], count) == malformed
+
+            start, entropy, end, restarts = scans[0]
+            repeated_dc = progressive[:end] + progressive[start:end] + progressive[end:]
+            assert decode_amber(host, repeated_dc, count) == malformed
+            refine = next(entropy for _, entropy, _, _ in scans
+                          if progressive[entropy - 3] > 0 and progressive[entropy - 1] >> 4 > 0)
+            wrong_precision = progressive[:refine - 1] + b"\x54" + progressive[refine:]
+            assert decode_amber(host, wrong_precision, count) == malformed
+            if restarts:
+                wrong_restart = progressive[:restarts[0]] + b"\xd2" + progressive[restarts[0] + 1:]
+                assert decode_amber(host, wrong_restart, count) == malformed
+            else:
+                assert name == "sparse"
+
+    for host in hosts:
+        end = b"\xff\xd9"
+        # A single AC code ends two bands. It must not cross the end of the scan.
+        eob = zero_scan([1], 1, 63, 2)
+        single = zero_frame(8, 1, 0x10) + zero_scan([1], 0, 0, 1) + eob + end
+        assert decode_amber(host, single, 64) == malformed
+        pair = zero_frame(16, 1, 0x10) + zero_scan([1], 0, 0, 2) + eob + end
+        decoded = decode_amber(host, pair, 128)
+        assert decoded["tag"] == "Ok" and octets(decoded["values"][0]["values"][3]) == bytes([128]) * 128
+
+        # DC may interleave only a subset of frame components in their declared order.
+        plane_set = zero_frame(16, 3, 0)
+        dc = zero_scan([1, 3], 0, 0, 4) + zero_scan([2], 0, 0, 2)
+        ac = b"".join(zero_scan([component], 1, 63, 2) for component in (1, 2, 3))
+        rgb = decode_amber(host, plane_set + dc + ac + end, 128)
+        assert rgb["tag"] == "Ok" and octets(rgb["values"][0]["values"][3]) == bytes([128]) * 384
+        reversed_dc = zero_scan([3, 1], 0, 0, 4)
+        assert decode_amber(host, plane_set + reversed_dc + zero_scan([2], 0, 0, 2) + ac + end, 128) == malformed
+        unintroduced = plane_set + ac + dc + end
+        assert decode_amber(host, unintroduced, 128) == malformed
+
+        # A progressive Adobe RGB frame with DC values +64, -64 and 0.
+        dqt = jpeg_segment(219, bytes([0]) + bytes([1]) * 64)
+        profiles = b"Adobe" + struct.pack(">HHHB", 100, 0, 0, 0)
+        frame = jpeg_segment(194, b"\x08\x00\x08\x00\x08\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00")
+        dc_table = b"\x00\x01\x01" + bytes(14) + b"\x07\x00"
+        ac_table = b"\x10\x01" + bytes(15) + b"\x00"
+        sos = jpeg_segment(218, b"\x03\x01\x00\x02\x00\x03\x00\x00\x00\x00")
+        adobe = b"\xff\xd8" + jpeg_segment(238, profiles) + dqt + frame + jpeg_segment(196, dc_table + ac_table)
+        adobe += sos + b"\x40\x3f\xbf" + b"".join(zero_scan([i], 1, 63, 1) for i in (1, 2, 3)) + end
+        decoded = decode_amber(host, adobe, 64)
+        assert decoded["tag"] == "Ok" and octets(decoded["values"][0]["values"][3]) == bytes([136, 120, 128]) * 64
 
 
 with tempfile.TemporaryDirectory(prefix="stdlib-jpeg-", dir="build") as scratch:
@@ -359,9 +485,11 @@ fn decode(value: String, limit: Int) -> Result<jpeg.Image, jpeg.DecodeError> eff
     guest = work / "jpeg.wasm"
     cache = work / "proof-cache"
     invoke(native, "build", project, "--cache", cache, "--aot", "--target", target, "-o", machine)
-    invoke(wasi, "build", project, "--cache", cache, "--aot", "--target", "wasm32-wasip3", "-o", guest)
+    invoke(wasi, "build", project.as_posix(), "--cache", cache.as_posix(),
+           "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix())
     hosts = ([str(machine)], [wasmtime, "run", "--dir", ".", str(guest)])
     exercise(hosts)
     exercise_external(hosts)
+    exercise_progressive(hosts)
 
-print("Native and Preview 3 agree on baseline JPEG encoding, external decoding and restart markers")
+print("Native and Preview 3 agree on baseline encoding, progressive and baseline decoding, and restart markers")

@@ -1,0 +1,219 @@
+module jpeg_progressive_bits layer stdlib;
+
+enum Band { Range(Int, Int, Int, Int) }
+enum Block { Changed(String, Int, Int, jpeg_read_bits.Reader), Invalid }
+enum Walk { Coefficients(String, Int, jpeg_read_bits.Reader), Invalid }
+
+fn zero_block() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 128;
+{
+  let four = "\x80\x00\x80\x00\x80\x00\x80\x00";
+  let sixteen = four + four + four + four;
+  return sixteen + sixteen + sixteen + sixteen;
+}
+
+private fn replace(block: String, index: Int, value: Int) -> String effects {}
+  decreases 2;
+{
+  let first = 2 * index;
+  return if (first < 0 || first + 2 > text.length(block) || value < -32768 || value > 32767) { "" }
+  else { text.slice(block, 0, first) + jpeg_dct.pack(value) + text.slice(block, first + 2, text.length(block)) };
+}
+
+private fn finish(block: String, prior: Int, eob: Int, reader: jpeg_read_bits.Reader) -> Block effects {}
+  decreases 0;
+{
+  return if (text.length(block) != 128 || eob < 0) { Block.Invalid }
+  else { Block.Changed(block, prior, eob, reader) };
+}
+
+private fn dc_value(data: String, reader: jpeg_read_bits.Reader, block: String, size: Int, prior: Int, scale: Int) -> Block effects {}
+  decreases 25;
+{
+  return match (jpeg_read_bits.magnitude(data, reader, size)) {
+    Broken => Block.Invalid,
+    Value(delta, next) => finish(replace(block, 0, jpeg_dct.mul(prior + delta, scale)), prior + delta, 0, next),
+  };
+}
+
+private fn dc_first(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, prior: Int, scale: Int) -> Block effects {}
+  decreases 45;
+{
+  return match (jpeg_read_bits.symbol(data, reader, table)) {
+    Broken => Block.Invalid,
+    Value(size, next) => dc_value(data, next, block, size, prior, scale),
+  };
+}
+
+private fn dc_refine(data: String, reader: jpeg_read_bits.Reader, block: String, scale: Int) -> Block effects {}
+  decreases 10;
+  requires text.length(block) == 128;
+{
+  return match (jpeg_read_bits.bit(data, reader)) {
+    Broken => Block.Invalid,
+    Value(bit, next) => if (bit == 0) { finish(block, 0, 0, next) }
+    else { finish(replace(block, 0, jpeg_dct.signed_at(block, 0) + scale), 0, 0, next) },
+  };
+}
+
+private fn eob_run(data: String, reader: jpeg_read_bits.Reader, run: Int) -> jpeg_read_bits.Part effects {}
+  decreases 26;
+{
+  return if (run < 0 || run > 14) { jpeg_read_bits.Part.Broken }
+  else { match (jpeg_read_bits.literal(data, reader, run)) {
+      Broken => jpeg_read_bits.Part.Broken,
+      Value(extra, next) => jpeg_read_bits.Part.Value(jpeg_read_bits.power(run) + extra - 1, next),
+  } };
+}
+
+private fn ac_first(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, index: Int, end: Int, scale: Int) -> Block effects {}
+  decreases 3 * (64 - index) + 65;
+  requires 1 <= index && index <= end && end <= 64;
+{
+  return if (text.length(block) != 128) { Block.Invalid }
+  else { if (index == end) { finish(block, 0, 0, reader) }
+    else { match (jpeg_read_bits.symbol(data, reader, table)) {
+        Broken => Block.Invalid,
+        Value(code, next) => first_code(data, next, block, table, index, end, scale, code / 16, code % 16),
+  } } };
+}
+
+private fn first_code(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, index: Int, end: Int, scale: Int, run: Int, size: Int) -> Block effects {}
+  decreases 3 * (64 - index) + 64;
+  requires 1 <= index && index < end && end <= 64;
+{
+  return if (size == 0 && run < 15) {
+    match (eob_run(data, reader, run)) {
+      Broken => Block.Invalid,
+      Value(left, next) => finish(block, 0, left, next),
+    }
+  } else { if (size == 0 && run == 15) {
+      if (index + 16 > end) { Block.Invalid } else { ac_first(data, reader, block, table, index + 16, end, scale) }
+    } else { if (run < 0 || index + run >= end || size < 1 || size > 10) { Block.Invalid }
+      else { first_value(data, reader, block, table, index + run, end, scale, size) } } };
+}
+
+private fn first_value(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, index: Int, end: Int, scale: Int, size: Int) -> Block effects {}
+  decreases 3 * (64 - index) + 63;
+  requires 1 <= index && index < end && end <= 64;
+{
+  return match (jpeg_read_bits.magnitude(data, reader, size)) {
+    Broken => Block.Invalid,
+    Value(value, next) => ac_first(data, next, replace(block, index, jpeg_dct.mul(value, scale)), table, index + 1, end, scale),
+  };
+}
+
+private fn correction(block: String, index: Int, coefficient: Int, bit: Int, scale: Int) -> String effects {}
+  decreases 3;
+{
+  return if (bit == 0) { block }
+  else { replace(block, index, coefficient + (if (coefficient < 0) { -scale } else { scale })) };
+}
+
+private fn correct_rest(data: String, reader: jpeg_read_bits.Reader, block: String, index: Int, end: Int, scale: Int, left: Int) -> Block effects {}
+  decreases 3 * (64 - index) + 35;
+  requires 1 <= index && index <= end && end <= 64;
+{
+  return if (text.length(block) != 128) { Block.Invalid }
+  else { if (index == end) { finish(block, 0, left, reader) }
+    else { correct_coefficient(data, reader, block, index, end, scale, left, jpeg_dct.signed_at(block, 2 * index)) } };
+}
+
+private fn correct_coefficient(data: String, reader: jpeg_read_bits.Reader, block: String, index: Int, end: Int, scale: Int, left: Int, coefficient: Int) -> Block effects {}
+  decreases 3 * (64 - index) + 34;
+  requires 1 <= index && index < end && end <= 64;
+{
+  return if (coefficient == 0) { correct_rest(data, reader, block, index + 1, end, scale, left) }
+  else { match (jpeg_read_bits.bit(data, reader)) {
+      Broken => Block.Invalid,
+      Value(bit, next) => correct_rest(data, next, correction(block, index, coefficient, bit, scale), index + 1, end, scale, left),
+  } };
+}
+
+// A refinement run counts zeros and consumes a correction bit at every older nonzero.
+private fn walk_run(data: String, reader: jpeg_read_bits.Reader, block: String, index: Int, end: Int, zeros: Int, scale: Int, insertion: Int) -> Walk effects {}
+  decreases 3 * (64 - index) + 36;
+  requires 1 <= index && index <= end && end <= 64 && zeros >= 0;
+{
+  return if (text.length(block) != 128 || index == end) { Walk.Invalid }
+  else { walk_coefficient(data, reader, block, index, end, zeros, scale, insertion, jpeg_dct.signed_at(block, 2 * index)) };
+}
+
+private fn walk_coefficient(data: String, reader: jpeg_read_bits.Reader, block: String, index: Int, end: Int, zeros: Int, scale: Int, insertion: Int, coefficient: Int) -> Walk effects {}
+  decreases 3 * (64 - index) + 35;
+  requires 1 <= index && index < end && end <= 64 && zeros >= 0;
+{
+  return if (coefficient == 0) {
+    if (zeros == 0) { Walk.Coefficients(replace(block, index, insertion), index + 1, reader) }
+    else { if (zeros == 1 && insertion == 0) { Walk.Coefficients(block, index + 1, reader) }
+      else { walk_run(data, reader, block, index + 1, end, zeros - 1, scale, insertion) } }
+  } else { match (jpeg_read_bits.bit(data, reader)) {
+      Broken => Walk.Invalid,
+      Value(bit, next) => walk_run(data, next, correction(block, index, coefficient, bit, scale), index + 1, end, zeros, scale, insertion),
+  } };
+}
+
+private fn ac_refine(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, index: Int, end: Int, scale: Int) -> Block effects {}
+  decreases 4 * (64 - index) + 250;
+  requires 1 <= index && index <= end && end <= 64;
+{
+  return if (text.length(block) != 128) { Block.Invalid }
+  else { if (index == end) { finish(block, 0, 0, reader) }
+    else { match (jpeg_read_bits.symbol(data, reader, table)) {
+        Broken => Block.Invalid,
+        Value(code, next) => refine_code(data, next, block, table, index, end, scale, code / 16, code % 16),
+  } } };
+}
+
+private fn refine_code(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, index: Int, end: Int, scale: Int, run: Int, size: Int) -> Block effects {}
+  decreases 4 * (64 - index) + 249;
+  requires 1 <= index && index < end && end <= 64;
+{
+  return if (run < 0 || run > 15 || scale <= 0) { Block.Invalid }
+  else { if (size == 0 && run < 15) { match (eob_run(data, reader, run)) {
+        Broken => Block.Invalid,
+        Value(left, next) => correct_rest(data, next, block, index, end, scale, left),
+    } }
+    else { if (size == 0) { refine_run(data, reader, block, table, index, end, scale, 16, 0) }
+      else { if (size != 1) { Block.Invalid }
+        else { match (jpeg_read_bits.bit(data, reader)) {
+            Broken => Block.Invalid,
+            Value(sign, next) => refine_run(data, next, block, table, index, end, scale, run, if (sign == 0) { -scale } else { scale }),
+  } } } } };
+}
+
+private fn refine_run(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, index: Int, end: Int, scale: Int, zeros: Int, insertion: Int) -> Block effects {}
+  decreases 4 * (64 - index) + 248;
+  requires 1 <= index && index < end && end <= 64 && zeros >= 0;
+{
+  return match (walk_run(data, reader, block, index, end, zeros, scale, insertion)) {
+    Invalid => Block.Invalid,
+    Coefficients(updated, slot, next) => if (slot <= index || slot > end) { Block.Invalid }
+    else { ac_refine(data, next, updated, table, slot, end, scale) },
+  };
+}
+
+private fn band_block(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, start: Int, end: Int, high: Int, scale: Int, prior: Int, eob: Int) -> Block effects {}
+  decreases 506;
+  requires text.length(block) == 128;
+{
+  return if (start == 0) {
+    if (end != 1 || eob != 0) { Block.Invalid }
+    else { if (high == 0) { dc_first(data, reader, block, table, prior, scale) }
+      else { dc_refine(data, reader, block, scale) } }
+  } else { if (start < 1 || start >= end || end > 64 || eob < 0) { Block.Invalid }
+    else { if (eob > 0) {
+        if (high == 0) { finish(block, 0, eob - 1, reader) } else { correct_rest(data, reader, block, start, end, scale, eob - 1) }
+      } else { if (high == 0) { ac_first(data, reader, block, table, start, end, scale) }
+        else { ac_refine(data, reader, block, table, start, end, scale) } } } };
+}
+
+fn apply(data: String, reader: jpeg_read_bits.Reader, block: String, table: String, band: Band, prior: Int, eob: Int) -> Block effects {}
+  decreases 507;
+{
+  return match (band) {
+    Range(start, end, high, low) => if (text.length(block) != 128 || low < 0 || low > 13) { Block.Invalid }
+    else { band_block(data, reader, block, table, start, end, high, jpeg_read_bits.power(low), prior, eob) },
+  };
+}

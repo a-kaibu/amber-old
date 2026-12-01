@@ -227,10 +227,24 @@ fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<St
   return encode_quality(width, height, components, pixels, 85);
 }
 
+private fn decoded(data: String, limit: Int, parsed: jpeg_headers.Parsed) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 13 * text.length(data) + 140000043;
+  requires limit >= 0;
+{
+  return match (parsed) {
+    Scan(frame, header, q, h, offset, interval, adobe, mode) => if (mode == 194) {
+      jpeg_progressive.decode(data, limit, parsed)
+    } else { jpeg_decode.from_segments(data, limit, parsed) },
+    End => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Malformed => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed),
+    Unsupported => Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Unsupported),
+  };
+}
+
 fn decode(data: String, limit: Int) -> Result<Image, DecodeError> effects {}
   requires limit >= 0;
 {
-  return match (jpeg_decode.decode(data, limit)) {
+  return match (decoded(data, limit, jpeg_headers.first(data))) {
     Ok(image) => match (image) {
       Pixels(width, height, components, samples) => Result::<Image, DecodeError>.Ok(Image.Pixels(width, height, components, samples)),
     },

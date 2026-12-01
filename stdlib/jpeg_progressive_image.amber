@@ -1,0 +1,142 @@
+module jpeg_progressive_image layer stdlib;
+
+enum Frame { Size(Int, Int, Int, Int, Int, Int, Int) }
+enum Component { Plane(Int, Int, jpeg_progressive_scan.Grid, String, String, String), Absent }
+enum Components { Planes(Component, Component, Component) }
+enum Samples { Plane(String, Int, Int, Int), Absent, Invalid }
+enum Raster { Planes(Samples, Samples, Samples) }
+
+private fn transform(data: String, quant: String, index: Int) -> String effects {}
+  decreases 83;
+  requires text.length(quant) == 64;
+{
+  let first = 128 * index;
+  return if (first < 0 || first + 128 > text.length(data)) { "" }
+  else { jpeg_dct.inverse(text.slice(data, first, first + 128), quant) };
+}
+
+private fn transforms(data: String, quant: String, index: Int, count: Int) -> String effects {}
+  decreases count + 84;
+  requires count >= 0 && text.length(quant) == 64;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { transform(data, quant, index) }
+    else { transforms(data, quant, index, half) + transforms(data, quant, index + half, count - half) } };
+}
+
+private fn frame_plane(coefficients: String, quant: String, columns: Int, horizontal: Int, vertical: Int, count: Int) -> Samples effects {}
+  decreases 8196 * 8196 + 86;
+{
+  return if (count <= 0 || count > 8196 * 8196 || text.length(quant) != 64 || text.length(coefficients) != 128 * count) { Samples.Invalid }
+  else { Samples.Plane(transforms(coefficients, quant, 0, count), columns, horizontal, vertical) };
+}
+
+private fn plane(component: Component) -> Samples effects {}
+  decreases 8196 * 8196 + 87;
+{
+  return match (component) {
+    Absent => Samples.Absent,
+    Plane(id, selector, grid, quant, precision, data) => match (grid) {
+      Shape(horizontal, vertical, vc, vr, columns, rows) => frame_plane(data, quant, columns, horizontal, vertical, jpeg_dct.mul(columns, rows)),
+    },
+  };
+}
+
+private fn sample(component: Samples, x: Int, y: Int, max_horizontal: Int, max_vertical: Int) -> Int effects {}
+  decreases 2;
+  requires max_horizontal > 0 && max_vertical > 0;
+{
+  return match (component) {
+    Plane(data, columns, horizontal, vertical) => jpeg_decode.get(data, columns,
+      jpeg_dct.mul(x, horizontal) / max_horizontal, jpeg_dct.mul(y, vertical) / max_vertical),
+    Absent => 128,
+    Invalid => 128,
+  };
+}
+
+private fn color(mode: Int, y: Int, cb: Int, cr: Int) -> String effects {}
+  decreases 2;
+{
+  return if (mode == 2) {
+    bytes.from_byte(jpeg_dct.sample(y)) + bytes.from_byte(jpeg_dct.sample(cb)) + bytes.from_byte(jpeg_dct.sample(cr))
+  } else { jpeg_decode.color(y, cb - 128, cr - 128) };
+}
+
+private fn pixel(image: Raster, x: Int, y: Int, max_horizontal: Int, max_vertical: Int, mode: Int) -> String effects {}
+  decreases 3;
+  requires max_horizontal > 0 && max_vertical > 0;
+{
+  return match (image) {
+    Planes(first, second, third) => if (mode == 0) {
+      bytes.from_byte(jpeg_dct.sample(sample(first, x, y, max_horizontal, max_vertical)))
+    } else { color(mode, sample(first, x, y, max_horizontal, max_vertical),
+        sample(second, x, y, max_horizontal, max_vertical), sample(third, x, y, max_horizontal, max_vertical)) },
+  };
+}
+
+private fn row(image: Raster, x: Int, y: Int, count: Int, max_horizontal: Int, max_vertical: Int, mode: Int) -> String effects {}
+  decreases count + 4;
+  requires count >= 0 && max_horizontal > 0 && max_vertical > 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { pixel(image, x, y, max_horizontal, max_vertical, mode) }
+    else { row(image, x, y, half, max_horizontal, max_vertical, mode)
+      + row(image, x + half, y, count - half, max_horizontal, max_vertical, mode) } };
+}
+
+private fn rows(image: Raster, width: Int, y: Int, count: Int, max_horizontal: Int, max_vertical: Int, mode: Int) -> String effects {}
+  decreases width + count + 6;
+  requires width >= 0 && count >= 0 && max_horizontal > 0 && max_vertical > 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { row(image, 0, y, width, max_horizontal, max_vertical, mode) }
+    else { rows(image, width, y, half, max_horizontal, max_vertical, mode)
+      + rows(image, width, y + half, count - half, max_horizontal, max_vertical, mode) } };
+}
+
+private fn finish(width: Int, height: Int, channels: Int, pixels: String) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 1;
+{
+  return if (text.length(pixels) != jpeg_dct.mul(jpeg_dct.mul(width, height), channels)) {
+    Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed)
+  } else { Result::<jpeg_decode.Image, jpeg_decode.Error>.Ok(jpeg_decode.Image.Pixels(width, height, channels, pixels)) };
+}
+
+private fn emit(frame: Frame, first: Samples, second: Samples, third: Samples) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 131080;
+{
+  return match (frame) {
+    Size(width, height, cols, count_rows, max_horizontal, max_vertical, mode) => if (width < 1 || width > 65535
+      || height < 1 || height > 65535 || max_horizontal < 1 || max_vertical < 1) {
+      Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed)
+    } else { finish(width, height, if (mode == 0) { 1 } else { 3 },
+        rows(Raster.Planes(first, second, third), width, 0, height, max_horizontal, max_vertical, mode)) },
+  };
+}
+
+private fn present(value: Samples) -> Bool effects {}
+  decreases 0;
+{
+  return match (value) { Plane(data, columns, horizontal, vertical) => true, Absent => false, Invalid => false, };
+}
+
+private fn checked_planes(frame: Frame, first: Samples, second: Samples, third: Samples) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 131081;
+{
+  return match (frame) {
+    Size(width, height, cols, rows, max_horizontal, max_vertical, mode) => if (!present(first) || (mode != 0 && (!present(second) || !present(third)))) {
+      Result::<jpeg_decode.Image, jpeg_decode.Error>.Err(jpeg_decode.Error.Malformed)
+    } else { emit(frame, first, second, third) },
+  };
+}
+
+fn render(frame: Frame, components: Components) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
+  decreases 8196 * 8196 + 90;
+{
+  return match (components) {
+    Planes(luma, blue, red) => checked_planes(frame, plane(luma), plane(blue), plane(red)),
+  };
+}

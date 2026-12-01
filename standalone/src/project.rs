@@ -265,6 +265,20 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("jpeg") {
         names.insert("jpeg_decode");
         names.insert("jpeg_entropy");
+        names.insert("jpeg_progressive");
+    }
+    if names.contains("jpeg_progressive") {
+        names.insert("jpeg_progressive_image");
+    }
+    if names.contains("jpeg_progressive_image") {
+        names.insert("jpeg_decode");
+        names.insert("jpeg_progressive_scan");
+    }
+    if names.contains("jpeg_progressive_scan") {
+        names.insert("jpeg_progressive_bits");
+    }
+    if names.contains("jpeg_progressive_bits") {
+        names.insert("jpeg_read_bits");
     }
     if names.contains("jpeg_decode") {
         names.insert("jpeg_headers");
@@ -533,6 +547,16 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jpeg_decode" => Ok(include_bytes!("../../stdlib/jpeg_decode.amber").as_slice()),
             "jpeg_entropy" => Ok(include_bytes!("../../stdlib/jpeg_entropy.amber").as_slice()),
             "jpeg_headers" => Ok(include_bytes!("../../stdlib/jpeg_headers.amber").as_slice()),
+            "jpeg_progressive" => Ok(include_bytes!("../../stdlib/jpeg_progressive.amber").as_slice()),
+            "jpeg_progressive_bits" => {
+                Ok(include_bytes!("../../stdlib/jpeg_progressive_bits.amber").as_slice())
+            }
+            "jpeg_progressive_image" => {
+                Ok(include_bytes!("../../stdlib/jpeg_progressive_image.amber").as_slice())
+            }
+            "jpeg_progressive_scan" => {
+                Ok(include_bytes!("../../stdlib/jpeg_progressive_scan.amber").as_slice())
+            }
             "jpeg_read_bits" => Ok(include_bytes!("../../stdlib/jpeg_read_bits.amber").as_slice()),
             "jxl" => Ok(include_bytes!("../../stdlib/jxl.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),

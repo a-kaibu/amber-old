@@ -36,14 +36,14 @@ private fn start_plane(data: String, reader: jpeg_read_bits.Reader, blocks: Int,
   else { read_blocks(data, reader, blocks, quant, dc, ac, previous, "") };
 }
 
-private fn get(data: String, columns: Int, x: Int, y: Int) -> Int effects {}
+fn get(data: String, columns: Int, x: Int, y: Int) -> Int effects {}
   decreases 1;
 {
   let offset = 64 * (jpeg_dct.mul(y / 8, columns) + x / 8) + 8 * (y % 8) + x % 8;
   return if (offset < 0 || offset >= text.length(data)) { 128 } else { text.byte(data, offset) };
 }
 
-private fn color(y: Int, cb: Int, cr: Int) -> String effects {}
+fn color(y: Int, cb: Int, cr: Int) -> String effects {}
   decreases 1;
 {
   let red = y + (91881 * cr + 32768) / 65536;
@@ -244,14 +244,28 @@ private fn image(data: String, width: Int, height: Int, offset: Int, interval: I
   };
 }
 
-fn decode(data: String, pixel_limit: Int) -> Result<Image, Error> effects {}
-  decreases 3 * text.length(data) + 2 * 8192 * 8192 + 1102;
+private fn from_header(data: String, pixel_limit: Int, header: jpeg_headers.Header) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 2 * 8192 * 8192 + 1102;
   requires pixel_limit >= 0;
 {
-  return match (jpeg_headers.read(data)) {
+  return match (header) {
     Malformed => Result::<Image, Error>.Err(Error.Malformed),
     Unsupported => Result::<Image, Error>.Err(Error.Unsupported),
     Image(width, height, offset, interval, luma, blue, red) => if (jpeg_dct.mul(width, height) > pixel_limit) { Result::<Image, Error>.Err(Error.OutputLimit) }
     else { image(data, width, height, offset, interval, luma, blue, red) },
   };
+}
+
+fn decode(data: String, pixel_limit: Int) -> Result<Image, Error> effects {}
+  decreases 3 * text.length(data) + 2 * 8192 * 8192 + 1103;
+  requires pixel_limit >= 0;
+{
+  return from_header(data, pixel_limit, jpeg_headers.read(data));
+}
+
+fn from_segments(data: String, pixel_limit: Int, parsed: jpeg_headers.Parsed) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 2 * 8192 * 8192 + 1104;
+  requires pixel_limit >= 0;
+{
+  return from_header(data, pixel_limit, jpeg_headers.baseline(data, parsed));
 }

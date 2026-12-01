@@ -5,7 +5,7 @@ enum Part { Value(Int, Reader), Broken }
 enum Block { Samples(String, Int, Reader), Invalid }
 enum Coefficients { Values(String, Reader), Missing }
 
-private fn power(width: Int) -> Int effects {}
+fn power(width: Int) -> Int effects {}
   decreases width;
   requires width >= 0;
   ensures result > 0;
@@ -23,7 +23,7 @@ private fn refill(data: String, next: Int) -> Part effects {}
       else { Part.Value(1, Reader.Cursor(next + 2, 255, 7)) } } };
 }
 
-private fn bit(data: String, reader: Reader) -> Part effects {}
+fn bit(data: String, reader: Reader) -> Part effects {}
   decreases 9;
 {
   return match (reader) {
@@ -44,7 +44,7 @@ private fn collect(data: String, reader: Reader, remaining: Int, value: Int) -> 
   } };
 }
 
-private fn magnitude(data: String, reader: Reader, width: Int) -> Part effects {}
+fn magnitude(data: String, reader: Reader, width: Int) -> Part effects {}
   decreases 23;
 {
   return if (width == 0) { Part.Value(0, reader) }
@@ -161,5 +161,28 @@ fn marker(data: String, reader: Reader, expected: Int) -> Option<Reader> effects
     Cursor(offset, pending, available) => if (available < 0 || available > 7) { Option::<Reader>.None }
     else { if (pending % power(available) != power(available) - 1) { Option::<Reader>.None }
       else { aligned(data, offset, expected) } },
+  };
+}
+
+fn literal(data: String, reader: Reader, width: Int) -> Part effects {}
+  decreases 25;
+{
+  return if (width < 0 || width > 14) { Part.Broken }
+  else { collect(data, reader, width, 0) };
+}
+
+fn symbol(data: String, reader: Reader, table: String) -> Part effects {}
+  decreases 43;
+{
+  return huffman(data, reader, table, 1, 0, 0, 0);
+}
+
+fn scan_end(data: String, reader: Reader) -> Option<Int> effects {}
+  decreases 9;
+{
+  return match (reader) {
+    Cursor(offset, pending, available) => if (available < 0 || available > 7 || offset < 0 || offset >= text.length(data)) { Option::<Int>.None }
+    else { if (pending % power(available) != power(available) - 1 || text.byte(data, offset) != 255) { Option::<Int>.None }
+      else { Option::<Int>.Some(offset) } },
   };
 }
