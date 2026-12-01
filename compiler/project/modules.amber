@@ -319,6 +319,9 @@ fn dotted_expression(ctx: Core, prefix_token: Token, member: Token) -> Term effe
     if (same(prefix_token.spelling, "fs") && same(member.spelling, "read_at")) {
       return file_read_at(ctx, member, after);
     }
+    if (same(prefix_token.spelling, "fs") && same(member.spelling, "begin")) {
+      return file_mutation(ctx, member, after, "String ", "sim.file_begin", "amber.FileBegin(");
+    }
     if (same(prefix_token.spelling, "fs") && same(member.spelling, "stage")) {
       return file_mutation(ctx, member, after, "String String ", "sim.file_stage", "amber.FileStage(");
     }

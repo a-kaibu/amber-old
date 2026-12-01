@@ -59,6 +59,18 @@ fn count(cursor: io.Reader, remaining: Int, seen: Int) -> Int effects {FileSyste
     }
   };
 }
+
+fn preserve_pending(destination: String) -> Bool effects {FileSystem} {
+  let staged = fs.stage(destination, "pending");
+  let attempted = fs.copy_stream("input", destination, 20, 2);
+  let published = fs.commit(destination);
+  return staged && published && match (attempted) {
+    DestinationUnavailable => true,
+    Copied(count) => false,
+    LimitExceeded => false,
+    SourceUnavailable => false,
+  };
+}
 """
 
 with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directory:
@@ -76,6 +88,8 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
     cache = work / "cache"
     proved = invoke(native, "certify", project, certificate, "--cache", cache)["proved"]
     assert proved > 0 and invoke(wasi, "audit", project, certificate)["certified"] == proved
+    image = work / "files.ir"
+    invoke(native, "emit-core", project, image, "--cache", cache)
 
     exe = work / ("files.exe" if windows else "files")
     preview3 = work / "files.component.wasm"
@@ -98,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
     (work / "input.bin").write_bytes(payload)
     destination = work / "output.bin"
     live = (
-        [*native, "run", project.as_posix()],
+        [*native, "run-ir", image.as_posix()],
         [str(exe.resolve())],
         [wasmtime, "run", "--dir", ".", str(preview3.resolve())],
     )
@@ -106,6 +120,8 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
     cursor = tag("Cursor", "input", 0)
     success = None
     scan = None
+    streamed = None
+    busy = None
     for host in live:
         assert call(host, "io.reader", "input", 2) == tag("Cursor", "input", 2)
         assert call(host, "io.read", cursor, 2, files=manifest) == tag(
@@ -139,6 +155,44 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
         assert success is None or copied == success
         success = copied
 
+        destination.write_bytes(b"previous")
+        over = call(host, "fs.copy_stream", "input", "output", 5, 2, files=manifest, trace=True)
+        assert over["result"] == "LimitExceeded" and destination.read_bytes() == b"previous"
+        assert [entry["call"] for entry in over["trace"]] == [
+            "sim.file_begin", "sim.file_read_at", "sim.file_stage", "sim.file_read_at",
+            "sim.file_stage", "sim.file_read_at", "sim.file_discard",
+        ]
+        missing = call(host, "fs.copy_stream", "missing", "output", 10, 2, files=manifest, trace=True)
+        assert missing["result"] == "SourceUnavailable" and destination.read_bytes() == b"previous"
+        assert [entry["call"] for entry in missing["trace"]] == [
+            "sim.file_begin", "sim.file_read_at", "sim.file_discard",
+        ]
+        refused = call(host, "fs.copy_stream", "input", "missing", 10, 2, files=manifest, trace=True)
+        assert refused["result"] == "DestinationUnavailable"
+        assert refused["trace"] == [{"call": "sim.file_begin", "arguments": ["missing"], "value": False}]
+        call(host, "fs.copy_stream", "input", "output", 10, 0, files=manifest, error=b"E_PRECONDITION")
+
+        preserved = call(host, "probe.preserve_pending", "output", files=manifest, trace=True)
+        assert preserved["result"] is True and destination.read_bytes() == b"pending"
+        assert [entry["call"] for entry in preserved["trace"]] == [
+            "sim.file_stage", "sim.file_begin", "sim.file_commit",
+        ]
+        assert preserved["trace"][1]["value"] is False
+        assert busy is None or preserved == busy
+        busy = preserved
+
+        assert call(host, "fs.copy_stream", "empty", "output", 0, 2, files=manifest) == tag("Copied", 0)
+        assert destination.read_bytes() == b""
+        chunked = call(host, "fs.copy_stream", "input", "output", len(payload), 2, files=manifest, trace=True)
+        assert chunked["result"] == tag("Copied", len(payload)) and destination.read_bytes() == payload
+        assert chunked["trace"][0] == {"call": "sim.file_begin", "arguments": ["output"], "value": True}
+        assert [entry["arguments"][1:] for entry in chunked["trace"] if entry["call"] == "sim.file_read_at"] == [
+            [0, 2], [2, 2], [4, 2], [6, 1],
+        ]
+        assert chunked["trace"][-1]["call"] == "sim.file_commit"
+        assert streamed is None or chunked == streamed
+        streamed = chunked
+
         counted = call(host, "probe.count", cursor, 20, 0, files=manifest, trace=True)
         assert counted["result"] == len(payload)
         assert [event["arguments"] for event in counted["trace"]] == [
@@ -151,11 +205,23 @@ with tempfile.TemporaryDirectory(prefix="stdlib-files-", dir="build") as directo
     copy_trace.write_text(json.dumps(success), encoding="utf-8")
     scan_trace = work / "scan.json"
     scan_trace.write_text(json.dumps(scan), encoding="utf-8")
+    stream_trace = work / "stream.json"
+    stream_trace.write_text(json.dumps(streamed), encoding="utf-8")
+    busy_trace = work / "busy.json"
+    busy_trace.write_text(json.dumps(busy), encoding="utf-8")
     destination.write_bytes(b"untouched by replay")
     for host in (*live, replay_host):
         assert call(host, "fs.copy_bounded", "input", "output", len(payload), replay=copy_trace, trace=True) == success
+        assert call(host, "fs.copy_stream", "input", "output", len(payload), 2,
+                    replay=stream_trace, trace=True) == streamed
+        assert call(host, "probe.preserve_pending", "output", replay=busy_trace, trace=True) == busy
         assert call(host, "probe.count", cursor, 20, 0, replay=scan_trace, trace=True) == scan
         assert destination.read_bytes() == b"untouched by replay"
+
+    busy["trace"][1]["value"] = True
+    busy_trace.write_text(json.dumps(busy), encoding="utf-8")
+    call(replay_host, "probe.preserve_pending", "output", replay=busy_trace,
+         trace=True, error=b"E_REPLAY_FILES")
 
     probe.write_text(source.replace("count(next, remaining - 1,", "count(next, remaining,"), encoding="utf-8")
     for host in (native, wasi):

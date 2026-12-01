@@ -91,14 +91,22 @@ impl Files {
         Ok(true)
     }
 
+    pub(super) fn begin(&mut self, name: &[u8]) -> Answer<bool> {
+        if self.staged.contains_key(name) {
+            return Ok(false);
+        }
+        let Some(path) = self.output(name) else {
+            return Ok(false);
+        };
+        output_permissions(path)?;
+        let file = AtomicFile::stage(path).map_err(file_error)?;
+        self.staged.insert(name.to_vec(), file);
+        Ok(true)
+    }
+
     pub(super) fn stage(&mut self, name: &[u8], data: &[u8]) -> Answer<bool> {
-        if !self.staged.contains_key(name) {
-            let Some(path) = self.output(name) else {
-                return Ok(false);
-            };
-            output_permissions(path)?;
-            let file = AtomicFile::stage(path).map_err(file_error)?;
-            self.staged.insert(name.to_vec(), file);
+        if !self.staged.contains_key(name) && !self.begin(name)? {
+            return Ok(false);
         }
         let file = self.staged.get_mut(name).expect("staged output");
         if let Err(error) = file.append(data) {

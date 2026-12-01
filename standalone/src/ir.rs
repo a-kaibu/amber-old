@@ -53,6 +53,7 @@ pub(crate) enum CommandImport {
     TcpWrite,
     TcpClose,
     RandomBytes,
+    FileBegin,
 }
 
 pub(crate) const COMMAND_FAILED: i32 = -1;
@@ -100,6 +101,7 @@ impl CommandImport {
         Self::TcpWrite,
         Self::TcpClose,
         Self::RandomBytes,
+        Self::FileBegin,
     ];
 
     pub(crate) fn symbol(self) -> &'static str {
@@ -136,6 +138,7 @@ impl CommandImport {
             Self::TcpWrite => "__amber_aot_tcp_write",
             Self::TcpClose => "__amber_aot_tcp_close",
             Self::RandomBytes => "__amber_aot_random_bytes",
+            Self::FileBegin => "__amber_aot_file_begin",
         }
     }
 
@@ -161,6 +164,7 @@ impl CommandImport {
             Self::TcpWrite => "sim.tcp_write",
             Self::TcpClose => "sim.tcp_close",
             Self::RandomBytes => "sim.random_bytes",
+            Self::FileBegin => "sim.file_begin",
             _ => return None,
         })
     }
@@ -182,7 +186,7 @@ impl CommandImport {
 
     pub(crate) fn argument_kinds(self) -> &'static [&'static str] {
         match self {
-            Self::FileRead | Self::FileCommit | Self::FileDiscard => &["String"],
+            Self::FileRead | Self::FileBegin | Self::FileCommit | Self::FileDiscard => &["String"],
             Self::FileWrite | Self::FileStage => &["String", "String"],
             Self::FileReadAt => &["String", "Int", "Int"],
             Self::TcpRead => &["Int", "Int"],
@@ -245,6 +249,7 @@ impl CommandImport {
                     | Self::FileRead
                     | Self::FileWrite
                     | Self::FileReadAt
+                    | Self::FileBegin
                     | Self::FileStage
                     | Self::FileCommit
                     | Self::FileDiscard

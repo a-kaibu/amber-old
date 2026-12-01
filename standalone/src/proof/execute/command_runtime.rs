@@ -447,6 +447,9 @@ impl Context<'_, '_, '_> {
                 self.text.get(words[0])?.as_ref(),
                 self.text.get(words[1])?.as_ref(),
             ),
+            Some(Import::FileBegin) => self
+                .simulation
+                .file_output(self.text.get(words[0])?.as_ref(), FileOutput::Begin),
             Some(Import::FileStage) => self.simulation.file_output(
                 self.text.get(words[0])?.as_ref(),
                 FileOutput::Stage(self.text.get(words[1])?.as_ref()),

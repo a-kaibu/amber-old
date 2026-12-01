@@ -205,6 +205,7 @@ struct Nodes {
 }
 
 pub(super) enum FileOutput<'a> {
+    Begin,
     Stage(&'a [u8]),
     Commit,
     Discard,
@@ -525,6 +526,9 @@ impl<'a> Simulation<'a> {
                 return self.tcp_write(endpoint, data);
             }
             ("sim.tcp_close", [Value::Int(endpoint)]) => return self.tcp_close(endpoint),
+            ("sim.file_begin", [Value::Text(key)]) => {
+                return self.file_output(key, FileOutput::Begin);
+            }
             ("sim.file_stage", [Value::Text(key), Value::Text(data)]) => {
                 return self.file_output(key, FileOutput::Stage(data));
             }
@@ -700,6 +704,7 @@ impl<'a> Simulation<'a> {
     pub(super) fn file_output(&mut self, key: &[u8], output: FileOutput<'_>) -> Answer<Value> {
         let mut arguments = vec![crate::text::to_json(key)];
         let call = match output {
+            FileOutput::Begin => "sim.file_begin",
             FileOutput::Stage(data) => {
                 arguments.push(json!({
                     "length": data.len(),
@@ -717,6 +722,11 @@ impl<'a> Simulation<'a> {
                 .and_then(Json::as_bool)
                 .ok_or_else(invalid)?;
             match output {
+                FileOutput::Begin => {
+                    if wrote && !self.replayed_stages.insert(key.to_vec()) {
+                        return Err(invalid());
+                    }
+                }
                 FileOutput::Stage(_) if wrote => {
                     self.replayed_stages.insert(key.to_vec());
                 }
@@ -733,6 +743,7 @@ impl<'a> Simulation<'a> {
             wrote
         } else {
             match output {
+                FileOutput::Begin => self.files.begin(key)?,
                 FileOutput::Stage(data) => self.files.stage(key, data)?,
                 FileOutput::Commit => self.files.commit(key)?,
                 FileOutput::Discard => self.files.discard(key)?,

@@ -23,3 +23,52 @@ fn copy_bounded(source: String, destination: String, maximum: Int) -> Copy effec
     Unavailable => Copy.SourceUnavailable,
   };
 }
+
+private fn abandon(destination: String, reason: Copy) -> Copy effects { FileSystem }
+  ensures result == reason;
+{
+  let _discarded = fs.discard(destination);
+  return reason;
+}
+
+private fn copy_more(source: String, destination: String, maximum: Int, chunk_size: Int, offset: Int)
+-> Copy effects { FileSystem }
+  decreases maximum - offset;
+  requires 0 <= offset && offset <= maximum && chunk_size > 0;
+  ensures match (result) {
+  Copied(count) => offset <= count && count <= maximum,
+  SourceUnavailable => true,
+  DestinationUnavailable => true,
+  LimitExceeded => true,
+};
+{
+  let remaining = maximum - offset;
+  let limit = if (chunk_size <= remaining) { chunk_size } else { remaining + 1 };
+  return match (fs.read_at(source, offset, limit)) {
+    None => abandon(destination, Copy.SourceUnavailable),
+    Some(data) => if (text.length(data) == 0) {
+      if (fs.commit(destination)) { Copy.Copied(offset) } else { Copy.DestinationUnavailable }
+    } else {
+      if (text.length(data) > remaining) { abandon(destination, Copy.LimitExceeded) }
+      else {
+        if (fs.stage(destination, data)) {
+          copy_more(source, destination, maximum, chunk_size, offset + text.length(data))
+        } else { abandon(destination, Copy.DestinationUnavailable) }
+      }
+    },
+  };
+}
+
+fn copy_stream(source: String, destination: String, maximum: Int, chunk_size: Int)
+-> Copy effects { FileSystem }
+  requires maximum >= 0 && chunk_size > 0;
+  ensures match (result) {
+  Copied(count) => 0 <= count && count <= maximum,
+  SourceUnavailable => true,
+  DestinationUnavailable => true,
+  LimitExceeded => true,
+};
+{
+  return if (fs.begin(destination)) { copy_more(source, destination, maximum, chunk_size, 0) }
+  else { Copy.DestinationUnavailable };
+}

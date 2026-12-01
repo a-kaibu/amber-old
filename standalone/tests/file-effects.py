@@ -81,6 +81,13 @@ fn publish_chunks(key: String, first: String, last: String) -> Bool effects { Fi
   let published = fs.commit(key);
   return started && continued && published;
 }
+fn begin_and_publish(key: String, data: String) -> Bool effects { FileSystem } {
+  let started = fs.begin(key);
+  let duplicate = fs.begin(key);
+  let staged = fs.stage(key, data);
+  let published = fs.commit(key);
+  return started && !duplicate && staged && published;
+}
 fn observe_staged(key: String, data: String) -> Option<String> effects { FileSystem } {
   let staged = fs.stage(key, data);
   return if (staged) { fs.read(key) } else { Option::<String>.None };
@@ -269,7 +276,18 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
     }
     chunk_trace = work / "chunks.json"
     chunk_trace.write_text(json.dumps(chunk_record), encoding="utf-8")
+    begin_request = request("update", "inputs.begin_and_publish", "reserved")
+    begun = {"result": True, "seed": 1, "trace": [
+        {"call": "sim.file_begin", "arguments": ["update"], "value": True},
+        {"call": "sim.file_begin", "arguments": ["update"], "value": False},
+        chunk_event(b"reserved"),
+        {"call": "sim.file_commit", "arguments": ["update"], "value": True},
+    ]}
+    begin_trace = work / "begin.json"
+    begin_trace.write_text(json.dumps(begun), encoding="utf-8")
     for host in hosts:
+        assert invoke(host, "--files", fixture, request=begin_request) == begun
+        assert updated.read_bytes() == b"reserved"
         updated.write_bytes(b"existing file")
         assert invoke(host, "--files", fixture, request=chunk_request) == chunk_record
         assert updated.read_bytes() == b"\xff\x00" + "雪".encode()
@@ -289,6 +307,7 @@ with tempfile.TemporaryDirectory(prefix="fs-effects-", dir="build") as directory
         assert updated.read_bytes() == b"stable"
     if browser_command:
         assert invoke(browser_command, "--replay", chunk_trace, request=chunk_request) == chunk_record
+    assert invoke(replay_host, "--replay", begin_trace, request=begin_request) == begun
     invoke(replay_host, "--replay", chunk_trace,
            request=request("update", "inputs.publish_chunks", {"bytes": "ff01"}, "雪"), error="E_REPLAY_FILES")
     chunk_record["trace"] = chunk_record["trace"][-1:]
