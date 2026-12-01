@@ -228,7 +228,7 @@ fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<St
 }
 
 private fn sequential(data: String, limit: Int, parsed: jpeg_headers.Parsed, baseline: Result<jpeg_decode.Image, jpeg_decode.Error>) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
-  decreases 13 * text.length(data) + 140000043;
+  decreases 15 * text.length(data) + 140000044;
   requires limit >= 0;
 {
   return match (baseline) {
@@ -242,7 +242,7 @@ private fn sequential(data: String, limit: Int, parsed: jpeg_headers.Parsed, bas
 }
 
 private fn decoded(data: String, limit: Int, parsed: jpeg_headers.Parsed) -> Result<jpeg_decode.Image, jpeg_decode.Error> effects {}
-  decreases 13 * text.length(data) + 140000044;
+  decreases 15 * text.length(data) + 140000045;
   requires limit >= 0;
 {
   return match (parsed) {

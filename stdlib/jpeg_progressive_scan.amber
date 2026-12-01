@@ -2,11 +2,11 @@ module jpeg_progressive_scan layer stdlib;
 
 enum Grid { Shape(Int, Int, Int, Int, Int, Int) }
 enum Job { Active(Grid, jpeg_progressive_bits.Entropy, String), Idle }
-enum Jobs { Plan(Job, Job, Job) }
-enum Cursor { Entropy(jpeg_read_bits.Reader, Int, Int, Int, Int) }
+enum Jobs { Plan(Job, Job, Job, Job) }
+enum Cursor { Entropy(jpeg_read_bits.Reader, Int, Int, Int, Int, Int) }
 enum Part { Blocks(String, jpeg_read_bits.Reader, Int, Int), Invalid }
-enum Patch { Data(String, String, String, Cursor), Invalid }
-enum Outcome { Finished(String, String, String, Int), Invalid }
+enum Patch { Data(String, String, String, String, Cursor), Invalid }
+enum Outcome { Finished(String, String, String, String, Int), Invalid }
 
 private fn existing(data: String, index: Int) -> String effects {}
   decreases 1;
@@ -80,85 +80,97 @@ private fn read_job(data: String, reader: jpeg_read_bits.Reader, job: Job, band:
   };
 }
 
-private fn read_third(data: String, job: Job, band: jpeg_progressive_bits.Band, unit: Int, frame_columns: Int,
-  value1: String, value2: String, prior1: Int, prior2: Int, prior3: Int, eob: Int, reader: jpeg_read_bits.Reader) -> Patch effects {}
+private fn read_fourth(data: String, job: Job, band: jpeg_progressive_bits.Band, unit: Int, frame_columns: Int,
+  value1: String, value2: String, value3: String, prior1: Int, prior2: Int, prior3: Int, prior4: Int, eob: Int, reader: jpeg_read_bits.Reader) -> Patch effects {}
   decreases 530;
 {
-  return match (read_job(data, reader, job, band, unit, frame_columns, prior3, eob)) {
+  return match (read_job(data, reader, job, band, unit, frame_columns, prior4, eob)) {
     Invalid => Patch.Invalid,
-    Blocks(value3, next, dc, left) => Patch.Data(value1, value2, value3, Cursor.Entropy(next, prior1, prior2, dc, left)),
+    Blocks(value4, next, dc, left) => Patch.Data(value1, value2, value3, value4, Cursor.Entropy(next, prior1, prior2, prior3, dc, left)),
   };
 }
 
-private fn read_second(data: String, second: Job, third: Job, band: jpeg_progressive_bits.Band, unit: Int, frame_columns: Int,
-  value1: String, prior1: Int, prior2: Int, prior3: Int, eob: Int, reader: jpeg_read_bits.Reader) -> Patch effects {}
+private fn read_third(data: String, third: Job, fourth: Job, band: jpeg_progressive_bits.Band, unit: Int, frame_columns: Int,
+  value1: String, value2: String, prior1: Int, prior2: Int, prior3: Int, prior4: Int, eob: Int, reader: jpeg_read_bits.Reader) -> Patch effects {}
   decreases 531;
+{
+  return match (read_job(data, reader, third, band, unit, frame_columns, prior3, eob)) {
+    Invalid => Patch.Invalid,
+    Blocks(value3, next, dc, left) => read_fourth(data, fourth, band, unit, frame_columns, value1, value2, value3,
+      prior1, prior2, dc, prior4, left, next),
+  };
+}
+
+private fn read_second(data: String, second: Job, third: Job, fourth: Job, band: jpeg_progressive_bits.Band, unit: Int, frame_columns: Int,
+  value1: String, prior1: Int, prior2: Int, prior3: Int, prior4: Int, eob: Int, reader: jpeg_read_bits.Reader) -> Patch effects {}
+  decreases 532;
 {
   return match (read_job(data, reader, second, band, unit, frame_columns, prior2, eob)) {
     Invalid => Patch.Invalid,
-    Blocks(value2, next, dc, left) => read_third(data, third, band, unit, frame_columns, value1, value2, prior1, dc, prior3, left, next),
+    Blocks(value2, next, dc, left) => read_third(data, third, fourth, band, unit, frame_columns,
+      value1, value2, prior1, dc, prior3, prior4, left, next),
   };
 }
 
 private fn mcu(data: String, jobs: Jobs, band: jpeg_progressive_bits.Band, unit: Int, frame_columns: Int, cursor: Cursor) -> Patch effects {}
-  decreases 532;
+  decreases 533;
 {
   return match (jobs) {
-    Plan(first, second, third) => match (cursor) {
-      Entropy(reader, prior1, prior2, prior3, eob) => match (read_job(data, reader, first, band, unit, frame_columns, prior1, eob)) {
+    Plan(first, second, third, fourth) => match (cursor) {
+      Entropy(reader, prior1, prior2, prior3, prior4, eob) => match (read_job(data, reader, first, band, unit, frame_columns, prior1, eob)) {
         Invalid => Patch.Invalid,
-        Blocks(value1, next, dc, left) => read_second(data, second, third, band, unit, frame_columns, value1, dc, prior2, prior3, left, next),
+        Blocks(value1, next, dc, left) => read_second(data, second, third, fourth, band, unit, frame_columns, value1, dc, prior2, prior3, prior4, left, next),
       },
     },
   };
 }
 
 private fn restart(data: String, jobs: Jobs, band: jpeg_progressive_bits.Band, unit: Int, frame_columns: Int, cursor: Cursor, expected: Int) -> Patch effects {}
-  decreases text.length(data) + 533;
+  decreases text.length(data) + 534;
 {
   return match (cursor) {
-    Entropy(reader, prior1, prior2, prior3, eob) => if (eob != 0) { Patch.Invalid }
+    Entropy(reader, prior1, prior2, prior3, prior4, eob) => if (eob != 0) { Patch.Invalid }
     else { match (jpeg_read_bits.marker(data, reader, expected)) {
         None => Patch.Invalid,
-        Some(next) => mcu(data, jobs, band, unit, frame_columns, Cursor.Entropy(next, 0, 0, 0, 0)),
+        Some(next) => mcu(data, jobs, band, unit, frame_columns, Cursor.Entropy(next, 0, 0, 0, 0, 0)),
     } },
   };
 }
 
 private fn one(data: String, jobs: Jobs, band: jpeg_progressive_bits.Band, unit: Int, frame_columns: Int, cursor: Cursor, interval: Int) -> Patch effects {}
-  decreases text.length(data) + 534;
+  decreases text.length(data) + 535;
 {
   return if (interval <= 0 || unit <= 0 || unit % interval != 0) { mcu(data, jobs, band, unit, frame_columns, cursor) }
   else { restart(data, jobs, band, unit, frame_columns, cursor, 208 + (unit / interval - 1) % 8) };
 }
 
-private fn merge(first: String, second: String, third: String, suffix: Patch) -> Patch effects {}
+private fn merge(first: String, second: String, third: String, fourth: String, suffix: Patch) -> Patch effects {}
   decreases 0;
 {
   return match (suffix) {
     Invalid => Patch.Invalid,
-    Data(a, b, c, cursor) => Patch.Data(first + a, second + b, third + c, cursor),
+    Data(a, b, c, d, cursor) => Patch.Data(first + a, second + b, third + c, fourth + d, cursor),
   };
 }
 
 private fn span(data: String, jobs: Jobs, band: jpeg_progressive_bits.Band, unit: Int, count: Int, frame_columns: Int, cursor: Cursor, interval: Int) -> Patch effects {}
-  decreases text.length(data) + 2 * count + 535;
+  decreases text.length(data) + 2 * count + 536;
   requires count >= 0;
 {
   let half = count / 2;
-  return if (count == 0) { Patch.Data("", "", "", cursor) }
+  return if (count == 0) { Patch.Data("", "", "", "", cursor) }
   else { if (count == 1) { one(data, jobs, band, unit, frame_columns, cursor, interval) }
     else { tail(data, jobs, band, unit + half, count - half, frame_columns, interval,
         span(data, jobs, band, unit, half, frame_columns, cursor, interval)) } };
 }
 
 private fn tail(data: String, jobs: Jobs, band: jpeg_progressive_bits.Band, unit: Int, count: Int, frame_columns: Int, interval: Int, prefix: Patch) -> Patch effects {}
-  decreases text.length(data) + 2 * count + 536;
+  decreases text.length(data) + 2 * count + 537;
   requires count >= 0;
 {
   return match (prefix) {
     Invalid => Patch.Invalid,
-    Data(a, b, c, cursor) => merge(a, b, c, span(data, jobs, band, unit, count, frame_columns, cursor, interval)),
+    Data(a, b, c, d, cursor) => merge(a, b, c, d, span(data, jobs, band, unit, count, frame_columns, cursor, interval)),
   };
 }
 
@@ -212,28 +224,28 @@ private fn updated_plane(job: Job, updated: String, frame_columns: Int) -> Strin
   };
 }
 
-private fn pack_outcome(jobs: Jobs, a: String, b: String, c: String, frame_columns: Int, following: Int) -> Outcome effects {}
+private fn pack_outcome(jobs: Jobs, a: String, b: String, c: String, d: String, frame_columns: Int, following: Int) -> Outcome effects {}
   decreases 8196 * 8196 + 6;
-  ensures match (result) { Finished(first, second, third, end) => end == following, Invalid => true, };
+  ensures match (result) { Finished(first, second, third, fourth, end) => end == following, Invalid => true, };
 {
   return match (jobs) {
-    Plan(first, second, third) => Outcome.Finished(updated_plane(first, a, frame_columns),
-      updated_plane(second, b, frame_columns), updated_plane(third, c, frame_columns), following),
+    Plan(first, second, third, fourth) => Outcome.Finished(updated_plane(first, a, frame_columns),
+      updated_plane(second, b, frame_columns), updated_plane(third, c, frame_columns), updated_plane(fourth, d, frame_columns), following),
   };
 }
 
 private fn ending(data: String, jobs: Jobs, patch: Patch, frame_columns: Int, start: Int) -> Outcome effects {}
   decreases 8196 * 8196 + 7;
-  ensures match (result) { Finished(a, b, c, following) => start < following && following < text.length(data), Invalid => true, };
+  ensures match (result) { Finished(a, b, c, d, following) => start < following && following < text.length(data), Invalid => true, };
 {
   return match (patch) {
     Invalid => Outcome.Invalid,
-    Data(a, b, c, cursor) => match (cursor) {
-      Entropy(reader, p1, p2, p3, left) => if (left != 0) { Outcome.Invalid }
+    Data(a, b, c, d, cursor) => match (cursor) {
+      Entropy(reader, p1, p2, p3, p4, left) => if (left != 0) { Outcome.Invalid }
       else { match (jpeg_read_bits.scan_end(data, reader)) {
           None => Outcome.Invalid,
           Some(following) => if (following <= start || following >= text.length(data)) { Outcome.Invalid }
-          else { pack_outcome(jobs, a, b, c, frame_columns, following) },
+          else { pack_outcome(jobs, a, b, c, d, frame_columns, following) },
       } },
     },
   };
@@ -241,9 +253,9 @@ private fn ending(data: String, jobs: Jobs, patch: Patch, frame_columns: Int, st
 
 fn execute(data: String, jobs: Jobs, band: jpeg_progressive_bits.Band, offset: Int, interval: Int, frame_columns: Int, count: Int) -> Outcome effects {}
   decreases text.length(data) + 2 * 8196 * 8196 + 540;
-  ensures match (result) { Finished(a, b, c, following) => offset < following && following < text.length(data), Invalid => true, };
+  ensures match (result) { Finished(a, b, c, d, following) => offset < following && following < text.length(data), Invalid => true, };
 {
   return if (count < 1 || count > 8196 * 8196 || offset < 0 || offset >= text.length(data)) { Outcome.Invalid }
   else { ending(data, jobs, span(data, jobs, band, 0, count, frame_columns,
-        Cursor.Entropy(jpeg_read_bits.Reader.Cursor(offset, 0, 0), 0, 0, 0, 0), interval), frame_columns, offset) };
+        Cursor.Entropy(jpeg_read_bits.Reader.Cursor(offset, 0, 0), 0, 0, 0, 0, 0), interval), frame_columns, offset) };
 }

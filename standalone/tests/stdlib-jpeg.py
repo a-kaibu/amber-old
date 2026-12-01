@@ -495,6 +495,52 @@ def exercise_sequential(hosts):
         assert decode_amber(host, reversed_mcu, limit) == malformed
 
 
+def exercise_cmyk(hosts):
+    fixtures = Path(__file__).resolve().with_name("jpeg-cmyk-fixtures")
+    limit = 37 * 21
+    limited = {"tag": "Err", "values": ["OutputLimit"]}
+    malformed = {"tag": "Err", "values": ["Malformed"]}
+    for family, layouts in (("cmyk", (0, 3)), ("adobe-cmyk", (0, 1, 3)), ("adobe-ycck", (0, 2, 3))):
+        # libjpeg made each JPEG with the same four input planes, quality and restart interval.
+        # The reference RGB is from libjpeg's four-channel output with nearest upsampling,
+        # using the Adobe or unmarked CMYK polarity before the black-channel multiplication.
+        reference = (fixtures / f"{family}.rgb").read_bytes()
+        images = [(fixtures / f"{family}-{layout}.jpg").read_bytes() for layout in layouts]
+        across_backends = None
+        for host in hosts:
+            baseline = None
+            for layout, image in zip(layouts, images):
+                scan_count = len(scan_markers(image))
+                assert scan_count == {0: 1, 1: 4, 2: 3, 3: 18}[layout]
+                reply = decode_amber(host, image, limit)
+                assert reply["tag"] == "Ok", (family, layout, reply)
+                fields = reply["values"][0]["values"]
+                assert fields[:3] == [37, 21, 3]
+                rgb = octets(fields[3])
+                errors = [abs(actual - expected) for actual, expected in zip(rgb, reference, strict=True)]
+                assert max(errors) <= 4 and sum(errors) <= len(errors), (family, layout, max(errors))
+                if baseline is None:
+                    baseline = rgb
+                else:
+                    assert rgb == baseline, (family, layout)
+                assert decode_amber(host, image, limit - 1) == limited
+
+            if across_backends is None:
+                across_backends = baseline
+            else:
+                assert baseline == across_backends, family
+
+            if family == "adobe-cmyk":
+                split = images[1]
+                missing_black = split[:scan_markers(split)[-1][0]] + b"\xff\xd9"
+                assert decode_amber(host, missing_black, limit) == malformed
+            if family != "cmyk":
+                source = images[0]
+                transform = source.index(b"Adobe") + 11
+                unknown = source[:transform] + b"\x01" + source[transform+1:]
+                assert decode_amber(host, unknown, limit) == {"tag": "Err", "values": ["Unsupported"]}
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-jpeg-", dir="build") as scratch:
     work = Path(scratch).resolve().relative_to(Path.cwd())
     project = work / "project"
@@ -526,5 +572,6 @@ fn decode(value: String, limit: Int) -> Result<jpeg.Image, jpeg.DecodeError> eff
     exercise_external(hosts)
     exercise_progressive(hosts)
     exercise_sequential(hosts)
+    exercise_cmyk(hosts)
 
-print("Native and Preview 3 agree on baseline encoding, sequential and progressive decoding, and restart markers")
+print("Native and Preview 3 agree on baseline encoding, sequential and progressive decoding, CMYK/YCCK, and restart markers")
