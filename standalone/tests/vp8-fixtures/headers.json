@@ -1,0 +1,411 @@
+{
+  "parts-1.ivf": {
+    "payload": [
+      44,
+      1109
+    ],
+    "frame": [
+      46,
+      34,
+      0,
+      0,
+      0,
+      true,
+      225
+    ],
+    "clamp": true,
+    "segment": "Disabled",
+    "filter": {
+      "tag": "Setup",
+      "values": [
+        false,
+        0,
+        0,
+        "82807e7e847e8284"
+      ]
+    },
+    "quantizer": [
+      4,
+      "8080808080"
+    ],
+    "refresh": true,
+    "skip": 255,
+    "modes": {
+      "tag": "Cursor",
+      "values": [
+        1505,
+        246,
+        85
+      ]
+    },
+    "partitions": [
+      [
+        225,
+        884
+      ]
+    ],
+    "probability_hash": "3361535dc272c25958f905792155549beac4d4de7a4928104318651f0bd42642"
+  },
+  "parts-2.ivf": {
+    "payload": [
+      44,
+      1113
+    ],
+    "frame": [
+      46,
+      34,
+      0,
+      0,
+      0,
+      true,
+      225
+    ],
+    "clamp": true,
+    "segment": "Disabled",
+    "filter": {
+      "tag": "Setup",
+      "values": [
+        false,
+        0,
+        0,
+        "82807e7e847e8284"
+      ]
+    },
+    "quantizer": [
+      4,
+      "8080808080"
+    ],
+    "refresh": true,
+    "skip": 255,
+    "modes": {
+      "tag": "Cursor",
+      "values": [
+        1505,
+        246,
+        85
+      ]
+    },
+    "partitions": [
+      [
+        228,
+        453
+      ],
+      [
+        681,
+        432
+      ]
+    ],
+    "probability_hash": "3361535dc272c25958f905792155549beac4d4de7a4928104318651f0bd42642"
+  },
+  "parts-4.ivf": {
+    "payload": [
+      44,
+      1122
+    ],
+    "frame": [
+      46,
+      34,
+      0,
+      0,
+      0,
+      true,
+      225
+    ],
+    "clamp": true,
+    "segment": "Disabled",
+    "filter": {
+      "tag": "Setup",
+      "values": [
+        false,
+        0,
+        0,
+        "82807e7e847e8284"
+      ]
+    },
+    "quantizer": [
+      4,
+      "8080808080"
+    ],
+    "refresh": true,
+    "skip": 255,
+    "modes": {
+      "tag": "Cursor",
+      "values": [
+        1505,
+        246,
+        85
+      ]
+    },
+    "partitions": [
+      [
+        234,
+        330
+      ],
+      [
+        564,
+        432
+      ],
+      [
+        996,
+        125
+      ],
+      [
+        1121,
+        1
+      ]
+    ],
+    "probability_hash": "3361535dc272c25958f905792155549beac4d4de7a4928104318651f0bd42642"
+  },
+  "parts-8.ivf": {
+    "payload": [
+      44,
+      1138
+    ],
+    "frame": [
+      46,
+      34,
+      0,
+      0,
+      0,
+      true,
+      225
+    ],
+    "clamp": true,
+    "segment": "Disabled",
+    "filter": {
+      "tag": "Setup",
+      "values": [
+        false,
+        0,
+        0,
+        "82807e7e847e8284"
+      ]
+    },
+    "quantizer": [
+      4,
+      "8080808080"
+    ],
+    "refresh": true,
+    "skip": 255,
+    "modes": {
+      "tag": "Cursor",
+      "values": [
+        1505,
+        246,
+        85
+      ]
+    },
+    "partitions": [
+      [
+        246,
+        330
+      ],
+      [
+        576,
+        432
+      ],
+      [
+        1008,
+        125
+      ],
+      [
+        1133,
+        1
+      ],
+      [
+        1134,
+        1
+      ],
+      [
+        1135,
+        1
+      ],
+      [
+        1136,
+        1
+      ],
+      [
+        1137,
+        1
+      ]
+    ],
+    "probability_hash": "3361535dc272c25958f905792155549beac4d4de7a4928104318651f0bd42642"
+  },
+  "odd.webp": {
+    "payload": [
+      20,
+      548
+    ],
+    "frame": [
+      31,
+      19,
+      0,
+      0,
+      0,
+      true,
+      142
+    ],
+    "clamp": true,
+    "segment": {
+      "tag": "Setup",
+      "values": [
+        true,
+        true,
+        "98938f8a88848280",
+        "80ff00"
+      ]
+    },
+    "filter": {
+      "tag": "Setup",
+      "values": [
+        false,
+        8,
+        0,
+        ""
+      ]
+    },
+    "quantizer": [
+      24,
+      "8080807e86"
+    ],
+    "refresh": false,
+    "skip": -1,
+    "modes": {
+      "tag": "Cursor",
+      "values": [
+        982,
+        248,
+        43
+      ]
+    },
+    "partitions": [
+      [
+        142,
+        406
+      ]
+    ],
+    "probability_hash": "2677a591b0d14359b7cab7c1ec85c786a84f118732cb736d5783640eb59e594d"
+  },
+  "alpha.webp": {
+    "payload": [
+      56,
+      610
+    ],
+    "frame": [
+      29,
+      21,
+      0,
+      0,
+      0,
+      true,
+      133
+    ],
+    "clamp": true,
+    "segment": {
+      "tag": "Setup",
+      "values": [
+        true,
+        true,
+        "9b95918b88858380",
+        "80ff00"
+      ]
+    },
+    "filter": {
+      "tag": "Setup",
+      "values": [
+        false,
+        8,
+        0,
+        ""
+      ]
+    },
+    "quantizer": [
+      27,
+      "8080807e86"
+    ],
+    "refresh": false,
+    "skip": -1,
+    "modes": {
+      "tag": "Cursor",
+      "values": [
+        903,
+        246,
+        43
+      ]
+    },
+    "partitions": [
+      [
+        133,
+        477
+      ]
+    ],
+    "probability_hash": "fad80b9d1807281b92333514abad4317446d2e675c2e98451730cf37327894be"
+  },
+  "control.vp8": {
+    "payload": [
+      0,
+      71
+    ],
+    "frame": [
+      33,
+      17,
+      3,
+      2,
+      1,
+      false,
+      44
+    ],
+    "clamp": false,
+    "segment": {
+      "tag": "Setup",
+      "values": [
+        true,
+        true,
+        "817380ff7c8c4180",
+        "0dffe8"
+      ]
+    },
+    "filter": {
+      "tag": "Setup",
+      "values": [
+        true,
+        33,
+        4,
+        "854180bf807d947f"
+      ]
+    },
+    "quantizer": [
+      37,
+      "718180877d"
+    ],
+    "refresh": true,
+    "skip": 197,
+    "modes": {
+      "tag": "Cursor",
+      "values": [
+        331,
+        128,
+        0
+      ]
+    },
+    "partitions": [
+      [
+        53,
+        3
+      ],
+      [
+        56,
+        0
+      ],
+      [
+        56,
+        6
+      ],
+      [
+        62,
+        9
+      ]
+    ],
+    "probability_hash": "b05036ebe752f935d539239aa5fadca7e1877d954fea022c35271d27365dd46d"
+  }
+}

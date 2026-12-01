@@ -1,0 +1,82 @@
+module webp_vp8 layer stdlib;
+
+enum Image { Coded(Int, Int, vp8.Keyframe) }
+
+private fn picture(header: vp8.Keyframe, first: Int, size: Int, width: Int, height: Int) -> Result<Image, vp8.Error> effects {}
+  decreases 0;
+{
+  return match (header) {
+    Frame(w, h, version, xs, ys, show, end, parts, coding) => if (width != 0 && (w != width || h != height)) {
+      Result::<Image, vp8.Error>.Err(vp8.Error.Malformed)
+    } else { Result::<Image, vp8.Error>.Ok(Image.Coded(first, size, header)) },
+  };
+}
+
+private fn frame(data: String, first: Int, end: Int, width: Int, height: Int) -> Result<Image, vp8.Error> effects {}
+  decreases 3209;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (vp8.keyframe(text.slice(data, first, end))) {
+    Ok(header) => picture(header, first, end - first, width, height),
+    Err(error) => Result::<Image, vp8.Error>.Err(error),
+  };
+}
+
+private fn still(data: String, begin: Int, end: Int, width: Int, height: Int) -> Result<Image, vp8.Error> effects {}
+  decreases text.length(data) + 3211;
+  requires 0 <= begin && begin <= end && end <= text.length(data);
+{
+  return match (riff.find(data, begin, end, "VP8 ")) {
+    Contents(kind, first, last, next) => frame(data, first, last, width, height),
+    End => Result::<Image, vp8.Error>.Err(vp8.Error.Unsupported),
+    Invalid => Result::<Image, vp8.Error>.Err(vp8.Error.Malformed),
+  };
+}
+
+private fn le24(data: String, first: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= first && first + 3 <= text.length(data);
+{
+  return text.byte(data, first) + 256 * text.byte(data, first + 1) + 65536 * text.byte(data, first + 2);
+}
+
+private fn extended(data: String, first: Int, end: Int, next: Int, bound: Int) -> Result<Image, vp8.Error> effects {}
+  decreases text.length(data) + 3212;
+  requires 0 <= first && first <= end && end <= next && next <= bound && bound <= text.length(data);
+{
+  return if (end - first < 10) { Result::<Image, vp8.Error>.Err(vp8.Error.Malformed) }
+  else { if (text.byte(data, first) / 2 % 2 != 0) { Result::<Image, vp8.Error>.Err(vp8.Error.Unsupported) }
+    else { still(data, next, bound, le24(data, first + 4) + 1, le24(data, first + 7) + 1) } };
+}
+
+private fn image(data: String, end: Int) -> Result<Image, vp8.Error> effects {}
+  decreases text.length(data) + 3213;
+  requires 12 <= end && end <= text.length(data);
+{
+  return match (riff.read(data, 12, end)) {
+    Contents(kind, first, last, next) => if (kind == "VP8 ") { frame(data, first, last, 0, 0) }
+    else { if (kind == "VP8X") { extended(data, first, last, next, end) }
+      else { Result::<Image, vp8.Error>.Err(vp8.Error.Unsupported) } },
+    End => Result::<Image, vp8.Error>.Err(vp8.Error.Malformed),
+    Invalid => Result::<Image, vp8.Error>.Err(vp8.Error.Malformed),
+  };
+}
+
+private fn form(data: String, kind: String, first: Int, end: Int) -> Result<Image, vp8.Error> effects {}
+  decreases text.length(data) + 3214;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (kind != "RIFF" || first != 8 || first + 4 > end || end != text.length(data)
+    || text.slice(data, first, first + 4) != "WEBP") { Result::<Image, vp8.Error>.Err(vp8.Error.Malformed) }
+  else { image(data, end) };
+}
+
+fn keyframe(data: String) -> Result<Image, vp8.Error> effects {}
+  decreases text.length(data) + 3215;
+{
+  return match (riff.read(data, 0, text.length(data))) {
+    Contents(kind, first, end, next) => form(data, kind, first, end),
+    End => Result::<Image, vp8.Error>.Err(vp8.Error.Malformed),
+    Invalid => Result::<Image, vp8.Error>.Err(vp8.Error.Malformed),
+  };
+}

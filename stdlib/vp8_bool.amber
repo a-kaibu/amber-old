@@ -1,0 +1,149 @@
+module vp8_bool layer stdlib;
+
+enum Reader { Cursor(Int, Int, Int), Invalid }
+enum Read { Value(Int, Reader), Invalid }
+enum Fields { Values(String, Reader), Invalid }
+
+private fn product(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+fn begin(data: String, first: Int, end: Int) -> Reader effects {}
+  decreases 1;
+{
+  return if (first < 0 || first >= end || end > text.length(data)) { Reader.Invalid }
+  else { Reader.Cursor(8 * (first + 1), 255, text.byte(data, first)) };
+}
+
+private fn physical_bit(data: String, position: Int) -> Int effects {}
+  decreases 1;
+  requires 0 <= position && position < 8 * text.length(data);
+{
+  let factor = text.byte("\x80\x40\x20\x10\x08\x04\x02\x01", position % 8);
+  return if (factor == 0) { 0 } else { (text.byte(data, position / 8) / factor) % 2 };
+}
+
+// Compare the leading eight bits and bring one new physical bit in on each shift.
+private fn normalize(data: String, end: Int, position: Int, width: Int, value: Int, remaining: Int) -> Reader effects {}
+  decreases remaining + 2;
+  requires 0 <= end && end <= text.length(data) && remaining >= 0;
+{
+  return if (position < 0 || position > 8 * end || width < 1 || width > 255 || value < 0 || value >= width) { Reader.Invalid }
+  else { if (width >= 128) { Reader.Cursor(position, width, value) }
+    else { if (remaining == 0 || position == 8 * end) { Reader.Invalid }
+      else { normalize(data, end, position + 1, 2 * width, 2 * value + physical_bit(data, position), remaining - 1) } } };
+}
+
+private fn decoded(bit: Int, reader: Reader) -> Read effects {}
+  decreases 0;
+{
+  return match (reader) {
+    Cursor(position, width, value) => Read.Value(bit, reader),
+    Invalid => Read.Invalid,
+  };
+}
+
+private fn interval(data: String, end: Int, position: Int, width: Int, value: Int, split: Int) -> Read effects {}
+  decreases 10;
+  requires 0 <= end && end <= text.length(data);
+{
+  return if (value < split) { decoded(0, normalize(data, end, position, split, value, 7)) }
+  else { decoded(1, normalize(data, end, position, width - split, value - split, 7)) };
+}
+
+fn read(data: String, end: Int, reader: Reader, probability: Int) -> Read effects {}
+  decreases 11;
+{
+  return if (end < 0 || end > text.length(data) || probability < 0 || probability > 255) { Read.Invalid }
+  else { match (reader) {
+      Cursor(position, width, value) => if (width < 128 || width > 255 || value < 0 || value >= width) { Read.Invalid }
+      else { interval(data, end, position, width, value, 1 + product(width - 1, probability) / 256) },
+      Invalid => Read.Invalid,
+  } };
+}
+
+private fn continue_literal(data: String, end: Int, remaining: Int, value: Int, bit: Read) -> Read effects {}
+  decreases 2 * remaining + 13;
+  requires remaining >= 0;
+{
+  return match (bit) {
+    Value(flag, next) => literal_bits(data, end, next, remaining, 2 * value + flag),
+    Invalid => Read.Invalid,
+  };
+}
+
+private fn literal_bits(data: String, end: Int, reader: Reader, count: Int, value: Int) -> Read effects {}
+  decreases 2 * count + 12;
+  requires count >= 0;
+{
+  return if (count == 0) { decoded(value, reader) }
+  else { continue_literal(data, end, count - 1, value, read(data, end, reader, 128)) };
+}
+
+fn literal(data: String, end: Int, reader: Reader, count: Int) -> Read effects {}
+  decreases 30;
+{
+  return if (count < 0 || count > 8) { Read.Invalid }
+  else { literal_bits(data, end, reader, count, 0) };
+}
+
+private fn signed_value(data: String, end: Int, read_value: Read) -> Read effects {}
+  decreases 31;
+{
+  return match (read_value) {
+    Value(magnitude, reader) => match (read(data, end, reader, 128)) {
+      Value(sign, next) => Read.Value(if (sign == 1) { 128 - magnitude } else { 128 + magnitude }, next),
+      Invalid => Read.Invalid,
+    },
+    Invalid => Read.Invalid,
+  };
+}
+
+private fn optional(data: String, end: Int, width: Int, signed: Bool, present: Read) -> Read effects {}
+  decreases 32;
+{
+  return match (present) {
+    Value(flag, reader) => if (flag == 0) { Read.Value(if (signed) { 128 } else { 255 }, reader) }
+    else { if (signed) { signed_value(data, end, literal(data, end, reader, width)) }
+      else { literal(data, end, reader, width) } },
+    Invalid => Read.Invalid,
+  };
+}
+
+private fn field(data: String, end: Int, reader: Reader, kind: Int) -> Read effects {}
+  decreases 33;
+{
+  return if (kind >= 1 && kind <= 8) { literal(data, end, reader, kind) }
+  else { if ((kind >= 17 && kind <= 23) || kind == 40) {
+      optional(data, end, kind % 16, kind < 32, read(data, end, reader, 128))
+    } else { Read.Invalid } };
+}
+
+private fn append(data: String, end: Int, schema: String, first: Int, prefix: String, decoded: Read) -> Fields effects {}
+  decreases 2 * (text.length(schema) - first) + 36;
+  requires 0 <= first && first <= text.length(schema);
+{
+  return match (decoded) {
+    Value(value, reader) => if (value < 0 || value > 255) { Fields.Invalid }
+    else { fields_from(data, end, reader, schema, first, prefix + bytes.from_byte(value)) },
+    Invalid => Fields.Invalid,
+  };
+}
+
+private fn fields_from(data: String, end: Int, reader: Reader, schema: String, first: Int, prefix: String) -> Fields effects {}
+  decreases 2 * (text.length(schema) - first) + 35;
+  requires 0 <= first && first <= text.length(schema);
+{
+  return if (first == text.length(schema)) { Fields.Values(prefix, reader) }
+  else { append(data, end, schema, first + 1, prefix, field(data, end, reader, text.byte(schema, first))) };
+}
+
+// Descriptors 1..8 read literals. 16+width uses signed magnitude biased by
+// 128 and 32+width reads an optional unsigned field defaulting to 255.
+fn fields(data: String, end: Int, reader: Reader, schema: String) -> Fields effects {}
+  decreases 2 * text.length(schema) + 37;
+{
+  return fields_from(data, end, reader, schema, 0, "");
+}

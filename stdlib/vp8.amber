@@ -1,0 +1,125 @@
+module vp8 layer stdlib;
+
+enum Error { Malformed, Unsupported }
+enum Extent { Range(Int, Int) }
+enum Tokens { Partitions(Int, String), Invalid }
+enum Coding { Header(Bool, vp8_control.Segment, vp8_control.Filter, vp8_control.Quantizer, Bool, String, Int, vp8_bool.Reader) }
+enum Keyframe { Frame(Int, Int, Int, Int, Int, Bool, Int, Tokens, Coding) }
+enum FrameTag { Header(Int, Int, Bool, Int, Int) }
+
+private fn le24(data: String, first: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= first && first + 3 <= text.length(data);
+  ensures result >= 0;
+{
+  return text.byte(data, first) + 256 * text.byte(data, first + 1) + 65536 * text.byte(data, first + 2);
+}
+
+private fn span(first: Int, size: Int) -> String effects {}
+  decreases 2;
+  requires 0 <= first && first < 18446744073709551616 && 0 <= size && size < 18446744073709551616;
+{
+  return byteorder.encode_u64_le(first) + byteorder.encode_u64_le(size);
+}
+
+private fn extent(data: String, slot: Int, start: Int, count: Int, left: Int, prefix: String, size: Int) -> Tokens effects {}
+  decreases 2 * left + 6;
+  requires 0 <= slot && slot <= start && start <= text.length(data) && left >= 1;
+{
+  return if (size < 0 || start + size > text.length(data) || start >= 18446744073709551616 || size >= 18446744073709551616) { Tokens.Invalid }
+  else { if (left == 1) { Tokens.Partitions(count, prefix + span(start, size)) }
+    else { if (slot + 3 > start) { Tokens.Invalid }
+      else { spans(data, slot + 3, start + size, count, left - 1, prefix + span(start, size)) } } };
+}
+
+private fn spans(data: String, slot: Int, start: Int, count: Int, left: Int, prefix: String) -> Tokens effects {}
+  decreases 2 * left + 7;
+  requires 0 <= slot && slot <= start && start <= text.length(data) && left >= 1;
+{
+  return if (left == 1) { extent(data, slot, start, count, left, prefix, text.length(data) - start) }
+  else { if (slot + 3 > start) { Tokens.Invalid }
+    else { extent(data, slot, start, count, left, prefix, le24(data, slot)) } };
+}
+
+private fn partitions(data: String, end: Int, count: Int) -> Tokens effects {}
+  decreases 25;
+{
+  let start = end + 3 * (count - 1);
+  return if (end < 0 || count < 1 || count > 8 || start > text.length(data)) { Tokens.Invalid }
+  else { spans(data, end, start, count, count, "") };
+}
+
+fn token_range(tokens: Tokens, number: Int) -> Option<Extent> effects {}
+  decreases 2;
+{
+  return match (tokens) {
+    Partitions(count, ranges) => if (number < 0 || number >= count || 16 * number + 16 > text.length(ranges)) {
+      Option::<Extent>.None
+    } else { Option::<Extent>.Some(Extent.Range(byteorder.decode_u64_le_at(ranges, 16 * number),
+          byteorder.decode_u64_le_at(ranges, 16 * number + 8))) },
+    Invalid => Option::<Extent>.None,
+  };
+}
+
+private fn completed(tag: FrameTag, end: Int, coding: Coding, locations: Tokens) -> Result<Keyframe, Error> effects {}
+  decreases 0;
+{
+  return match (locations) {
+    Partitions(number, spans) => match (tag) {
+      Header(width, height, show, version, scaling) => Result::<Keyframe, Error>.Ok(
+        Keyframe.Frame(width, height, version, scaling / 4, scaling % 4, show, end, locations, coding)),
+    },
+    Invalid => Result::<Keyframe, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn entropy(data: String, tag: FrameTag, end: Int, count: Int, color: Int, segment: vp8_control.Segment, filtering: vp8_control.Filter,
+  quantizer: vp8_control.Quantizer, refresh: Bool, probabilities: vp8_prob.Output) -> Result<Keyframe, Error> effects {}
+  decreases 26;
+{
+  return match (probabilities) {
+    Ready(tables, skip, reader) => completed(tag, end, Coding.Header(color % 2 == 0, segment, filtering, quantizer, refresh, tables, skip, reader),
+      partitions(data, end, count)),
+    Invalid => Result::<Keyframe, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn settings(data: String, tag: FrameTag, end: Int, controls: vp8_control.Control) -> Result<Keyframe, Error> effects {}
+  decreases 3205;
+{
+  return match (controls) {
+    Header(color, segment, filtering, quantizer, count, refresh, reader) => if (color >= 2) { Result::<Keyframe, Error>.Err(Error.Unsupported) }
+    else { entropy(data, tag, end, count, color, segment, filtering, quantizer, refresh, vp8_prob.keyframe(data, end, reader)) },
+    Invalid => Result::<Keyframe, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn dimensions(data: String, version: Int, show: Bool, end: Int, horizontal: Int, vertical: Int) -> Result<Keyframe, Error> effects {}
+  decreases 3206;
+{
+  let width = horizontal % 16384;
+  let height = vertical % 16384;
+  return if (width == 0 || height == 0) { Result::<Keyframe, Error>.Err(Error.Malformed) }
+  else { settings(data, FrameTag.Header(width, height, show, version, 4 * (horizontal / 16384) + vertical / 16384),
+      end, vp8_control.read(data, 10, end)) };
+}
+
+private fn header(data: String, word: Int) -> Result<Keyframe, Error> effects {}
+  decreases 3207;
+  requires text.length(data) >= 3;
+{
+  let version = word / 2 % 8;
+  let end = 10 + word / 32;
+  return if (word % 2 != 0 || version >= 4) { Result::<Keyframe, Error>.Err(Error.Unsupported) }
+  else { if (end <= 10 || end > text.length(data) || text.slice(data, 3, 6) != "\x9d\x01\x2a") {
+      Result::<Keyframe, Error>.Err(Error.Malformed)
+    } else { dimensions(data, version, word / 16 % 2 != 0, end,
+        text.byte(data, 6) + 256 * text.byte(data, 7), text.byte(data, 8) + 256 * text.byte(data, 9)) } };
+}
+
+fn keyframe(data: String) -> Result<Keyframe, Error> effects {}
+  decreases 3208;
+{
+  return if (text.length(data) < 3) { Result::<Keyframe, Error>.Err(Error.Malformed) }
+  else { header(data, le24(data, 0)) };
+}

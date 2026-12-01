@@ -274,8 +274,21 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("mjpeg");
         names.insert("riff");
     }
+    if names.contains("webp_vp8") {
+        names.insert("vp8");
+        names.insert("riff");
+    }
     if names.contains("riff") {
         names.insert("byteorder");
+    }
+    if names.contains("vp8") {
+        names.insert("byteorder");
+        names.insert("vp8_bool");
+        names.insert("vp8_control");
+        names.insert("vp8_prob");
+    }
+    if names.contains("vp8_control") || names.contains("vp8_prob") {
+        names.insert("vp8_bool");
     }
     if names.contains("mjpeg") {
         names.insert("jpeg");
@@ -645,12 +658,17 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "trace" => Ok(include_bytes!("../../stdlib/trace.amber").as_slice()),
             "trace_io" => Ok(include_bytes!("../../stdlib/trace_io.amber").as_slice()),
             "utf8" => Ok(include_bytes!("../../stdlib/utf8.amber").as_slice()),
+            "vp8" => Ok(include_bytes!("../../stdlib/vp8.amber").as_slice()),
+            "vp8_bool" => Ok(include_bytes!("../../stdlib/vp8_bool.amber").as_slice()),
+            "vp8_control" => Ok(include_bytes!("../../stdlib/vp8_control.amber").as_slice()),
+            "vp8_prob" => Ok(include_bytes!("../../stdlib/vp8_prob.amber").as_slice()),
             "webp" => Ok(include_bytes!("../../stdlib/webp.amber").as_slice()),
             "webp_entropy" => Ok(include_bytes!("../../stdlib/webp_entropy.amber").as_slice()),
             "webp_filters" => Ok(include_bytes!("../../stdlib/webp_filters.amber").as_slice()),
             "webp_math" => Ok(include_bytes!("../../stdlib/webp_math.amber").as_slice()),
             "webp_prefix" => Ok(include_bytes!("../../stdlib/webp_prefix.amber").as_slice()),
             "webp_stream" => Ok(include_bytes!("../../stdlib/webp_stream.amber").as_slice()),
+            "webp_vp8" => Ok(include_bytes!("../../stdlib/webp_vp8.amber").as_slice()),
             "winpath" => Ok(include_bytes!("../../stdlib/winpath.amber").as_slice()),
             "word32" => Ok(include_bytes!("../../stdlib/word32.amber").as_slice()),
             "x25519" => Ok(include_bytes!("../../stdlib/x25519.amber").as_slice()),

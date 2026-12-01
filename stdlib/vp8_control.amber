@@ -1,0 +1,113 @@
+module vp8_control layer stdlib;
+
+enum Segment { Disabled, Setup(Bool, Bool, String, String) }
+enum Filter { Setup(Bool, Int, Int, String) }
+enum Quantizer { Setup(Int, String) }
+enum Control { Header(Int, Segment, Filter, Quantizer, Int, Bool, vp8_bool.Reader), Invalid }
+enum Segments { Parsed(Segment, vp8_bool.Reader), Invalid }
+enum Filters { Parsed(Filter, vp8_bool.Reader), Invalid }
+
+private fn tree(data: String, end: Int, reader: vp8_bool.Reader, update: Bool, absolute: Bool, values: String) -> Segments effects {}
+  decreases 49;
+{
+  return if (!update) { Segments.Parsed(Segment.Setup(false, absolute, values, "\xff\xff\xff"), reader) }
+  else { match (vp8_bool.fields(data, end, reader, "\x28\x28\x28")) {
+      Values(probs, next) => Segments.Parsed(Segment.Setup(true, absolute, values, probs), next),
+      Invalid => Segments.Invalid,
+  } };
+}
+
+private fn segment_values(data: String, end: Int, reader: vp8_bool.Reader, map: Bool, update: Bool) -> Segments effects {}
+  decreases 56;
+{
+  return if (!update) { tree(data, end, reader, map, false, "\x80\x80\x80\x80\x80\x80\x80\x80") }
+  else { match (vp8_bool.fields(data, end, reader, "\x01\x17\x17\x17\x17\x16\x16\x16\x16")) {
+      Values(fields, next) => if (text.length(fields) != 9) { Segments.Invalid }
+      else { tree(data, end, next, map, text.byte(fields, 0) != 0, text.slice(fields, 1, 9)) },
+      Invalid => Segments.Invalid,
+  } };
+}
+
+private fn segmentation(data: String, end: Int, reader: vp8_bool.Reader, enabled: Bool) -> Segments effects {}
+  decreases 57;
+{
+  return if (!enabled) { Segments.Parsed(Segment.Disabled, reader) }
+  else { match (vp8_bool.literal(data, end, reader, 2)) {
+      Value(flags, next) => segment_values(data, end, next, flags / 2 == 1, flags % 2 == 1),
+      Invalid => Segments.Invalid,
+  } };
+}
+
+private fn filter_deltas(data: String, end: Int, reader: vp8_bool.Reader, simple: Bool, level: Int, sharpness: Int, update: Bool) -> Filters effects {}
+  decreases 55;
+{
+  return if (!update) { Filters.Parsed(Filter.Setup(simple, level, sharpness, "\x80\x80\x80\x80\x80\x80\x80\x80"), reader) }
+  else { match (vp8_bool.fields(data, end, reader, "\x16\x16\x16\x16\x16\x16\x16\x16")) {
+      Values(deltas, next) => Filters.Parsed(Filter.Setup(simple, level, sharpness, deltas), next),
+      Invalid => Filters.Invalid,
+  } };
+}
+
+private fn filter(data: String, end: Int, reader: vp8_bool.Reader, simple: Bool, level: Int, sharpness: Int, enabled: Bool) -> Filters effects {}
+  decreases 56;
+{
+  return if (!enabled) { Filters.Parsed(Filter.Setup(simple, level, sharpness, ""), reader) }
+  else { match (vp8_bool.read(data, end, reader, 128)) {
+      Value(update, next) => filter_deltas(data, end, next, simple, level, sharpness, update != 0),
+      Invalid => Filters.Invalid,
+  } };
+}
+
+private fn loop_filter(data: String, end: Int, reader: vp8_bool.Reader) -> Filters effects {}
+  decreases 57;
+{
+  return match (vp8_bool.fields(data, end, reader, "\x01\x06\x03\x01")) {
+    Values(fields, next) => if (text.length(fields) != 4) { Filters.Invalid }
+    else { filter(data, end, next, text.byte(fields, 0) != 0, text.byte(fields, 1), text.byte(fields, 2), text.byte(fields, 3) != 0) },
+    Invalid => Filters.Invalid,
+  };
+}
+
+private fn partition_count(n: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (n == 0) { 1 } else { if (n == 1) { 2 } else { if (n == 2) { 4 } else { 8 } } };
+}
+
+private fn quantizer(data: String, end: Int, reader: vp8_bool.Reader, color: Int, segment: Segment, filtering: Filter) -> Control effects {}
+  decreases 58;
+{
+  return match (vp8_bool.fields(data, end, reader, "\x02\x07\x14\x14\x14\x14\x14\x01")) {
+    Values(fields, next) => if (text.length(fields) != 8) { Control.Invalid }
+    else { Control.Header(color, segment, filtering, Quantizer.Setup(text.byte(fields, 1), text.slice(fields, 2, 7)),
+        partition_count(text.byte(fields, 0)), text.byte(fields, 7) != 0, next) },
+    Invalid => Control.Invalid,
+  };
+}
+
+private fn after_filter(data: String, end: Int, color: Int, segment: Segment, filtering: Filters) -> Control effects {}
+  decreases 59;
+{
+  return match (filtering) {
+    Parsed(settings, next) => quantizer(data, end, next, color, segment, settings),
+    Invalid => Control.Invalid,
+  };
+}
+
+private fn after_segments(data: String, end: Int, color: Int, segments: Segments) -> Control effects {}
+  decreases 60;
+{
+  return match (segments) {
+    Parsed(settings, next) => after_filter(data, end, color, settings, loop_filter(data, end, next)),
+    Invalid => Control.Invalid,
+  };
+}
+
+fn read(data: String, first: Int, end: Int) -> Control effects {}
+  decreases 61;
+{
+  return match (vp8_bool.literal(data, end, vp8_bool.begin(data, first, end), 3)) {
+    Value(flags, next) => after_segments(data, end, flags / 2, segmentation(data, end, next, flags % 2 != 0)),
+    Invalid => Control.Invalid,
+  };
+}

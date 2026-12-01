@@ -470,6 +470,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `webp` を指定すると、`webp.decode(data, pixel_limit)` で静止画の可逆 WebP（VP8L）を読み込めます。行順の 8 ビット RGBA を `Image.Pixels(width, height, 4, pixels)` として返します。4 種類の可逆変換、LZ77、カラーキャッシュ、画像内で切り替わるハフマン表に対応しています。画素数は復号前に検査します。非可逆 WebP とアニメーションは `Unsupported` を返します。 [VP8L 仕様](https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification) [RIFF コンテナ仕様](https://developers.google.com/speed/webp/docs/riff_container)
 
+`vp8.keyframe(data)` は VP8 キーフレームの寸法、版、表示指定、圧縮ヘッダーと係数パーティションを読み取ります。`vp8.token_range(parts, number)` は 0 始まりのパーティション番号から `Range(offset, size)` をバイト単位で返します。ヘッダーにはセグメント設定、ループフィルター、量子化、係数確率表、係数のスキップ確率、マクロブロックの読み取り開始状態が含まれます。`Cursor(position, range, value)` の位置はビット単位です。符号付きの調整値は 128 を加えた 1 バイトで格納し、係数のスキップ指定がない場合は確率欄に `-1` を返します。 [RFC 6386 §7、§9、§13](https://www.rfc-editor.org/rfc/rfc6386)
+
+`stdlib` に `webp_vp8` を指定すると、`webp_vp8.keyframe(data)` は非可逆 WebP の静止画から `Image.Coded(offset, size, header)` を返します。透明度付き静止画も VP8 ヘッダーを取得でき、拡張キャンバスの寸法を照合します。ヘッダー内の位置は VP8 ペイロードの先頭を基準にします。画素の復号、動画の差分フレーム、WebP アニメーションは今後の対応です。 [WebP RIFF コンテナ仕様](https://developers.google.com/speed/webp/docs/riff_container)
+
 `stdlib` に `avif` を指定すると、`avif.primary(data, byte_limit)` は静止画の主画像項目を読み、`Image.Coded(item_id, width, height, configuration, bytes)` を返します。`configuration` は `av1C` のペイロードで、`bytes` は `mdat` または `idat` 内の区間を項目の順に連結した AV1 データです。`width` と `height` は `ispe` の寸法です。上限は連結した AV1 データのバイト数に適用します。対象はファイル内に AV1 ビットストリームを持つ単一の主画像です。画素への復号、表示変換、補助画像の合成、グリッド画像、画像シーケンスは今後の対応です。 [AVIF 仕様](https://aomediacodec.github.io/av1-avif/)
 
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
