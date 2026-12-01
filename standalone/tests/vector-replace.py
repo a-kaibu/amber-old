@@ -53,8 +53,21 @@ fn retains_original(values: Vector<Int, 3>, position: Index<3>, value: Int) -> B
   return original == at(values, position) && value == at(updated, position);
 }
 
-fn wide(values: Vector<Int, 94>, position: Index<94>, value: Int) -> Vector<Int, 94> effects {} {
+fn wide(values: Vector<Int, 256>, position: Index<256>, value: Int) -> Vector<Int, 256> effects {} {
   return Vector.replace_at(values, position, value);
+}
+
+fn wide_lookup(values: Vector<Int, 256>, position: Index<256>) -> Int effects {} {
+  return at(values, position);
+}
+
+fn wide_refined(values: Vector<Index<10>, 256>, position: Index<256>,
+    value: Index<10>) -> Vector<Index<10>, 256> effects {} {
+  return Vector.replace_at(values, position, value);
+}
+
+fn wide_concat(left: Vector<Int, 128>, right: Vector<Int, 128>) -> Vector<Int, 256> effects {} {
+  return concat(left, right);
 }
 
 fn effect_order() -> Vector<Int, 3> effects {Clock, Random} {
@@ -73,9 +86,9 @@ def invoke(host, *args, request=None, error=None):
     return json.loads(result.stdout) if result.stdout else None
 
 
-def call(host, name, *args, trace=False):
+def call(host, name, *args, trace=False, error=None):
     request = json.dumps({"function": "edit." + name, "args": args, "trace": trace, "seed": 123}).encode()
-    return invoke(host, request=request)
+    return invoke(host, request=request, error=error)
 
 
 def tag(name, *values):
@@ -130,7 +143,17 @@ with tempfile.TemporaryDirectory(prefix="vector-replace-", dir="build") as direc
         other = tag("Items", tag("Some", 8))
         new_item = tag("Items", tag("Some", -1))
         assert call(host, "nested", tag("Items", previous, other), 0, new_item) == tag("Items", new_item, other)
-        assert call(host, "wide", tag("Items", *range(94)), 93, -1) == tag("Items", *range(93), -1)
+        full_width = tag("Items", *range(256))
+        assert call(host, "wide", full_width, 255, -1) == tag("Items", *range(255), -1)
+        call(host, "wide", full_width, 256, -1, error=b"E_PRECONDITION")
+        assert call(host, "wide_lookup", full_width, 255) == 255
+        assert call(host, "wide_concat", tag("Items", *range(128)), tag("Items", *range(128, 256))) == full_width
+        digits = [i % 10 for i in range(256)]
+        assert call(host, "wide_refined", tag("Items", *digits), 170, 9) == tag(
+            "Items", *digits[:170], 9, *digits[171:]
+        )
+        digits[-1] = 10
+        call(host, "wide_refined", tag("Items", *digits), 0, 9, error=b"E_PRECONDITION")
 
     candidate = work / "equivalent.go"
     invoke(native, "emit-go", project, candidate)
@@ -147,6 +170,9 @@ with tempfile.TemporaryDirectory(prefix="vector-replace-", dir="build") as direc
 
     negative = work / "negative.amber"
     for case, error in (
+        ("""fn bad(values: Vector<Int, 256>, index: Int) -> Vector<Int, 256> effects {}
+          requires index >= 0;
+        { return Vector.replace_at(values, index, 0); }""", b"contract or call obligation failed"),
         ("""fn bad(values: Vector<Int, 2>, index: Int) -> Vector<Int, 2> effects {}
           requires index >= 0;
         { return Vector.replace_at(values, index, 0); }""", b"contract or call obligation failed"),

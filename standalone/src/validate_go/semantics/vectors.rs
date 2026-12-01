@@ -97,12 +97,44 @@ pub(super) fn replace_at(vector: Value, index: Value, replacement: Value) -> Ans
             field(&vector.term, position)
         )
     });
-    let term = pack(fields, &tail(&vector.term, shape.length))?;
+    let term = if shape.length > 95 {
+        wide_replacement(&vector.term, &index.term, &replacement.term, shape.length)?
+    } else {
+        pack(fields, &tail(&vector.term, shape.length))?
+    };
     let safe = and(
         and(and(vector.safe, index.safe), replacement.safe),
         index_domain(&index.term, shape.length),
     );
     Value::bounded(term, vector.sort, safe)
+}
+
+fn wide_replacement(vector: &str, index: &str, replacement: &str, length: usize) -> Answer<String> {
+    const CHUNK: usize = 16;
+    const SOURCE: &str = "amber_vector_value";
+    let mut term = format!(
+        "(let (({SOURCE} {vector}) (amber_vector_index {index}) (amber_vector_item {replacement})) "
+    );
+    let mut closes = 1;
+    for position in 0..length {
+        let offset = position % CHUNK;
+        if position != 0 && offset == 0 {
+            write!(term, "(let (({SOURCE} {})) ", tail(SOURCE, CHUNK))
+                .expect("writing to String");
+            closes += 1;
+        }
+        write!(
+            term,
+            "(amber_both (ite (= amber_vector_index {position}) amber_vector_item {}) ",
+            field(SOURCE, offset)
+        )
+        .expect("writing to String");
+        check_size(&term)?;
+        closes += 1;
+    }
+    term.push_str(&tail(SOURCE, 1 + (length - 1) % CHUNK));
+    term.push_str(&")".repeat(closes));
+    Ok(term)
 }
 
 fn index_domain(index: &str, length: usize) -> String {

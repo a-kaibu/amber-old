@@ -225,12 +225,25 @@ fn vector_at(ctx: Core, at: Token, vector: Term, index: Term) -> Term effects {}
     return new Term(code, formula, kind, safe, take(ctx.source, index.next, ")"), state_after(after_term(ctx, vector), index), moves);
 }
 
-fn vector_smt_replace_at(value: String, index: String, replacement: String, position: Int, count: Int) -> String effects {} {
+fn vector_smt_replace_at(value: String, index: String, replacement: String, position: Int, count: Int, shared: Bool) -> String effects {} {
   if (count == 0) { return value; }
   let selected = smt_binary("=", index, num.format(position));
   let field = smt_choose(selected, replacement, smt_unary("amber_left", value));
-  let rest = vector_smt_replace_at(smt_unary("amber_right", value), index, replacement, step(position), count - 1);
+  let next = smt_unary("amber_right", value);
+  if (shared && step(position) % 16 == 0 && count > 1) {
+    let rest = vector_smt_replace_at("amber_vector_value", index, replacement, step(position), count - 1, shared);
+    return smt_binary("amber_both", field, vector_scope(next, rest));
+  }
+  let rest = vector_smt_replace_at(next, index, replacement, step(position), count - 1, shared);
   return smt_binary("amber_both", field, rest);
+}
+
+fn vector_smt_replacement(value: String, index: String, replacement: String, count: Int) -> String effects {} {
+  if (count <= 95) { return vector_smt_replace_at(value, index, replacement, 0, count, false); }
+  let subject = three("(let ((amber_vector_value ", value, ") ");
+  let args = pair(three("(amber_vector_index ", index, ") "), three("(amber_vector_item ", replacement, ")) "));
+  let body = vector_smt_replace_at("amber_vector_value", "amber_vector_index", "amber_vector_item", 0, count, true);
+  return three(pair(subject, args), body, ")");
 }
 
 fn vector_replace_at(ctx: Core, name: Token, at: Token) -> Term effects {} {
@@ -249,7 +262,7 @@ fn vector_replace_at(ctx: Core, name: Token, at: Token) -> Term effects {} {
   let checked_item = coerce(after_index, replacement, item);
   let range = vector_index_domain(index.smt, count);
   let safe = both(vector.safe, both(index.safe, both(replacement.safe, both(range, domain(after_index, item, replacement)))));
-  let formula = vector_smt_replace_at(vector.smt, index.smt, replacement.smt, 0, count);
+  let formula = vector_smt_replacement(vector.smt, index.smt, replacement.smt, count);
   let args = join_comma(vector.go_code, join_comma(index.go_code, replacement.go_code));
   let code = indexed_code(ctx, "replace-at", args, three("amber.VectorReplaceAt(", args, ")"));
   let used = linear_sequence(vector.moves, index.moves, name, "E_LINEAR_USED");

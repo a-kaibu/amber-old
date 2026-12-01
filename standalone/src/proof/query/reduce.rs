@@ -259,7 +259,7 @@ pub(super) fn lower(input: &[u8], names: &[&str], mode: Mode) -> Answer<Lowered>
     );
     let mut lists = use_sharing.then(shared::Lists::default);
     while parser.peek().is_some() {
-        forms.push(parse_expression(&mut parser, 0, &mut lists)?);
+        forms.push(parse_expression(&mut parser, &mut lists)?);
     }
     let mut lowering = Lowering {
         declarations: BTreeMap::new(),
@@ -521,10 +521,32 @@ impl<'a> Lowering<'a> {
         if let (op @ ("exists" | "forall"), [Expr::List(binders), body]) = (operator, operands) {
             return self.quantifier(op, binders, body, scope, depth);
         }
+        if let ("let", [Expr::List(bindings), body]) = (operator, operands) {
+            let mut local = BTreeMap::new();
+            for binding in bindings.iter() {
+                let Expr::List(pair) = binding else {
+                    return Err("invalid SMT let binding".into());
+                };
+                let [name, value] = pair.as_slice() else {
+                    return Err("invalid SMT let binding".into());
+                };
+                if local.insert(name.name()?, self.term(value, scope, depth)?).is_some() {
+                    return Err("duplicate SMT let binding".into());
+                }
+            }
+            let mut extended = scope.clone();
+            extended.extend(local);
+            return self.term(body, &extended, depth);
+        }
         if let ("amber_right", [subject]) = (operator, operands)
             && self.data.selector("amber_right").is_some()
         {
             return self.pair_tail(subject, scope, depth);
+        }
+        if let ("amber_both", [head, tail]) = (operator, operands)
+            && self.data.variant("amber_both").is_some()
+        {
+            return self.pair_term(head, tail, scope, depth);
         }
         if let ("div", [encoded, Expr::Atom("2")]) = (operator, operands)
             && let Ok(("str.len", [value])) = encoded.prefix()
@@ -648,6 +670,26 @@ impl<'a> Lowering<'a> {
             };
         }
         Ok(tail)
+    }
+
+    fn pair_term(
+        &mut self,
+        head: &Expr<'a>,
+        mut tail: &Expr<'a>,
+        scope: &Scope<'a>,
+        depth: usize,
+    ) -> Answer<Value> {
+        let mut heads = vec![self.term(head, scope, depth)?];
+        while let Ok(("amber_both", [head, rest])) = tail.prefix() {
+            self.step(depth)?;
+            heads.push(self.term(head, scope, depth)?);
+            tail = rest;
+        }
+        let mut value = self.term(tail, scope, depth)?;
+        for head in heads.into_iter().rev() {
+            value = self.construct("amber_both", None, vec![head, value])?;
+        }
+        Ok(value)
     }
 
     fn reconstruction_test(
@@ -1033,6 +1075,9 @@ impl<'a> Lowering<'a> {
 
     fn extend_shape(&mut self, shape: &Rc<data::Shape>, depth: usize) -> Answer<Value> {
         self.step(depth)?;
+        if shape.pair().is_some() {
+            return self.extend_pairs(shape, depth);
+        }
         Ok(match shape.as_ref() {
             data::Shape::Scalar(sort) => Value::Scalar(fresh(&mut self.symbols, *sort)),
             data::Shape::Text => Value::Text(fresh(&mut self.symbols, Sort::Int)),
@@ -1063,6 +1108,22 @@ impl<'a> Lowering<'a> {
                 }))
             }
         })
+    }
+
+    fn extend_pairs(&mut self, mut shape: &Rc<data::Shape>, depth: usize) -> Answer<Value> {
+        let mut heads = Vec::new();
+        while let Some((head, rest)) = shape.pair() {
+            if !heads.is_empty() {
+                self.step(depth)?;
+            }
+            heads.push((shape, self.extend_shape(head, depth + 1)?));
+            shape = rest;
+        }
+        let mut tail = self.extend_shape(shape, depth + 1)?;
+        for (shape, head) in heads.into_iter().rev() {
+            tail = variant::construct(Rc::clone(shape), "amber_both", vec![head, tail]);
+        }
+        Ok(tail)
     }
 
     fn discriminants(&mut self, count: usize) -> Answer<Vec<Scalar>> {

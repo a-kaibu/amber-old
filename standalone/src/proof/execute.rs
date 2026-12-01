@@ -679,6 +679,26 @@ fn evaluate(term: &Expr<'_>, bindings: &BTreeMap<String, Value>) -> Answer<Value
         return value.byte_slice(first, last, true);
     }
     let value = match (operator, args) {
+        ("let", [Expr::List(locals), body]) => {
+            let mut local = BTreeMap::new();
+            for binding in locals.iter() {
+                let Expr::List(pair) = binding else {
+                    return Err("invalid verified let binding".into());
+                };
+                let [Expr::Atom(name), value] = pair.as_slice() else {
+                    return Err("invalid verified let binding".into());
+                };
+                if local
+                    .insert((*name).to_owned(), evaluate(value, bindings)?)
+                    .is_some()
+                {
+                    return Err("duplicate verified let binding".into());
+                }
+            }
+            let mut extended = bindings.clone();
+            extended.extend(local);
+            return evaluate(body, &extended);
+        }
         ("as", [Expr::Atom(symbol), _]) if constructor(symbol) => {
             Value::Variant((*symbol).into(), Vec::new())
         }

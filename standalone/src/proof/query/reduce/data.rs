@@ -39,6 +39,21 @@ pub(super) struct CaseShape {
     pub(super) fields: Vec<Rc<Shape>>,
 }
 
+impl Shape {
+    pub(super) fn pair(&self) -> Option<(&Rc<Shape>, &Rc<Shape>)> {
+        let Self::Data { family, variants } = self else {
+            return None;
+        };
+        let [case] = variants.as_slice() else {
+            return None;
+        };
+        let [left, right] = case.fields.as_slice() else {
+            return None;
+        };
+        (family == "AmberPair" && case.tag == "amber_both").then_some((left, right))
+    }
+}
+
 impl<'a> Schema<'a> {
     pub(super) fn opaque(&mut self, name: &'a str) -> Answer<()> {
         if !self.opaque.insert(name) || self.families.contains_key(name) {
@@ -198,12 +213,38 @@ impl<'a> Schema<'a> {
         }
         let family_name = self.family(sort)?;
         let family = &self.families[family_name];
+        if family_name == "AmberPair" && arguments.len() == 2 {
+            return self.specialize_pairs(sort, family_name, family, bindings, depth);
+        }
         let args = arguments
             .iter()
             .map(|argument| self.specialize(argument, bindings, depth + 1))
             .collect::<Answer<Vec<_>>>()?;
         let nested = family.parameters.iter().copied().zip(args).collect();
         self.expand(family_name, family, &nested, depth)
+    }
+
+    fn specialize_pairs<'b>(
+        &self,
+        mut sort: &'b Expr<'b>,
+        name: &str,
+        family: &Family<'a>,
+        bindings: &BTreeMap<&str, Rc<Shape>>,
+        depth: usize,
+    ) -> Answer<Rc<Shape>> {
+        // Consecutive right pairs represent a sequence of fields. Count the
+        // nesting of each field type without counting the length of the sequence.
+        let mut heads = Vec::new();
+        while let Ok(("AmberPair", [head, rest])) = type_ref(sort) {
+            heads.push(self.specialize(head, bindings, depth + 1)?);
+            sort = rest;
+        }
+        let mut tail = self.specialize(sort, bindings, depth + 1)?;
+        for head in heads.into_iter().rev() {
+            let parameters = family.parameters.iter().copied().zip([head, tail]).collect();
+            tail = self.expand(name, family, &parameters, depth)?;
+        }
+        Ok(tail)
     }
 
     fn expand(

@@ -16,9 +16,10 @@ mod shared;
 pub(super) mod text;
 
 const BRANCH_LIMIT: usize = 128;
-const ROW_LIMIT: usize = 256;
+const ROW_LIMIT: usize = 1024;
+const VARIABLE_LIMIT: usize = 1024;
 // A reconstructed vector can place a chain of pairs between two sequences of projections.
-const PARSE_DEPTH_LIMIT: usize = 320;
+const PARSE_DEPTH_LIMIT: usize = 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Row {
@@ -196,7 +197,7 @@ impl<'a> Expr<'a> {
 
 pub(super) fn parse_term(text: &str) -> Answer<Expr<'_>> {
     let mut tokens = Tokens { remainder: text }.peekable();
-    let term = expression(&mut tokens, 0)?;
+    let term = parse_expression(&mut tokens, &mut None)?;
     if tokens.peek().is_some() {
         return Err("unexpected tokens after proof term".into());
     }
@@ -410,7 +411,7 @@ fn parse_linear(input: &[u8]) -> Answer<(BTreeMap<String, Sort>, Vec<Expr<'_>>)>
         if checked {
             return Err("extra command after SMT check-sat".into());
         }
-        let form = expression(&mut parser, 0)?;
+        let form = parse_expression(&mut parser, &mut None)?;
         match form.prefix()? {
             ("set-option", [_, _]) | ("declare-datatypes", [_, _]) | ("declare-fun", [_, _, _]) => {
             }
@@ -444,7 +445,7 @@ fn parse_linear(input: &[u8]) -> Answer<(BTreeMap<String, Sort>, Vec<Expr<'_>>)>
     if !checked || assertions.is_empty() {
         return Err("expected an SMT assertion and check-sat".into());
     }
-    check_limit(variables.len(), ROW_LIMIT, "too many proof variables")?;
+    check_limit(variables.len(), VARIABLE_LIMIT, "too many proof variables")?;
     Ok((variables, assertions))
 }
 
@@ -896,30 +897,35 @@ fn string_end(text: &str) -> Option<usize> {
     None
 }
 
-fn expression<'a>(tokens: &mut std::iter::Peekable<Tokens<'a>>, depth: usize) -> Answer<Expr<'a>> {
-    parse_expression(tokens, depth, &mut None)
-}
-
 fn parse_expression<'a>(
     tokens: &mut std::iter::Peekable<Tokens<'a>>,
-    depth: usize,
     interner: &mut Option<shared::Lists<'a>>,
 ) -> Answer<Expr<'a>> {
-    check_limit(depth, PARSE_DEPTH_LIMIT, "SMT expression is too deeply nested")?;
-    match tokens.next().ok_or("incomplete SMT expression")? {
-        "(" => {
-            let mut items = Vec::new();
-            while tokens.peek() != Some(&")") {
-                items.push(parse_expression(tokens, depth + 1, interner)?);
+    let mut open: Vec<Vec<Expr<'a>>> = Vec::new();
+    loop {
+        let term = match tokens.next().ok_or("incomplete SMT expression")? {
+            "(" => {
+                check_limit(
+                    open.len() + 1,
+                    PARSE_DEPTH_LIMIT,
+                    "SMT expression is too deeply nested",
+                )?;
+                open.push(Vec::new());
+                continue;
             }
-            tokens.next();
-            let list = match interner {
-                Some(interner) => interner.intern(items)?,
-                None => Rc::new(items),
-            };
-            Ok(Expr::List(list))
+            ")" => {
+                let items = open.pop().ok_or("unexpected SMT right parenthesis")?;
+                Expr::List(match interner {
+                    Some(interner) => interner.intern(items)?,
+                    None => Rc::new(items),
+                })
+            }
+            atom => Expr::Atom(atom),
+        };
+        if let Some(items) = open.last_mut() {
+            items.push(term);
+        } else {
+            return Ok(term);
         }
-        ")" => Err("unexpected SMT right parenthesis".into()),
-        token => Ok(Expr::Atom(token)),
     }
 }

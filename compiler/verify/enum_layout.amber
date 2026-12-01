@@ -323,6 +323,7 @@ fn enum_domain_cases(ctx: Core, kind: String, at: Token, value: String) -> Strin
 
 fn enum_domain(ctx: Core, kind: String, value: String) -> String effects {} {
     if is_vector(kind) {
+        if (vector_size(kind) > 95) { return wide_vector_domain(ctx, kind, value); }
         let payload = builtin_arm_domain(ctx, kind, "Items", value);
         return both(payload, smt_binary("=", vector_smt_tail(value, vector_size(kind)), "false"));
     }
@@ -338,6 +339,31 @@ fn enum_domain(ctx: Core, kind: String, value: String) -> String effects {} {
         return enum_payload_domain(ctx, kind, spec, value, spec.fields, 0);
     }
     return enum_domain_cases(ctx, kind, enum_first(ctx, kind), value);
+}
+
+fn wide_vector_domain(ctx: Core, kind: String, value: String) -> String effects {} {
+  let size = vector_size(kind);
+  let name = "amber_vector_value";
+  let payload = wide_vector_payload(ctx, vector_item(kind), name, size);
+  if (same(payload, "true")) { return smt_binary("=", vector_smt_tail(value, size), "false"); }
+  let tail = smt_binary("=", vector_smt_tail(name, size), "false");
+  return vector_scope(value, both(payload, tail));
+}
+
+fn wide_vector_payload(ctx: Core, item: String, value: String, count: Int) -> String effects {} {
+  if (count == 1) {
+    let item_value = smt_unary("amber_left", value);
+    return domain(ctx, item, plain_term("", item_value, item, "true", new Token(1, "Items", 0, 0)));
+  }
+  let half = count / 2;
+  let left = wide_vector_payload(ctx, item, value, half);
+  let right = wide_vector_payload(ctx, item, "amber_vector_value", count - half);
+  if (same(right, "true")) { return left; }
+  return both(left, vector_scope(vector_smt_tail(value, half), right));
+}
+
+fn vector_scope(value: String, body: String) -> String effects {} {
+  return three(three("(let ((amber_vector_value ", value, ")) "), body, ")");
 }
 
 fn enum_smt_field(kind: String, tag: String, index: Int, value: String) -> String effects {} {
