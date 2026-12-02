@@ -665,7 +665,45 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("jxl") {
         names.insert("bmff");
         names.insert("jxl_frame");
+        names.insert("jxl_modular");
         names.insert("jxl_toc");
+    }
+    if names.contains("jxl_modular") {
+        names.insert("jxl_raster");
+    }
+    if names.contains("jxl_raster") {
+        names.insert("jxl_ma");
+        names.insert("jxl_rct");
+        names.insert("jxl_weighted");
+    }
+    if names.contains("jxl_ma") {
+        names.insert("jxl_entropy");
+        names.insert("jxl_predict");
+    }
+    if names.contains("jxl_entropy") {
+        names.insert("jxl_huffman");
+        names.insert("byteorder");
+    }
+    if names.contains("jxl_huffman") {
+        names.insert("jxl_prefix");
+    }
+    if names.contains("jxl_prefix") {
+        names.insert("deflate_huffman");
+        names.insert("jxl_hybrid");
+        names.insert("jxl_samples");
+    }
+    if names.contains("jxl_huffman") || names.contains("jxl_weighted") {
+        names.insert("jxl_hybrid");
+        names.insert("bytes");
+    }
+    if names.contains("jxl_predict") || names.contains("jxl_rct") || names.contains("jxl_weighted") {
+        names.insert("jxl_samples");
+    }
+    if names.contains("jxl_hybrid") || names.contains("jxl_rct") {
+        names.insert("jxl_bits");
+    }
+    if names.contains("jxl_samples") {
+        names.insert("byteorder");
     }
     if names.contains("jxl_frame") {
         names.insert("jxl_metadata");
@@ -976,11 +1014,22 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl" => Ok(include_bytes!("../../stdlib/jxl.amber").as_slice()),
             "jxl_bits" => Ok(include_bytes!("../../stdlib/jxl_bits.amber").as_slice()),
             "jxl_color" => Ok(include_bytes!("../../stdlib/jxl_color.amber").as_slice()),
+            "jxl_entropy" => Ok(include_bytes!("../../stdlib/jxl_entropy.amber").as_slice()),
             "jxl_filter" => Ok(include_bytes!("../../stdlib/jxl_filter.amber").as_slice()),
             "jxl_frame" => Ok(include_bytes!("../../stdlib/jxl_frame.amber").as_slice()),
+            "jxl_huffman" => Ok(include_bytes!("../../stdlib/jxl_huffman.amber").as_slice()),
+            "jxl_hybrid" => Ok(include_bytes!("../../stdlib/jxl_hybrid.amber").as_slice()),
+            "jxl_ma" => Ok(include_bytes!("../../stdlib/jxl_ma.amber").as_slice()),
             "jxl_metadata" => Ok(include_bytes!("../../stdlib/jxl_metadata.amber").as_slice()),
+            "jxl_modular" => Ok(include_bytes!("../../stdlib/jxl_modular.amber").as_slice()),
+            "jxl_predict" => Ok(include_bytes!("../../stdlib/jxl_predict.amber").as_slice()),
+            "jxl_prefix" => Ok(include_bytes!("../../stdlib/jxl_prefix.amber").as_slice()),
+            "jxl_raster" => Ok(include_bytes!("../../stdlib/jxl_raster.amber").as_slice()),
+            "jxl_rct" => Ok(include_bytes!("../../stdlib/jxl_rct.amber").as_slice()),
+            "jxl_samples" => Ok(include_bytes!("../../stdlib/jxl_samples.amber").as_slice()),
             "jxl_size" => Ok(include_bytes!("../../stdlib/jxl_size.amber").as_slice()),
             "jxl_toc" => Ok(include_bytes!("../../stdlib/jxl_toc.amber").as_slice()),
+            "jxl_weighted" => Ok(include_bytes!("../../stdlib/jxl_weighted.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),
             "hmac_sha256" => Ok(include_bytes!("../../stdlib/hmac_sha256.amber").as_slice()),
             "http" => Ok(include_bytes!("../../stdlib/http.amber").as_slice()),

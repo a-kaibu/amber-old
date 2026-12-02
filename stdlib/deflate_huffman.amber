@@ -47,7 +47,7 @@ private fn join(left: Rank, right: Rank) -> Rank effects {} {
 private fn groups(lengths: String, width: Int, remaining: Int, tree_bits: Int, free: Int, start: Int, index: Int, special: Bool,
   ranks: String, symbols: String) -> Option<Table> effects {}
   decreases 2 * remaining + text.length(lengths) + 2;
-  requires remaining >= 0 && text.length(lengths) <= 2328;
+  requires remaining >= 0 && text.length(lengths) <= 32768;
 {
   return if (remaining == 0) {
     if (free == 0 || (special && tree_bits == 1 && index == 1)) { Option::<Table>.Some(Table.Canonical(ranks, symbols, tree_bits)) }
@@ -60,10 +60,10 @@ private fn groups(lengths: String, width: Int, remaining: Int, tree_bits: Int, f
 private fn next_group(lengths: String, width: Int, remaining: Int, tree_bits: Int, free: Int, start: Int, index: Int, special: Bool,
   ranks: String, symbols: String, count: Int, entries: String) -> Option<Table> effects {}
   decreases 2 * remaining + text.length(lengths) + 1;
-  requires remaining > 0 && text.length(lengths) <= 2328;
+  requires remaining > 0 && text.length(lengths) <= 32768;
 {
   let available = 2 * free - count;
-  return if (count < 0 || available < 0 || start > 32768 || index > 2328) { Option::<Table>.None }
+  return if (count < 0 || available < 0 || start > 32768 || index > 32768) { Option::<Table>.None }
   else {
     groups(lengths, width + 1, remaining - 1, tree_bits, available, 2 * (start + count), index + count, special,
       ranks + little_word(start) + little_word(count) + little_word(index), symbols + entries)
@@ -86,7 +86,7 @@ fn wide_table(lengths: String) -> Option<Table> effects {}
 
 private fn found_lengths(lengths: String, width: Int, allow_single: Bool) -> Option<Table> effects {}
   decreases text.length(lengths) + 35;
-  requires text.length(lengths) <= 2328;
+  requires text.length(lengths) <= 32768;
 {
   return if (1 <= width && width <= 15) { groups(lengths, 1, width, width, 1, 0, 0, allow_single, "", "") }
   else { Option::<Table>.None };
@@ -126,4 +126,11 @@ fn symbol(value: String, cursor: Int, limit: Int, ranks: String, symbols: String
 {
   return if (width < 1 || width > 15) { Option::<Pair<Int, Int>>.None }
   else { descend(value, cursor, limit, ranks, symbols, 0, 0, width) };
+}
+
+fn complete_table(lengths: String) -> Option<Table> effects {}
+  decreases 32804;
+{
+  return if (text.length(lengths) < 1 || text.length(lengths) > 32768) { Option::<Table>.None }
+  else { found_lengths(lengths, maximum(lengths, 0, text.length(lengths), 0), false) };
 }

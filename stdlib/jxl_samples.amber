@@ -1,0 +1,58 @@
+module jxl_samples layer stdlib;
+
+fn word(n: Int) -> String effects {}
+  decreases 1;
+{
+  return byteorder.encode_u32_le(n % 4294967296);
+}
+
+fn sample(data: String, index: Int) -> Int effects {}
+  decreases 2;
+{
+  let first = 4 * index;
+  return if (first < 0 || first + 4 > text.length(data)) { 0 } else { byteorder.decode_i32_le_at(data, first) };
+}
+
+fn clip(n: Int, low: Int, high: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (n < low) { low } else { if (n > high) { high } else { n } };
+}
+
+fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+fn maximum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a > b) { a } else { b };
+}
+
+fn absolute(n: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (n < 0) { -n } else { n };
+}
+
+fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+fn normalize(value: Int) -> Int effects {}
+  decreases 0;
+{
+  let word = value % 4294967296;
+  return if (word >= 2147483648) { word - 4294967296 } else { word };
+}
+
+fn unsigned(data: String, index: Int) -> Int effects {}
+  decreases 1;
+{
+  let first = 4 * index;
+  return if (first < 0 || first + 4 > text.length(data)) { 0 } else { byteorder.decode_u32_le_at(data, first) };
+}

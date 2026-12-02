@@ -1,0 +1,161 @@
+module jxl_entropy layer stdlib;
+
+enum Model { Prefix(String, String, String) }
+enum Header { Found(Model, Int), Unsupported, Invalid }
+enum Clusters { Map(String, Int, Int), Invalid }
+enum Configurations { Values(String, Int), Invalid }
+enum Alphabets { Sizes(String, Int), Invalid }
+
+private fn configurations(data: String, cursor: Int, left: Int, records: String) -> Configurations effects {}
+  decreases left + 46;
+  requires left >= 0;
+{
+  return if (left == 0) { Configurations.Values(records, cursor) }
+  else { match (jxl_hybrid.read(data, cursor, 15)) {
+      Invalid => Configurations.Invalid,
+      Found(config, next) => match (config) {
+        Bits(split, high, low) => configurations(data, next, left - 1,
+          records + bytes.from_byte(split % 256) + bytes.from_byte(high % 256) + bytes.from_byte(low % 256)),
+      },
+  } };
+}
+
+private fn alphabets(data: String, cursor: Int, left: Int, sizes: String) -> Alphabets effects {}
+  decreases left + 46;
+  requires left >= 0;
+{
+  return if (left == 0) { Alphabets.Sizes(sizes, cursor) }
+  else { match (jxl_hybrid.alphabet(data, cursor)) {
+      Invalid => Alphabets.Invalid,
+      Value(size, next) => alphabets(data, next, left - 1, sizes + byteorder.encode_u32_le(size % 4294967296)),
+  } };
+}
+
+private fn tables(data: String, cursor: Int, contexts: String, configs: String, sizes: String, index: Int, left: Int, records: String) -> Header effects {}
+  decreases left + 131115;
+  requires left >= 0;
+{
+  let first = 4 * index;
+  return if (left == 0) { Header.Found(Model.Prefix(contexts, configs, records), cursor) }
+  else { if (first < 0 || first + 4 > text.length(sizes)) { Header.Invalid }
+    else { match (jxl_huffman.read(data, cursor, byteorder.decode_u32_le_at(sizes, first))) {
+        Invalid => Header.Invalid,
+        Found(table, next) => tables(data, next, contexts, configs, sizes, index + 1, left - 1, records + packed_table(jxl_huffman.pack(table))),
+  } } };
+}
+
+private fn packed_table(table: String) -> String effects {}
+  decreases 1;
+{
+  return byteorder.encode_u32_le(text.length(table) % 4294967296) + table;
+}
+
+private fn prefix(data: String, cursor: Int, contexts: String, count: Int) -> Header effects {}
+  decreases 131124;
+  requires count >= 1 && count <= 8;
+{
+  let encoded = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.value(encoded) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(encoded) == 0) { Header.Unsupported }
+    else { match (configurations(data, jxl_bits.next(encoded), count, "")) {
+        Invalid => Header.Invalid,
+        Values(configs, next) => match (alphabets(data, next, count, "")) {
+          Invalid => Header.Invalid,
+          Sizes(sizes, following) => tables(data, following, contexts, configs, sizes, 0, count, ""),
+        },
+  } } };
+}
+
+private fn seen_cluster(mask: Int, id: Int) -> Int effects {}
+  decreases 34;
+{
+  let bit = jxl_hybrid.power(id);
+  return if (mask / bit % 2 != 0) { mask } else { mask + bit };
+}
+
+private fn context_map(data: String, cursor: Int, width: Int, left: Int, contexts: String, highest: Int, mask: Int) -> Clusters effects {}
+  decreases left + 45;
+  requires left >= 0;
+{
+  let entry = jxl_bits.read(data, cursor, width);
+  let id = jxl_bits.value(entry);
+  return if (left == 0) { if (mask == jxl_hybrid.power(highest + 1) - 1) { Clusters.Map(contexts, highest + 1, cursor) }
+    else { Clusters.Invalid } }
+  else { if (id < 0 || id > 7) { Clusters.Invalid }
+    else { context_map(data, jxl_bits.next(entry), width, left - 1, contexts + bytes.from_byte(id),
+        if (id > highest) { id } else { highest }, seen_cluster(mask, id)) } };
+}
+
+private fn mapped(data: String, clusters: Clusters) -> Header effects {}
+  decreases 131125;
+{
+  return match (clusters) {
+    Invalid => Header.Invalid,
+    Map(contexts, count, next) => if (count < 1 || count > 8) { Header.Invalid }
+    else { prefix(data, next, contexts, count) },
+  };
+}
+
+private fn mapping(data: String, cursor: Int, contexts: Int) -> Header effects {}
+  decreases 131126;
+  requires contexts >= 2 && contexts <= 4096;
+{
+  let simple = jxl_bits.read(data, cursor, 1);
+  let width = jxl_bits.read(data, jxl_bits.next(simple), 2);
+  return if (jxl_bits.value(simple) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(simple) == 0) { Header.Unsupported }
+    else { mapped(data, context_map(data, jxl_bits.next(width), jxl_bits.value(width), contexts, "", 0, 0)) } };
+}
+
+fn read(data: String, cursor: Int, contexts: Int) -> Header effects {}
+  decreases 131127;
+{
+  let lz77 = jxl_bits.read(data, cursor, 1);
+  return if (contexts < 1 || contexts > 4096 || jxl_bits.value(lz77) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(lz77) == 1) { Header.Unsupported }
+    else { if (contexts == 1) { prefix(data, jxl_bits.next(lz77), "\x00", 1) }
+      else { mapping(data, jxl_bits.next(lz77), contexts) } } };
+}
+
+private fn expand(data: String, code: jxl_bits.Field, configs: String, first: Int) -> jxl_bits.Field effects {}
+  decreases 47;
+{
+  return if (first < 0 || first + 3 > text.length(configs)) { jxl_bits.Field.Invalid }
+  else { match (code) {
+      Invalid => jxl_bits.Field.Invalid,
+      Value(token, next) => jxl_hybrid.decode(data, next, jxl_hybrid.Config.Bits(
+          text.byte(configs, first), text.byte(configs, first + 1), text.byte(configs, first + 2)), token),
+  } };
+}
+
+private fn find(tables: String, first: Int, left: Int, data: String, cursor: Int) -> jxl_bits.Field effects {}
+  decreases 2 * left + 51;
+  requires left >= 0;
+{
+  return if (first < 0 || first + 4 > text.length(tables)) { jxl_bits.Field.Invalid }
+  else { check_table(tables, first + 4, byteorder.decode_u32_le_at(tables, first), left, data, cursor) };
+}
+
+private fn check_table(tables: String, first: Int, size: Int, left: Int, data: String, cursor: Int) -> jxl_bits.Field effects {}
+  decreases 2 * left + 50;
+  requires left >= 0;
+{
+  return if (left == 0) { jxl_huffman.unpack(tables, first, size, data, cursor) }
+  else { find(tables, first + size, left - 1, data, cursor) };
+}
+
+private fn cluster(data: String, cursor: Int, configs: String, tables: String, id: Int) -> jxl_bits.Field effects {}
+  decreases 66;
+{
+  return if (id < 0 || id > 7) { jxl_bits.Field.Invalid }
+  else { expand(data, find(tables, 0, id, data, cursor), configs, 3 * id) };
+}
+
+fn symbol(data: String, cursor: Int, model: Model, context: Int) -> jxl_bits.Field effects {}
+  decreases 67;
+{
+  return match (model) {
+    Prefix(contexts, configs, tables) => if (context < 0 || context >= text.length(contexts)) { jxl_bits.Field.Invalid }
+    else { cluster(data, cursor, configs, tables, text.byte(contexts, context)) },
+  };
+}

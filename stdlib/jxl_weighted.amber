@@ -1,0 +1,155 @@
+module jxl_weighted layer stdlib;
+
+enum Header { Found(String, Int), Invalid }
+enum Quad { Four(Int, Int, Int, Int) }
+enum Estimate { Values(Int, Int, Quad) }
+
+private fn parameters(data: String, cursor: Int, left: Int, first_width: Int, packed: String) -> Header effects {}
+  decreases left + 44;
+  requires left >= 0;
+{
+  return if (left == 0) { Header.Found(packed, cursor) }
+  else { match (jxl_bits.read(data, cursor, if (left > 4) { first_width } else { 4 })) {
+      Invalid => Header.Invalid,
+      Value(value, next) => parameters(data, next, left - 1, first_width, packed + bytes.from_byte(value % 256)),
+  } };
+}
+
+fn read(data: String, cursor: Int) -> Header effects {}
+  decreases 56;
+{
+  return match (jxl_bits.read(data, cursor, 1)) {
+    Invalid => Header.Invalid,
+    Value(n, next) => if (n == 1) { Header.Found("\x10\x0a\x07\x07\x07\x00\x00\x0d\x0c\x0c\x0c", next) }
+    else { parameters(data, next, 11, 5, "") },
+  };
+}
+
+private fn adjusted(error: Int, base: Int) -> Int effects {}
+  decreases 34;
+{
+  let sum = error % 4294967296;
+  let shift = jxl_samples.maximum(0, jxl_hybrid.width(sum + 1) - 6);
+  let divisor = jxl_hybrid.power(shift);
+  let bucket = sum / divisor + 1;
+  return if (bucket < 1) { 4 } else { 4 + jxl_samples.mult(base, 16777216 / bucket) / divisor };
+}
+
+private fn average(predictions: Quad, weights: Quad) -> Int effects {}
+  decreases 34;
+{
+  return match (predictions) {
+    Four(a, b, c, d) => match (weights) {
+      Four(wa, wb, wc, wd) => blend(a, b, c, d, wa, wb, wc, wd, jxl_hybrid.power(jxl_hybrid.width(wa + wb + wc + wd) - 5)),
+    },
+  };
+}
+
+private fn blend(a: Int, b: Int, c: Int, d: Int, wa: Int, wb: Int, wc: Int, wd: Int, divisor: Int) -> Int effects {}
+  decreases 2;
+{
+  return if (divisor < 1) { 0 }
+  else { weighted(a, b, c, d, wa / divisor, wb / divisor, wc / divisor, wd / divisor) };
+}
+
+private fn weighted(a: Int, b: Int, c: Int, d: Int, wa: Int, wb: Int, wc: Int, wd: Int) -> Int effects {}
+  decreases 1;
+{
+  let sum = wa + wb + wc + wd;
+  let total = sum / 2 - 1 + jxl_samples.mult(a, wa) + jxl_samples.mult(b, wb) + jxl_samples.mult(c, wc) + jxl_samples.mult(d, wd);
+  return if (sum < 1) { 0 } else { jxl_samples.mult(total, 16777216 / sum) / 16777216 };
+}
+
+private fn largest(current: Int, candidate: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (jxl_samples.absolute(candidate) > jxl_samples.absolute(current)) { candidate } else { current };
+}
+
+private fn clamp_prediction(value: Int, north: Int, west: Int, northeast: Int, err_n: Int, err_w: Int, err_nw: Int) -> Int effects {}
+  decreases 1;
+{
+  let same = (err_n < 0) == (err_w < 0) && (err_n < 0) == (err_nw < 0);
+  return if (same && (err_n != err_w || err_n != err_nw)) { value }
+  else { jxl_samples.clip(value, jxl_samples.minimum(west, jxl_samples.minimum(north, northeast)),
+      jxl_samples.maximum(west, jxl_samples.maximum(north, northeast))) };
+}
+
+private fn forecasts(params: String, north: Int, west: Int, northeast: Int, northwest: Int, far: Int,
+  err_n: Int, err_w: Int, err_ne: Int, err_nw: Int) -> Quad effects {}
+  decreases 1;
+  requires text.length(params) >= 11;
+{
+  return Quad.Four(west + northeast - north,
+    north - jxl_samples.mult(err_n + err_w + err_ne, text.byte(params, 0)) / 32,
+    west - jxl_samples.mult(err_n + err_w + err_nw, text.byte(params, 1)) / 32,
+    north - (jxl_samples.mult(err_nw, text.byte(params, 2)) + jxl_samples.mult(err_n, text.byte(params, 3))
+      + jxl_samples.mult(err_ne, text.byte(params, 4)) + jxl_samples.mult(far - north, text.byte(params, 5))
+      + jxl_samples.mult(northwest - west, text.byte(params, 6))) / 32);
+}
+
+// Each record stores the blended error followed by the four individual
+// errors. Additions to the preceding row are implied by the two most recent
+// current-row records, so the preceding row itself can remain immutable.
+private fn lane(previous: String, current: String, x: Int, n: Int, component: Int) -> Int effects {}
+  decreases 3;
+{
+  return jxl_samples.unsigned(previous, 5 * n + component)
+  + (if (n > 0 && n <= x) { jxl_samples.unsigned(current, 5 * (n - 1) + component) } else { 0 });
+}
+
+private fn lane_sum(previous: String, current: String, x: Int, nw: Int, ne: Int, component: Int) -> Int effects {}
+  decreases 4;
+{
+  return lane(previous, current, x, nw, component) + lane(previous, current, x, x, component) + lane(previous, current, x, ne, component);
+}
+
+private fn scaled(params: String, previous: String, current: String, x: Int, nw: Int, ne: Int) -> Quad effects {}
+  decreases 35;
+  requires text.length(params) >= 11;
+{
+  return Quad.Four(adjusted(lane_sum(previous, current, x, nw, ne, 1), text.byte(params, 7)),
+    adjusted(lane_sum(previous, current, x, nw, ne, 2), text.byte(params, 8)),
+    adjusted(lane_sum(previous, current, x, nw, ne, 3), text.byte(params, 9)),
+    adjusted(lane_sum(previous, current, x, nw, ne, 4), text.byte(params, 10)));
+}
+
+private fn combine(params: String, previous: String, current: String, x: Int, nw: Int, ne: Int,
+  north: Int, west: Int, northeast: Int, northwest: Int, far: Int) -> Estimate effects {}
+  decreases 37;
+  requires text.length(params) >= 11;
+{
+  let err_n = jxl_samples.sample(previous, 5 * x);
+  let err_w = if (x > 0) { jxl_samples.sample(current, 5 * (x - 1)) } else { 0 };
+  let err_ne = jxl_samples.sample(previous, 5 * ne);
+  let err_nw = jxl_samples.sample(previous, 5 * nw);
+  let predictions = forecasts(params, north, west, northeast, northwest, far, err_n, err_w, err_ne, err_nw);
+  let estimate = clamp_prediction(average(predictions, scaled(params, previous, current, x, nw, ne)), north, west, northeast, err_n, err_w, err_nw);
+  return Estimate.Values(estimate, largest(largest(largest(err_w, err_n), err_nw), err_ne), predictions);
+}
+
+fn predict(params: String, previous: String, current: String, width: Int, x: Int,
+  north: Int, west: Int, northeast: Int, northwest: Int, far: Int) -> Estimate effects {}
+  decreases 38;
+{
+  return if (text.length(params) < 11) { Estimate.Values(0, 0, Quad.Four(0, 0, 0, 0)) }
+  else { combine(params, previous, current, x, jxl_samples.maximum(x - 1, 0), jxl_samples.minimum(x + 1, width - 1),
+      8 * north, 8 * west, 8 * northeast, 8 * northwest, 8 * far) };
+}
+
+private fn cost(prediction: Int, sample: Int) -> String effects {}
+  decreases 2;
+{
+  return jxl_samples.word((jxl_samples.absolute(prediction - sample) + 3) / 8);
+}
+
+fn errors(estimate: Estimate, sample: Int) -> String effects {}
+  decreases 3;
+{
+  let scaled = 8 * sample;
+  return match (estimate) {
+    Values(n, criterion, predictions) => match (predictions) {
+      Four(a, b, c, d) => jxl_samples.word(n - scaled) + cost(a, scaled) + cost(b, scaled) + cost(c, scaled) + cost(d, scaled),
+    },
+  };
+}

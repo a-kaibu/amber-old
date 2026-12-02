@@ -1,0 +1,115 @@
+module jxl_hybrid layer stdlib;
+
+enum Config { Bits(Int, Int, Int) }
+enum Header { Found(Config, Int), Invalid }
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn bit_width(n: Int, fuel: Int) -> Int effects {}
+  decreases fuel;
+  requires fuel >= 0;
+{
+  return if (n <= 0 || fuel == 0) { 0 } else { 1 + bit_width(n / 2, fuel - 1) };
+}
+
+fn width(n: Int) -> Int effects {}
+  decreases 33;
+{
+  return bit_width(n, 32);
+}
+
+private fn shift(n: Int) -> Int effects {}
+  decreases n;
+  requires n >= 0;
+  ensures result >= 1;
+{
+  return if (n == 0) { 1 } else { 2 * shift(n - 1) };
+}
+
+fn power(n: Int) -> Int effects {}
+  decreases 33;
+  ensures result >= 1;
+{
+  return if (n < 0 || n > 32) { 1 } else { shift(n) };
+}
+
+private fn locations(data: String, split: Int, field: jxl_bits.Field) -> Header effects {}
+  decreases 45;
+{
+  let high = jxl_bits.value(field);
+  let low = jxl_bits.read(data, jxl_bits.next(field), width(split - high));
+  return if (high < 0 || high > split || jxl_bits.next(low) < 0 || high + jxl_bits.value(low) > split) { Header.Invalid }
+  else { Header.Found(Config.Bits(split, high, jxl_bits.value(low)), jxl_bits.next(low)) };
+}
+
+fn read(data: String, cursor: Int, alpha_bits: Int) -> Header effects {}
+  decreases 46;
+{
+  let field = jxl_bits.read(data, cursor, width(alpha_bits));
+  let split = jxl_bits.value(field);
+  let after = jxl_bits.next(field);
+  return if (alpha_bits < 1 || alpha_bits > 15 || split < 0 || split > alpha_bits) { Header.Invalid }
+  else { if (split == alpha_bits) { Header.Found(Config.Bits(split, 0, 0), after) }
+    else { locations(data, split, jxl_bits.read(data, after, width(split))) } };
+}
+
+private fn expand(data: String, cursor: Int, token: Int, split: Int, high: Int, low: Int, threshold: Int) -> jxl_bits.Field effects {}
+  decreases 45;
+{
+  let low_scale = power(low);
+  let high_scale = power(high);
+  let suffix = split - high - low + (token - threshold) / power(high + low);
+  let lead = high_scale + token / low_scale % high_scale;
+  let field = jxl_bits.read(data, cursor, suffix);
+  return if (suffix < 0 || suffix + high + low >= 32 || jxl_bits.next(field) < 0) { jxl_bits.Field.Invalid }
+  else { jxl_bits.Field.Value(mult(mult(lead, power(suffix)) + jxl_bits.value(field), low_scale) + token % low_scale, jxl_bits.next(field)) };
+}
+
+fn decode(data: String, cursor: Int, config: Config, token: Int) -> jxl_bits.Field effects {}
+  decreases 46;
+{
+  return match (config) {
+    Bits(split, high, low) => if (token < 0 || token > 32767 || jxl_bits.skip(data, cursor, 0) < 0
+      || split < 0 || split > 15 || high < 0 || low < 0 || high + low > split) { jxl_bits.Field.Invalid }
+    else { if (token < power(split)) { jxl_bits.Field.Value(token, cursor) }
+      else { expand(data, cursor, token, split, high, low, power(split)) } },
+  };
+}
+
+private fn length(data: String, field: jxl_bits.Field) -> jxl_bits.Field effects {}
+  decreases 45;
+{
+  let n = jxl_bits.value(field);
+  let part = jxl_bits.read(data, jxl_bits.next(field), n);
+  return if (jxl_bits.next(part) < 0) { jxl_bits.Field.Invalid }
+  else { jxl_bits.Field.Value(power(n) + jxl_bits.value(part), jxl_bits.next(part)) };
+}
+
+fn alphabet(data: String, cursor: Int) -> jxl_bits.Field effects {}
+  decreases 46;
+{
+  let first = jxl_bits.read(data, cursor, 1);
+  let value = jxl_bits.value(first);
+  return if (value < 0) { jxl_bits.Field.Invalid }
+  else { if (value == 0) { jxl_bits.Field.Value(1, jxl_bits.next(first)) }
+    else { alphabet_size(length(data, jxl_bits.read(data, jxl_bits.next(first), 4))) } };
+}
+
+private fn alphabet_size(field: jxl_bits.Field) -> jxl_bits.Field effects {}
+  decreases 0;
+{
+  return match (field) {
+    Invalid => jxl_bits.Field.Invalid,
+    Value(n, after) => if (n >= 32768) { jxl_bits.Field.Invalid } else { jxl_bits.Field.Value(n + 1, after) },
+  };
+}
+
+fn signed(n: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (n % 2 == 0) { n / 2 } else { -1 - n / 2 };
+}

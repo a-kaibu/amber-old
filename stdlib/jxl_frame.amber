@@ -262,3 +262,14 @@ private fn count(w: Int, h: Int, group: Int, passes: Int) -> Int effects {}
   let dc = mult(divide_up(w, 8 * group), divide_up(h, 8 * group));
   return if (ac == 1 && passes == 1) { 1 } else { 2 + dc + mult(ac, passes) };
 }
+
+fn unit_alpha(data: String, cursor: Int) -> Bool effects {}
+  decreases 60;
+{
+  // In a non-XYB frame with a single extra channel, its upsampling
+  // selector follows the transform flag and the main upsampling selector.
+  let bundled = jxl_bits.read(data, cursor, 1);
+  let flags = jxl_bits.u64(data, cursor + 4);
+  let start = jxl_bits.next(flags);
+  return jxl_bits.value(bundled) == 1 || (start >= 0 && jxl_bits.value(jxl_bits.read(data, start + 3, 2)) == 0);
+}

@@ -1582,6 +1582,43 @@ def jxl_frame_tests(command):
     assert request(command, "jpeg_xl_frame", raw, len(raw)) == refused("Unsupported")
 
 
+def jxl_pixel_tests(command):
+    # libjxl encodes the grayscale/alpha images and the predictor trees. The
+    # hashes cover interleaved native-depth samples independently read by libjxl.
+    cases = (
+        ("jxl-modular-constant.jxl", 4, 3, 1, 8, "4fbfdae7450398054538a8abb6b947b73341de1294bff8e15c263049158809fd"),
+        ("jxl-gray-ramp.jxl", 11, 9, 1, 8, "7d961d9ccb5e987e37b66ebdd70208dd42e9ec1b1d79c096c8083338a5c90c66"),
+        ("jxl-gray-flat16.jxl", 7, 5, 1, 16, "fad7896a4e0127f9d62e983422fbbd6533dba0adbd2e491adc99a715996a0a46"),
+        ("jxl-gray-ramp16.jxl", 7, 6, 1, 16, "9dc5f72515d648136d43c049dd384a3165b1633417cd01f7f3be7801b5eb9e5c"),
+        ("jxl-gray-west.jxl", 8, 7, 1, 8, "b704f7852e7a41fa2935342c772154359edcf9a69b99be7c2c34b40cd89b1108"),
+        ("jxl-rgba-flat.jxl", 5, 4, 4, 8, "9b0305f81bd6c17460c997fc0a3dc6b004e70fbbb23fa87b79bcb0b78fdb32c9"),
+        ("jxl-tree-bands.jxl", 13, 9, 3, 8, "84befd310b84ef912a3bc7c35fd5f4b4441e1e0c9e82e2203f8040dee4eb1077"),
+        ("jxl-tree-weighted.jxl", 11, 8, 3, 8, "f7182cd47bfced6aaef4cb24f93a9684bbc6f71fbc7478f5e105f0291c28616c"),
+        ("jxl-tree-channel.jxl", 9, 5, 3, 8, "6c117d840581d6c9dd321f258fa89f4bbc9c7b03dd2288b2968309dacfc5a621"),
+        ("jxl-tree-vertical.jxl", 7, 9, 3, 8, "7bacb7e898c9e0218cf26ede3724571ef3a0e3d28c01762ca12cea10949cd3d1"),
+    )
+    for name, width, height, channels, depth, digest in cases:
+        data = (fixtures / name).read_bytes()
+        _, _, payload = ok(request(command, "jpeg_xl", data, len(data)), "Coded")
+        raw = binary(payload)
+        for source in (data, raw, jxl_container(*jxl_parts(raw))):
+            w, h, nc, bits, samples = ok(request(command, "jpeg_xl_decode", source, len(raw), width * height), "Raster")
+            assert (w, h, nc, bits) == (width, height, channels, depth)
+            packed = binary(samples)
+            assert len(packed) == 2 * width * height * channels
+            assert hashlib.sha256(packed).hexdigest() == digest, name
+        assert request(command, "jpeg_xl_decode", raw, len(raw), width * height - 1) == refused("OutputLimit")
+        assert request(command, "jpeg_xl_decode", raw, len(raw) - 1, width * height) == refused("OutputLimit")
+        assert request(command, "jpeg_xl_decode", raw[:-1], len(raw), width * height) == refused("Malformed")
+
+    # The last three bits in this group's final byte are zero padding.
+    raw = (fixtures / "jxl-modular-constant.jxl").read_bytes()
+    assert request(command, "jpeg_xl_decode", raw[:-1] + bytes((raw[-1] | 128,)), len(raw), 12) == refused("Malformed")
+    # VarDCT pixel coefficients take a different reconstruction path.
+    vardct = (fixtures / "odd.jxl").read_bytes()
+    assert request(command, "jpeg_xl_decode", vardct, len(vardct), 19 * 13) == refused("Unsupported")
+
+
 def visual_entry(codec=b"avc1", reference=1):
     base = bytes(6) + uint(reference, size=2) + bytes(16) + uint(32, 24, size=2) + bytes(50)
     config_tag = {b"avc1": b"avcC", b"avc3": b"avcC", b"hvc1": b"hvcC", b"hev1": b"hvcC",
@@ -1991,6 +2028,12 @@ fn jpeg_xl_frame(input: String, limit: Int) -> Result<jxl.Frame, jxl.Error> effe
   return jxl.first_frame(input, limit);
 }
 
+fn jpeg_xl_decode(input: String, limit: Int, pixel_limit: Int) -> Result<jxl.Pixels, jxl.Error> effects {}
+  requires limit >= 0 && pixel_limit >= 0;
+{
+  return jxl.decode(input, limit, pixel_limit);
+}
+
 fn jpeg_xl_group(input: String, limit: Int, index: Int, group_limit: Int) -> Result<String, jxl.Error> effects {}
   requires limit >= 0 && group_limit >= 0;
 {
@@ -2046,6 +2089,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         cfl_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
+        jxl_pixel_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)
         fragment_field_tests(command)

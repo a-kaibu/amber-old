@@ -1,0 +1,85 @@
+module jxl_rct layer stdlib;
+
+enum Plan { Found(String, Int), Unsupported, Invalid }
+enum Channels { Values(Int, Int, Int, Int) }
+enum Triple { Values(Int, Int, Int) }
+
+private fn transforms(data: String, cursor: Int, channels: Int, left: Int, packed: String) -> Plan effects {}
+  decreases 2 * left + 46;
+  requires left >= 0;
+{
+  let mode = jxl_bits.read(data, cursor, 2);
+  return if (left == 0) { Plan.Found(packed, cursor) }
+  else { if (jxl_bits.value(mode) < 0 || jxl_bits.value(mode) == 3) { Plan.Invalid }
+    else { if (jxl_bits.value(mode) != 0) { Plan.Unsupported }
+      else { rct(data, jxl_bits.u32(data, jxl_bits.next(mode), jxl_bits.Choices.Four(3, 0, 6, 8, 10, 72, 13, 1096)), channels, left, packed) } } };
+}
+
+private fn rct(data: String, start: jxl_bits.Field, channels: Int, left: Int, packed: String) -> Plan effects {}
+  decreases 2 * left + 45;
+  requires left >= 1;
+{
+  let kind = jxl_bits.u32(data, jxl_bits.next(start), jxl_bits.Choices.Four(0, 6, 2, 0, 4, 2, 6, 10));
+  let first = jxl_bits.value(start);
+  let typ = jxl_bits.value(kind);
+  return if (first < 0 || first + 3 > channels || first > 1 || typ < 0 || typ > 41) { Plan.Invalid }
+  else { transforms(data, jxl_bits.next(kind), channels, left - 1, packed + bytes.from_byte(first) + bytes.from_byte(typ)) };
+}
+
+fn read(data: String, cursor: Int, channels: Int) -> Plan effects {}
+  decreases 593;
+{
+  let count = jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 0, 0, 1, 4, 2, 8, 18));
+  let remaining = jxl_bits.value(count);
+  return if (remaining < 0 || remaining > 273) { Plan.Invalid }
+  else { transforms(data, jxl_bits.next(count), channels, remaining, "") };
+}
+
+private fn inverse(typ: Int, a: Int, b: Int, c: Int) -> Triple effects {}
+  decreases 1;
+{
+  let first = jxl_samples.normalize(a - c / 2);
+  let blue = jxl_samples.normalize(first - b / 2);
+  let third = if (typ % 2 == 1) { jxl_samples.normalize(c + a) } else { c };
+  let second = if (typ / 2 == 1) { jxl_samples.normalize(b + a) }
+  else { if (typ / 2 == 2) { jxl_samples.normalize(b + jxl_samples.normalize(a + third) / 2) } else { b } };
+  return if (typ == 6) { Triple.Values(jxl_samples.normalize(blue + b), jxl_samples.normalize(first + c), blue) }
+  else { Triple.Values(a, second, third) };
+}
+
+private fn permutation(triple: Triple, index: Int) -> Triple effects {}
+  decreases 0;
+{
+  return match (triple) {
+    Values(a, b, c) => if (index == 0) { triple }
+    else { if (index == 1) { Triple.Values(c, a, b) }
+      else { if (index == 2) { Triple.Values(b, c, a) }
+        else { if (index == 3) { Triple.Values(a, c, b) }
+          else { if (index == 4) { Triple.Values(b, a, c) } else { Triple.Values(c, b, a) } } } } },
+  };
+}
+
+private fn insert(triple: Triple, unused: Int, first: Int) -> Channels effects {}
+  decreases 0;
+{
+  return match (triple) { Values(a, b, c) => if (first == 0) { Channels.Values(a, b, c, unused) }
+    else { Channels.Values(unused, a, b, c) }, };
+}
+
+private fn convert(channels: Channels, first: Int, typ: Int) -> Channels effects {}
+  decreases 2;
+{
+  return match (channels) {
+    Values(a, b, c, d) => if (first == 0) { insert(permutation(inverse(typ % 7, a, b, c), typ / 7), d, 0) }
+    else { insert(permutation(inverse(typ % 7, b, c, d), typ / 7), a, 1) },
+  };
+}
+
+fn apply(plan: String, count: Int, channels: Channels) -> Channels effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  let offset = 2 * count - 2;
+  return if (count == 0 || offset < 0 || offset + 2 > text.length(plan)) { channels }
+  else { apply(plan, count - 1, convert(channels, text.byte(plan, offset), text.byte(plan, offset + 1))) };
+}

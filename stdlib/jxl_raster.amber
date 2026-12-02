@@ -1,0 +1,186 @@
+module jxl_raster layer stdlib;
+
+enum Plan { Decode(Int, Int, jxl_ma.Tree, jxl_entropy.Model, String, Bool) }
+enum Plane { Found(String, String, String, String, Int), Invalid }
+enum Reconstructed { Planes(String, Int), Invalid }
+enum ResultRow { Found(String, String, Int), Invalid }
+enum Output { Pixels(String), Invalid }
+enum Sources { Raster(String, String, String, String) }
+
+private fn prediction(params: String, above: String, current: String, w: Int, x: Int,
+  neighbors: jxl_predict.Neighbors, weighted: Bool) -> jxl_weighted.Estimate effects {}
+  decreases 39;
+{
+  return if (!weighted) { jxl_weighted.Estimate.Values(0, 0, jxl_weighted.Quad.Four(0, 0, 0, 0)) }
+  else { match (neighbors) {
+      Edge(west, north, nw, ne, nn, ww, nee) => jxl_weighted.predict(params, above, current, w, x, north, west, ne, nw, nn),
+  } };
+}
+
+private fn row(data: String, cursor: Int, plan: Plan, sources: Sources, current: String, errors: String,
+  channel: Int, x: Int, y: Int, left: Int, previous: Int) -> ResultRow effects {}
+  decreases 4 * left + 2057;
+  requires left >= 0;
+{
+  return if (left == 0) { ResultRow.Found(current, errors, cursor) }
+  else { match (plan) {
+      Decode(w, h, tree, model, params, weighted) => match (sources) {
+        Raster(above, high, upper_errors, references) =>
+        forecast(data, cursor, plan, sources, current, errors, jxl_predict.neighbors(above, high, current, w, x, y),
+          channel, x, y, left, previous),
+      },
+  } };
+}
+
+private fn forecast(data: String, cursor: Int, plan: Plan, sources: Sources, current: String, errors: String,
+  neighbors: jxl_predict.Neighbors, channel: Int, x: Int, y: Int, left: Int, previous: Int) -> ResultRow effects {}
+  decreases 4 * left + 2056;
+  requires left >= 1;
+{
+  return match (plan) {
+    Decode(w, h, tree, model, params, weighted) => match (sources) {
+      Raster(above, high, upper_errors, references) => select(data, cursor, plan, sources, current, errors,
+        neighbors, prediction(params, upper_errors, errors, w, x, neighbors, weighted), channel, x, y, left, previous),
+    },
+  };
+}
+
+private fn select(data: String, cursor: Int, plan: Plan, sources: Sources, current: String, errors: String,
+  neighbors: jxl_predict.Neighbors, estimate: jxl_weighted.Estimate, channel: Int, x: Int, y: Int, left: Int, previous: Int) -> ResultRow effects {}
+  decreases 4 * left + 2055;
+  requires left >= 1;
+{
+  return match (plan) {
+    Decode(w, h, tree, model, params, weighted) => match (sources) {
+      Raster(above, high, upper_errors, references) => match (estimate) {
+        Values(guess, strongest, candidates) => match (jxl_ma.choose(tree,
+            jxl_predict.Context.Values(jxl_predict.Location.Pixel(channel, x, y, w, h), neighbors, previous, strongest, references))) {
+          Invalid => ResultRow.Invalid,
+          Leaf(context, mode, bias, factor) => match (jxl_entropy.symbol(data, cursor, model, context)) {
+            Invalid => ResultRow.Invalid,
+            Value(residual, next) => emit(data, next, plan, sources, current, errors, estimate, neighbors, channel, x, y, left,
+              jxl_samples.normalize(jxl_predict.value(mode, neighbors, guess) + bias + jxl_samples.mult(jxl_hybrid.signed(residual), factor)), weighted),
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn emit(data: String, cursor: Int, plan: Plan, sources: Sources, current: String, errors: String,
+  estimate: jxl_weighted.Estimate, neighbors: jxl_predict.Neighbors, channel: Int, x: Int, y: Int, left: Int,
+  sample: Int, weighted: Bool) -> ResultRow effects {}
+  decreases 4 * left + 2054;
+  requires left >= 1;
+{
+  return row(data, cursor, plan, sources, current + jxl_samples.word(sample),
+    if (weighted) { errors + jxl_weighted.errors(estimate, sample) } else { errors },
+    channel, x + 1, y, left - 1, jxl_predict.local_gradient(neighbors));
+}
+
+private fn rows(data: String, cursor: Int, plan: Plan, sources: Sources, channel: Int, y: Int, left: Int) -> Plane effects {}
+  decreases 2 * left + 6152;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { match (plan) {
+      Decode(w, h, tree, model, params, weighted) => if (w < 1 || w > 1024) { Plane.Invalid }
+      else { next_row(row(data, cursor, plan, sources, "", "", channel, 0, y, w, 0), sources) },
+  } } else { continue_rows(data, rows(data, cursor, plan, sources, channel, y, half), plan, sources, channel, y + half, left - half) };
+}
+
+private fn next_row(row: ResultRow, sources: Sources) -> Plane effects {}
+  decreases 0;
+{
+  return match (row) {
+    Invalid => Plane.Invalid,
+    Found(samples, errors, cursor) => match (sources) {
+      Raster(above, high, upper_errors, references) => Plane.Found(samples, samples, above, errors, cursor),
+    },
+  };
+}
+
+private fn continue_rows(data: String, first: Plane, plan: Plan, sources: Sources, channel: Int, y: Int, left: Int) -> Plane effects {}
+  decreases 2 * left + 6153;
+  requires left >= 1;
+{
+  return match (first) {
+    Invalid => Plane.Invalid,
+    Found(prefix, above, high, errors, cursor) => match (sources) {
+      Raster(previous, older, upper_errors, references) =>
+      join_rows(prefix, rows(data, cursor, plan, Sources.Raster(above, high, errors, references), channel, y, left)),
+    },
+  };
+}
+
+private fn join_rows(prefix: String, suffix: Plane) -> Plane effects {}
+  decreases 0;
+{
+  return match (suffix) {
+    Invalid => Plane.Invalid,
+    Found(samples, above, high, errors, cursor) => Plane.Found(prefix + samples, above, high, errors, cursor),
+  };
+}
+
+private fn planes(data: String, cursor: Int, plan: Plan, width: Int, height: Int, index: Int, count: Int, packed: String) -> Reconstructed effects {}
+  decreases 2 * count + 8203;
+  requires height >= 1 && height <= 1024 && count >= 0;
+{
+  return if (count == 0) { Reconstructed.Planes(packed, cursor) }
+  else { add_plane(data, rows(data, cursor, plan, Sources.Raster("", "", "", packed), index, 0, height), plan, width, height, index, count, packed) };
+}
+
+private fn add_plane(data: String, plane: Plane, plan: Plan, width: Int, height: Int, index: Int, count: Int, packed: String) -> Reconstructed effects {}
+  decreases 2 * count + 8202;
+  requires height >= 1 && height <= 1024 && count >= 1;
+{
+  return match (plane) {
+    Invalid => Reconstructed.Invalid,
+    Found(samples, above, high, errors, cursor) => planes(data, cursor, plan, width, height, index + 1, count - 1, packed + samples),
+  };
+}
+
+fn decode(data: String, cursor: Int, w: Int, h: Int, count: Int, tree: jxl_ma.Tree, model: jxl_entropy.Model, params: String) -> Reconstructed effects {}
+  decreases 8212;
+{
+  return if (w < 1 || w > 1024 || h < 1 || h > 1024 || count < 1 || count > 4) { Reconstructed.Invalid }
+  else { match (tree) {
+      Nodes(nodes, leaves, weighted) => planes(data, cursor, Plan.Decode(w, h, tree, model, params, weighted), w, h, 0, count, ""),
+  } };
+}
+
+private fn word(value: Int, max: Int) -> String effects {}
+  decreases 1;
+{
+  let clipped = jxl_samples.clip(value, 0, max);
+  return bytes.from_byte(clipped % 256) + bytes.from_byte((clipped / 256) % 256);
+}
+
+private fn interleave(samples: jxl_rct.Channels, channels: Int, max: Int) -> String effects {}
+  decreases 2;
+{
+  return match (samples) {
+    Values(a, b, c, d) => word(a, max) + (if (channels > 1) { word(b, max) } else { "" })
+    + (if (channels > 2) { word(c, max) } else { "" }) + (if (channels > 3) { word(d, max) } else { "" }),
+  };
+}
+
+private fn pack(planes: String, plan: String, area: Int, channels: Int, max: Int, first: Int, count: Int) -> String effects {}
+  decreases count + 275;
+  requires count >= 1 && text.length(plan) <= 546;
+{
+  let half = count / 2;
+  return if (count == 1) { interleave(jxl_rct.apply(plan, text.length(plan) / 2,
+        jxl_rct.Channels.Values(jxl_samples.sample(planes, first), jxl_samples.sample(planes, first + area),
+          jxl_samples.sample(planes, first + 2 * area), jxl_samples.sample(planes, first + 3 * area))), channels, max) }
+  else { pack(planes, plan, area, channels, max, first, half) + pack(planes, plan, area, channels, max, first + half, count - half) };
+}
+
+fn output(planes: String, plan: String, width: Int, height: Int, channels: Int, depth: Int) -> Output effects {}
+  decreases 1048852;
+{
+  let area = jxl_samples.mult(width, height);
+  return if (area < 1 || area > 1048576 || text.length(plan) > 546 || channels < 1 || channels > 4 || depth < 1 || depth > 16
+    || text.length(planes) != jxl_samples.mult(4 * channels, area)) { Output.Invalid }
+  else { Output.Pixels(pack(planes, plan, area, channels, jxl_hybrid.power(depth) - 1, 0, area)) };
+}

@@ -1,0 +1,138 @@
+module jxl_ma layer stdlib;
+
+enum Tree { Nodes(String, Int, Bool) }
+enum Header { Found(Tree, Int), Invalid, Unsupported }
+enum Choice { Leaf(Int, Int, Int, Int), Invalid }
+
+private fn record(a: Int, b: Int, c: Int, d: Int, e: Int) -> String effects {}
+  decreases 2;
+{
+  return jxl_samples.word(a) + jxl_samples.word(b) + jxl_samples.word(c) + jxl_samples.word(d) + jxl_samples.word(e);
+}
+
+private fn sample(data: String, cursor: Int, model: jxl_entropy.Model, leaves: Int, pending: Int,
+  tree: String, weighted: Bool, index: Int, remaining: Int) -> Header effects {}
+  decreases 3 * remaining + 75;
+  requires remaining >= 0 && pending >= 0;
+{
+  return if (pending == 0) { Header.Found(Tree.Nodes(tree, leaves, weighted), cursor) }
+  else { if (remaining == 0) { Header.Unsupported }
+    else { node(data, jxl_entropy.symbol(data, cursor, model, 1), model, leaves, pending, tree, weighted, index, remaining) } };
+}
+
+private fn node(data: String, field: jxl_bits.Field, model: jxl_entropy.Model, leaves: Int, pending: Int,
+  tree: String, weighted: Bool, index: Int, remaining: Int) -> Header effects {}
+  decreases 3 * remaining + 74;
+  requires remaining >= 1 && pending >= 1;
+{
+  return match (field) {
+    Invalid => Header.Invalid,
+    Value(criterion, cursor) => if (criterion < 0 || criterion > 256) { Header.Invalid }
+    else { if (criterion == 0) { leaf(data, cursor, model, leaves, pending, tree, weighted, index, remaining) }
+      else { match (jxl_entropy.symbol(data, cursor, model, 0)) {
+          Invalid => Header.Invalid,
+          Value(split, after) => sample(data, after, model, leaves, pending + 1,
+            tree + record(criterion, index + pending, jxl_hybrid.signed(split), 0, 0), weighted || criterion == 16,
+            index + 1, remaining - 1),
+    } } },
+  };
+}
+
+private fn leaf(data: String, cursor: Int, model: jxl_entropy.Model, leaves: Int, pending: Int,
+  tree: String, weighted: Bool, index: Int, remaining: Int) -> Header effects {}
+  decreases 3 * remaining + 73;
+  requires remaining >= 1 && pending >= 1;
+{
+  let mode = jxl_entropy.symbol(data, cursor, model, 2);
+  let bias = jxl_entropy.symbol(data, jxl_bits.next(mode), model, 3);
+  let power = jxl_entropy.symbol(data, jxl_bits.next(bias), model, 4);
+  let mult = jxl_entropy.symbol(data, jxl_bits.next(power), model, 5);
+  let predictor = jxl_bits.value(mode);
+  let factor = jxl_samples.mult(jxl_bits.value(mult) + 1, jxl_hybrid.power(jxl_bits.value(power)));
+  return if (jxl_bits.next(mult) < 0 || predictor < 0 || predictor > 13 || jxl_bits.value(power) < 0 || jxl_bits.value(power) > 30
+    || factor < 1 || factor >= 2147483648) { Header.Invalid }
+  else { sample(data, jxl_bits.next(mult), model, leaves + 1, pending - 1,
+      tree + record(0, leaves, predictor, jxl_hybrid.signed(jxl_bits.value(bias)), factor), weighted || predictor == 6, index + 1, remaining - 1) };
+}
+
+fn read(data: String, cursor: Int, limit: Int) -> Header effects {}
+  decreases 131128;
+{
+  let remaining = jxl_samples.minimum(limit, 8191);
+  return if (remaining < 1 || remaining > 8191) { Header.Invalid }
+  else { match (jxl_entropy.read(data, cursor, 6)) {
+      Invalid => Header.Invalid,
+      Unsupported => Header.Unsupported,
+      Found(model, after) => verified(sample(data, after, model, 0, 1, "", false, 0, remaining)),
+  } };
+}
+
+private fn bound_defaults(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { "\x00\x00\x00\x80\xff\xff\xff\x7f" }
+    else { bound_defaults(half) + bound_defaults(count - half) } };
+}
+
+private fn bounds(current: String, first: Int, lo: Int, hi: Int) -> String effects {}
+  decreases 2;
+  requires first >= 0 && first + 8 <= text.length(current);
+{
+  return text.slice(current, 0, first) + jxl_samples.word(lo) + jxl_samples.word(hi) + text.slice(current, first + 8, text.length(current));
+}
+
+private fn ordered(tree: String, range: String, index: Int, left: Int) -> Bool effects {}
+  decreases 2 * left + 5;
+  requires left >= 0;
+{
+  let tag = jxl_samples.sample(tree, 5 * index);
+  return if (left == 0 || index < 0 || 20 * index + 20 > text.length(tree) || tag < 0 || tag > 256) { false }
+  else { if (tag == 0) { true }
+    else { split_range(tree, range, jxl_samples.sample(tree, 5 * index + 1), jxl_samples.sample(tree, 5 * index + 2), tag - 1, left) } };
+}
+
+private fn split_range(tree: String, range: String, node: Int, cut: Int, criterion: Int, left: Int) -> Bool effects {}
+  decreases 2 * left + 4;
+  requires left >= 1;
+{
+  let first = 8 * criterion;
+  let lo = jxl_samples.sample(range, 2 * criterion);
+  let hi = jxl_samples.sample(range, 2 * criterion + 1);
+  return first >= 0 && first + 8 <= text.length(range) && lo <= cut && cut < hi
+  && ordered(tree, bounds(range, first, cut + 1, hi), node, left - 1)
+  && ordered(tree, bounds(range, first, lo, cut), node + 1, left - 1);
+}
+
+private fn verified(tree: Header) -> Header effects {}
+  decreases 4102;
+{
+  return match (tree) {
+    Invalid => Header.Invalid,
+    Unsupported => Header.Unsupported,
+    Found(value, cursor) => match (value) {
+      Nodes(nodes, leaves, weighted) => if (ordered(nodes, bound_defaults(256), 0, 2048)) { tree } else { Header.Invalid },
+    },
+  };
+}
+
+private fn choose_inner(tree: String, context: jxl_predict.Context, node: Int, remaining: Int) -> Choice effects {}
+  decreases remaining + 5;
+  requires remaining >= 0;
+{
+  let first = 5 * node;
+  let id = jxl_samples.sample(tree, first);
+  return if (node < 0 || 20 * node + 20 > text.length(tree) || remaining == 0) { Choice.Invalid }
+  else { if (id == 0) { Choice.Leaf(jxl_samples.sample(tree, first + 1), jxl_samples.sample(tree, first + 2),
+        jxl_samples.sample(tree, first + 3), jxl_samples.sample(tree, first + 4)) }
+    else { choose_inner(tree, context, jxl_samples.sample(tree, first + 1)
+        + (if (jxl_predict.criterion(context, id - 1) > jxl_samples.sample(tree, first + 2)) { 0 } else { 1 }), remaining - 1) } };
+}
+
+fn choose(tree: Tree, context: jxl_predict.Context) -> Choice effects {}
+  decreases 2054;
+{
+  return match (tree) { Nodes(nodes, leaves, weighted) => choose_inner(nodes, context, 0, 2048), };
+}

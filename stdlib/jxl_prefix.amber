@@ -1,0 +1,166 @@
+module jxl_prefix layer stdlib;
+
+enum Code { Value(deflate_huffman.Table, Int), Invalid }
+enum Lengths { Codes(Int, String, Int, Int), Invalid }
+enum Decoder { Constant(Int), Codes(deflate_huffman.Table) }
+enum Repetition { Run(Int, Int, Int) }
+
+private fn static_tail(data: String, bit: jxl_bits.Field) -> jxl_bits.Field effects {}
+  decreases 45;
+{
+  return match (bit) {
+    Invalid => jxl_bits.Field.Invalid,
+    Value(flag, cursor) => if (flag == 0) { jxl_bits.Field.Value(2, cursor) }
+    else { match (jxl_bits.read(data, cursor, 1)) {
+        Invalid => jxl_bits.Field.Invalid,
+        Value(last, next) => jxl_bits.Field.Value(if (last == 0) { 1 } else { 5 }, next),
+    } },
+  };
+}
+
+private fn meta_length(data: String, first: jxl_bits.Field) -> jxl_bits.Field effects {}
+  decreases 46;
+{
+  return match (first) {
+    Invalid => jxl_bits.Field.Invalid,
+    Value(code, cursor) => if (code == 3) { static_tail(data, jxl_bits.read(data, cursor, 1)) }
+    else { jxl_bits.Field.Value(if (code == 0) { 0 } else { if (code == 1) { 4 } else { 3 } }, cursor) },
+  };
+}
+
+private fn size_share(width: Int, total: Int) -> Int effects {}
+  decreases 34;
+{
+  return if (width == 0) { 0 } else { total / jxl_hybrid.power(width) };
+}
+
+private fn save(sizes: String, index: Int, width: Int) -> String effects {}
+  decreases 0;
+{
+  return if (index < 0 || index >= text.length(sizes)) { sizes }
+  else { text.slice(sizes, 0, index) + bytes.from_byte(width % 256) + text.slice(sizes, index + 1, text.length(sizes)) };
+}
+
+private fn meta(data: String, cursor: Int, position: Int, remaining: Int, space: Int, sizes: String, count: Int, last: Int) -> Lengths effects {}
+  decreases 2 * remaining + 47;
+  requires remaining >= 0;
+{
+  return if (space < 0) { Lengths.Invalid }
+  else { if (remaining == 0 || space == 0) {
+      if (space == 0 || count == 1) { Lengths.Codes(cursor, sizes, count, last) } else { Lengths.Invalid }
+    } else { if (position < 0 || position >= 18) { Lengths.Invalid }
+      else { add(data, meta_length(data, jxl_bits.read(data, cursor, 2)), position, remaining, space, sizes, count, last) } } };
+}
+
+private fn add(data: String, field: jxl_bits.Field, position: Int, remaining: Int, space: Int, sizes: String, count: Int, last: Int) -> Lengths effects {}
+  decreases 2 * remaining + 46;
+  requires remaining >= 1 && position >= 0 && position < 18;
+{
+  let id = text.byte("\x01\x02\x03\x04\x00\x05\x11\x06\x10\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f", position);
+  return match (field) {
+    Invalid => Lengths.Invalid,
+    Value(width, next) => meta(data, next, position + 1, remaining - 1, space - size_share(width, 32),
+      save(sizes, id, width), count + (if (width == 0) { 0 } else { 1 }), if (width == 0) { last } else { id }),
+  };
+}
+
+private fn symbol(data: String, cursor: Int, decoder: Decoder) -> jxl_bits.Field effects {}
+  decreases 45;
+{
+  return match (decoder) {
+    Constant(value) => jxl_bits.Field.Value(value, cursor),
+    Codes(table) => match (table) {
+      Canonical(ranks, symbols, width) => match (deflate_huffman.symbol(data, cursor, 8 * text.length(data), ranks, symbols, width)) {
+        None => jxl_bits.Field.Invalid,
+        Some(pair) => match (pair) { Both(value, next) => jxl_bits.Field.Value(value, next), },
+      },
+    },
+  };
+}
+
+private fn fill(count: Int, byte: String) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { byte } else { fill(half, byte) + fill(count - half, byte) } };
+}
+
+private fn built(sizes: String, cursor: Int) -> Code effects {}
+  decreases 32805;
+{
+  return match (deflate_huffman.complete_table(sizes)) {
+    None => Code.Invalid,
+    Some(table) => Code.Value(table, cursor),
+  };
+}
+
+private fn finish(sizes: String, left: Int, cursor: Int) -> Code effects {}
+  decreases 32806;
+  requires left >= 0 && left <= 32768;
+{
+  return built(sizes + fill(left, "\x00"), cursor);
+}
+
+private fn lengths(data: String, cursor: Int, decoder: Decoder, left: Int, space: Int, sizes: String, repetition: Repetition) -> Code effects {}
+  decreases 3 * left + 32808;
+  requires left >= 0 && left <= 32768;
+{
+  return if (space < 0 || cursor < 0) { Code.Invalid }
+  else { if (space == 0) { finish(sizes, left, cursor) }
+    else { if (left == 0) { Code.Invalid }
+      else { length(data, symbol(data, cursor, decoder), decoder, left, space, sizes, repetition) } } };
+}
+
+private fn length(data: String, code: jxl_bits.Field, decoder: Decoder, left: Int, space: Int, sizes: String, repetition: Repetition) -> Code effects {}
+  decreases 3 * left + 32807;
+  requires left >= 1 && left <= 32768;
+{
+  return match (code) {
+    Invalid => Code.Invalid,
+    Value(width, cursor) => match (repetition) {
+      Run(previous, prior, current) => if (width >= 0 && width < 16) {
+        lengths(data, cursor, decoder, left - 1, space - size_share(width, 32768),
+          sizes + bytes.from_byte(width), Repetition.Run(if (width == 0) { previous } else { width }, 0, current))
+      } else { if (width == 16 || width == 17) {
+          repeated(data, jxl_bits.read(data, cursor, width - 14), decoder, left, space, sizes, previous,
+            if (width == 16) { previous } else { 0 }, prior, current, width - 14)
+        } else { Code.Invalid } },
+    },
+  };
+}
+
+private fn repeated(data: String, extra: jxl_bits.Field, decoder: Decoder, left: Int, space: Int, sizes: String,
+  previous: Int, width: Int, prior: Int, current: Int, exponent: Int) -> Code effects {}
+  decreases 3 * left + 32806;
+  requires left >= 1 && left <= 32768;
+{
+  let old = if (width == current) { prior } else { 0 };
+  let count = (if (old > 0) { jxl_samples.mult(old - 2, jxl_hybrid.power(exponent)) } else { 0 }) + jxl_bits.value(extra) + 3;
+  let amount = count - old;
+  return if (jxl_bits.next(extra) < 0 || amount < 1 || amount > left) { Code.Invalid }
+  else { lengths(data, jxl_bits.next(extra), decoder, left - amount, space - jxl_samples.mult(amount, size_share(width, 32768)),
+      sizes + fill(amount, bytes.from_byte(width % 256)), Repetition.Run(previous, count, width)) };
+}
+
+private fn expand(data: String, header: Lengths, alphabet: Int) -> Code effects {}
+  decreases 131113;
+  requires alphabet >= 1 && alphabet <= 32768;
+{
+  return match (header) {
+    Invalid => Code.Invalid,
+    Codes(cursor, sizes, count, last) => if (count == 1) { lengths(data, cursor, Decoder.Constant(last), alphabet, 32768, "", Repetition.Run(8, 0, 0)) }
+    else { match (deflate_huffman.table(sizes, false)) {
+        None => Code.Invalid,
+        Some(table) => lengths(data, cursor, Decoder.Codes(table), alphabet, 32768, "", Repetition.Run(8, 0, 0)),
+    } },
+  };
+}
+
+fn read(data: String, cursor: Int, alphabet: Int, skip: Int) -> Code effects {}
+  decreases 131114;
+{
+  return if (alphabet < 1 || alphabet > 32768 || skip < 0 || skip > 3 || skip == 1) { Code.Invalid }
+  else { expand(data, meta(data, cursor, skip, 18 - skip, 32, "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", 0, 0), alphabet) };
+}

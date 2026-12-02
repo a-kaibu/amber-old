@@ -1,0 +1,126 @@
+module jxl_predict layer stdlib;
+
+enum Neighbors { Edge(Int, Int, Int, Int, Int, Int, Int) }
+enum Location { Pixel(Int, Int, Int, Int, Int) }
+enum Context { Values(Location, Neighbors, Int, Int, String) }
+
+fn neighbors(above: String, high: String, current: String, w: Int, x: Int, y: Int) -> Neighbors effects {}
+  decreases 3;
+{
+  let west = if (x > 0) { jxl_samples.sample(current, x - 1) } else { jxl_samples.sample(above, x) };
+  let north = if (y > 0) { jxl_samples.sample(above, x) } else { west };
+  let northwest = if (x > 0 && y > 0) { jxl_samples.sample(above, x - 1) } else { west };
+  let northeast = if (x + 1 < w && y > 0) { jxl_samples.sample(above, x + 1) } else { north };
+  return Neighbors.Edge(west, north, northwest, northeast,
+    if (y > 1) { jxl_samples.sample(high, x) } else { north },
+    if (x > 1) { jxl_samples.sample(current, x - 2) } else { west },
+    if (x + 2 < w && y > 0) { jxl_samples.sample(above, x + 2) } else { northeast });
+}
+
+private fn gradient(w: Int, n: Int, nw: Int) -> Int effects {}
+  decreases 1;
+{
+  return jxl_samples.clip(w + n - nw, jxl_samples.minimum(w, n), jxl_samples.maximum(w, n));
+}
+
+private fn half(n: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (n >= 0) { n / 2 } else { -((-n) / 2) };
+}
+
+private fn select(w: Int, n: Int, nw: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (jxl_samples.absolute(n - nw) < jxl_samples.absolute(w - nw)) { w } else { n };
+}
+
+private fn big_average(n: Int, nn: Int, w: Int, ww: Int, ne: Int, nee: Int) -> Int effects {}
+  decreases 0;
+{
+  let total = 6 * n - 2 * nn + 7 * w + ww + nee + 3 * ne + 8;
+  return if (total >= 0) { total / 16 } else { -((-total) / 16) };
+}
+
+fn value(mode: Int, neighbors: Neighbors, weighted: Int) -> Int effects {}
+  decreases 2;
+{
+  return match (neighbors) {
+    Edge(w, n, nw, ne, nn, ww, nee) => if (mode == 0) { 0 }
+    else { if (mode == 1) { w }
+      else { if (mode == 2) { n }
+        else { if (mode == 3) { half(w + n) }
+          else { if (mode == 4) { select(w, n, nw) }
+            else { if (mode == 5) { gradient(w, n, nw) }
+              else { if (mode == 6) { (weighted + 3) / 8 }
+                else { if (mode == 7) { ne }
+                  else { if (mode == 8) { nw }
+                    else { if (mode == 9) { ww }
+                      else { if (mode == 10) { half(w + nw) }
+                        else { if (mode == 11) { half(nw + n) }
+                          else { if (mode == 12) { half(n + ne) } else { big_average(n, nn, w, ww, ne, nee) } } } } } } } } } } } } },
+  };
+}
+
+fn local_gradient(neighbors: Neighbors) -> Int effects {}
+  decreases 0;
+{
+  return match (neighbors) { Edge(w, n, nw, ne, nn, ww, nee) => w + n - nw, };
+}
+
+private fn referenced(data: String, index: Int, x: Int, y: Int, width: Int, component: Int) -> Int effects {}
+  decreases 3;
+{
+  let sample = jxl_samples.sample(data, index);
+  let left = if (x == 0) { 0 } else { jxl_samples.sample(data, index - 1) };
+  let top = if (y == 0) { left } else { jxl_samples.sample(data, index - width) };
+  let diagonal = if (x > 0 && y > 0) { jxl_samples.sample(data, index - width - 1) } else { left };
+  let remainder = sample - gradient(left, top, diagonal);
+  return if (component == 0) { jxl_samples.absolute(sample) }
+  else { if (component == 1) { sample }
+    else { if (component == 2) { jxl_samples.absolute(remainder) } else { remainder } } };
+}
+
+private fn other(data: String, channel: Int, x: Int, y: Int, width: Int, height: Int, criterion: Int) -> Int effects {}
+  decreases 4;
+{
+  let relative = criterion - 16;
+  let preceding = channel - 1 - relative / 4;
+  return if (relative < 0 || preceding < 0) { 0 }
+  else { referenced(data, jxl_samples.mult(preceding, jxl_samples.mult(width, height)) + jxl_samples.mult(y, width) + x,
+      x, y, width, relative % 4) };
+}
+
+private fn nearby(neighbors: Neighbors, prev_gradient: Int, weighted: Int, criterion: Int) -> Int effects {}
+  decreases 1;
+{
+  return match (neighbors) {
+    Edge(w, n, nw, ne, nn, ww, nee) =>
+    if (criterion == 4) { jxl_samples.absolute(n) }
+    else { if (criterion == 5) { jxl_samples.absolute(w) }
+      else { if (criterion == 6) { n }
+        else { if (criterion == 7) { w }
+          else { if (criterion == 8) { w - prev_gradient }
+            else { if (criterion == 9) { w + n - nw }
+              else { if (criterion == 10) { w - nw }
+                else { if (criterion == 11) { nw - n }
+                  else { if (criterion == 12) { n - ne }
+                    else { if (criterion == 13) { n - nn }
+                      else { if (criterion == 14) { w - ww } else { weighted } } } } } } } } } } },
+  };
+}
+
+fn criterion(input: Context, id: Int) -> Int effects {}
+  decreases 5;
+{
+  return match (input) {
+    Values(location, neighbors, previous, weighted, references) => match (location) {
+      Pixel(channel, x, y, w, h) => if (id == 0) { channel }
+      else { if (id == 1) { 0 }
+        else { if (id == 2) { y }
+          else { if (id == 3) { x }
+            else { if (id < 16) { nearby(neighbors, previous, weighted, id) }
+              else { other(references, channel, x, y, w, h, id) } } } } },
+    },
+  };
+}

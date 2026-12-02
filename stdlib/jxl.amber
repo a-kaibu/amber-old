@@ -204,3 +204,87 @@ fn group(frame: Frame, index: Int, byte_limit: Int) -> Result<String, Error> eff
     },
   };
 }
+
+enum Pixels { Raster(Int, Int, Int, Int, String) }
+
+private fn modular_pixels(group: Result<String, Error>, w: Int, h: Int, channels: Int, depth: Int) -> Result<Pixels, Error> effects {}
+  decreases 1048862;
+{
+  return match (group) {
+    Err(error) => Result::<Pixels, Error>.Err(error),
+    Ok(data) => match (jxl_modular.decode(data, w, h, channels, depth)) {
+      Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
+      Unsupported => Result::<Pixels, Error>.Err(Error.Unsupported),
+      Raster(bytes) => Result::<Pixels, Error>.Ok(Pixels.Raster(w, h, channels, depth, bytes)),
+    },
+  };
+}
+
+private fn alpha_channels(data: String, metadata: jxl_metadata.Header, extras: String, depth: Int) -> Int effects {}
+  decreases 331;
+{
+  return if (text.length(extras) == 0) { 0 }
+  else { if (text.length(extras) != 5) { -1 }
+    else { match (jxl_metadata.channel(extras, 0)) {
+        Invalid => -1,
+        Extra(kind, alpha, shift, associated) => match (alpha) {
+          Sample(bits, exponent) => if (kind != 0 || bits != depth || exponent != 0 || shift != 0 || associated) { -1 }
+          else { match (jxl_frame.start(data, metadata)) {
+              Invalid => -1,
+              Unsupported => -1,
+              At(cursor) => if (jxl_frame.unit_alpha(data, cursor)) { 1 } else { -1 },
+          } },
+        },
+  } } };
+}
+
+private fn decoded(frame: Frame, data: String, metadata: jxl_metadata.Header, w: Int, h: Int, space: Int, alpha: Int, depth: Int) -> Result<Pixels, Error> effects {}
+  decreases 1048863;
+{
+  return if (space < 0 || space > 1 || alpha < 0 || depth < 1 || depth > 16) { Result::<Pixels, Error>.Err(Error.Unsupported) }
+  else { modular_pixels(group(frame, 0, text.length(data)), w, h, alpha + (if (space == 1) { 1 } else { 3 }), depth) };
+}
+
+private fn original(frame: Frame, data: String, metadata: jxl_metadata.Header, w: Int, h: Int) -> Result<Pixels, Error> effects {}
+  decreases 1048864;
+{
+  return match (metadata) {
+    Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
+    Image(sample, narrow, xyb, color, display, tone, extras, next) => match (sample) {
+      Sample(depth, exponent) => if (xyb || exponent != 0) { Result::<Pixels, Error>.Err(Error.Unsupported) }
+      else { match (color) {
+          Embedded(space) => Result::<Pixels, Error>.Err(Error.Unsupported),
+          Enumerated(space, white, primaries, transfer, intent) => decoded(
+            frame, data, metadata, w, h, space, alpha_channels(data, metadata, extras, depth), depth),
+      } },
+    },
+  };
+}
+
+private fn pixels(frame: Frame, limit: Int) -> Result<Pixels, Error> effects {}
+  decreases 1048865;
+{
+  return match (frame) {
+    Coded(w, h, metadata, coding, filter, directory, data) =>
+    if (jxl_samples.mult(w, h) > limit) { Result::<Pixels, Error>.Err(Error.OutputLimit) }
+    else { match (coding) {
+        Mode(modular, flags, transform, sampled, shift, passes, quantization) =>
+        if (!modular || (flags != 0 && flags != 128) || transform != 1 || sampled != 1 || passes != 1
+          || jxl_frame.groups(coding, w, h) != 1 || w < 1 || w > 1024 || h < 1 || h > 1024) { Result::<Pixels, Error>.Err(Error.Unsupported) }
+        else { match (filter) {
+            Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
+            Loops(gaborish, epf, defaults) => if (gaborish || epf != 0) { Result::<Pixels, Error>.Err(Error.Unsupported) }
+            else { original(frame, data, metadata, w, h) },
+        } },
+    } },
+  };
+}
+
+fn decode(data: String, byte_limit: Int, pixel_limit: Int) -> Result<Pixels, Error> effects {}
+  requires byte_limit >= 0 && pixel_limit >= 0;
+{
+  return match (first_frame(data, byte_limit)) {
+    Err(error) => Result::<Pixels, Error>.Err(error),
+    Ok(frame) => pixels(frame, pixel_limit),
+  };
+}

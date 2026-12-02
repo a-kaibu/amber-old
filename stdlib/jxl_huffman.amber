@@ -1,0 +1,193 @@
+module jxl_huffman layer stdlib;
+
+enum Table { Symbol(Int), Two(Int, Int), Three(Int, Int, Int), Four(Int, Int, Int, Int), Unbalanced(Int, Int, Int, Int), Canonical(String, String, Int) }
+enum Header { Found(Table, Int), Invalid }
+
+private fn min(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn max(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a > b) { a } else { b };
+}
+
+private fn sorted(a: Int, b: Int, c: Int, d: Int) -> Table effects {}
+  decreases 1;
+{
+  let x = max(min(a, b), min(c, d));
+  let y = min(max(a, b), max(c, d));
+  return Table.Four(min(min(a, b), min(c, d)), min(x, y), max(x, y), max(max(a, b), max(c, d)));
+}
+
+private fn fourth(data: String, field: jxl_bits.Field, alpha: Int, a: Int, b: Int, c: Int) -> Header effects {}
+  decreases 45;
+{
+  let d = jxl_bits.value(field);
+  let shape = jxl_bits.read(data, jxl_bits.next(field), 1);
+  return if (d < 0 || d >= alpha || d == a || d == b || d == c || jxl_bits.next(shape) < 0) { Header.Invalid }
+  else { Header.Found(if (jxl_bits.value(shape) == 1) { Table.Unbalanced(a, b, min(c, d), max(c, d)) } else { sorted(a, b, c, d) }, jxl_bits.next(shape)) };
+}
+
+private fn third(data: String, field: jxl_bits.Field, alpha: Int, width: Int, a: Int, b: Int, count: Int) -> Header effects {}
+  decreases 46;
+{
+  let c = jxl_bits.value(field);
+  return if (c < 0 || c >= alpha || c == a || c == b) { Header.Invalid }
+  else { if (count == 3) { Header.Found(Table.Three(a, min(b, c), max(b, c)), jxl_bits.next(field)) }
+    else { fourth(data, jxl_bits.read(data, jxl_bits.next(field), width), alpha, a, b, c) } };
+}
+
+private fn second(data: String, field: jxl_bits.Field, alpha: Int, width: Int, a: Int, count: Int) -> Header effects {}
+  decreases 47;
+{
+  let b = jxl_bits.value(field);
+  return if (b < 0 || b >= alpha || b == a) { Header.Invalid }
+  else { if (count == 2) { Header.Found(Table.Two(min(a, b), max(a, b)), jxl_bits.next(field)) }
+    else { third(data, jxl_bits.read(data, jxl_bits.next(field), width), alpha, width, a, b, count) } };
+}
+
+private fn first(data: String, cursor: Int, alpha: Int) -> Header effects {}
+  decreases 48;
+{
+  let count = jxl_bits.read(data, cursor, 2);
+  let length = jxl_hybrid.width(alpha - 1);
+  let field = jxl_bits.read(data, jxl_bits.next(count), length);
+  let a = jxl_bits.value(field);
+  return if (a < 0 || a >= alpha) { Header.Invalid }
+  else { if (jxl_bits.value(count) == 0) { Header.Found(Table.Symbol(a), jxl_bits.next(field)) }
+    else { second(data, jxl_bits.read(data, jxl_bits.next(field), length), alpha, length, a, 1 + jxl_bits.value(count)) } };
+}
+
+fn read(data: String, cursor: Int, alphabet: Int) -> Header effects {}
+  decreases 131115;
+{
+  let kind = jxl_bits.read(data, cursor, 2);
+  return if (alphabet < 1 || alphabet > 32768 || jxl_bits.skip(data, cursor, 0) < 0) { Header.Invalid }
+  else { if (alphabet == 1) { Header.Found(Table.Symbol(0), cursor) }
+    else { if (jxl_bits.next(kind) < 0) { Header.Invalid }
+      else { if (jxl_bits.value(kind) == 1) { first(data, jxl_bits.next(kind), alphabet) }
+        else { match (jxl_prefix.read(data, jxl_bits.next(kind), alphabet, jxl_bits.value(kind))) {
+            Invalid => Header.Invalid,
+            Value(table, after) => match (table) {
+              Canonical(ranks, symbols, width) => Header.Found(Table.Canonical(ranks, symbols, width), after),
+            },
+  } } } } };
+}
+
+private fn binary(field: jxl_bits.Field, low: Int, high: Int) -> jxl_bits.Field effects {}
+  decreases 0;
+{
+  return match (field) {
+    Invalid => jxl_bits.Field.Invalid,
+    Value(bit, after) => jxl_bits.Field.Value(if (bit == 0) { low } else { high }, after),
+  };
+}
+
+private fn triple(data: String, field: jxl_bits.Field, a: Int, b: Int, c: Int) -> jxl_bits.Field effects {}
+  decreases 45;
+{
+  return match (field) {
+    Invalid => jxl_bits.Field.Invalid,
+    Value(bit, after) => if (bit == 0) { jxl_bits.Field.Value(a, after) }
+    else { binary(jxl_bits.read(data, after, 1), b, c) },
+  };
+}
+
+private fn cascade(data: String, field: jxl_bits.Field, a: Int, b: Int, c: Int, d: Int) -> jxl_bits.Field effects {}
+  decreases 46;
+{
+  return match (field) {
+    Invalid => jxl_bits.Field.Invalid,
+    Value(bit, after) => if (bit == 0) { jxl_bits.Field.Value(a, after) }
+    else { triple(data, jxl_bits.read(data, after, 1), b, c, d) },
+  };
+}
+
+private fn fixed(field: jxl_bits.Field, a: Int, b: Int, c: Int, d: Int) -> jxl_bits.Field effects {}
+  decreases 0;
+{
+  return match (field) {
+    Invalid => jxl_bits.Field.Invalid,
+    Value(bits, after) => jxl_bits.Field.Value(if (bits == 0) { a }
+      else { if (bits == 2) { b } else { if (bits == 1) { c } else { d } } }, after),
+  };
+}
+
+fn symbol(data: String, cursor: Int, table: Table) -> jxl_bits.Field effects {}
+  decreases 47;
+{
+  return match (table) {
+    Symbol(n) => if (jxl_bits.skip(data, cursor, 0) < 0) { jxl_bits.Field.Invalid } else { jxl_bits.Field.Value(n, cursor) },
+    Two(a, b) => binary(jxl_bits.read(data, cursor, 1), a, b),
+    Three(a, b, c) => triple(data, jxl_bits.read(data, cursor, 1), a, b, c),
+    Four(a, b, c, d) => fixed(jxl_bits.read(data, cursor, 2), a, b, c, d),
+    Unbalanced(a, b, c, d) => cascade(data, jxl_bits.read(data, cursor, 1), a, b, c, d),
+    Canonical(ranks, symbols, width) => match (deflate_huffman.symbol(data, cursor, 8 * text.length(data), ranks, symbols, width)) {
+      None => jxl_bits.Field.Invalid,
+      Some(pair) => match (pair) { Both(n, after) => jxl_bits.Field.Value(n, after), },
+    },
+  };
+}
+
+private fn word(value: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(value % 256) + bytes.from_byte((value / 256) % 256);
+}
+
+private fn flattened(kind: String, a: Int, b: Int, c: Int, d: Int) -> String effects {}
+  decreases 1;
+{
+  return kind + word(a) + word(b) + word(c) + word(d);
+}
+
+fn pack(table: Table) -> String effects {}
+  decreases 2;
+{
+  return match (table) {
+    Symbol(a) => flattened("\x00", a, 0, 0, 0),
+    Two(a, b) => flattened("\x01", a, b, 0, 0),
+    Three(a, b, c) => flattened("\x02", a, b, c, 0),
+    Four(a, b, c, d) => flattened("\x03", a, b, c, d),
+    Unbalanced(a, b, c, d) => flattened("\x04", a, b, c, d),
+    Canonical(ranks, symbols, width) => "\x05" + bytes.from_byte(width % 256) + ranks + symbols,
+  };
+}
+
+private fn number(data: String, offset: Int) -> Int effects {}
+  decreases 0;
+  requires offset >= 0 && offset + 2 <= text.length(data);
+{
+  return text.byte(data, offset) + 256 * text.byte(data, offset + 1);
+}
+
+private fn table(kind: Int, a: Int, b: Int, c: Int, d: Int) -> Table effects {}
+  decreases 0;
+{
+  return if (kind == 0) { Table.Symbol(a) }
+  else { if (kind == 1) { Table.Two(a, b) }
+    else { if (kind == 2) { Table.Three(a, b, c) }
+      else { if (kind == 3) { Table.Four(a, b, c, d) } else { Table.Unbalanced(a, b, c, d) } } } };
+}
+
+private fn ranked(groups: String, first: Int, end: Int, width: Int, data: String, cursor: Int) -> jxl_bits.Field effects {}
+  decreases 48;
+{
+  let middle = first + 6 * width;
+  return if (first < 0 || width < 1 || width > 15 || middle >= end || end > text.length(groups)) { jxl_bits.Field.Invalid }
+  else { symbol(data, cursor, Table.Canonical(text.slice(groups, first, middle), text.slice(groups, middle, end), width)) };
+}
+
+fn unpack(groups: String, offset: Int, size: Int, data: String, cursor: Int) -> jxl_bits.Field effects {}
+  decreases 49;
+{
+  return if (offset < 0 || size < 2 || offset + size > text.length(groups)) { jxl_bits.Field.Invalid }
+  else { if (text.byte(groups, offset) == 5) { ranked(groups, offset + 2, offset + size, text.byte(groups, offset + 1), data, cursor) }
+    else { if (size != 9 || text.byte(groups, offset) > 4) { jxl_bits.Field.Invalid }
+      else { symbol(data, cursor, table(text.byte(groups, offset),
+            number(groups, offset + 1), number(groups, offset + 3), number(groups, offset + 5), number(groups, offset + 7))) } } };
+}
