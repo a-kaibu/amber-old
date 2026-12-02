@@ -1,0 +1,95 @@
+module av1_tile layer stdlib;
+
+enum First { Superblock(Int, Int, av1_entropy.Decoder, av1_blocks.Cursor) }
+enum Error { Missing, Malformed, OutputLimit, Unsupported }
+
+private fn invalid() -> Result<First, Error> effects {}
+  decreases 0;
+{
+  return Result::<First, Error>.Err(Error.Malformed);
+}
+
+private fn cropped(size: Int, remaining: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (remaining < size) { remaining } else { size };
+}
+
+private fn begin(data: String, col: Int, row: Int, end_x: Int, end_y: Int, size: Int, update: Bool) -> Result<First, Error> effects {}
+  decreases 18;
+{
+  return if (end_x <= col || end_y <= row) { invalid() }
+  else { Result::<First, Error>.Ok(First.Superblock(col, row, av1_entropy.open(data),
+        av1_blocks.open(size, cropped(size, end_x - col), cropped(size, end_y - row), av1_blocks.zero_edge(),
+          av1_blocks.zero_edge(), av1_partition.defaults(), update))) };
+}
+
+private fn coordinates(data: String, xs: String, ys: String, x: Int, y: Int, size: Int, update: Bool) -> Result<First, Error> effects {}
+  decreases 19;
+{
+  return if (x < 0 || y < 0 || 2 * x + 4 > text.length(xs) || 2 * y + 4 > text.length(ys)) { invalid() }
+  else { begin(data, byteorder.decode_u16_be_at(xs, 2 * x), byteorder.decode_u16_be_at(ys, 2 * y),
+      byteorder.decode_u16_be_at(xs, 2 * x + 2), byteorder.decode_u16_be_at(ys, 2 * y + 2), size, update) };
+}
+
+private fn index(data: String, layout: av1_tiles.Layout, ordinal: Int, size: Int, update: Bool) -> Result<First, Error> effects {}
+  decreases 20;
+{
+  return match (layout) {
+    Grid(cols, rows, cb, rb, xs, ys, context, width, uniform) => if (cols < 1) { invalid() }
+    else { coordinates(data, xs, ys, ordinal % cols, ordinal / cols, size, update) },
+  };
+}
+
+private fn block_size(data: String, sequence: av1_sequence.Header, header: av1_frame.Header, ordinal: Int) -> Result<First, Error> effects {}
+  decreases 21;
+{
+  return match (sequence) {
+    Sequence(profile, still, reduced, dims, points, clock, settings, color) => match (settings) {
+      Coding(ids, intra, inter, compound, screen, motion, order, flags, grain) => match (header) {
+        Key(size, coding, tiles, position) => match (coding) {
+          Tools(id, hint, disable, end_update, allow_screen, intrabc) =>
+          index(data, tiles, ordinal, if (intra >= 4) { 32 } else { 16 }, !disable),
+        },
+      },
+    },
+  };
+}
+
+private fn tile_header(data: String, bytes: String, header: av1_frame.Header, ordinal: Int) -> Result<First, Error> effects {}
+  decreases 8 * text.length(data) + 108;
+{
+  return match (av1_sequence.read(data)) {
+    Err(error) => invalid(),
+    Ok(sequence) => block_size(bytes, sequence, header, ordinal),
+  };
+}
+
+private fn prepare(data: String, header: av1_frame.Complete, tile: String, ordinal: Int) -> Result<First, Error> effects {}
+  decreases 8 * text.length(data) + 109;
+{
+  return match (header) {
+    Key(quantized, loop, cdef, restoration, tx, grain, position) => match (restoration) {
+      Units(y, u, v, wy, wuv) => Result::<First, Error>.Err(Error.Unsupported),
+      None => match (quantized) {
+        Key(prefix, quant, segments, lossless) => tile_header(data, tile, prefix, ordinal),
+      },
+    },
+  };
+}
+
+fn open(data: String, picture: av1_picture.Picture, ordinal: Int, byte_limit: Int) -> Result<First, Error> effects {}
+  decreases 8 * text.length(data) + 110;
+  requires byte_limit >= 0;
+{
+  return match (picture) {
+    Key(header, count, directory) => match (av1_picture.tile(data, picture, ordinal, byte_limit)) {
+      Err(error) => match (error) {
+        Missing => Result::<First, Error>.Err(Error.Missing),
+        Malformed => invalid(),
+        OutputLimit => Result::<First, Error>.Err(Error.OutputLimit),
+      },
+      Ok(found) => match (found) { Tile(bytes) => prepare(data, header, bytes, ordinal) },
+    },
+  };
+}

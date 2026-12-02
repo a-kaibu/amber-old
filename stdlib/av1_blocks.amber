@@ -1,0 +1,153 @@
+module av1_blocks layer stdlib;
+
+enum Cursor { Pending(String, String, String, String, Int, Int, Bool), Invalid }
+enum Step { Block(Int, Int, Int, Int, av1_entropy.Decoder, Cursor), End(String, String, String), Invalid }
+
+private fn span(width: Int) -> Bool effects {}
+  decreases 0;
+{
+  return width == 1 || width == 2 || width == 4 || width == 8 || width == 16 || width == 32;
+}
+
+private fn task(col: Int, row: Int, width: Int, height: Int, split: Bool) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(col % 256) + bytes.from_byte(row % 256) + bytes.from_byte(width % 256)
+  + bytes.from_byte(height % 256) + (if (split) { "\x01" } else { "\x00" });
+}
+
+fn open(width: Int, cols: Int, rows: Int, above: String, left: String, model: String, update: Bool) -> Cursor effects {}
+  decreases 1;
+{
+  return if ((width != 16 && width != 32) || cols < 1 || cols > width || rows < 1 || rows > width
+    || text.length(above) != 32 || text.length(left) != 32 || text.length(model) != 376) { Cursor.Invalid }
+  else { Cursor.Pending(task(0, 0, width, width, true), above, left, model, cols, rows, update) };
+}
+
+fn zero_edge() -> String effects {}
+  decreases 0;
+{
+  return "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+}
+
+private fn halves(col: Int, row: Int, width: Int, horizontal: Bool, second: Bool) -> String effects {}
+  decreases 1;
+{
+  let half = width / 2;
+  return if (horizontal) {
+    task(col, row, width, half, false) + (if (second) { task(col, row + half, width, half, false) } else { "" })
+  } else { task(col, row, half, width, false) + (if (second) { task(col + half, row, half, width, false) } else { "" }) };
+}
+
+private fn squares(col: Int, row: Int, half: Int) -> String effects {}
+  decreases 1;
+{
+  return task(col, row, half, half, true) + task(col + half, row, half, half, true)
+  + task(col, row + half, half, half, true) + task(col + half, row + half, half, half, true);
+}
+
+private fn asymmetric(col: Int, row: Int, width: Int, shape: Int) -> String effects {}
+  decreases 1;
+{
+  let half = width / 2;
+  return if (shape == 4) { task(col, row, half, half, false) + task(col + half, row, half, half, false)
+    + task(col, row + half, width, half, false) }
+  else { if (shape == 5) { task(col, row, width, half, false) + task(col, row + half, half, half, false)
+      + task(col + half, row + half, half, half, false) }
+    else { if (shape == 6) { task(col, row, half, half, false) + task(col, row + half, half, half, false)
+        + task(col + half, row, half, width, false) }
+      else { task(col, row, half, width, false) + task(col + half, row, half, half, false)
+        + task(col + half, row + half, half, half, false) } } };
+}
+
+private fn strips(col: Int, row: Int, width: Int, horizontal: Bool) -> String effects {}
+  decreases 1;
+{
+  let thin = width / 4;
+  return if (horizontal) { task(col, row, width, thin, false) + task(col, row + thin, width, thin, false)
+    + task(col, row + 2 * thin, width, thin, false) + task(col, row + 3 * thin, width, thin, false) }
+  else { task(col, row, thin, width, false) + task(col + thin, row, thin, width, false)
+    + task(col + 2 * thin, row, thin, width, false) + task(col + 3 * thin, row, thin, width, false) };
+}
+
+private fn children(col: Int, row: Int, width: Int, shape: Int, right: Bool, bottom: Bool) -> String effects {}
+  decreases 2;
+{
+  return if (shape == 0) { task(col, row, width, width, false) }
+  else { if (shape == 1) { halves(col, row, width, true, bottom) }
+    else { if (shape == 2) { halves(col, row, width, false, right) }
+      else { if (shape == 3) { squares(col, row, width / 2) }
+        else { if (shape <= 7) { asymmetric(col, row, width, shape) }
+          else { strips(col, row, width, shape == 8) } } } } };
+}
+
+private fn repeat_byte(value: String, count: Int, packed: String) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { packed } else { repeat_byte(value, count - 1, packed + value) };
+}
+
+private fn paint(edge: String, start: Int, length: Int, value: Int) -> String effects {}
+  decreases 33;
+{
+  let end = if (start + length > 32) { 32 } else { start + length };
+  return if (start < 0 || start > 32 || end < start || text.length(edge) != 32) { edge }
+  else { text.slice(edge, 0, start) + repeat_byte(bytes.from_byte(value % 256), end - start, "") + text.slice(edge, end, 32) };
+}
+
+private fn walk(cursor: Cursor, decoder: av1_entropy.Decoder, fuel: Int) -> Step effects {}
+  decreases 3 * fuel + 44;
+  requires 0 <= fuel && fuel <= 40;
+{
+  return match (cursor) {
+    Invalid => Step.Invalid,
+    Pending(pending, above, left, model, cols, rows, update) => if (text.length(pending) == 0) { Step.End(above, left, model) }
+    else { if (fuel == 0 || text.length(pending) < 5) { Step.Invalid }
+      else { visit(decoder, cursor, fuel, text.byte(pending, 0), text.byte(pending, 1), text.byte(pending, 2),
+          text.byte(pending, 3), text.byte(pending, 4)) } },
+  };
+}
+
+private fn visit(decoder: av1_entropy.Decoder, cursor: Cursor, fuel: Int, col: Int, row: Int, width: Int, height: Int, partition: Int) -> Step effects {}
+  decreases 3 * fuel + 43;
+  requires 1 <= fuel && fuel <= 40;
+{
+  return match (cursor) {
+    Invalid => Step.Invalid,
+    Pending(pending, above, left, model, cols, rows, update) => if (text.length(pending) < 5 || col < 0 || col >= 32 || row < 0 || row >= 32
+      || !span(width) || !span(height) || text.length(above) != 32 || text.length(left) != 32) { Step.Invalid }
+    else { if (col >= cols || row >= rows) {
+        walk(Cursor.Pending(text.slice(pending, 5, text.length(pending)), above, left, model, cols, rows, update), decoder, fuel - 1)
+      } else { if (partition == 0 || width == 1) { Step.Block(col, row, width, height, decoder,
+            Cursor.Pending(text.slice(pending, 5, text.length(pending)), paint(above, col, width, width),
+              paint(left, row, height, height), model, cols, rows, update)) }
+        else { if (width != height || partition != 1) { Step.Invalid }
+          else { descend(decoder, text.slice(pending, 5, text.length(pending)), above, left, model, cols, rows, update,
+              col, row, width, (if (text.byte(above, col) > 0 && text.byte(above, col) < width) { 1 } else { 0 })
+              + (if (text.byte(left, row) > 0 && text.byte(left, row) < width) { 2 } else { 0 }), fuel) } } } },
+  };
+}
+
+private fn descend(decoder: av1_entropy.Decoder, pending: String, above: String, left: String, model: String, cols: Int, rows: Int,
+  update: Bool, col: Int, row: Int, width: Int, context: Int, fuel: Int) -> Step effects {}
+  decreases 3 * fuel + 42;
+  requires 1 <= fuel && fuel <= 40;
+{
+  let right = col + width / 2 < cols;
+  let bottom = row + width / 2 < rows;
+  return match (av1_partition.read(decoder, model, 4 * width, context, right, bottom, update)) {
+    Invalid => Step.Invalid,
+    Partition(shape, next, tables) => walk(
+      Cursor.Pending(children(col, row, width, shape, right, bottom) + pending, above, left, tables, cols, rows, update), next, fuel - 1),
+  };
+}
+
+fn next(cursor: Cursor, decoder: av1_entropy.Decoder) -> Step effects {}
+  decreases 165;
+{
+  return match (decoder) {
+    Invalid => Step.Invalid,
+    State(data, range, code, position) => walk(cursor, decoder, 40),
+  };
+}

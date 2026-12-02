@@ -565,6 +565,107 @@ def entropy_tests(command):
             "Partition", 3, decoder, defaults)
 
 
+def superblock_tests(command):
+    model = request(command, "partition_defaults", b"")
+    tables = binary(model)
+    edge = "\0" * 32
+    tile = b"\0" * 8
+    # With no further subdivisions, each shape must yield its leaves in
+    # syntax order. Feed an updated entropy state back between leaves.
+    shapes = {
+        0: [(0, 0, 16, 16)],
+        1: [(0, 0, 16, 8), (0, 8, 16, 8)],
+        2: [(0, 0, 8, 16), (8, 0, 8, 16)],
+        4: [(0, 0, 8, 8), (8, 0, 8, 8), (0, 8, 16, 8)],
+        5: [(0, 0, 16, 8), (0, 8, 8, 8), (8, 8, 8, 8)],
+        6: [(0, 0, 8, 8), (0, 8, 8, 8), (8, 0, 8, 16)],
+        7: [(0, 0, 8, 16), (8, 0, 8, 8), (8, 8, 8, 8)],
+        8: [(0, y, 16, 4) for y in (0, 4, 8, 12)],
+        9: [(x, 0, 4, 16) for x in (0, 4, 8, 12)],
+    }
+    above = "\x08" + edge[1:]
+    left = above
+    cdf = [int.from_bytes(tables[i:i + 2], "big") for i in range(282, 304, 2)]  # width 64, context 3
+    for shape, expected in shapes.items():
+        cut = ((32768 - cdf[shape]) // 64) * 64 + 4 * (9 - shape)
+        state = variant("State", tile.decode(), 32768, cut, 15)
+        cursor = request(command, "blocks_open", b"", 16, 16, 16, above, left, model, True)
+        _, expected_state, adapted = reference_symbol(entropy_bits(tile), (32768, cut, 15), cdf, True)
+        for i, position in enumerate(expected):
+            step = request(command, "block_next", b"", cursor, state)
+            assert step["tag"] == "Block" and tuple(step["values"][:4]) == position
+            decoder, cursor = step["values"][4:]
+            assert state_values(decoder, tile) == expected_state
+            _, state = request(command, "entropy_literal", b"", decoder, 1)["values"]
+            expected_state = state_values(state, tile)
+        end = request(command, "block_next", b"", cursor, state)
+        assert end["tag"] == "End"
+        ah, lw, packed = end["values"]
+        assert binary(packed) == tables[:282] + uint(*adapted, size=2) + tables[304:]
+        for x in range(16):
+            below = max((p for p in expected if p[0] <= x < p[0] + p[2]), key=lambda p: p[1])
+            assert ord(ah[x]) == below[2]
+        for y in range(16):
+            rightmost = max((p for p in expected if p[1] <= y < p[1] + p[3]), key=lambda p: p[0])
+            assert ord(lw[y]) == rightmost[3]
+
+    # A cropped 8x8 corner forces splits down the top-left branch
+    # without reading the out-of-frame nodes.
+    cursor = request(command, "blocks_open", b"", 16, 2, 2, edge, edge, model, False)
+    state = variant("State", tile.decode(), 32768, 0, 15)
+    step = request(command, "block_next", b"", cursor, state)
+    assert step["tag"] == "Block" and step["values"][:4] == [0, 0, 1, 1]
+    for x, y in ((1, 0), (0, 1), (1, 1)):
+        step = request(command, "block_next", b"", step["values"][5], step["values"][4])
+        assert step["tag"] == "Block" and step["values"][:4] == [x, y, 1, 1]
+    assert request(command, "block_next", b"", step["values"][5], step["values"][4])["tag"] == "End"
+
+
+def first_tile_block_tests(command):
+    # For the first leaf of a tile, neither neighbor is available at
+    # any depth. Run an independent leftmost descent on the tile bytes.
+    model = binary(request(command, "partition_defaults", b""))
+    tables = {16: (216, 22), 8: (128, 22), 4: (40, 22), 2: (0, 10)}
+    tiled = (fixtures / "tiled.avif").read_bytes()[289:]
+    still = (fixtures / "testsrc.avif").read_bytes()[289:]
+    tiles = ((26, 583, 0, 0), (611, 437, 32, 0), (1050, 60, 0, 32), (1110, 568, 32, 32))
+    cases = [(tiled, ordinal, *tile, 16, 16) for ordinal, tile in enumerate(tiles)]
+    cases.append((still, 0, 20, len(still) - 20, 0, 0, 8, 6))
+    for raw, ordinal, start, length, x, y, cols, rows in cases:
+        picture = request(command, "picture", raw)["values"][0]
+        raw_tile = raw[start:start + length]
+        source = entropy_bits(raw_tile)
+        ref = (32768, 32767 ^ int(source[:15], 2), 15)
+        width = 16
+        while width > 1:
+            has_cols, has_rows = width // 2 < cols, width // 2 < rows
+            if not (has_cols or has_rows):
+                shape = 3
+            else:
+                index, size = tables[width]
+                cdf = [int.from_bytes(model[i:i + 2], "big") for i in range(index, index + size, 2)]
+                if has_cols and has_rows:
+                    shape, ref, _ = reference_symbol(source, ref, cdf, True)
+                else:
+                    indices = (2, 3, 5, 6, 7, 9) if has_cols else (1, 3, 4, 5, 6, 8)
+                    split = sum(cdf[i] - cdf[i - 1] for i in indices)
+                    bit, ref, _ = reference_symbol(source, ref, [32768 - split, 32768, 0], False)
+                    shape = 3 if bit else 1 if has_cols else 2
+            if shape != 3:
+                break
+            width //= 2
+        else:
+            shape = 0
+        factor = {0: (1, 1), 1: (1, 2), 2: (2, 1), 4: (2, 2), 5: (1, 2), 6: (2, 2),
+                  7: (2, 1), 8: (1, 4), 9: (4, 1)}[shape]
+        col, row, decoder, cursor = ok(request(command, "tile_start", raw, picture, ordinal, length), "Superblock")
+        assert (col, row) == (x, y)
+        leaf = request(command, "block_next", b"", cursor, decoder)
+        assert leaf["tag"] == "Block" and leaf["values"][:4] == [0, 0, width // factor[0], width // factor[1]]
+        assert state_values(leaf["values"][4], raw_tile) == ref
+        assert request(command, "tile_start", raw, picture, ordinal, length - 1) == refused("OutputLimit")
+
+
 def jxl_container(*contents, minor=0, brand=b"jxl "):
     return box(b"JXL ", b"\x0d\x0a\x87\x0a") + box(b"ftyp", brand + uint(minor) + brand) + b"".join(contents)
 
@@ -771,7 +872,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif","av1_picture","av1_partition","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif","av1_tile","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -864,6 +965,20 @@ fn partition(data: String, decoder: av1_entropy.Decoder, model: String, width: I
   return av1_partition.read(decoder, model, width, context, right, bottom, update);
 }
 
+fn blocks_open(data: String, width: Int, cols: Int, rows: Int, above: String, left: String, model: String, update: Bool) -> av1_blocks.Cursor effects {} {
+  return av1_blocks.open(width, cols, rows, above, left, model, update);
+}
+
+fn block_next(data: String, cursor: av1_blocks.Cursor, decoder: av1_entropy.Decoder) -> av1_blocks.Step effects {} {
+  return av1_blocks.next(cursor, decoder);
+}
+
+fn tile_start(input: String, picture: av1_picture.Picture, ordinal: Int, limit: Int) -> Result<av1_tile.First, av1_tile.Error> effects {}
+  requires limit >= 0;
+{
+  return av1_tile.open(input, picture, ordinal, limit);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -895,6 +1010,8 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         filter_tests(command)
         tile_group_tests(command)
         entropy_tests(command)
+        superblock_tests(command)
+        first_tile_block_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

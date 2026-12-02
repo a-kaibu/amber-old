@@ -438,6 +438,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("avif_properties");
         names.insert("av1_sequence");
     }
+    if names.contains("av1_tile") {
+        names.insert("av1_blocks");
+        names.insert("av1_picture");
+    }
     if names.contains("av1_picture") {
         names.insert("av1_frame");
         names.insert("av1_tile_group");
@@ -461,6 +465,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_filters") || names.contains("av1_grain") {
         names.insert("av1_bits");
         names.insert("bytes");
+    }
+    if names.contains("av1_blocks") {
+        names.insert("av1_partition");
     }
     if names.contains("av1_partition") {
         names.insert("av1_entropy");
@@ -690,6 +697,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "avi_headers" => Ok(include_bytes!("../../stdlib/avi_headers.amber").as_slice()),
             "avi_writer" => Ok(include_bytes!("../../stdlib/avi_writer.amber").as_slice()),
             "av1_bits" => Ok(include_bytes!("../../stdlib/av1_bits.amber").as_slice()),
+            "av1_blocks" => Ok(include_bytes!("../../stdlib/av1_blocks.amber").as_slice()),
             "av1_color" => Ok(include_bytes!("../../stdlib/av1_color.amber").as_slice()),
             "av1_entropy" => Ok(include_bytes!("../../stdlib/av1_entropy.amber").as_slice()),
             "av1_filters" => Ok(include_bytes!("../../stdlib/av1_filters.amber").as_slice()),
@@ -701,6 +709,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_quant" => Ok(include_bytes!("../../stdlib/av1_quant.amber").as_slice()),
             "av1_segments" => Ok(include_bytes!("../../stdlib/av1_segments.amber").as_slice()),
             "av1_sequence" => Ok(include_bytes!("../../stdlib/av1_sequence.amber").as_slice()),
+            "av1_tile" => Ok(include_bytes!("../../stdlib/av1_tile.amber").as_slice()),
             "av1_tile_group" => Ok(include_bytes!("../../stdlib/av1_tile_group.amber").as_slice()),
             "av1_tiles" => Ok(include_bytes!("../../stdlib/av1_tiles.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),

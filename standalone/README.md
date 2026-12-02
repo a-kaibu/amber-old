@@ -514,6 +514,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `av1_partition` を指定すると、`defaults()` がタイル開始時のブロック分割 CDF を返します。`read(decoder, model, width, context, right, bottom, update)` は、4〜128画素の正方形ブロックで分割種別と次の状態を返します。`right` と `bottom` はブロックの右半分と下半分がタイル内に始まるかを表します。コンテキストの導出と分割木の走査は呼び出し側が行います。 [AV1 ブロック分割](https://aomediacodec.github.io/av1-spec/#decode-partition-syntax)
 
+`av1_blocks.open(width, cols, rows, above, left, model, update)` は、64×64 または128×128のスーパーブロックを走査するカーソルを返します。寸法と座標は4画素単位です。`cols`・`rows` は有効範囲で、`above`・`left` は隣接ブロックの幅・高さを詰めた各32バイトの列です。隣接なしは0で表します。`next(cursor, decoder)` は葉ブロックとその符号化データの開始時点の復号状態を返します。呼び出し側がそのブロックのデータを消費した後、返されたカーソルと更新後の復号状態を使って続行できます。走査の終端では、次のスーパーブロックに引き継ぐ境界コンテキストと分割 CDF を返します。
+
+`stdlib` に `av1_tile` を指定すると、`av1_tile.open(bytes, picture, ordinal, byte_limit)` が、タイル先頭スーパーブロックの原点・復号状態・走査カーソルを用意します。ループ復元を使うタイルでは、分割の前に復元パラメーターを復号する処理が必要です。 [AV1 タイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)
+
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 
 `stdlib` に `webm` を指定すると、`webm.video_track(data, ordinal)` は VP8・VP9・AV1 の映像トラックについて `Track.Video(number, codec, width, height, timestamp_scale, default_duration, codec_delay, codec_private)` を返します。映像トラックの番号 `ordinal` は 0 から始まり、`number` はコンテナ内のトラック番号です。`timestamp_scale` はタイムスタンプ単位あたりのナノ秒で、`default_duration` と `codec_delay` もナノ秒です。
