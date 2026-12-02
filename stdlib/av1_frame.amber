@@ -11,7 +11,6 @@ enum Finish { Flags(Bool, Bool, Bool, Bool, Bool, Bool, Bool) }
 enum Size { Raster(Int, Int, Int, Int, Int, Int) }
 enum Coding { Tools(Int, Int, Bool, Bool, Bool, Bool) }
 enum Mode { Prefix(Bool, Bool, Int, Int, Bool, Bool) }
-enum Layer { Ids(Int, Int) }
 
 private fn invalid() -> Result<Header, Error> effects {}
   decreases 0;
@@ -61,186 +60,45 @@ private fn rendered(data: String, position: Int, width: Int, upscaled: Int, heig
   } };
 }
 
-private fn render(data: String, position: Int, upscaled: Int, height: Int, denom: Int, mode: Mode) -> Result<Header, Error> effects {}
+private fn key_size(data: String, geometry: av1_frame_size.Parsed, mode: Mode) -> Result<Header, Error> effects {}
   decreases 112;
-  requires denom >= 8;
 {
-  let width = (8 * upscaled + denom / 2) / denom;
-  let different = av1_bits.bit(data, position);
-  return if (different < 0 || width < 1) { invalid() }
-  else { if (different == 0) { rendered(data, position + 1, width, upscaled, height, upscaled, height, denom, mode) }
-    else { rendered(data, position + 33, width, upscaled, height, av1_bits.value(data, position + 1, 16) + 1,
-        av1_bits.value(data, position + 17, 16) + 1, denom, mode) } };
-}
-
-private fn superresolution(data: String, position: Int, width: Int, height: Int, enable: Bool, mode: Mode) -> Result<Header, Error> effects {}
-  decreases 113;
-{
-  let used = if (enable) { av1_bits.bit(data, position) } else { 0 };
-  let denom = av1_bits.value(data, position + 1, 3) + 9;
-  return if (used < 0) { invalid() }
-  else { if (used == 0) { render(data, position + (if (enable) { 1 } else { 0 }), width, height, 8, mode) }
-    else { if (denom < 9) { invalid() } else { render(data, position + 4, width, height, denom, mode) } } };
-}
-
-private fn dimensions(data: String, position: Int, size: av1_sequence.Size, override: Bool, enable_superres: Bool, mode: Mode) -> Result<Header, Error> effects {}
-  decreases 115;
-{
-  return match (size) {
-    Dimensions(w, h, wb, hb) => if (!override) { superresolution(data, position, w, h, enable_superres, mode) }
-    else { overridden(data, position + wb + hb, av1_bits.value(data, position, wb) + 1,
-        av1_bits.value(data, position + wb, hb) + 1, w, h, enable_superres, mode) },
+  return match (geometry) {
+    Invalid => invalid(),
+    Dimensions(size, position) => match (size) {
+      Raster(w, h, upscaled, rw, rh, denom) => rendered(data, position, w, upscaled, h, rw, rh, denom, mode),
+    },
   };
 }
 
-private fn overridden(data: String, position: Int, width: Int, height: Int, max_width: Int, max_height: Int, enable_superres: Bool, mode: Mode) -> Result<Header, Error> effects {}
-  decreases 114;
-{
-  return if (width < 1 || height < 1 || width > max_width || height > max_height) { invalid() }
-  else { superresolution(data, position, width, height, enable_superres, mode) };
-}
-
-private fn skips_model(points: String, position: Int, offset: Int, n: Int, tm: Int, sm: Int) -> Int effects {}
-  decreases text.length(points) - offset + 1;
-  requires 0 <= offset && offset <= text.length(points) && tm > 0 && sm > 0;
-{
-  return if (offset == text.length(points)) { position }
-  else { if (offset + 6 > text.length(points)) { -1 }
-    else { skips_model(points, position + removal_width(points, offset, n, tm, sm), offset + 6, n, tm, sm) } };
-}
-
-private fn removal_width(points: String, offset: Int, n: Int, tm: Int, sm: Int) -> Int effects {}
-  decreases 0;
-  requires 0 <= offset && offset + 6 <= text.length(points) && tm > 0 && sm > 0;
-{
-  let id = 256 * text.byte(points, offset) + text.byte(points, offset + 1);
-  return if (text.byte(points, offset + 5) != 0 && (id == 0 || (id / tm % 2 == 1 && id / sm % 2 == 1))) { n } else { 0 };
-}
-
-private fn layer_mask(index: Int) -> Int effects {}
-  decreases 0;
-  requires 0 <= index && index < 8;
-{
-  return text.byte("\x01\x02\x04\x08\x10\x20\x40\x80", index);
-}
-
-private fn model_end(data: String, position: Int, points: String, clock: av1_sequence.Timing, obu_layer: Layer) -> Int effects {}
-  decreases text.length(points) + 4;
-{
-  return match (clock) {
-    None => position,
-    Clock(units, scale, equal, delay, tick, remove, present) => if (delay == 0) { position }
-    else { model_flag(data, position, points, remove, obu_layer) },
-  };
-}
-
-private fn model_flag(data: String, position: Int, points: String, width: Int, obu_layer: Layer) -> Int effects {}
-  decreases text.length(points) + 3;
-{
-  let flag = av1_bits.bit(data, position);
-  return if (flag < 0) { -1 }
-  else { if (flag == 0) { position + 1 }
-    else { match (obu_layer) {
-        Ids(t, s) => if (t < 0 || t > 7 || s < 0 || s > 3 || width < 1 || width > 32) { -1 }
-        else { model_layers(points, position + 1, width, layer_mask(t), 256 * layer_mask(s)) },
-  } } };
-}
-
-private fn model_layers(points: String, position: Int, width: Int, tm: Int, sm: Int) -> Int effects {}
-  decreases text.length(points) + 2;
-{
-  return if (tm < 1 || sm < 1 || text.length(points) == 0) { -1 }
-  else { skips_model(points, position, 0, width, tm, sm) };
-}
-
-private fn tail(data: String, position: Int, size: av1_sequence.Size, points: String, clock: av1_sequence.Timing,
-  obu_layer: Layer, override: Int, hint: Int, mode: Mode, superres: Bool) -> Result<Header, Error> effects {}
-  decreases text.length(points) + 117;
-{
-  let end = model_end(data, position, points, clock, obu_layer);
-  return if (override < 0 || hint < 0 || end < 0 || end > 8 * text.length(data)) { invalid() }
-  else { dimensions(data, end, size, override == 1, superres, mode) };
-}
-
-private fn identifiers(data: String, position: Int, size: av1_sequence.Size, points: String, clock: av1_sequence.Timing,
-  obu_layer: Layer, features: av1_sequence.Features, reduced: Bool, disable: Bool, screen: Bool) -> Result<Header, Error> effects {}
-  decreases text.length(points) + 119;
+private fn key_geometry(data: String, position: Int, size: av1_sequence.Size, features: av1_sequence.Features,
+  reduced: Bool, tools: av1_frame_control.Tools) -> Result<Header, Error> effects {}
+  decreases 116;
 {
   return match (features) {
-    Coding(ids, intra, inter, compound, force_screen, force_mv, order, tools, grain) =>
-    frame_id(data, position, size, points, clock, obu_layer, reduced, disable, screen, intra >= 4, tools >= 4,
-      if (ids < 0) { 0 } else { ids / 8 + ids % 8 + 3 }, order),
+    Coding(ids, intra, inter, compound, screen, mv, order, flags, grain) => match (tools) {
+      Motion(disable, allow_screen, integer, id, override, hint) =>
+      key_size(data, av1_frame_size.read(data, position, size, override, flags >= 4),
+        Mode.Prefix(reduced, disable, id, hint, allow_screen, intra >= 4)),
+    },
   };
-}
-
-private fn frame_id(data: String, position: Int, size: av1_sequence.Size, points: String, clock: av1_sequence.Timing,
-  obu_layer: Layer, reduced: Bool, disable: Bool, screen: Bool, large: Bool, superres: Bool, id_bits: Int, order: Int) -> Result<Header, Error> effects {}
-  decreases text.length(points) + 118;
-{
-  let id = av1_bits.value(data, position, id_bits);
-  let first = position + id_bits;
-  let override = if (reduced) { 0 } else { av1_bits.bit(data, first) };
-  let hint_at = first + (if (reduced) { 0 } else { 1 });
-  let hint = av1_bits.value(data, hint_at, order);
-  return if (id < 0) { invalid() }
-  else { tail(data, hint_at + order, size, points, clock, obu_layer, override, hint,
-      Mode.Prefix(reduced, disable, id, hint, screen, large), superres) };
-}
-
-private fn screen_tools(data: String, position: Int, size: av1_sequence.Size, points: String, clock: av1_sequence.Timing,
-  obu_layer: Layer, features: av1_sequence.Features, reduced: Bool) -> Result<Header, Error> effects {}
-  decreases text.length(points) + 121;
-{
-  let disable = av1_bits.bit(data, position);
-  return match (features) {
-    Coding(ids, intra, inter, compound, force_screen, force_mv, order, tools, grain) =>
-    if (disable < 0) { invalid() }
-    else { screen_mode(data, position + 1, size, points, clock, obu_layer, features, reduced, disable == 1, force_screen, force_mv) },
-  };
-}
-
-private fn screen_mode(data: String, position: Int, size: av1_sequence.Size, points: String, clock: av1_sequence.Timing,
-  obu_layer: Layer, features: av1_sequence.Features, reduced: Bool, disable: Bool, flag: Int, force_mv: Int) -> Result<Header, Error> effects {}
-  decreases text.length(points) + 120;
-{
-  let allow = if (flag == 2) { av1_bits.bit(data, position) } else { flag };
-  let first = position + (if (flag == 2) { 1 } else { 0 });
-  let mv_bits = if (allow == 1 && force_mv == 2) { 1 } else { 0 };
-  return if (allow < 0 || !av1_bits.fits(data, first, mv_bits)) { invalid() }
-  else { identifiers(data, first + mv_bits, size, points, clock, obu_layer, features, reduced, disable, allow == 1) };
-}
-
-private fn presentation_width(clock: av1_sequence.Timing) -> Int effects {}
-  decreases 0;
-{
-  return match (clock) {
-    None => 0,
-    Clock(units, scale, equal, delay, tick, remove, present) => if (equal == 0 && delay > 0) { present } else { 0 },
-  };
-}
-
-private fn shown_key(data: String, size: av1_sequence.Size, points: String, clock: av1_sequence.Timing, features: av1_sequence.Features,
-  obu_layer: Layer, reduced: Bool) -> Result<Header, Error> effects {}
-  decreases text.length(points) + 122;
-{
-  let existing = av1_bits.bit(data, 0);
-  let frame_type = av1_bits.value(data, 1, 2);
-  let show = av1_bits.bit(data, 3);
-  return if (reduced) { screen_tools(data, 0, size, points, clock, obu_layer, features, true) }
-  else { if (existing < 0) { invalid() }
-    else { if (existing == 1) { unsupported() }
-      else { if (frame_type < 0 || show < 0) { invalid() }
-        else { if (frame_type != 0 || show == 0) { unsupported() }
-          else { screen_tools(data, 4 + presentation_width(clock), size, points, clock, obu_layer, features, false) } } } } };
 }
 
 fn key_payload(data: String, sequence: av1_sequence.Header, temporal: Int, spatial: Int) -> Result<Header, Error> effects {}
-  decreases 315;
+  decreases 261;
 {
-  return match (sequence) {
-    Sequence(profile, still, reduced, size, points, clock, features, color) => if (temporal < 0 || temporal > 7 || spatial < 0 || spatial > 3
-      || text.length(points) > 192) { invalid() }
-    else { shown_key(data, size, points, clock, features, Layer.Ids(temporal, spatial), reduced) },
+  return match (av1_frame_control.read(data, sequence, temporal, spatial)) {
+    Err(error) => invalid(),
+    Ok(frame) => match (frame) {
+      ShowExisting(slot, id, position) => unsupported(),
+      Coded(display, tools, refs, position) => match (display) {
+        State(kind, shown, showable, resilient) => if (kind != 0 || !shown) { unsupported() }
+        else { match (sequence) {
+            Sequence(profile, still, reduced, size, points, clock, features, color) =>
+            key_geometry(data, position, size, features, reduced, tools),
+        } },
+      },
+    },
   };
 }
 

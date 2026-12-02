@@ -1448,6 +1448,148 @@ def intra_prediction_tests(command):
     assert hashlib.sha256(b"".join(filtered)).hexdigest() == "8e4218ebbaa5b4f6bfead6cfd25e5c9209e8b5aab7049232019dbff3c2256b8d"
 
 
+def video_header_tests(command):
+    # Low-overhead OBUs from libaom IVF encodes with and without reordered frames.
+    # Expected fields were recorded with FFmpeg trace_headers.
+    counts = [0, 0, 0]
+    for kind in ("closed", "reordered"):
+        data = (fixtures / f"av1-video-{kind}.obu").read_bytes()
+        expected = json.loads((fixtures / f"av1-video-{kind}.json").read_text())
+        width, height = expected["width"], expected["height"]
+        raster = variant("Raster", width, height, width, width, height, 8)
+        records = iter(expected["frames"])
+        position = 0
+        decoder = None
+        while position < len(data):
+            obu, temporal, spatial, first, end, sized = request(command, "obu", data, position)["values"]
+            assert position < first <= end <= len(data) and sized
+            position = end
+            if obu == 1:
+                sequence = data[first:end]
+                decoder, = request(command, "video_start", sequence)["values"]
+                empty_decoder = decoder
+            if obu not in (3, 6):
+                continue
+            record = next(records)
+            payload = data[first:end]
+            result = request(command, "video_header", payload, decoder, temporal, spatial)
+            header, next_decoder = ok(result, "Read")
+            if "existing" in record:
+                counts[2] += 1
+                assert header == variant("Existing", variant("ShowExisting", *record["existing"]), raster)
+                assert next_decoder == decoder
+                continue
+
+            counts[0 if record["display"][1] else 1] += 1
+            assert header["tag"] == "Coded"
+            (control, size, prediction, freeze, layout, quantization,
+             ref_map, quant_at, following) = header["values"]
+            assert size == raster and freeze is record["freeze"]
+            cols, rows, lg_cols, lg_rows, _, _, update, size_bytes, _ = layout["values"]
+            assert [lg_cols, lg_rows, update, size_bytes] == record["layout"]
+            assert (cols, rows) == (1 << lg_cols, 1 << lg_rows)
+            assert [quantization["values"][0], quant_at, following] == record["q"]
+            assert control["tag"] == "Coded"
+            display, tools, refs, geometry_at = control["values"]
+            assert display == variant("State", *record["display"])
+            assert tools == variant("Motion", *record["tools"])
+            assert geometry_at == record["geometry"]
+            if "refs" not in record:
+                assert prediction == variant("Intra", *record["prediction"]) and ref_map == ""
+                assert refs["tag"] == "Intra"
+                refresh, hints = refs["values"]
+                if record["display"][0] == 0:
+                    key_payload = payload
+            else:
+                assert prediction == variant("Inter", *record["prediction"])
+                assert refs["tag"] == "Explicit"
+                primary, refresh, hints, selected, deltas = refs["values"]
+                assert primary == record["primary"] and deltas == ""
+                assert list(binary(selected)) == list(binary(ref_map)) == record["refs"]
+                if kind == "closed" and record["tools"][-1] == 1:
+                    video_reference_syntax_tests(command, payload, decoder, empty_decoder, temporal, spatial, record, raster)
+                    video_frame_id_tests(command, sequence, key_payload, payload, record)
+                    video_hidden_key_tests(command, key_payload, empty_decoder, raster)
+            assert refresh == record["refresh"] and list(binary(hints)) == record["hints"]
+            assert request(command, "video_header", payload[:quant_at // 8],
+                           decoder, temporal, spatial) == refused("Malformed")
+            decoder = next_decoder
+        assert next(records, None) is None
+    assert counts == [38, 2, 2]
+
+
+def video_reference_syntax_tests(command, payload, decoder, empty_decoder, temporal, spatial, record, raster):
+    # The first inter frame references only the initial key frame.
+    bits = "".join(f"{b:08b}" for b in payload[:(record["q"][-1] + 7) // 8])
+    assert record["refs"] == [0] * 7
+    assert bits[record["override_at"]] == bits[record["geometry"]] == bits[record["short_at"]] == "0"
+
+    # Inherit the key frame's raster through found_ref[0], in place of
+    # render_and_frame_size_different. Both flags occupy the same bit.
+    override, geometry = record["override_at"], record["geometry"]
+    inherited = bits[:override] + "1" + bits[override + 1:geometry] + "1" + bits[geometry + 1:]
+    header, _ = ok(request(command, "video_header", video_header_bits(inherited), decoder, temporal, spatial), "Read")
+    assert header["values"][1] == raster
+    assert header["values"][-2:] == record["q"][1:]
+
+    # Signal only LAST and GOLDEN. With equal saved order hints, the
+    # remaining forward references use the highest unused slots first.
+    short = record["short_at"]
+    compact = bits[:short] + "1" + "000000" + bits[short + 22:]
+    header, _ = ok(request(command, "video_header", video_header_bits(compact), decoder, temporal, spatial), "Read")
+    assert list(binary(header["values"][-3])) == [0, 7, 6, 0, 5, 4, 3]
+    assert header["values"][-2:] == [pos - 15 for pos in record["q"][1:]]
+    assert request(command, "video_header", payload, empty_decoder, temporal, spatial) == refused("MissingReference")
+
+
+def video_header_bits(value):
+    return bitstream([(int(value, 2), len(value))])
+
+
+def video_frame_id_tests(command, sequence, key, inter, record):
+    # FFmpeg locates frame_id_numbers_present_flag at bit 49 in the closed
+    # sequence. The minimal widths use two-bit deltas and three-bit IDs.
+    bits = "".join(f"{b:08b}" for b in sequence).rstrip("0")
+    assert bits[49] == "0"
+    sequence = video_header_bits(bits[:49] + "1" + "0000000" + bits[50:])
+    decoder, = request(command, "video_start", sequence)["values"]
+
+    # In this key frame the two forced screen-content choices precede
+    # frame_size_override_flag at offset seven. Save frame ID 7 in all slots.
+    bits = "".join(f"{b:08b}" for b in key[:4])
+    key = video_header_bits(bits[:7] + "111" + bits[7:])
+    _, decoder = ok(request(command, "video_header", key, decoder, 0, 0), "Read")
+
+    bits = "".join(f"{b:08b}" for b in inter[:(record["q"][-1] + 7) // 8])
+    override = record["override_at"]
+    first_ref = record["short_at"] + 1
+    # Frame 0 references frame 7 through a delta of one, across ID wraparound.
+    tail = "".join(bits[p:p + 3] + "00" for p in range(first_ref, first_ref + 21, 3)) + bits[first_ref + 21:]
+    header = bits[:override] + "000" + bits[override:first_ref] + tail
+    parsed, _ = ok(request(command, "video_header", video_header_bits(header), decoder, 0, 0), "Read")
+    assert parsed["values"][-2:] == [bit + 17 for bit in record["q"][1:]]
+    # A mismatched reference ID and a duplicate current ID each reject.
+    delta = first_ref + 6
+    mismatch = header[:delta] + "01" + header[delta + 2:]
+    assert request(command, "video_header", video_header_bits(mismatch), decoder, 0, 0) == refused("MissingReference")
+    duplicate = header[:override] + "111" + header[override + 3:]
+    assert request(command, "video_header", video_header_bits(duplicate), decoder, 0, 0) == refused("Malformed")
+
+
+def video_hidden_key_tests(command, payload, decoder, raster):
+    # A hidden key frame may be shown later. Showing it refreshes all
+    # eight slots and the same hidden key may only be shown once.
+    bits = "".join(f"{b:08b}" for b in payload[:4])
+    assert bits[:4] == "0001"
+    hidden = video_header_bits(bits[:3] + "011" + bits[4:15] + "11111111" + bits[15:])
+    coded, decoder = ok(request(command, "video_header", hidden, decoder, 0, 0), "Read")
+    assert coded["values"][0]["values"][0] == variant("State", 0, False, True, True)
+    frame = b"\x80"
+    shown, decoder = ok(request(command, "video_header", frame, decoder, 0, 0), "Read")
+    assert shown == variant("Existing", variant("ShowExisting", 0, 0, 4), raster)
+    assert request(command, "video_header", frame, decoder, 0, 0) == refused("MissingReference")
+
+
 def inter_prediction_tests(command):
     # AV1 block-inter equations evaluated independently for all four filters,
     # edge extension, scaled strides, small blocks and signed compound samples.
@@ -2135,7 +2277,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_prediction","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_prediction","av1_video_header","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -2357,6 +2499,21 @@ fn filtered_pixels(data: String, mode: Int, w: Int, h: Int, depth: Int, above: S
   return av1_intra_predict.filtered(mode, w, h, depth, above, left, corner);
 }
 
+fn video_start(sequence: String) -> Option<av1_video_header.State> effects {}
+  decreases 8 * text.length(sequence) + 108;
+{
+  return match (av1_sequence.payload(sequence)) {
+    Err(error) => Option::<av1_video_header.State>.None,
+    Ok(header) => Option::<av1_video_header.State>.Some(av1_video_header.start(header)),
+  };
+}
+
+fn video_header(payload: String, decoder: av1_video_header.State, temporal: Int, spatial: Int) -> Result<av1_video_header.Step, av1_video_header.Error> effects {}
+  decreases 262;
+{
+  return av1_video_header.read(decoder, payload, temporal, spatial);
+}
+
 fn inter_prediction(data: String, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int,
   dx: Int, dy: Int, hf: Int, vf: Int, depth: Int, compound: Bool) -> Option<String> effects {} {
   return av1_inter_prediction.predict(data, width, height, av1_inter_prediction.Block.At(x, y, w, h, dx, dy, hf, vf, depth, compound));
@@ -2452,6 +2609,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         intra_prediction_tests(command)
         cfl_tests(command)
         inter_prediction_tests(command)
+        video_header_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

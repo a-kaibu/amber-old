@@ -1,0 +1,122 @@
+module av1_reference_order layer stdlib;
+
+enum Search { LatestBackward, EarliestBackward, LatestForward, Earliest }
+
+private fn at_slot(slot: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= slot && slot < 8;
+{
+  return text.byte("\x01\x02\x04\x08\x10\x20\x40\x80", slot);
+}
+
+private fn latest(candidate: Int, best: Int, mode: Search) -> Bool effects {}
+  decreases 0;
+{
+  return match (mode) {
+    LatestBackward => candidate >= 128 && (best < 0 || candidate >= best),
+    EarliestBackward => candidate >= 128 && (best < 0 || candidate < best),
+    LatestForward => candidate < 128 && (best < 0 || candidate >= best),
+    Earliest => best < 0 || candidate < best,
+  };
+}
+
+private fn select(hints: String, offset: Int, mask: Int, mode: Search, best: Int, best_hint: Int) -> Int effects {}
+  decreases 2 * (8 - offset) + 1;
+  requires 0 <= offset && offset <= 8 && text.length(hints) == 8;
+  ensures result >= -1 && result < 8 || result == best;
+{
+  return if (offset == 8) { best }
+  else { choose(hints, offset, mask, mode, best, best_hint, at_slot(offset), text.byte(hints, offset)) };
+}
+
+private fn choose(hints: String, offset: Int, mask: Int, mode: Search, best: Int, best_hint: Int, flag: Int, hint: Int) -> Int effects {}
+  decreases 2 * (8 - offset);
+  requires 0 <= offset && offset < 8 && text.length(hints) == 8;
+  ensures result >= -1 && result < 8 || result == best;
+{
+  return if (flag > 0 && mask / flag % 2 == 0 && latest(hint, best_hint, mode)) {
+    select(hints, offset + 1, mask, mode, offset, hint)
+  } else { select(hints, offset + 1, mask, mode, best, best_hint) };
+}
+
+private fn set_slot(indices: String, index: Int, value: Int) -> String effects {}
+  decreases 0;
+  requires text.length(indices) == 7 && index >= 0 && index < 7;
+  ensures text.length(result) == 7;
+{
+  return text.slice(indices, 0, index) + bytes.from_byte(value % 256) + text.slice(indices, index + 1, 7);
+}
+
+private fn fill_unused(indices: String, offset: Int, fallback: Int) -> String effects {}
+  decreases 7 - offset;
+  requires text.length(indices) == 7 && offset >= 0 && offset <= 7;
+{
+  return if (offset == 7) { "" }
+  else { bytes.from_byte(if (text.byte(indices, offset) == 8) { fallback % 256 } else { text.byte(indices, offset) })
+    + fill_unused(indices, offset + 1, fallback) };
+}
+
+private fn update_forward(hints: String, indices: String, mask: Int, offset: Int, slot: Int) -> String effects {}
+  decreases 2 * (5 - offset) + 19;
+  requires text.length(hints) == 8 && text.length(indices) == 7 && offset >= 0 && offset < 5;
+{
+  let found = if (slot >= 0 && slot < 7 && text.byte(indices, slot) == 8) {
+    select(hints, 0, mask, Search.LatestForward, -1, -1)
+  } else { -1 };
+  return if (found < 0 || found > 7 || slot < 0 || slot > 6) { forward(hints, indices, mask, offset + 1) }
+  else { forward(hints, set_slot(indices, slot, found), mask + at_slot(found), offset + 1) };
+}
+
+private fn forward(hints: String, indices: String, mask: Int, offset: Int) -> String effects {}
+  decreases 2 * (5 - offset) + 20;
+  requires text.length(hints) == 8 && text.length(indices) == 7 && offset >= 0 && offset <= 5;
+{
+  return if (offset == 5) { fill_unused(indices, 0, select(hints, 0, 0, Search.Earliest, -1, -1)) }
+  else { update_forward(hints, indices, mask, offset, text.byte("\x01\x02\x04\x05\x06", offset)) };
+}
+
+private fn update_backward(hints: String, indices: String, mask: Int, offset: Int, slot: Int) -> String effects {}
+  decreases 2 * (3 - offset) + 31;
+  requires text.length(hints) == 8 && text.length(indices) == 7 && offset >= 0 && offset < 3;
+{
+  let found = select(hints, 0, mask, if (offset == 0) { Search.LatestBackward } else { Search.EarliestBackward }, -1, -1);
+  return if (found < 0 || found > 7 || slot < 0 || slot > 6) { backward(hints, indices, mask, offset + 1) }
+  else { backward(hints, set_slot(indices, slot, found), mask + at_slot(found), offset + 1) };
+}
+
+private fn backward(hints: String, indices: String, mask: Int, offset: Int) -> String effects {}
+  decreases 2 * (3 - offset) + 32;
+  requires text.length(hints) == 8 && text.length(indices) == 7 && offset >= 0 && offset <= 3;
+{
+  return if (offset == 3) { forward(hints, indices, mask, 0) }
+  else { update_backward(hints, indices, mask, offset, text.byte("\x06\x04\x05", offset)) };
+}
+
+private fn shifted(hints: String, offset: Int, current: Int, period: Int) -> String effects {}
+  decreases 8 - offset;
+  requires text.length(hints) == 8 && 0 <= offset && offset <= 8 && 2 <= period && period <= 256;
+  ensures text.length(result) == 8 - offset;
+{
+  return if (offset == 8) { "" }
+  else { bytes.from_byte((128 - period / 2 + ((text.byte(hints, offset) - current + period / 2) % period)) % 256)
+    + shifted(hints, offset + 1, current, period) };
+}
+
+private fn ordered(hints: String, last: Int, golden: Int) -> Option<String> effects {}
+  decreases 39;
+  requires text.length(hints) == 8 && 0 <= last && last < 8 && 0 <= golden && golden < 8;
+{
+  return if (text.byte(hints, last) >= 128 || text.byte(hints, golden) >= 128) { Option::<String>.None }
+  else { Option::<String>.Some(backward(hints,
+        set_slot(set_slot("\x08\x08\x08\x08\x08\x08\x08", 0, last), 3, golden),
+        at_slot(last) + (if (last == golden) { 0 } else { at_slot(golden) }), 0)) };
+}
+
+fn infer(hints: String, bits: Int, current: Int, last: Int, golden: Int) -> Option<String> effects {}
+  decreases 40;
+{
+  let period = if (bits == 8) { 256 } else { if (bits >= 1 && bits < 8) { text.byte("\x02\x04\x08\x10\x20\x40\x80", bits - 1) } else { 0 } };
+  return if (text.length(hints) != 8 || period < 2 || period > 256 || last < 0 || last > 7 || golden < 0 || golden > 7) {
+    Option::<String>.None
+  } else { ordered(shifted(hints, 0, current, period), last, golden) };
+}

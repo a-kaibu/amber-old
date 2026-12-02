@@ -1,0 +1,184 @@
+module av1_reference_state layer stdlib;
+
+enum Slot { Empty(Int), Stored(Int, Int, Int, Bool, av1_frame_size.Size) }
+enum Table { Entries(String) }
+enum Identifiers { Width(Int, Int), Disabled }
+enum Change { Refresh(Int, Slot), Invalidate(Identifiers, Int, String) }
+
+private fn empty_slot(hint: Int) -> String effects {}
+  decreases 1;
+{
+  let zero = byteorder.encode_u32_le(0);
+  let pair = zero + zero;
+  return "\xff" + bytes.from_byte(hint % 256) + "\x00\x00" + pair + pair + pair;
+}
+
+// Eight 28-byte records. The compact table bounds the cost of copying
+// reference metadata into a verified decoder state.
+fn empty() -> Table effects {}
+  decreases 2;
+{
+  let vacant = empty_slot(0);
+  let pair = vacant + vacant;
+  let half = pair + pair;
+  return Table.Entries(half + half);
+}
+
+private fn load_slot(data: String, position: Int, kind: Int) -> Slot effects {}
+  decreases 1;
+  requires 0 <= position && position + 28 <= text.length(data);
+{
+  let hint = text.byte(data, position + 1);
+  return if (kind < 0 || kind > 3) { Slot.Empty(hint) }
+  else { Slot.Stored(kind, byteorder.decode_u32_le_at(data, position + 4), hint, text.byte(data, position + 2) == 1,
+      av1_frame_size.Size.Raster(byteorder.decode_u32_le_at(data, position + 8),
+        byteorder.decode_u32_le_at(data, position + 12), byteorder.decode_u32_le_at(data, position + 16),
+        byteorder.decode_u32_le_at(data, position + 20), byteorder.decode_u32_le_at(data, position + 24),
+        text.byte(data, position + 3))) };
+}
+
+fn lookup(table: Table, index: Int) -> Slot effects {}
+  decreases 2;
+{
+  let position = 28 * index;
+  return match (table) {
+    Entries(data) => if (index < 0 || index >= 8 || position + 28 > text.length(data)) { Slot.Empty(-1) }
+    else { load_slot(data, position, text.byte(data, position)) },
+  };
+}
+
+private fn encode_slot(slot: Slot) -> String effects {}
+  decreases 2;
+{
+  return match (slot) {
+    Empty(hint) => empty_slot(hint),
+    Stored(kind, id, hint, showable, size) => match (size) {
+      Raster(w, h, upscaled, rw, rh, denom) =>
+      bytes.from_byte(kind % 256) + bytes.from_byte(hint % 256) + (if (showable) { "\x01" } else { "\x00" })
+      + bytes.from_byte(denom % 256) + byteorder.encode_u32_le(id % 4294967296)
+      + byteorder.encode_u32_le(w % 4294967296) + byteorder.encode_u32_le(h % 4294967296)
+      + byteorder.encode_u32_le(upscaled % 4294967296) + byteorder.encode_u32_le(rw % 4294967296)
+      + byteorder.encode_u32_le(rh % 4294967296),
+    },
+  };
+}
+
+private fn power(width: Int) -> Int effects {}
+  decreases width;
+  requires width >= 0;
+{
+  return if (width == 0) { 1 } else { 2 * power(width - 1) };
+}
+
+fn identifiers(encoded: Int) -> Option<Identifiers> effects {}
+  decreases 17;
+{
+  let diff = encoded / 8 + 2;
+  let id = diff + encoded % 8 + 1;
+  return if (encoded == -1) { Option::<Identifiers>.Some(Identifiers.Disabled) }
+  else { if (encoded < 0 || id < 3 || id > 16 || diff < 2) { Option::<Identifiers>.None }
+    else { Option::<Identifiers>.Some(Identifiers.Width(power(id), power(diff))) } };
+}
+
+fn advancing(ids: Identifiers, previous: Int, current: Int) -> Bool effects {}
+  decreases 0;
+{
+  return match (ids) {
+    Disabled => true,
+    Width(period, window) => period > 0 && (previous < 0 || (current != previous && (current - previous) % period < period / 2)),
+  };
+}
+
+private fn order_hint(slot: Slot) -> Int effects {}
+  decreases 0;
+{
+  return match (slot) {
+    Empty(hint) => hint,
+    Stored(kind, id, hint, showable, size) => hint,
+  };
+}
+
+private fn collect_hints(table: Table, index: Int) -> String effects {}
+  decreases 10 - index;
+  requires 0 <= index && index <= 8;
+{
+  return if (index == 8) { "" }
+  else { bytes.from_byte(order_hint(lookup(table, index)) % 256) + collect_hints(table, index + 1) };
+}
+
+fn hints(table: Table) -> String effects {}
+  decreases 11;
+{
+  return collect_hints(table, 0);
+}
+
+private fn expire(slot: Slot, ids: Identifiers, current: Int, expected: Int) -> Slot effects {}
+  decreases 0;
+{
+  return match (slot) {
+    Empty(hint) => slot,
+    Stored(kind, id, hint, showable, size) =>
+    if (expected >= 0 && expected != hint) { Slot.Empty(hint) }
+    else { match (ids) {
+        Disabled => slot,
+        Width(period, window) =>
+        if (period <= 0 || (current - id) % period > window) { Slot.Empty(hint) } else { slot },
+    } },
+  };
+}
+
+private fn changed(slot: Slot, index: Int, change: Change) -> Slot effects {}
+  decreases 1;
+  requires 0 <= index && index < 8;
+{
+  let flag = text.byte("\x01\x02\x04\x08\x10\x20\x40\x80", index);
+  return match (change) {
+    Refresh(mask, frame) => if (flag > 0 && mask / flag % 2 == 1) { frame } else { slot },
+    Invalidate(ids, id, observed) =>
+    expire(slot, ids, id, if (text.length(observed) == 8) { text.byte(observed, index) } else { -1 }),
+  };
+}
+
+private fn rewrite(table: Table, change: Change, index: Int) -> String effects {}
+  decreases 11 - index;
+  requires 0 <= index && index <= 8;
+{
+  return if (index == 8) { "" }
+  else { encode_slot(changed(lookup(table, index), index, change)) + rewrite(table, change, index + 1) };
+}
+
+fn apply(table: Table, change: Change) -> Table effects {}
+  decreases 12;
+{
+  return Table.Entries(rewrite(table, change, 0));
+}
+
+private fn check_match(slot: Slot, identifiers: Identifiers, id: Int, distances: String, offset: Int) -> Bool effects {}
+  decreases 1;
+  requires 0 <= offset && offset < 7;
+{
+  let first = 4 * offset;
+  let delta = if (first + 4 <= text.length(distances)) { byteorder.decode_u32_le_at(distances, first) } else { 0 };
+  return match (slot) {
+    Empty(hint) => false,
+    Stored(kind, earlier, hint, showable, size) => match (identifiers) {
+      Disabled => true,
+      Width(period, window) => period > 0 && delta > 0 && delta <= window && (id - delta) % period == earlier,
+    },
+  };
+}
+
+private fn check_map(table: Table, map: String, identifiers: Identifiers, id: Int, distances: String, offset: Int) -> Bool effects {}
+  decreases 10 - offset;
+  requires text.length(map) == 7 && 0 <= offset && offset <= 7;
+{
+  return if (offset == 7) { true }
+  else { check_match(lookup(table, text.byte(map, offset)), identifiers, id, distances, offset)
+    && check_map(table, map, identifiers, id, distances, offset + 1) };
+}
+
+fn valid_map(table: Table, map: String, distances: String, ids: Identifiers, current: Int) -> Bool effects {}
+  decreases 11;
+{
+  return text.length(map) == 7 && check_map(table, map, ids, current, distances, 0);
+}

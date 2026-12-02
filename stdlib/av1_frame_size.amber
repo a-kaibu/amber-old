@@ -1,0 +1,73 @@
+module av1_frame_size layer stdlib;
+
+enum Size { Raster(Int, Int, Int, Int, Int, Int) }
+enum Parsed { Dimensions(Size, Int), Invalid }
+enum Scale { Width(Int, Int, Int), Invalid }
+
+private fn scaled_width(data: String, position: Int, width: Int, enabled: Bool) -> Scale effects {}
+  decreases 35;
+{
+  let used = if (enabled) { av1_bits.bit(data, position) } else { 0 };
+  let coded = if (used == 1) { av1_bits.value(data, position + 1, 3) } else { 0 };
+  return if (used < 0 || coded < 0) { Scale.Invalid }
+  else { if (used == 0) { Scale.Width(width, 8, position + (if (enabled) { 1 } else { 0 })) }
+    else { scaled(width, coded + 9, position + 4) } };
+}
+
+private fn scaled(width: Int, denominator: Int, end: Int) -> Scale effects {}
+  decreases 0;
+  requires denominator > 0;
+{
+  return Scale.Width((8 * width + denominator / 2) / denominator, denominator, end);
+}
+
+private fn render(data: String, height: Int, upscaled: Int, scale: Scale) -> Parsed effects {}
+  decreases 36;
+{
+  return match (scale) {
+    Invalid => Parsed.Invalid,
+    Width(width, denominator, position) => render_size(data, position, width, height, upscaled, denominator),
+  };
+}
+
+private fn render_size(data: String, position: Int, width: Int, height: Int, upscaled: Int, denominator: Int) -> Parsed effects {}
+  decreases 35;
+{
+  let different = av1_bits.bit(data, position);
+  let rw = if (different == 1) { av1_bits.value(data, position + 1, 16) + 1 } else { upscaled };
+  let rh = if (different == 1) { av1_bits.value(data, position + 17, 16) + 1 } else { height };
+  return if (different < 0 || width < 1 || rw < 1 || rh < 1) { Parsed.Invalid }
+  else { Parsed.Dimensions(Size.Raster(width, height, upscaled, rw, rh, denominator),
+      position + (if (different == 1) { 33 } else { 1 })) };
+}
+
+private fn explicit(data: String, position: Int, width: Int, height: Int, max_width: Int, max_height: Int, superres: Bool) -> Parsed effects {}
+  decreases 37;
+{
+  return if (width < 1 || height < 1 || width > max_width || height > max_height) { Parsed.Invalid }
+  else { render(data, height, width, scaled_width(data, position, width, superres)) };
+}
+
+fn read(data: String, position: Int, maximum: av1_sequence.Size, override: Bool, superres: Bool) -> Parsed effects {}
+  decreases 38;
+{
+  return match (maximum) {
+    Dimensions(max_width, max_height, wb, hb) =>
+    if (!override) { explicit(data, position, max_width, max_height, max_width, max_height, superres) }
+    else { explicit(data, position + wb + hb, av1_bits.value(data, position, wb) + 1,
+        av1_bits.value(data, position + wb, hb) + 1, max_width, max_height, superres) },
+  };
+}
+
+fn inherited(data: String, position: Int, reference: Size, superres: Bool) -> Parsed effects {}
+  decreases 36;
+{
+  return match (reference) {
+    Raster(w, h, upscaled, rw, rh, previous_denom) => if (h < 1 || upscaled < 1 || rw < 1 || rh < 1 || !av1_bits.fits(data, position, 0)) { Parsed.Invalid }
+    else { match (scaled_width(data, position, upscaled, superres)) {
+        Invalid => Parsed.Invalid,
+        Width(width, denominator, end) => if (width < 1) { Parsed.Invalid }
+        else { Parsed.Dimensions(Size.Raster(width, h, upscaled, rw, rh, denominator), end) },
+    } },
+  };
+}

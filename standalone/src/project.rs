@@ -539,12 +539,36 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_tile_group");
     }
     if names.contains("av1_frame") {
+        names.insert("av1_frame_control");
+        names.insert("av1_frame_size");
         names.insert("av1_filters");
         names.insert("av1_grain");
         names.insert("av1_quant");
         names.insert("av1_segments");
         names.insert("av1_sequence");
         names.insert("av1_tiles");
+    }
+    if names.contains("av1_video_header") {
+        names.insert("av1_frame_control");
+        names.insert("av1_frame_size");
+        names.insert("av1_quant");
+        names.insert("av1_reference_order");
+        names.insert("av1_reference_state");
+        names.insert("av1_tiles");
+    }
+    if names.contains("av1_reference_state") {
+        names.insert("av1_frame_size");
+        names.insert("byteorder");
+    }
+    if names.contains("av1_reference_order") {
+        names.insert("bytes");
+    }
+    if names.contains("av1_frame_control") {
+        names.insert("av1_sequence");
+        names.insert("byteorder");
+    }
+    if names.contains("av1_frame_size") {
+        names.insert("av1_sequence");
     }
     if names.contains("av1_sequence") {
         names.insert("av1_obu");
@@ -1109,7 +1133,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_filter_intra" => Ok(include_bytes!("../../stdlib/av1_filter_intra.amber").as_slice()),
             "av1_filters" => Ok(include_bytes!("../../stdlib/av1_filters.amber").as_slice()),
             "av1_frame" => Ok(include_bytes!("../../stdlib/av1_frame.amber").as_slice()),
+            "av1_frame_control" => Ok(include_bytes!("../../stdlib/av1_frame_control.amber").as_slice()),
             "av1_frame_filters" => Ok(include_bytes!("../../stdlib/av1_frame_filters.amber").as_slice()),
+            "av1_frame_size" => Ok(include_bytes!("../../stdlib/av1_frame_size.amber").as_slice()),
             "av1_grain" => Ok(include_bytes!("../../stdlib/av1_grain.amber").as_slice()),
             "av1_inter_prediction" => Ok(include_bytes!("../../stdlib/av1_inter_prediction.amber").as_slice()),
             "av1_intra" => Ok(include_bytes!("../../stdlib/av1_intra.amber").as_slice()),
@@ -1133,6 +1159,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_quant_matrix" => Ok(include_bytes!("../../stdlib/av1_quant_matrix.amber").as_slice()),
             "av1_quant_matrix_tables" => Ok(include_bytes!("../../stdlib/av1_quant_matrix_tables.amber").as_slice()),
             "av1_reconstruct" => Ok(include_bytes!("../../stdlib/av1_reconstruct.amber").as_slice()),
+            "av1_reference_order" => Ok(include_bytes!("../../stdlib/av1_reference_order.amber").as_slice()),
+            "av1_reference_state" => Ok(include_bytes!("../../stdlib/av1_reference_state.amber").as_slice()),
             "av1_residual" => Ok(include_bytes!("../../stdlib/av1_residual.amber").as_slice()),
             "av1_residual_tables" => Ok(include_bytes!("../../stdlib/av1_residual_tables.amber").as_slice()),
             "av1_restoration_grid" => Ok(include_bytes!("../../stdlib/av1_restoration_grid.amber").as_slice()),
@@ -1149,6 +1177,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_tile_raster" => Ok(include_bytes!("../../stdlib/av1_tile_raster.amber").as_slice()),
             "av1_tiles" => Ok(include_bytes!("../../stdlib/av1_tiles.amber").as_slice()),
             "av1_transform" => Ok(include_bytes!("../../stdlib/av1_transform.amber").as_slice()),
+            "av1_video_header" => Ok(include_bytes!("../../stdlib/av1_video_header.amber").as_slice()),
             "av1_wiener" => Ok(include_bytes!("../../stdlib/av1_wiener.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),
             "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),

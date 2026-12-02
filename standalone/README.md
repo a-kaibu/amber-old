@@ -539,6 +539,9 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 `stdlib` に `av1_inter_prediction` を指定すると、8・10・12ビットの AV1 参照予測をブロック単位で利用できます。`scale(Axis.Motion(current, reference, origin, motion, subsampled))` は、現在フレームと参照フレームの輝度サイズ、現在のプレーンのサンプル座標、クランプ済みの1/8輝度サンプル単位の動きベクトル成分から、参照座標と間隔を1/1024プレーンサンプル単位で求めます。
 `predict(reference, width, height, Block.At(x, y, w, h, dx, dy, horizontal_filter, vertical_filter, depth, compound))` は、符号なし16ビット LE の参照プレーンから最大128×128のブロックを予測します。フィルターの番号は順に Regular、Smooth、Sharp、Bilinear です。戻り値は符号付き32ビット LE で、`pixels(prediction, depth, blend)` に渡すと、単一参照、2参照の平均、表示順の距離による加重のいずれかで符号なし16ビット LE の画素を得られます。 [AV1 参照予測](https://aomediacodec.github.io/av1-spec/#inter-prediction-process)
 
+
+`stdlib` に `av1_video_header` を指定すると、`start(sequence)` が `av1_sequence.payload` で解析したシーケンスから参照状態を作ります。`read(decoder, payload, temporal, spatial)` はフレーム OBU かフレームヘッダー OBU のペイロードを量子化パラメーターまで読み、`Read(header, next_decoder)` を返します。`header` には表示種別、画像寸法、動き補償とタイルの設定、参照スロット番号、量子化開始と終了のビット位置が含まれます。後続の OBU には `next_decoder` を渡し、シーケンスが変わる場合は `start` で初期化します。表示・非表示・既存参照の再表示を処理し、必要な参照が得られない場合は `MissingReference` を返します。 [AV1 フレームヘッダー構文](https://aomediacodec.github.io/av1-spec/#uncompressed-header-syntax)
+
 `stdlib` に `avif_pixels` を指定すると、`decode_lossless(data, pixel_limit)` が可逆 AVIF のプライマリ画像を `Pixels(width, height, depth, mono, subx, suby, Samples(y, u, v))` として返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 に対応します。各プレーンは行優先の符号なし16ビットリトルエンディアンです。`subx`・`suby` が真の軸ではクロマの寸法を半分に切り上げます。モノクロ画像の `u`・`v` は空です。`pixel_limit` は画像の幅と高さの積に適用し、超過時は `OutputLimit` を返します。
 
 複数タイルのキーフレームを扱います。セグメンテーション、超解像、フィルムグレイン、パレット、イントラブロックコピーを含む入力や、非可逆画像は `Unsupported` を返します。`decode_lossless_mono` は従来どおりモノクロ画像を `Pixels(width, height, depth, samples)` で返します。AV1 の OBU 列は `av1_lossless.decode(data, pixel_limit)` または `av1_lossless_mono.decode(data, pixel_limit)` で直接扱えます。 [AVIF ファイル形式](https://aomediacodec.github.io/av1-avif/) [AV1 タイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)

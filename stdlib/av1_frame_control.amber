@@ -1,0 +1,239 @@
+module av1_frame_control layer stdlib;
+
+enum Error { Malformed }
+enum Frame { ShowExisting(Int, Int, Int), Coded(Display, Tools, References, Int) }
+enum Display { State(Int, Bool, Bool, Bool) }
+enum Tools { Motion(Bool, Bool, Bool, Int, Bool, Int) }
+enum References { Intra(Int, String), Explicit(Int, Int, String, String, String), Short(Int, Int, String, Int, Int, String) }
+enum ReferenceList { Data(String, String, Int), Invalid }
+
+private fn malformed() -> Result<Frame, Error> effects {}
+  decreases 0;
+{
+  return Result::<Frame, Error>.Err(Error.Malformed);
+}
+
+private fn is_intra(kind: Int) -> Bool effects {}
+  decreases 0;
+{
+  return kind == 0 || kind == 2;
+}
+
+private fn read_hints(data: String, position: Int, width: Int, left: Int) -> String effects {}
+  decreases left + 34;
+  requires left >= 0 && width >= 0;
+{
+  return if (left == 0) { "" }
+  else { bytes.from_byte(av1_bits.value(data, position, width) % 256)
+    + read_hints(data, position + width, width, left - 1) };
+}
+
+private fn references(data: String, position: Int, short: Bool, delta: Int, remaining: Int,
+  indices: String, ids: String) -> ReferenceList effects {}
+  decreases remaining + 35;
+  requires remaining >= 0 && delta >= 0;
+{
+  let index_width = if (short) { 0 } else { 3 };
+  let idx = av1_bits.value(data, position, index_width);
+  let id = av1_bits.value(data, position + index_width, delta);
+  return if (remaining == 0) { ReferenceList.Data(indices, ids, position) }
+  else { if (idx < 0 || id < 0) { ReferenceList.Invalid }
+    else { references(data, position + index_width + delta, short, delta, remaining - 1,
+        indices + (if (short) { "" } else { bytes.from_byte(idx % 256) }),
+        ids + (if (delta == 0) { "" } else { byteorder.encode_u32_le((id + 1) % 4294967296) })) } };
+}
+
+private fn inter_references(data: String, position: Int, display: Display, tools: Tools, primary: Int, refresh: Int,
+  hints: String, order: Int, delta: Int) -> Result<Frame, Error> effects {}
+  decreases 43;
+  requires delta >= 0;
+{
+  let short = if (order > 0) { av1_bits.bit(data, position) } else { 0 };
+  let first = position + (if (order > 0) { 1 } else { 0 });
+  let last = if (short == 1) { av1_bits.value(data, first, 3) } else { 0 };
+  let gold = if (short == 1) { av1_bits.value(data, first + 3, 3) } else { 0 };
+  return if (short < 0 || last < 0 || gold < 0) { malformed() }
+  else { match (references(data, first + (if (short == 1) { 6 } else { 0 }), short == 1, delta, 7, "", "")) {
+      Invalid => malformed(),
+      Data(indices, ids, end) => Result::<Frame, Error>.Ok(Frame.Coded(display, tools,
+          if (short == 1) { References.Short(primary, refresh, hints, last, gold, ids) }
+          else { References.Explicit(primary, refresh, hints, indices, ids) }, end)),
+  } };
+}
+
+private fn refresh_state(data: String, position: Int, display: Display, tools: Tools, primary: Int, order: Int, delta: Int) -> Result<Frame, Error> effects {}
+  decreases 46;
+  requires delta >= 0;
+{
+  return match (display) {
+    State(kind, shown, showable, resilient) =>
+    refresh_flags(data, position, display, tools, primary, order, delta, kind == 3 || (kind == 0 && shown), is_intra(kind), resilient),
+  };
+}
+
+private fn refresh_flags(data: String, position: Int, display: Display, tools: Tools, primary: Int, order: Int, delta: Int,
+  all: Bool, intra: Bool, resilient: Bool) -> Result<Frame, Error> effects {}
+  decreases 45;
+  requires delta >= 0;
+{
+  let refresh = if (all) { 255 } else { av1_bits.value(data, position, 8) };
+  let first = position + (if (all) { 0 } else { 8 });
+  let invalidation = resilient && order > 0 && (!intra || refresh != 255);
+  let end = first + (if (invalidation) { 8 * order } else { 0 });
+  let hints = if (order >= 1 && order <= 8 && invalidation) { read_hints(data, first, order, 8) } else { "" };
+  return if (refresh < 0 || !av1_bits.fits(data, end, 0)) { malformed() }
+  else { if (intra) { Result::<Frame, Error>.Ok(Frame.Coded(display, tools, References.Intra(refresh, hints), end)) }
+    else { inter_references(data, end, display, tools, primary, refresh, hints, order, delta) } };
+}
+
+private fn model_layers(points: String, offset: Int, n: Int, tm: Int, sm: Int) -> Int effects {}
+  decreases text.length(points) - offset + 1;
+  requires 0 <= offset && offset <= text.length(points) && tm >= 1 && sm >= 1;
+{
+  return if (offset + 6 > text.length(points)) { 0 }
+  else { modeled_point(points, offset, n, tm, sm) + model_layers(points, offset + 6, n, tm, sm) };
+}
+
+private fn modeled_point(points: String, offset: Int, n: Int, tm: Int, sm: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= offset && offset + 6 <= text.length(points) && tm >= 1 && sm >= 1;
+{
+  let hi = text.byte(points, offset);
+  let lo = text.byte(points, offset + 1);
+  return if (text.byte(points, offset + 5) != 0 && ((hi == 0 && lo == 0) || (lo / tm % 2 != 0 && hi / sm % 2 != 0))) { n }
+  else { 0 };
+}
+
+private fn model_width(points: String, width: Int, temporal: Int, spatial: Int) -> Int effects {}
+  decreases text.length(points) + 2;
+  requires temporal >= 0 && temporal < 8 && spatial >= 0 && spatial < 4;
+{
+  let tm = text.byte("\x01\x02\x04\x08\x10\x20\x40\x80", temporal);
+  let sm = text.byte("\x01\x02\x04\x08", spatial);
+  return if (tm < 1 || sm < 1) { -1 } else { model_layers(points, 0, width, tm, sm) };
+}
+
+private fn model_end(data: String, position: Int, clock: av1_sequence.Timing, points: String, temporal: Int, spatial: Int) -> Int effects {}
+  decreases text.length(points) + 3;
+  requires temporal >= 0 && temporal < 8 && spatial >= 0 && spatial < 4;
+{
+  let flag = av1_bits.bit(data, position);
+  return match (clock) {
+    None => position,
+    Clock(units, scale, equal, model, tick, remove, present) =>
+    if (model == 0) { position }
+    else { if (flag < 0) { -1 }
+      else { position + 1 + (if (flag == 1) { model_width(points, remove, temporal, spatial) } else { 0 }) } },
+  };
+}
+
+private fn read_ids(data: String, position: Int, display: Display, kind: Int, resilient: Bool, reduced: Bool, disable: Bool,
+  screen: Bool, integer: Bool, order: Int, id_width: Int, delta: Int, clock: av1_sequence.Timing, points: String,
+  temporal: Int, spatial: Int) -> Result<Frame, Error> effects {}
+  decreases text.length(points) + 47;
+  requires delta >= 0 && temporal >= 0 && temporal < 8 && spatial >= 0 && spatial < 4;
+{
+  let id = av1_bits.value(data, position, id_width);
+  let first = position + id_width;
+  let explicit_size = !reduced && kind != 3;
+  let override = if (explicit_size) { av1_bits.bit(data, first) } else { if (kind == 3) { 1 } else { 0 } };
+  let hint_at = first + (if (explicit_size) { 1 } else { 0 });
+  let hint = av1_bits.value(data, hint_at, order);
+  let has_primary = !is_intra(kind) && !resilient;
+  let primary = if (has_primary) { av1_bits.value(data, hint_at + order, 3) } else { 7 };
+  let end = model_end(data, hint_at + order + (if (has_primary) { 3 } else { 0 }), clock, points, temporal, spatial);
+  return if (id < 0 || override < 0 || hint < 0 || primary < 0 || end < 0 || !av1_bits.fits(data, end, 0)) { malformed() }
+  else { refresh_state(data, end, display, Tools.Motion(disable, screen, integer || is_intra(kind), id, override == 1, hint), primary, order, delta) };
+}
+
+private fn identifiers(data: String, position: Int, display: Display, flags: av1_sequence.Features, reduced: Bool, disable: Bool,
+  screen: Bool, integer: Bool, clock: av1_sequence.Timing, points: String, temporal: Int, spatial: Int) -> Result<Frame, Error> effects {}
+  decreases text.length(points) + 48;
+  requires temporal >= 0 && temporal < 8 && spatial >= 0 && spatial < 4;
+{
+  return match (display) {
+    State(kind, show, showable, resilient) => match (flags) {
+      Coding(ids, intra, inter, compound, force_screen, force_mv, order, tools, grain) =>
+      read_ids(data, position, display, kind, resilient, reduced, disable, screen, integer, order,
+        if (ids < 0) { 0 } else { ids / 8 + ids % 8 + 3 },
+        if (ids < 0) { 0 } else { ids / 8 + 2 }, clock, points, temporal, spatial),
+    },
+  };
+}
+
+private fn read_tools(data: String, position: Int, display: Display, flags: av1_sequence.Features, reduced: Bool,
+  disable: Int, force_screen: Int, force_mv: Int, clock: av1_sequence.Timing, points: String, temporal: Int,
+  spatial: Int) -> Result<Frame, Error> effects {}
+  decreases text.length(points) + 49;
+  requires temporal >= 0 && temporal < 8 && spatial >= 0 && spatial < 4;
+{
+  let screen = if (force_screen == 2) { av1_bits.bit(data, position) } else { force_screen };
+  let first = position + (if (force_screen == 2) { 1 } else { 0 });
+  let explicit_mv = screen == 1 && force_mv == 2;
+  let integer = if (explicit_mv) { av1_bits.bit(data, first) } else { if (screen == 1) { force_mv } else { 0 } };
+  return if (disable < 0 || screen < 0 || integer < 0) { malformed() }
+  else { identifiers(data, first + (if (explicit_mv) { 1 } else { 0 }), display, flags, reduced, disable == 1,
+      screen == 1, integer == 1, clock, points, temporal, spatial) };
+}
+
+private fn tools_at(data: String, position: Int, display: Display, flags: av1_sequence.Features, reduced: Bool, clock: av1_sequence.Timing,
+  points: String, temporal: Int, spatial: Int) -> Result<Frame, Error> effects {}
+  decreases text.length(points) + 50;
+  requires temporal >= 0 && temporal < 8 && spatial >= 0 && spatial < 4;
+{
+  let disable = av1_bits.bit(data, position);
+  return match (flags) {
+    Coding(ids, intra, inter, compound, force_screen, force_mv, order, tools, grain) =>
+    read_tools(data, position + 1, display, flags, reduced, disable, force_screen, force_mv, clock, points, temporal, spatial),
+  };
+}
+
+private fn presentation(clock: av1_sequence.Timing) -> Int effects {}
+  decreases 0;
+{
+  return match (clock) {
+    None => 0,
+    Clock(units, scale, equal, model, tick, remove, present) => if (model > 0 && equal == 0) { present } else { 0 },
+  };
+}
+
+private fn existing(data: String, id_width: Int, present: Int) -> Result<Frame, Error> effects {}
+  decreases 35;
+{
+  let slot = av1_bits.value(data, 1, 3);
+  let id = av1_bits.value(data, 4 + present, id_width);
+  return if (slot < 0 || id < 0) { malformed() }
+  else { Result::<Frame, Error>.Ok(Frame.ShowExisting(slot, id, 4 + present + id_width)) };
+}
+
+private fn coded(data: String, flags: av1_sequence.Features, clock: av1_sequence.Timing, points: String, temporal: Int, spatial: Int) -> Result<Frame, Error> effects {}
+  decreases text.length(points) + 51;
+  requires temporal >= 0 && temporal < 8 && spatial >= 0 && spatial < 4;
+{
+  let kind = av1_bits.value(data, 1, 2);
+  let shown = av1_bits.bit(data, 3);
+  let position = 4 + (if (shown == 1) { presentation(clock) } else { 0 });
+  let showable = if (shown == 1) { if (kind == 0) { 0 } else { 1 } } else { av1_bits.bit(data, position) };
+  let first = position + (if (shown == 1) { 0 } else { 1 });
+  let implied = kind == 3 || (kind == 0 && shown == 1);
+  let resilient = if (implied) { 1 } else { av1_bits.bit(data, first) };
+  return if (kind < 0 || shown < 0 || showable < 0 || resilient < 0) { malformed() }
+  else { tools_at(data, first + (if (implied) { 0 } else { 1 }), Display.State(kind, shown == 1, showable == 1, resilient == 1),
+      flags, false, clock, points, temporal, spatial) };
+}
+
+fn read(data: String, sequence: av1_sequence.Header, temporal: Int, spatial: Int) -> Result<Frame, Error> effects {}
+  decreases 260;
+{
+  return match (sequence) {
+    Sequence(profile, still, reduced, size, points, clock, features, color) =>
+    if (temporal < 0 || temporal > 7 || spatial < 0 || spatial > 3 || text.length(points) > 192) { malformed() }
+    else { if (reduced) { tools_at(data, 0, Display.State(0, true, false, true), features, true, clock, points, temporal, spatial) }
+      else { match (features) {
+          Coding(ids, intra, inter, compound, force_screen, force_mv, order, tools, grain) =>
+          if (av1_bits.bit(data, 0) < 0) { malformed() }
+          else { if (av1_bits.bit(data, 0) == 1) { existing(data, if (ids < 0) { 0 } else { ids / 8 + ids % 8 + 3 }, presentation(clock)) }
+            else { coded(data, features, clock, points, temporal, spatial) } },
+    } } },
+  };
+}

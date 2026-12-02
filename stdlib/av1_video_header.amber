@@ -1,0 +1,269 @@
+module av1_video_header layer stdlib;
+
+enum Error { Malformed, MissingReference }
+enum State { Stream(av1_sequence.Header, av1_reference_state.Table, Int) }
+enum Step { Read(Header, State) }
+enum Header {
+  Existing(av1_frame_control.Frame, av1_frame_size.Size),
+  Coded(av1_frame_control.Frame, av1_frame_size.Size, Prediction, Bool, av1_tiles.Layout, av1_quant.Parameters, String, Int, Int)
+}
+enum Prediction { Intra(Bool), Inter(Bool, Int, Bool, Bool) }
+enum Context { Frame(av1_frame_control.Frame, State, String, Int) }
+
+fn start(sequence: av1_sequence.Header) -> State effects {}
+  decreases 3;
+{
+  return State.Stream(sequence, av1_reference_state.empty(), -1);
+}
+
+private fn malformed() -> Result<Step, Error> effects {}
+  decreases 0;
+{
+  return Result::<Step, Error>.Err(Error.Malformed);
+}
+
+private fn missing_reference() -> Result<Step, Error> effects {}
+  decreases 0;
+{
+  return Result::<Step, Error>.Err(Error.MissingReference);
+}
+
+private fn replay(frame: av1_frame_control.Frame, decoder: State, slot: av1_reference_state.Slot, id: Int, identified: Bool) -> Result<Step, Error> effects {}
+  decreases 13;
+{
+  return match (slot) {
+    Empty(hint) => missing_reference(),
+    Stored(kind, stored_id, hint, showable, size) => if (!showable || (identified && id != stored_id)) { missing_reference() }
+    else { match (decoder) {
+        Stream(sequence, table, previous) => Result::<Step, Error>.Ok(Step.Read(Header.Existing(frame, size),
+            if (kind == 0) { State.Stream(sequence,
+                av1_reference_state.apply(table, av1_reference_state.Change.Refresh(255,
+                    av1_reference_state.Slot.Stored(kind, stored_id, hint, false, size))), stored_id) }
+            else { decoder })),
+    } },
+  };
+}
+
+private fn finish(data: String, position: Int, layout: av1_tiles.Layout, context: Context, size: av1_frame_size.Size,
+  prediction: Prediction, freeze_cdf: Bool) -> Result<Step, Error> effects {}
+  decreases 41;
+{
+  return match (context) {
+    Frame(control, decoder, map, mask) => match (decoder) {
+      Stream(sequence, table, previous) => match (sequence) {
+        Sequence(profile, still, reduced, maximum, points, clock, features, color) => match (color) {
+          Channels(depth, mono, full, x, y, chroma, p, t, m, separate) => match (av1_quant.read(data, position, mono, separate)) {
+            Invalid => malformed(),
+            Quantized(quantization, end) => recorded(control, decoder, map, mask, size, prediction, freeze_cdf, layout, quantization, position, end),
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn recorded(control: av1_frame_control.Frame, decoder: State, map: String, mask: Int, size: av1_frame_size.Size,
+  prediction: Prediction, freeze_cdf: Bool, layout: av1_tiles.Layout, quantization: av1_quant.Parameters,
+  quantization_start: Int, end: Int) -> Result<Step, Error> effects {}
+  decreases 13;
+{
+  return match (control) {
+    ShowExisting(slot, id, position) => malformed(),
+    Coded(display, tools, refs, geometry_start) => match (display) {
+      State(kind, shown, showable, resilient) => match (tools) {
+        Motion(disable_cdf, screen, integer, id, override, hint) => match (decoder) {
+          Stream(sequence, table, previous) => Result::<Step, Error>.Ok(Step.Read(
+              Header.Coded(control, size, prediction, freeze_cdf, layout, quantization, map, quantization_start, end),
+              State.Stream(sequence, av1_reference_state.apply(table,
+                  av1_reference_state.Change.Refresh(mask, av1_reference_state.Slot.Stored(kind, id, hint, showable, size))), id))),
+        },
+      },
+    },
+  };
+}
+
+private fn layout(data: String, position: Int, context: Context, size: av1_frame_size.Size, prediction: Prediction,
+  large: Bool, disable_cdf: Bool) -> Result<Step, Error> effects {}
+  decreases 110;
+{
+  let freeze = if (disable_cdf) { 1 } else { av1_bits.bit(data, position) };
+  let first = position + (if (disable_cdf) { 0 } else { 1 });
+  return if (freeze < 0) { malformed() }
+  else { match (size) {
+      Raster(w, h, upscaled, rw, rh, denom) => match (av1_tiles.read(data, first, w, h, large)) {
+        Invalid => malformed(),
+        Tiles(grid, end) => finish(data, end, grid, context, size, prediction, freeze == 1),
+      },
+  } };
+}
+
+private fn inter_motion(data: String, position: Int, context: Context, size: av1_frame_size.Size, large: Bool, disable_cdf: Bool,
+  high: Bool, frame_mvs: Bool) -> Result<Step, Error> effects {}
+  decreases 111;
+{
+  let switchable_filter = av1_bits.bit(data, position);
+  let filter = if (switchable_filter == 1) { 4 } else { av1_bits.value(data, position + 1, 2) };
+  let next = position + (if (switchable_filter == 1) { 1 } else { 3 });
+  let switchable_motion = av1_bits.bit(data, next);
+  let reuse_mvs = if (frame_mvs) { av1_bits.bit(data, next + 1) } else { 0 };
+  return if (switchable_filter < 0 || filter < 0 || switchable_motion < 0 || reuse_mvs < 0) { malformed() }
+  else { layout(data, next + (if (frame_mvs) { 2 } else { 1 }), context, size,
+      Prediction.Inter(high, filter, switchable_motion == 1, reuse_mvs == 1), large, disable_cdf) };
+}
+
+private fn prediction(data: String, position: Int, context: Context, size: av1_frame_size.Size, intra: Bool, screen: Bool,
+  integer: Bool, large: Bool, disable_cdf: Bool, frame_mvs: Bool) -> Result<Step, Error> effects {}
+  decreases 112;
+{
+  return if (intra) { match (size) {
+      Raster(w, h, upscaled, rw, rh, denom) => intra_prediction(data, position, context, size, large, disable_cdf, screen && w == upscaled),
+  } }
+  else { if (integer) { inter_motion(data, position, context, size, large, disable_cdf, false, frame_mvs) }
+    else { if (av1_bits.bit(data, position) < 0) { malformed() }
+      else { inter_motion(data, position + 1, context, size, large, disable_cdf, av1_bits.bit(data, position) == 1, frame_mvs) } } };
+}
+
+private fn intra_prediction(data: String, position: Int, context: Context, size: av1_frame_size.Size, large: Bool,
+  disable_cdf: Bool, allow_copy: Bool) -> Result<Step, Error> effects {}
+  decreases 111;
+{
+  let copy = if (allow_copy) { av1_bits.bit(data, position) } else { 0 };
+  return if (copy < 0) { malformed() }
+  else { layout(data, position + (if (allow_copy) { 1 } else { 0 }), context, size, Prediction.Intra(copy == 1), large, disable_cdf) };
+}
+
+private fn reference_size(data: String, position: Int, table: av1_reference_state.Table, map: String, offset: Int,
+  maximum: av1_sequence.Size, superres: Bool) -> av1_frame_size.Parsed effects {}
+  decreases 2 * (7 - offset) + 39;
+  requires text.length(map) == 7 && 0 <= offset && offset <= 7;
+{
+  return if (offset == 7) { av1_frame_size.read(data, position, maximum, true, superres) }
+  else { chosen_size(data, position, table, map, offset, maximum, superres, av1_bits.bit(data, position)) };
+}
+
+private fn chosen_size(data: String, position: Int, table: av1_reference_state.Table, map: String, offset: Int,
+  maximum: av1_sequence.Size, superres: Bool, found: Int) -> av1_frame_size.Parsed effects {}
+  decreases 2 * (7 - offset) + 38;
+  requires text.length(map) == 7 && 0 <= offset && offset < 7;
+{
+  return if (found < 0) { av1_frame_size.Parsed.Invalid }
+  else { if (found == 0) { reference_size(data, position + 1, table, map, offset + 1, maximum, superres) }
+    else { match (av1_reference_state.lookup(table, text.byte(map, offset))) {
+        Empty(hint) => av1_frame_size.Parsed.Invalid,
+        Stored(kind, id, hint, showable, size) => av1_frame_size.inherited(data, position + 1, size, superres),
+  } } };
+}
+
+private fn geometry(data: String, position: Int, context: Context, decoder: State, map: String, display: av1_frame_control.Display,
+  tools: av1_frame_control.Tools) -> Result<Step, Error> effects {}
+  decreases 114;
+{
+  return match (decoder) {
+    Stream(sequence, table, previous) => match (sequence) {
+      Sequence(profile, still, reduced, maximum, points, clock, features, color) => match (features) {
+        Coding(ids, intra, inter, compound, screen, mv, order, flags, grain) => match (display) {
+          State(kind, shown, showable, resilient) => match (tools) {
+            Motion(disable, allow_screen, integer, id, override, hint) =>
+            raster(data, context,
+              if (override && !resilient && text.length(map) == 7) {
+                reference_size(data, position, table, map, 0, maximum, flags >= 4)
+              } else { av1_frame_size.read(data, position, maximum, override, flags >= 4) },
+              kind == 0 || kind == 2, allow_screen, integer, intra >= 4, disable || reduced, !resilient && compound % 2 == 1),
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn raster(data: String, context: Context, geometry: av1_frame_size.Parsed, intra: Bool, screen: Bool, integer: Bool,
+  large: Bool, disable_cdf: Bool, frame_mvs: Bool) -> Result<Step, Error> effects {}
+  decreases 113;
+{
+  return match (geometry) {
+    Invalid => malformed(),
+    Dimensions(size, end) => prediction(data, end, context, size, intra, screen, integer, large, disable_cdf, frame_mvs),
+  };
+}
+
+private fn resolved(data: String, control: av1_frame_control.Frame, decoder: State, mask: Int, map: String, distances: String,
+  ids: av1_reference_state.Identifiers) -> Result<Step, Error> effects {}
+  decreases 115;
+{
+  return match (control) {
+    ShowExisting(slot, id, position) => malformed(),
+    Coded(display, tools, refs, position) => match (tools) {
+      Motion(disable, screen, integer, id, override, hint) => match (decoder) {
+        Stream(sequence, table, previous) =>
+        if (text.length(map) != 0 && !av1_reference_state.valid_map(table, map, distances, ids, id)) { missing_reference() }
+        else { geometry(data, position, Context.Frame(control, decoder, map, mask), decoder, map, display, tools) },
+      },
+    },
+  };
+}
+
+private fn references(data: String, control: av1_frame_control.Frame, sequence: av1_sequence.Header, table: av1_reference_state.Table,
+  previous: Int, ids: av1_reference_state.Identifiers, id: Int, bits: Int, hint: Int, refs: av1_frame_control.References) -> Result<Step, Error> effects {}
+  decreases 117;
+{
+  return match (refs) {
+    Intra(mask, observed) => resolved(data, control,
+      State.Stream(sequence, av1_reference_state.apply(table, av1_reference_state.Change.Invalidate(ids, id, observed)), previous), mask, "", "", ids),
+    Explicit(primary, mask, observed, map, delta) => resolved(data, control,
+      State.Stream(sequence, av1_reference_state.apply(table, av1_reference_state.Change.Invalidate(ids, id, observed)), previous), mask, map, delta, ids),
+    Short(primary, mask, observed, last, gold, delta) => inferred(data, control, sequence,
+      av1_reference_state.apply(table, av1_reference_state.Change.Invalidate(ids, id, observed)),
+      previous, ids, bits, hint, last, gold, mask, delta),
+  };
+}
+
+private fn inferred(data: String, control: av1_frame_control.Frame, sequence: av1_sequence.Header, table: av1_reference_state.Table,
+  previous: Int, ids: av1_reference_state.Identifiers, bits: Int, hint: Int, last: Int, gold: Int, mask: Int, delta: String) -> Result<Step, Error> effects {}
+  decreases 116;
+{
+  return match (av1_reference_order.infer(av1_reference_state.hints(table), bits, hint, last, gold)) {
+    None => malformed(),
+    Some(map) => resolved(data, control, State.Stream(sequence, table, previous), mask, map, delta, ids),
+  };
+}
+
+private fn planned(data: String, decoder: State, control: av1_frame_control.Frame,
+  identifiers: Option<av1_reference_state.Identifiers>, order_bits: Int) -> Result<Step, Error> effects {}
+  decreases 118;
+{
+  return match (identifiers) {
+    None => malformed(),
+    Some(ids) => match (decoder) {
+      Stream(sequence, table, previous) => match (control) {
+        ShowExisting(slot, id, position) =>
+        replay(control, decoder, av1_reference_state.lookup(table, slot), id, ids != av1_reference_state.Identifiers.Disabled),
+        Coded(display, tools, refs, position) => match (display) {
+          State(kind, shown, showable, resilient) => match (tools) {
+            Motion(disable, screen, integer, id, override, hint) =>
+            if (kind == 0 && shown) {
+              references(data, control, sequence, av1_reference_state.empty(), previous, ids, id, order_bits, hint, refs)
+            } else { if (!av1_reference_state.advancing(ids, previous, id)) { malformed() }
+              else { references(data, control, sequence, table, previous, ids, id, order_bits, hint, refs) } },
+          },
+        },
+      },
+    },
+  };
+}
+
+// Read a frame or frame-header OBU payload through its quantization fields.
+fn read(decoder: State, data: String, temporal: Int, spatial: Int) -> Result<Step, Error> effects {}
+  decreases 261;
+{
+  return match (decoder) {
+    Stream(sequence, table, previous) => match (sequence) {
+      Sequence(profile, still, reduced, maximum, points, clock, features, color) => match (features) {
+        Coding(encoded, intra, inter, compound, screen, mv, order, flags, grain) =>
+        match (av1_frame_control.read(data, sequence, temporal, spatial)) {
+          Err(error) => malformed(),
+          Ok(control) => planned(data, decoder, control, av1_reference_state.identifiers(encoded), order),
+        },
+      },
+    },
+  };
+}
