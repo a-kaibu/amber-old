@@ -1,0 +1,230 @@
+module av1_color_block layer stdlib;
+
+enum Surface { Plane(av1_coeff_context.Context, av1_pixel_plane.Plane) }
+enum Surfaces { Planes(Surface, Surface, Surface) }
+enum Cursor { Ready(av1_entropy.Decoder, av1_coeff_stream.Models, Surfaces), Invalid }
+enum Coding { Mode(Int, Int, Int, Int, Int, Int, Int, Bool, Bool, Bool) }
+enum Tools { Settings(Int, Bool, Bool, Bool, Bool, Bool) }
+enum Texture { Mode(Int, Int, Int, Int, Bool, Bool, Bool, Int, Int, Int, Int, Int) }
+enum Prediction { Ready(String), Invalid }
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn select(surfaces: Surfaces, plane: Int) -> Surface effects {}
+  decreases 0;
+{
+  return match (surfaces) {
+    Planes(y, u, v) => if (plane == 0) { y } else { if (plane == 1) { u } else { v } },
+  };
+}
+
+private fn replace(surfaces: Surfaces, plane: Int, surface: Surface) -> Surfaces effects {}
+  decreases 0;
+{
+  return match (surfaces) {
+    Planes(y, u, v) => if (plane == 0) { Surfaces.Planes(surface, u, v) }
+    else { if (plane == 1) { Surfaces.Planes(y, surface, v) } else { Surfaces.Planes(y, u, surface) } },
+  };
+}
+
+private fn cfl(raster: av1_pixel_plane.Plane, base: String, x: Int, y: Int, sx: Int, sy: Int, end_x: Int, end_y: Int,
+  alpha: Int, depth: Int) -> Prediction effects {}
+  decreases 4103;
+{
+  let left = product(x, sx);
+  let top = product(y, sy);
+  return match (raster) {
+    Invalid => Prediction.Invalid,
+    Stored(w, h, data) => match_cfl(raster, base, left, top, sx, sy,
+      minimum(4 * sx, minimum(w, end_x) - left), minimum(4 * sy, minimum(h, end_y) - top), alpha, depth),
+  };
+}
+
+private fn match_cfl(luma: av1_pixel_plane.Plane, base: String, x: Int, y: Int, sx: Int, sy: Int, w: Int, h: Int, alpha: Int, depth: Int) -> Prediction effects {}
+  decreases 4102;
+{
+  return if (w < 1 || h < 1 || w > 8 || h > 8) { Prediction.Invalid }
+  else { match (av1_pixel_plane.window(luma, x, y, w, h)) {
+      Invalid => Prediction.Invalid,
+      Pixels(samples) => cfl_prediction(av1_cfl.predict(samples, base, w, h, 4, 4, sx == 2, sy == 2, alpha, depth)),
+  } };
+}
+
+private fn cfl_prediction(prediction: av1_cfl.Block) -> Prediction effects {}
+  decreases 0;
+{
+  return match (prediction) {
+    Invalid => Prediction.Invalid,
+    Prediction(w, h, pixels) => Prediction.Ready(pixels),
+  };
+}
+
+private fn refine(base: av1_intra_predict.Block, luma: Surface, x: Int, y: Int, texture: Texture) -> Prediction effects {}
+  decreases 4104;
+{
+  return match (base) {
+    Invalid => Prediction.Invalid,
+    Prediction(w, h, data) => match (texture) {
+      Mode(depth, mode, delta, filter, smooth, edges, update, alpha, sx, sy, end_x, end_y) => if (mode != 13) { Prediction.Ready(data) }
+      else { match (luma) {
+          Plane(context, raster) => cfl(raster, data, x, y, sx, sy, end_x, end_y, alpha, depth),
+      } },
+    },
+  };
+}
+
+private fn predict(plane: av1_pixel_plane.Plane, luma: Surface, x: Int, y: Int, texture: Texture) -> Prediction effects {}
+  decreases 4105;
+{
+  return match (texture) {
+    Mode(depth, mode, delta, filter, smooth, edges, update, alpha, sx, sy, end_x, end_y) => match (
+      av1_pixel_plane.edges(plane, x, y, 4, 4, av1_pixel_plane.available(plane, x + 4, y - 1),
+        av1_pixel_plane.available(plane, x - 1, y + 4))) {
+      Invalid => Prediction.Invalid,
+      Samples(top, left, corner) => refine(if (filter >= 0) { av1_intra_predict.filtered(filter, 4, 4, depth, top, left, corner) }
+        else { av1_intra_predict.predict(if (mode == 13) { 0 } else { mode }, if (mode == 13) { 0 } else { delta },
+            4, 4, depth, top, left, corner, edges, smooth) }, luma, x, y, texture),
+    },
+  };
+}
+
+private fn residual(block: av1_dequant.Block, kind: Int, depth: Int) -> av1_inverse.Block effects {}
+  decreases 322;
+{
+  return match (block) {
+    Invalid => av1_inverse.Block.Invalid,
+    Raster(w, h, data) => av1_inverse.apply(data, 0, kind, depth, true),
+  };
+}
+
+private fn reconstruct(prediction: Prediction, coeffs: String, kind: Int, depth: Int) -> av1_reconstruct.Block effects {}
+  decreases 4102;
+{
+  return match (prediction) {
+    Invalid => av1_reconstruct.Block.Invalid,
+    Ready(data) => av1_reconstruct.compose(data, residual(av1_dequant.apply(coeffs, 0, kind, depth, 0, 0, 0, ""), kind, depth), depth),
+  };
+}
+
+private fn complete(plane: av1_pixel_plane.Plane, decoder: av1_entropy.Decoder, models: av1_coeff_stream.Models, surfaces: Surfaces,
+  location: Int, context: av1_coeff_context.Context) -> Cursor effects {}
+  decreases 1;
+{
+  return match (plane) {
+    Invalid => Cursor.Invalid,
+    Stored(w, h, data) => Cursor.Ready(decoder, models, replace(surfaces, location, Surface.Plane(context, plane))),
+  };
+}
+
+private fn store(step: av1_coeff_stream.Step, raster: av1_pixel_plane.Plane, surfaces: Surfaces, location: Int, x: Int, y: Int, texture: Texture) -> Cursor effects {}
+  decreases 4106;
+{
+  return match (step) {
+    Invalid => Cursor.Invalid,
+    Decoded(kind, count, coeffs, decoder, tables, context) => match (texture) {
+      Mode(depth, mode, delta, filter, smooth, edges, update, alpha, sx, sy, end_x, end_y) =>
+      complete(av1_pixel_plane.record(raster, x, y,
+          reconstruct(predict(raster, select(surfaces, 0), x, y, texture), coeffs, kind, depth)),
+        decoder, tables, surfaces, location, context),
+    },
+  };
+}
+
+private fn transform(input: Cursor, plane: Int, x: Int, y: Int, whole: Bool, skip: Bool, texture: Texture) -> Cursor effects {}
+  decreases 4215;
+{
+  return match (input) {
+    Invalid => Cursor.Invalid,
+    Ready(decoder, models, surfaces) => match (select(surfaces, plane)) {
+      Plane(context, raster) => match (raster) {
+        Invalid => Cursor.Invalid,
+        Stored(w, h, data) => if (x < 0 || y < 0) { Cursor.Invalid }
+        else { if (4 * x >= w || 4 * y >= h) { input }
+          else { match (texture) {
+              Mode(depth, mode, delta, filter, smooth, edges, update, alpha, sx, sy, end_x, end_y) =>
+              store(av1_coeff_stream.read(decoder, 0, 0,
+                  if (plane == 0) { av1_coeff_stream.Syntax.Luma(mode, filter, false) } else { av1_coeff_stream.Syntax.Chroma(0) },
+                  skip, models, context, x, y, whole, update), raster, surfaces, plane, 4 * x, 4 * y, texture),
+        } } },
+      },
+    },
+  };
+}
+
+private fn transforms(input: Cursor, plane: Int, x: Int, y: Int, width: Int, index: Int, count: Int, whole: Bool, skip: Bool, texture: Texture) -> Cursor effects {}
+  decreases count + 4215;
+  requires count >= 0 && width > 0;
+{
+  return if (count == 0) { input }
+  else { transforms(transform(input, plane, x + index % width, y + index / width, whole, skip, texture),
+      plane, x, y, width, index + 1, count - 1, whole, skip, texture) };
+}
+
+private fn region(input: Cursor, plane: Int, x: Int, y: Int, w: Int, h: Int, skip: Bool, texture: Texture) -> Cursor effects {}
+  decreases 4473;
+{
+  let count = product(w, h);
+  return if (w < 1 || h < 1 || w > 16 || h > 16 || count < 1 || count > 256) { Cursor.Invalid }
+  else { transforms(input, plane, x, y, w, 0, count, w == 1 && h == 1, skip, texture) };
+}
+
+private fn chunk(input: Cursor, x: Int, y: Int, w: Int, h: Int, coding: Coding, tools: Tools) -> Cursor effects {}
+  decreases 4475;
+{
+  return match (coding) {
+    Mode(my, dy, uv, du, alpha_u, alpha_v, filter, skip, y_smooth, uv_smooth) => match (tools) {
+      Settings(depth, mono, subx, suby, edges, update) => finish_chunk(
+        region(input, 0, x, y, w, h, skip, Texture.Mode(depth, my, dy, filter, y_smooth, edges, update, 0, 1, 1, 0, 0)),
+        av1_chroma_layout.block(x, y, w, h, mono, subx, suby), coding, tools, 4 * (x + w), 4 * (y + h)),
+    },
+  };
+}
+
+private fn finish_chunk(input: Cursor, shape: av1_chroma_layout.Block, coding: Coding, tools: Tools, end_x: Int, end_y: Int) -> Cursor effects {}
+  decreases 4474;
+{
+  return match (shape) {
+    Invalid => Cursor.Invalid,
+    None => input,
+    Region(x, y, w, h) => match (coding) {
+      Mode(my, dy, uv, du, alpha_u, alpha_v, filter, skip, y_smooth, uv_smooth) => match (tools) {
+        Settings(depth, mono, subx, suby, edges, update) => region(
+          region(input, 1, x, y, w, h, skip, Texture.Mode(depth, uv, du, -1, uv_smooth, edges, update, alpha_u,
+              if (subx) { 2 } else { 1 }, if (suby) { 2 } else { 1 }, end_x, end_y)),
+          2, x, y, w, h, skip, Texture.Mode(depth, uv, du, -1, uv_smooth, edges, update, alpha_v,
+            if (subx) { 2 } else { 1 }, if (suby) { 2 } else { 1 }, end_x, end_y)),
+      },
+    },
+  };
+}
+
+// Visit Y, U, and V transforms for each 64x64 chunk before the next chunk.
+private fn chunks(input: Cursor, x: Int, y: Int, width: Int, height: Int, across: Int, index: Int, count: Int, coding: Coding, tools: Tools) -> Cursor effects {}
+  decreases count + 4475;
+  requires count >= 0 && across > 0;
+{
+  let dx = 16 * (index % across);
+  let dy = 16 * (index / across);
+  return if (count == 0) { input }
+  else { chunks(chunk(input, x + dx, y + dy, minimum(16, width - dx), minimum(16, height - dy), coding, tools),
+      x, y, width, height, across, index + 1, count - 1, coding, tools) };
+}
+
+fn read(input: Cursor, x: Int, y: Int, w: Int, h: Int, coding: Coding, tools: Tools) -> Cursor effects {}
+  decreases 4481;
+{
+  let across = (w + 15) / 16;
+  let count = product(across, (h + 15) / 16);
+  return if (w < 1 || h < 1 || w > 32 || h > 32 || count < 1 || count > 4 || across < 1) { Cursor.Invalid }
+  else { chunks(input, x, y, w, h, across, 0, count, coding, tools) };
+}

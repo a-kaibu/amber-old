@@ -1,0 +1,552 @@
+module av1_lossless layer stdlib;
+
+enum Frame { Pixels(Int, Int, Int, Bool, Bool, Bool, Planes), Invalid, Unsupported, OutputLimit }
+enum Walk { Advanced(av1_color_block.Cursor, Modes, String, String, String), Invalid, Unsupported }
+enum Tools { Settings(Int, Bool, Bool, Bool, Bool, Bool, Bool, Bool) }
+enum Modes { Strips(String, String, String, String, String) }
+enum Planes { Samples(String, String, String) }
+enum Bands { Rows(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band) }
+enum Layout { Grid(Int, Int, Int) }
+enum Setup { Tiles(av1_picture.Picture, Grid, Tools, Int), Invalid, Unsupported, OutputLimit }
+enum Grid { Bounds(Int, Int, Int, Int, String, String) }
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+  ensures result == (if (a < b) { a } else { b });
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn repeat(count: Int, value: String) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { value }
+    else { repeat(count / 2, value) + repeat(count - count / 2, value) } };
+}
+
+private fn smooth(mode: Int) -> Bool effects {}
+  decreases 0;
+{
+  return mode >= 9 && mode <= 11;
+}
+
+private fn paint(data: String, first: Int, count: Int, value: String) -> String effects {}
+  decreases 33;
+{
+  let length = minimum(count, text.length(data) - first);
+  return if (first < 0 || length < 1 || length > 32 || first + length > text.length(data)) { "" }
+  else { text.slice(data, 0, first) + repeat(length, value) + text.slice(data, first + length, text.length(data)) };
+}
+
+private fn run(cursor: av1_blocks.Cursor, decoded: av1_color_block.Cursor, modes: Modes, tools: Tools,
+  origin_x: Int, origin_y: Int, remaining: Int) -> Walk effects {}
+  decreases 5 * remaining + 6000;
+  requires remaining >= 0 && origin_x >= 0 && origin_y >= 0;
+{
+  return match (decoded) {
+    Invalid => Walk.Invalid,
+    Ready(decoder, models, surfaces) => match (av1_blocks.next(cursor, decoder)) {
+      Invalid => Walk.Invalid,
+      End(above, left, partition) => Walk.Advanced(decoded, modes, above, left, partition),
+      Block(x, y, w, h, next, tail) => if (remaining == 0) { Walk.Invalid }
+      else { decode_block(tail, av1_color_block.Cursor.Ready(next, models, surfaces), modes, tools,
+          origin_x + x, origin_y + y, w, h, origin_x, origin_y, remaining) },
+    },
+  };
+}
+
+private fn decode_block(tail: av1_blocks.Cursor, decoded: av1_color_block.Cursor, modes: Modes, tools: Tools, x: Int, y: Int,
+  w: Int, h: Int, origin_x: Int, origin_y: Int, remaining: Int) -> Walk effects {}
+  decreases 5 * remaining + 5999;
+  requires remaining >= 1 && origin_x >= 0 && origin_y >= 0;
+{
+  return match (modes) {
+    Strips(model, above, left, uv_above, uv_left) => if (x < 0 || y < 0 || x >= text.length(above) || y >= text.length(left)) { Walk.Invalid }
+    else { match (tools) {
+        Settings(depth, mono, subx, suby, edges, filter, screen, update) => entropy_block(tail, decoded, modes, tools,
+          x, y, w, h, origin_x, origin_y, remaining, text.byte(above, x), text.byte(left, y),
+          av1_chroma_layout.block(x, y, w, h, mono, subx, suby)),
+    } },
+  };
+}
+
+private fn block_shape(w: Int, h: Int, uv: av1_chroma_layout.Block) -> av1_intra.Block effects {}
+  decreases 0;
+{
+  return match (uv) {
+    Region(x, y, cw, ch) => av1_intra.Block.Shape(w, h, true, cw == 1 && ch == 1),
+    None => av1_intra.Block.Shape(w, h, false, false),
+    Invalid => av1_intra.Block.Shape(0, 0, false, false),
+  };
+}
+
+private fn smooth_at(strip: String, where: Int) -> Bool effects {}
+  decreases 1;
+{
+  return where >= 0 && where < text.length(strip) && smooth(text.byte(strip, where));
+}
+
+private fn uv_smooth(modes: Modes, uv: av1_chroma_layout.Block) -> Bool effects {}
+  decreases 2;
+{
+  return match (uv) {
+    Region(x, y, cw, ch) => match (modes) {
+      Strips(model, above, left, uv_above, uv_left) => smooth_at(uv_above, x) || smooth_at(uv_left, y),
+    },
+    None => false,
+    Invalid => false,
+  };
+}
+
+private fn entropy_block(tail: av1_blocks.Cursor, decoded: av1_color_block.Cursor, modes: Modes, tools: Tools, x: Int, y: Int, w: Int, h: Int,
+  origin_x: Int, origin_y: Int, remaining: Int, top: Int, side: Int, uv: av1_chroma_layout.Block) -> Walk effects {}
+  decreases 5 * remaining + 5998;
+  requires remaining >= 1 && origin_x >= 0 && origin_y >= 0;
+{
+  return match (decoded) {
+    Invalid => Walk.Invalid,
+    Ready(decoder, coeff_models, surfaces) => match (modes) {
+      Strips(model, above, left, uv_above, uv_left) => match (tools) {
+        Settings(depth, mono, subx, suby, edges, filter, screen, update) => match (
+          av1_intra.read(decoder, model, block_shape(w, h, uv),
+            av1_intra.Neighbors.Context(top / 16 + side / 16, top % 16, side % 16, 0),
+            av1_intra.Tools.Settings(screen, filter, -1), update)) {
+          Invalid => Walk.Invalid,
+          Unsupported => Walk.Unsupported,
+          Mode(skip, cdef, prediction, next, tables) => match (prediction) {
+            Planes(my, dy, mu, du, alpha_u, alpha_v, pick) => run_block(tail, av1_color_block.Cursor.Ready(next, coeff_models, surfaces),
+              Modes.Strips(tables, above, left, uv_above, uv_left), tools, x, y, w, h, origin_x, origin_y, remaining, uv,
+              av1_color_block.Coding.Mode(my, dy, mu, du, alpha_u, alpha_v, pick, skip,
+                smooth(top % 16) || smooth(side % 16), uv_smooth(modes, uv))),
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn paint_modes(modes: Modes, x: Int, y: Int, w: Int, h: Int, coding: av1_color_block.Coding, uv: av1_chroma_layout.Block) -> Modes effects {}
+  decreases 35;
+{
+  return match (modes) {
+    Strips(model, above, left, uv_above, uv_left) => match (coding) {
+      Mode(my, dy, mu, du, alpha_u, alpha_v, pick, skip, ys, us) => match (uv) {
+        Region(cx, cy, cw, ch) => Modes.Strips(model,
+          paint(above, x, w, bytes.from_byte((my + (if (skip) { 16 } else { 0 })) % 256)),
+          paint(left, y, h, bytes.from_byte((my + (if (skip) { 16 } else { 0 })) % 256)),
+          paint(uv_above, cx, cw, bytes.from_byte(mu % 256)), paint(uv_left, cy, ch, bytes.from_byte(mu % 256))),
+        None => Modes.Strips(model,
+          paint(above, x, w, bytes.from_byte((my + (if (skip) { 16 } else { 0 })) % 256)),
+          paint(left, y, h, bytes.from_byte((my + (if (skip) { 16 } else { 0 })) % 256)), uv_above, uv_left),
+        Invalid => modes,
+      },
+    },
+  };
+}
+
+private fn run_block(tail: av1_blocks.Cursor, decoded: av1_color_block.Cursor, modes: Modes, tools: Tools, x: Int, y: Int,
+  w: Int, h: Int, origin_x: Int, origin_y: Int, remaining: Int, uv: av1_chroma_layout.Block, coding: av1_color_block.Coding) -> Walk effects {}
+  decreases 5 * remaining + 5997;
+  requires remaining >= 1 && origin_x >= 0 && origin_y >= 0;
+{
+  return match (tools) {
+    Settings(depth, mono, subx, suby, edges, filter, screen, update) =>
+    run(tail, av1_color_block.read(decoded, x, y, w, h, coding, av1_color_block.Tools.Settings(depth, mono, subx, suby, edges, update)),
+      paint_modes(modes, x, y, w, h, coding, uv), tools, origin_x, origin_y, remaining - 1),
+  };
+}
+
+private fn superblocks(layout: Layout, partition: av1_partition_context.Context, decoded: av1_color_block.Cursor, modes: Modes, tools: Tools,
+  index: Int, remaining: Int) -> Walk effects {}
+  decreases 3 * remaining + 20000;
+  requires index >= 0 && remaining >= 0;
+{
+  return if (remaining == 0) { Walk.Advanced(decoded, modes, "", "", "") }
+  else { match (layout) {
+      Grid(size, across, rows) => if (size < 1 || across < 1 || rows < 1) { Walk.Invalid }
+      else { superblock(layout, partition, decoded, modes, tools, index, remaining, size, rows, mult(size, index % across),
+          mult(size, index / across)) },
+  } };
+}
+
+private fn superblock(layout: Layout, partition: av1_partition_context.Context, decoded: av1_color_block.Cursor, modes: Modes, tools: Tools,
+  index: Int, remaining: Int, size: Int, rows: Int, x: Int, y: Int) -> Walk effects {}
+  decreases 3 * remaining + 19999;
+  requires index >= 0 && remaining >= 1;
+{
+  return if (x < 0 || y < 0 || y >= rows) { Walk.Invalid }
+  else { match (tools) {
+      Settings(depth, mono, subx, suby, edges, filter, screen, update) => advance(
+        run(av1_partition_context.cursor(partition, size, x, y, rows, update), decoded, modes, tools, x, y, 1024),
+        layout, partition, tools, index, remaining, size, x),
+  } };
+}
+
+private fn advance(step: Walk, layout: Layout, partition: av1_partition_context.Context, tools: Tools,
+  index: Int, remaining: Int, size: Int, x: Int) -> Walk effects {}
+  decreases 3 * remaining + 19998;
+  requires index >= 0 && remaining >= 1;
+{
+  return match (step) {
+    Invalid => Walk.Invalid,
+    Unsupported => Walk.Unsupported,
+    Advanced(decoded, modes, above, left, table) =>
+    superblocks(layout, av1_partition_context.update(partition, size, x, above, left, table), decoded, modes, tools,
+      index + 1, remaining - 1),
+  };
+}
+
+private fn crop(surface: av1_color_block.Surface, w: Int, h: Int) -> av1_pixel_plane.Output effects {}
+  decreases 131076;
+{
+  return if (w < 0 || h < 0 || w > 65536 || h > 65536) { av1_pixel_plane.Output.Invalid }
+  else { match (surface) { Plane(context, pixels) => av1_pixel_plane.crop(pixels, w, h), } };
+}
+
+private fn cut(surface: av1_color_block.Surface, w: Int, h: Int, mono: Bool) -> av1_pixel_plane.Output effects {}
+  decreases 131077;
+{
+  return if (mono) { av1_pixel_plane.Output.Pixels("") } else { crop(surface, w, h) };
+}
+
+private fn chroma_size(width: Int, subsampled: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (subsampled) { (width + 1) / 2 } else { width };
+}
+
+private fn pixels(y: av1_pixel_plane.Output, u: av1_pixel_plane.Output, v: av1_pixel_plane.Output,
+  w: Int, h: Int, depth: Int, mono: Bool, subx: Bool, suby: Bool) -> Frame effects {}
+  decreases 0;
+{
+  return match (y) {
+    Invalid => Frame.Invalid,
+    Pixels(py) => match (u) {
+      Invalid => Frame.Invalid,
+      Pixels(pu) => match (v) {
+        Invalid => Frame.Invalid,
+        Pixels(pv) => Frame.Pixels(w, h, depth, mono, subx, suby, Planes.Samples(py, pu, pv)),
+      },
+    },
+  };
+}
+
+private fn frame(surfaces: av1_color_block.Surfaces, tools: Tools, w: Int, h: Int) -> Frame effects {}
+  decreases 131078;
+{
+  return match (surfaces) {
+    Planes(y, u, v) => match (tools) {
+      Settings(depth, mono, subx, suby, edges, filter, screen, update) => pixels(crop(y, w, h),
+        cut(u, chroma_size(w, subx), chroma_size(h, suby), mono), cut(v, chroma_size(w, subx), chroma_size(h, suby), mono),
+        w, h, depth, mono, subx, suby),
+    },
+  };
+}
+
+private fn finish_picture(step: Walk, tools: Tools, w: Int, h: Int, limit: Int) -> Frame effects {}
+  decreases 8 * limit + 131080;
+  requires limit >= 0;
+{
+  return match (step) {
+    Invalid => Frame.Invalid,
+    Unsupported => Frame.Unsupported,
+    Advanced(decoded, modes, above, left, table) => match (decoded) {
+      Invalid => Frame.Invalid,
+      Ready(decoder, models, surfaces) => if (w < 1 || h < 1 || w > 65536 || h > 65536 || !av1_entropy.finish_within(decoder, limit)) { Frame.Invalid }
+      else { frame(surfaces, tools, w, h) },
+    },
+  };
+}
+
+// AV1 frame dimensions use up to 16 bits. The grid permits one sample per position
+// and at most 1024 by 1024 superblocks.
+private fn prepare_tile(data: String, w: Int, h: Int, tools: Tools, size: Int) -> Walk effects {}
+  decreases 4300000002;
+{
+  let cols = 2 * ((w + 7) / 8);
+  let rows = 2 * ((h + 7) / 8);
+  return if ((size != 16 && size != 32) || cols < 1 || rows < 1 || cols > 16384 || rows > 16384) { Walk.Invalid }
+  else { prepare_grid(data, tools, size, cols, rows, (cols + size - 1) / size, (rows + size - 1) / size) };
+}
+
+private fn prepare_grid(data: String, tools: Tools, size: Int, cols: Int, rows: Int, across: Int, down: Int) -> Walk effects {}
+  decreases 4300000001;
+{
+  let area = mult(4 * cols, 4 * rows);
+  let count = mult(across, down);
+  return if (cols < 1 || rows < 1 || cols > 16384 || rows > 16384 || area < 1 || area > 4294967296
+    || count < 1 || count > 1048576) { Walk.Invalid }
+  else { start_grid(data, tools, size, cols, rows, across, count, area) };
+}
+
+private fn start_grid(data: String, tools: Tools, size: Int, cols: Int, rows: Int, across: Int, count: Int, area: Int) -> Walk effects {}
+  decreases area + 3 * count + 40000;
+  requires cols >= 1 && cols <= 16384 && rows >= 1 && rows <= 16384 && count >= 1 && area >= 1;
+{
+  return match (tools) {
+    Settings(depth, mono, subx, suby, edges, filter, screen, update) =>
+    start_planes(data, tools, size, cols, rows, across, count, area,
+      if (mono) { 0 } else { chroma_size(cols, subx) }, if (mono) { 0 } else { chroma_size(rows, suby) }),
+  };
+}
+
+private fn surface(cols: Int, rows: Int, area: Int) -> av1_color_block.Surface effects {}
+  decreases area + 16386;
+  requires area >= 0;
+{
+  return av1_color_block.Surface.Plane(av1_coeff_context.open(cols, rows), av1_pixel_plane.open(4 * cols, 4 * rows, area));
+}
+
+private fn start_planes(data: String, tools: Tools, size: Int, cols: Int, rows: Int, across: Int, count: Int, area: Int,
+  cw: Int, ch: Int) -> Walk effects {}
+  decreases area + 3 * count + 39999;
+  requires cols >= 1 && cols <= 16384 && rows >= 1 && rows <= 16384 && count >= 1 && area >= 1;
+{
+  let uv = surface(cw, ch, area);
+  return superblocks(Layout.Grid(size, across, rows), av1_partition_context.defaults(cols),
+    av1_color_block.Cursor.Ready(av1_entropy.open(data), av1_coeff_stream.defaults(0), av1_color_block.Surfaces.Planes(surface(cols, rows, area), uv, uv)),
+    Modes.Strips(av1_intra.defaults(), repeat(cols, "\x00"), repeat(rows, "\x00"),
+      repeat(if (cw >= 0 && cw <= 16384) { cw } else { 0 }, "\x00"), repeat(if (ch >= 0 && ch <= 16384) { ch } else { 0 }, "\x00")), tools, 0, count);
+}
+
+
+private fn tile_layout(picture: av1_picture.Picture, w: Int, h: Int, tools: Tools, size: Int, layout: av1_tiles.Layout) -> Setup effects {}
+  decreases 1;
+{
+  return match (layout) {
+    Grid(cols, rows, cb, rb, xs, ys, context, width, uniform) => if (cols < 1 || rows < 1 || cols > 64 || rows > 64
+      || text.length(xs) != 2 * (cols + 1) || text.length(ys) != 2 * (rows + 1)) { Setup.Invalid }
+    else { Setup.Tiles(picture, Grid.Bounds(w, h, cols, rows, xs, ys), tools, size) },
+  };
+}
+
+private fn assembled(grid: Grid, tools: Tools, packed: Planes) -> Frame effects {}
+  decreases 1;
+{
+  return match (grid) {
+    Bounds(w, h, cols, rows, xs, ys) => match (tools) {
+      Settings(depth, mono, subx, suby, edges, filter, screen, update) => match (packed) {
+        Samples(y, u, v) => if (text.length(y) != 2 * mult(w, h) || text.length(u) != text.length(v)
+          || text.length(u) != (if (mono) { 0 } else { 2 * mult(chroma_size(w, subx), chroma_size(h, suby)) })) { Frame.Invalid }
+        else { Frame.Pixels(w, h, depth, mono, subx, suby, packed) },
+      },
+    },
+  };
+}
+
+private fn tiles(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int,
+  ordinal: Int, remaining: Int, band: Bands, packed: Planes) -> Frame effects {}
+  decreases 8 * text.length(data) + 6 * remaining + 4300200000;
+  requires ordinal >= 0 && remaining >= 0;
+{
+  return if (remaining == 0) { assembled(grid, tools, packed) }
+  else { match (grid) {
+      Bounds(w, h, cols, rows, xs, ys) => if (cols < 1 || rows < 1) { Frame.Invalid }
+      else { tile_cell(data, picture, grid, tools, size, ordinal, remaining, band, packed, ordinal % cols, ordinal / cols, cols, w, h, xs, ys) },
+  } };
+}
+
+private fn tile_cell(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, ordinal: Int, remaining: Int,
+  band: Bands, packed: Planes, col: Int, row: Int, cols: Int, w: Int, h: Int, xs: String, ys: String) -> Frame effects {}
+  decreases 8 * text.length(data) + 6 * remaining + 4300199999;
+  requires ordinal >= 0 && remaining >= 1;
+{
+  return if (col < 0 || row < 0 || 2 * col + 4 > text.length(xs) || 2 * row + 4 > text.length(ys)) { Frame.Invalid }
+  else { piece(data, picture, grid, tools, size, ordinal, remaining, band, packed, col == cols - 1, w,
+      minimum(w, 4 * byteorder.decode_u16_be_at(xs, 2 * col + 2)) - 4 * byteorder.decode_u16_be_at(xs, 2 * col),
+      minimum(h, 4 * byteorder.decode_u16_be_at(ys, 2 * row + 2)) - 4 * byteorder.decode_u16_be_at(ys, 2 * row)) };
+}
+
+private fn piece(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, ordinal: Int, remaining: Int,
+  band: Bands, packed: Planes, last: Bool, width: Int, w: Int, h: Int) -> Frame effects {}
+  decreases 8 * text.length(data) + 6 * remaining + 4300199998;
+  requires ordinal >= 0 && remaining >= 1;
+{
+  return if (w < 1 || h < 1 || w > 65536 || h > 65536) { Frame.Invalid }
+  else { match (av1_picture.tile(data, picture, ordinal, text.length(data))) {
+      Err(error) => match (error) {
+        Missing => Frame.Invalid,
+        Malformed => Frame.Invalid,
+        OutputLimit => Frame.OutputLimit,
+      },
+      Ok(section) => match (section) {
+        Tile(bytes) => tile_pixels(finish_picture(prepare_tile(bytes, w, h, tools, size), tools, w, h, text.length(data)),
+          data, picture, grid, tools, size, ordinal, remaining, band, packed, last, width, w, h),
+      },
+  } };
+}
+
+private fn tile_pixels(frame: Frame, data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, ordinal: Int,
+  remaining: Int, band: Bands, packed: Planes, last: Bool, width: Int, w: Int, h: Int) -> Frame effects {}
+  decreases 8 * text.length(data) + 6 * remaining + 4300199997;
+  requires ordinal >= 0 && remaining >= 1;
+{
+  return match (frame) {
+    Invalid => Frame.Invalid,
+    Unsupported => Frame.Unsupported,
+    OutputLimit => Frame.OutputLimit,
+    Pixels(tw, th, depth, mono, subx, suby, bytes) => if (tw != w || th != h) { Frame.Invalid }
+    else { continue_row(data, picture, grid, tools, size, ordinal, remaining, add_bands(band, bytes, mono, subx, suby, tw, th), packed, last, width) },
+  };
+}
+
+private fn empty_bands() -> Bands effects {}
+  decreases 0;
+{
+  return Bands.Rows(av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty);
+}
+
+private fn add_bands(band: Bands, pixels: Planes, mono: Bool, subx: Bool, suby: Bool, w: Int, h: Int) -> Bands effects {}
+  decreases 131074;
+{
+  return match (band) {
+    Rows(y, u, v) => match (pixels) {
+      Samples(py, pu, pv) => Bands.Rows(av1_tile_raster.append(y, py, w, h),
+        if (mono) { u } else { av1_tile_raster.append(u, pu, chroma_size(w, subx), chroma_size(h, suby)) },
+        if (mono) { v } else { av1_tile_raster.append(v, pv, chroma_size(w, subx), chroma_size(h, suby)) }),
+    },
+  };
+}
+
+private fn close_band(band: av1_tile_raster.Band, width: Int, optional: Bool) -> av1_pixel_plane.Output effects {}
+  decreases 0;
+{
+  return match (band) {
+    Empty => if (optional) { av1_pixel_plane.Output.Pixels("") } else { av1_pixel_plane.Output.Invalid },
+    Invalid => av1_pixel_plane.Output.Invalid,
+    Pixels(w, h, bytes) => if (w == width) { av1_pixel_plane.Output.Pixels(bytes) } else { av1_pixel_plane.Output.Invalid },
+  };
+}
+
+private fn continue_row(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, ordinal: Int, remaining: Int,
+  band: Bands, packed: Planes, last: Bool, width: Int) -> Frame effects {}
+  decreases 8 * text.length(data) + 6 * remaining + 4300199996;
+  requires ordinal >= 0 && remaining >= 1;
+{
+  return if (!last) { tiles(data, picture, grid, tools, size, ordinal + 1, remaining - 1, band, packed) }
+  else { match (band) {
+      Rows(y, u, v) => match (tools) {
+        Settings(depth, mono, subx, suby, edges, filter, screen, update) => flush_row(data, picture, grid, tools, size, ordinal, remaining, packed,
+          close_band(y, width, false), close_band(u, chroma_size(width, subx), mono), close_band(v, chroma_size(width, subx), mono)),
+      },
+  } };
+}
+
+private fn flush_row(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, ordinal: Int, remaining: Int,
+  packed: Planes, y: av1_pixel_plane.Output, u: av1_pixel_plane.Output, v: av1_pixel_plane.Output) -> Frame effects {}
+  decreases 8 * text.length(data) + 6 * remaining + 4300199995;
+  requires ordinal >= 0 && remaining >= 1;
+{
+  return match (packed) {
+    Samples(py, pu, pv) => match (y) {
+      Invalid => Frame.Invalid,
+      Pixels(by) => match (u) {
+        Invalid => Frame.Invalid,
+        Pixels(bu) => match (v) {
+          Invalid => Frame.Invalid,
+          Pixels(bv) => tiles(data, picture, grid, tools, size, ordinal + 1, remaining - 1, empty_bands(), Planes.Samples(py + by, pu + bu, pv + bv)),
+        },
+      },
+    },
+  };
+}
+
+private fn start(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, cols: Int, rows: Int, count: Int) -> Frame effects {}
+  decreases 8 * text.length(data) + 4300224577;
+{
+  return if (cols < 1 || rows < 1 || count < 1 || count > 4096) { Frame.Invalid }
+  else { tiles(data, picture, grid, tools, size, 0, count, empty_bands(), Planes.Samples("", "", "")) };
+}
+
+private fn settings(data: String, picture: av1_picture.Picture, sequence: av1_sequence.Header, header: av1_frame.Header, limit: Int, mono_only: Bool) -> Setup effects {}
+  decreases 8 * text.length(data) + 301;
+{
+  return match (sequence) {
+    Sequence(profile, still, reduced, dims, points, clock, features, color) => match (features) {
+      Coding(ids, intra, inter, compound, force_screen, motion, order, flags, grain) => match (color) {
+        Channels(depth, mono, full, subx, suby, chroma, p, t, m, separate) => match (header) {
+          Key(size, coding, layout, position) => match (size) {
+            Raster(w, h, upscaled, rw, rh, denom) => match (coding) {
+              Tools(id, hint, disable, end_update, screen, intrabc) => if ((mono_only && !mono) || intrabc || denom != 8 || upscaled != w) { Setup.Unsupported }
+              else { if (w < 1 || h < 1) { Setup.Invalid }
+                else { if (mult(w, h) > limit) { Setup.OutputLimit }
+                  else { tile_layout(picture, w, h, Tools.Settings(depth, mono, subx, suby, intra % 2 == 1, intra / 2 % 2 == 1, screen, !disable), if (intra >= 4) { 32 } else { 16 }, layout) } } },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn lossless(data: String, picture: av1_picture.Picture, q: av1_frame.Quantized, sequence: av1_sequence.Header, limit: Int, mono_only: Bool) -> Setup effects {}
+  decreases 8 * text.length(data) + 302;
+{
+  return match (q) {
+    Key(header, quantizer, segmentation, all_lossless) => match (segmentation) {
+      Coding(map, block, flags, coded_lossless, end) => match (map) {
+        Features(features, last, pre) => Setup.Unsupported,
+        Disabled => if (!coded_lossless || !all_lossless) { Setup.Unsupported }
+        else { settings(data, picture, sequence, header, limit, mono_only) },
+      },
+    },
+  };
+}
+
+private fn picture_settings(data: String, picture: av1_picture.Picture, sequence: av1_sequence.Header, limit: Int, mono_only: Bool) -> Setup effects {}
+  decreases 8 * text.length(data) + 303;
+{
+  return match (picture) {
+    Key(complete, count, directory) => if (count < 1 || count > 4096) { Setup.Unsupported }
+    else { match (complete) {
+        Key(q, deblock, cdef, restoration, transform, grain, position) => match (grain) {
+          None => lossless(data, picture, q, sequence, limit, mono_only),
+          Model(seed, curves, taps, u, v, overlap, clip) => Setup.Unsupported,
+        },
+    } },
+  };
+}
+
+private fn configure(data: String, pixel_limit: Int, mono_only: Bool) -> Setup effects {}
+  decreases 8 * text.length(data) + 8210;
+{
+  return if (pixel_limit < 0) { Setup.Invalid }
+  else { match (av1_picture.open(data)) {
+      Err(error) => match (error) {
+        Missing => Setup.Invalid,
+        Malformed => Setup.Invalid,
+        Unsupported => Setup.Unsupported,
+      },
+      Ok(picture) => match (av1_sequence.read(data)) {
+        Err(reason) => Setup.Invalid,
+        Ok(sequence) => picture_settings(data, picture, sequence, pixel_limit, mono_only),
+      },
+  } };
+}
+
+private fn decode_frame(data: String, pixel_limit: Int, mono_only: Bool) -> Frame effects {}
+{
+  return match (configure(data, pixel_limit, mono_only)) {
+    Invalid => Frame.Invalid,
+    Unsupported => Frame.Unsupported,
+    OutputLimit => Frame.OutputLimit,
+    Tiles(picture, grid, tools, size) => match (grid) { Bounds(w, h, cols, rows, xs, ys) => start(data, picture, grid, tools, size, cols, rows, mult(cols, rows)), },
+  };
+}
+
+fn decode(data: String, pixel_limit: Int) -> Frame effects {}
+{
+  return decode_frame(data, pixel_limit, false);
+}
+
+fn decode_mono(data: String, pixel_limit: Int) -> Frame effects {}
+{
+  return decode_frame(data, pixel_limit, true);
+}

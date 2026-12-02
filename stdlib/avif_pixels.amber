@@ -1,22 +1,38 @@
 module avif_pixels layer stdlib;
 
-fn decode_lossless_mono(data: String, pixel_limit: Int) -> av1_lossless_mono.Frame effects {}
+private fn decode_image(data: String, pixel_limit: Int, mono_only: Bool) -> av1_lossless.Frame effects {}
 {
-  return if (pixel_limit < 0) { av1_lossless_mono.Frame.Invalid }
+  return if (pixel_limit < 0) { av1_lossless.Frame.Invalid }
   else { match (avif.primary(data, text.length(data))) {
       Err(error) => match (error) {
-        Malformed => av1_lossless_mono.Frame.Invalid,
-        Unsupported => av1_lossless_mono.Frame.Unsupported,
-        OutputLimit => av1_lossless_mono.Frame.OutputLimit,
+        Malformed => av1_lossless.Frame.Invalid,
+        Unsupported => av1_lossless.Frame.Unsupported,
+        OutputLimit => av1_lossless.Frame.OutputLimit,
       },
       Ok(image) => match (image) {
-        Coded(item, width, height, config, raw) => match (av1_lossless_mono.decode(raw, pixel_limit)) {
-          Invalid => av1_lossless_mono.Frame.Invalid,
-          Unsupported => av1_lossless_mono.Frame.Unsupported,
-          OutputLimit => av1_lossless_mono.Frame.OutputLimit,
-          Pixels(w, h, depth, samples) => if (w != width || h != height) { av1_lossless_mono.Frame.Invalid }
-          else { av1_lossless_mono.Frame.Pixels(w, h, depth, samples) },
-        },
+        Coded(item, width, height, config, raw) => dimensions(
+          if (mono_only) { av1_lossless.decode_mono(raw, pixel_limit) } else { av1_lossless.decode(raw, pixel_limit) }, width, height),
       },
   } };
+}
+
+private fn dimensions(frame: av1_lossless.Frame, expected_width: Int, expected_height: Int) -> av1_lossless.Frame effects {}
+{
+  return match (frame) {
+    Invalid => frame,
+    Unsupported => frame,
+    OutputLimit => frame,
+    Pixels(width, height, depth, mono, subx, suby, planes) =>
+    if (width != expected_width || height != expected_height) { av1_lossless.Frame.Invalid } else { frame },
+  };
+}
+
+fn decode_lossless(data: String, pixel_limit: Int) -> av1_lossless.Frame effects {}
+{
+  return decode_image(data, pixel_limit, false);
+}
+
+fn decode_lossless_mono(data: String, pixel_limit: Int) -> av1_lossless_mono.Frame effects {}
+{
+  return av1_lossless_mono.from_frame(decode_image(data, pixel_limit, true));
 }

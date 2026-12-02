@@ -20,14 +20,23 @@ fn defaults() -> String effects {}
   + "\x41\xa3\x58\xe7\x80\x00\x00\x00";
 }
 
+fn block_shape(index: Int) -> Size effects {}
+  decreases 0;
+{
+  let pairs = "\x01\x01\x01\x02\x02\x01\x02\x02\x02\x04\x04\x02\x04\x04\x04\x08\x08\x04\x08\x08\x08\x10\x10\x08\x10\x10\x10\x20\x20\x10\x20\x20\x01\x04\x04\x01\x02\x08\x08\x02\x04\x10\x10\x04";
+  return if (index < 0 || index >= 22) { Size.Invalid }
+  else { Size.Dimensions(index, text.byte(pairs, 2 * index), text.byte(pairs, 2 * index + 1)) };
+}
+
 private fn block_id(width: Int, height: Int, index: Int) -> Int effects {}
   decreases 22 - index;
   requires 0 <= index && index <= 22;
 {
-  let pairs = "\x01\x01\x01\x02\x02\x01\x02\x02\x02\x04\x04\x02\x04\x04\x04\x08\x08\x04\x08\x08\x08\x10\x10\x08\x10\x10\x10\x20\x20\x10\x20\x20\x01\x04\x04\x01\x02\x08\x08\x02\x04\x10\x10\x04";
   return if (index == 22) { -1 }
-  else { if (text.byte(pairs, 2 * index) == width && text.byte(pairs, 2 * index + 1) == height) { index }
-    else { block_id(width, height, index + 1) } };
+  else { match (block_shape(index)) {
+      Invalid => -1,
+      Dimensions(id, w, h) => if (w == width && h == height) { id } else { block_id(width, height, index + 1) },
+  } };
 }
 
 fn block(width: Int, height: Int) -> Int effects {}

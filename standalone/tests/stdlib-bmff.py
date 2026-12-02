@@ -1282,6 +1282,46 @@ def lossless_image_tests(command):
     assert request(command, "lossless_image", color, 768) == "Unsupported"
 
 
+def lossless_color_tests(command):
+    # Lossless libaom still images generated from independent raw YUV planes.
+    cases = (
+        ("color420-multitile-lossless.avif", 129, 131, 8, True, True),
+        ("color422-lossless.avif", 19, 15, 8, True, False),
+        ("color420-10-lossless.avif", 19, 19, 10, True, True),
+        ("color444-12-lossless.avif", 17, 15, 12, False, False),
+    )
+    patterns = (
+        lambda x, y: 53 + 7 * x + 23 * y + 5 * x * y % 19,
+        lambda x, y: 41 + 17 * x + 11 * y + 3 * x * y % 23,
+        lambda x, y: 71 + 11 * x + 19 * y + 7 * x * y % 29,
+    )
+    for name, w, h, depth, subx, suby in cases:
+        data = (fixtures / name).read_bytes()
+        result = request(command, "lossless_color", data, w * h)
+        assert isinstance(result, dict) and result["tag"] == "Pixels", (name, result)
+        assert result["values"][:6] == [w, h, depth, False, subx, suby]
+        planes = result["values"][6]
+        assert planes["tag"] == "Samples"
+        cw, ch = (w + subx) // (1 + subx), (h + suby) // (1 + suby)
+        for plane, (pw, ph), sample in zip(planes["values"], ((w, h), (cw, ch), (cw, ch)), patterns, strict=True):
+            expected = sample_bytes((sample(x, y) * (depth - 7) + 5 * x * y) % (1 << depth)
+                                    for y in range(ph) for x in range(pw))
+            assert binary(plane) == expected, name
+        assert request(command, "lossless_color", data, w * h - 1) == "OutputLimit"
+        assert request(command, "lossless_color", data[:-1], w * h) == "Invalid"
+        assert request(command, "lossless_image", data, 0) == "Unsupported"
+
+    mono = (fixtures / "mono-lossless.avif").read_bytes()
+    result = request(command, "lossless_color", mono, 256)
+    assert result["tag"] == "Pixels"
+    assert result["values"][:6] == [16, 16, 8, True, True, True]
+    assert list(map(binary, result["values"][6]["values"])) == [
+        sample_bytes((37 + 11 * x + 17 * y) % 256 for y in range(16) for x in range(16)), b"", b"",
+    ]
+    lossy = (fixtures / "testsrc.avif").read_bytes()
+    assert request(command, "lossless_color", lossy, 768) == "Unsupported"
+
+
 def intra_prediction_tests(command):
     above = {"bytes": sample_bytes(19 + 11 * i for i in range(13)).hex()}
     left = {"bytes": sample_bytes(187 - 7 * i for i in range(10)).hex()}
@@ -1750,6 +1790,10 @@ fn lossless_image(data: String, limit: Int) -> av1_lossless_mono.Frame effects {
   return avif_pixels.decode_lossless_mono(data, limit);
 }
 
+fn lossless_color(data: String, limit: Int) -> av1_lossless.Frame effects {} {
+  return avif_pixels.decode_lossless(data, limit);
+}
+
 fn intra_pixels(data: String, mode: Int, delta: Int, w: Int, h: Int, depth: Int, above: String, left: String, corner: Int, filters: Bool, smooth: Bool) -> av1_intra_predict.Block effects {} {
   return av1_intra_predict.predict(mode, delta, w, h, depth, above, left, corner, filters, smooth);
 }
@@ -1806,6 +1850,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         inverse_tests(command)
         lossless_reconstruction_tests(command)
         lossless_image_tests(command)
+        lossless_color_tests(command)
         intra_prediction_tests(command)
         cfl_tests(command)
         jxl_tests(command)

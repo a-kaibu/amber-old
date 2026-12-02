@@ -172,3 +172,14 @@ fn crop(plane: Plane, width: Int, height: Int) -> Output effects {}
     else { finish(crop_rows(data, 0, w, width, height), width, height) },
   };
 }
+
+fn window(plane: Plane, x: Int, y: Int, width: Int, height: Int) -> Output effects {}
+  decreases width + height + 3;
+  requires width >= 0 && height >= 0;
+{
+  return match (plane) {
+    Invalid => Output.Invalid,
+    Stored(w, h, data) => if (width < 1 || height < 1 || x < 0 || y < 0 || x + width > w || y + height > h) { Output.Invalid }
+    else { finish(crop_rows(data, 2 * (area(y, w) + x), w, width, height), width, height) },
+  };
+}

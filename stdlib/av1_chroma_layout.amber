@@ -1,0 +1,21 @@
+module av1_chroma_layout layer stdlib;
+
+enum Block { Region(Int, Int, Int, Int), None, Invalid }
+
+private fn lookup(index: Int, sx: Bool, sy: Bool, x: Int, y: Int) -> Block effects {}
+  decreases 1;
+{
+  return match (av1_transform.block_shape(av1_transform.chroma_block(index, sx, sy))) {
+    Invalid => Block.Invalid,
+    Dimensions(id, w, h) => Block.Region(if (sx) { x / 2 } else { x }, if (sy) { y / 2 } else { y }, w, h),
+  };
+}
+
+fn block(x: Int, y: Int, w: Int, h: Int, mono: Bool, sx: Bool, sy: Bool) -> Block effects {}
+  decreases 24;
+{
+  let index = av1_transform.block(w, h);
+  return if (index < 0 || x < 0 || y < 0) { Block.Invalid }
+  else { if (mono || sx && w == 1 && x % 2 == 0 || sy && h == 1 && y % 2 == 0) { Block.None }
+    else { lookup(index, sx, sy, x, y) } };
+}
