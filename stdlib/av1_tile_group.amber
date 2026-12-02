@@ -123,3 +123,54 @@ fn find(data: String, directory: String, ordinal: Int) -> Span effects {}
   else { if (ordinal < 0 || offset + 16 > text.length(directory)) { Span.Missing }
     else { span(data, byteorder.decode_u64_le_at(directory, offset), byteorder.decode_u64_le_at(directory, offset + 8)) } };
 }
+
+enum Frame { Bounds(Int, Int, Int, Int, Int) }
+enum Directory { Packed(Int, String, Int), Invalid }
+
+private fn groups(data: String, position: Int, layout: av1_tiles.Layout, temporal: Int, spatial: Int, total: Int, next: Int,
+  packed: String) -> Directory effects {}
+  decreases text.length(data) - position + 8201;
+  requires 0 <= position && position <= text.length(data);
+{
+  return if (next == total) { Directory.Packed(total, packed, position) }
+  else { match (av1_obu.read(data, position)) {
+      End => Directory.Invalid,
+      Invalid => Directory.Invalid,
+      Payload(kind, t, s, first, end, sized) =>
+      if (first <= position || end < first || end > text.length(data)) { Directory.Invalid }
+      else { if (kind == 4) {
+          if (t != temporal || s != spatial) { Directory.Invalid }
+          else { match (read(data, first, end, layout, next, false)) {
+              Invalid => Directory.Invalid,
+              Tiles(start, last, directory) => groups(data, end, layout, temporal, spatial, total, last + 1, packed + directory),
+          } }
+        } else { if (kind == 5 || kind == 7 || kind == 15) { groups(data, end, layout, temporal, spatial, total, next, packed) }
+          else { Directory.Invalid } } },
+  } };
+}
+
+private fn embedded(data: String, first: Int, end: Int, layout: av1_tiles.Layout, total: Int, offset: Int) -> Directory effects {}
+  decreases 8201;
+{
+  return if (offset < 0) { Directory.Invalid }
+  else { match (read(data, first + offset, end, layout, 0, true)) {
+      Invalid => Directory.Invalid,
+      Tiles(start, last, packed) => if (start != 0 || last + 1 != total) { Directory.Invalid }
+      else { Directory.Packed(total, packed, end) },
+  } };
+}
+
+// Offsets in the returned directory address the original OBU buffer.
+fn frame(data: String, obu: Frame, bits: Int, layout: av1_tiles.Layout) -> Directory effects {}
+  decreases 8 * text.length(data) + 8202;
+{
+  let total = count(layout);
+  return match (obu) {
+    Bounds(kind, first, end, temporal, spatial) =>
+    if (first < 0 || end <= first || end > text.length(data) || total < 1 || total > 4096) { Directory.Invalid }
+    else { if (kind == 6) { embedded(data, first, end, layout, total,
+          av1_bits.aligned_byte(text.slice(data, first, end), bits)) }
+      else { if (kind != 3 || !av1_bits.trailing(text.slice(data, first, end), bits)) { Directory.Invalid }
+        else { groups(data, end, layout, temporal, spatial, total, 0, "") } } },
+  };
+}

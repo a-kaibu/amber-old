@@ -1,0 +1,139 @@
+module av1_video_history layer stdlib;
+
+enum Snapshot { Saved(av1_video_tail.Previous, av1_grain.Parameters), Empty }
+// Eight length-prefixed slots. Each snapshot holds loop-filter deltas,
+// optional segmentation and motion tables, and the saved grain parameters.
+enum Table { Slots(String) }
+enum MapPayload { Data(av1_segments.Map, Int), Invalid }
+
+fn start() -> Table effects {}
+  decreases 0;
+{
+  return Table.Slots("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+}
+
+private fn encode_map(map: av1_segments.Map) -> String effects {}
+  decreases 0;
+{
+  return match (map) {
+    Disabled => "\x00\x00\x00",
+    Features(features, last, early) =>
+    "\x01" + bytes.from_byte(last % 256) + (if (early) { "\x01" } else { "\x00" }) + features,
+  };
+}
+
+private fn encode(snapshot: Snapshot) -> String effects {}
+  decreases 3;
+{
+  return match (snapshot) {
+    Empty => "",
+    Saved(previous, grain) => match (previous) {
+      Reset => "",
+      Saved(map, filter, models) => bytes.from_byte(text.length(models) % 256) + filter + encode_map(map) + models + av1_grain.pack(grain),
+    },
+  };
+}
+
+private fn decode_map(data: String) -> MapPayload effects {}
+  decreases 0;
+  requires 14 <= text.length(data);
+{
+  let enabled = text.byte(data, 11);
+  return if (enabled == 0) { MapPayload.Data(av1_segments.Map.Disabled, 14) }
+  else { if (enabled != 1 || text.length(data) < 206) { MapPayload.Invalid }
+    else { MapPayload.Data(av1_segments.Map.Features(text.slice(data, 14, 206), text.byte(data, 12), text.byte(data, 13) == 1), 206) } };
+}
+
+private fn decoded(data: String, current: MapPayload) -> Snapshot effects {}
+  decreases 3;
+  requires text.length(data) >= 14;
+{
+  let models = text.byte(data, 0);
+  return match (current) {
+    Invalid => Snapshot.Empty,
+    Data(map, first) =>
+    if (first < 14 || first + models > text.length(data) || (models != 0 && models != 175)) { Snapshot.Empty }
+    else { match (av1_grain.unpack(text.slice(data, first + models, text.length(data)))) {
+        Invalid => Snapshot.Empty,
+        Grain(grain, position) => Snapshot.Saved(av1_video_tail.Previous.Saved(map, text.slice(data, 1, 11),
+            text.slice(data, first, first + models)), grain),
+    } },
+  };
+}
+
+private fn decode(data: String) -> Snapshot effects {}
+  decreases 4;
+{
+  return if (text.length(data) < 14) { Snapshot.Empty } else { decoded(data, decode_map(data)) };
+}
+
+private fn record_end(data: String, first: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= first && first + 2 <= text.length(data);
+{
+  return first + 2 + text.byte(data, first) + 256 * text.byte(data, first + 1);
+}
+
+private fn lookup(data: String, first: Int, index: Int) -> Snapshot effects {}
+  decreases 2 * index + 6;
+  requires index >= 0;
+{
+  return if (first < 0 || first + 2 > text.length(data)) { Snapshot.Empty }
+  else { located(data, first, record_end(data, first), index) };
+}
+
+private fn located(data: String, first: Int, end: Int, index: Int) -> Snapshot effects {}
+  decreases 2 * index + 5;
+  requires index >= 0;
+{
+  return if (first < 0 || end < first + 2 || end > text.length(data)) { Snapshot.Empty }
+  else { if (index == 0) { decode(text.slice(data, first + 2, end)) }
+    else { lookup(data, end, index - 1) } };
+}
+
+fn slot(table: Table, index: Int) -> Snapshot effects {}
+  decreases 21;
+{
+  return match (table) {
+    Slots(data) => if (index < 0 || index >= 8) { Snapshot.Empty } else { lookup(data, 0, index) },
+  };
+}
+
+private fn with_length(data: String) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(text.length(data) % 256) + bytes.from_byte(text.length(data) / 256 % 256) + data;
+}
+
+private fn refresh_slots(data: String, position: Int, remaining: Int, mask: Int, snapshot: String) -> String effects {}
+  decreases 2 * remaining + 2;
+  requires 0 <= remaining && remaining <= 8;
+{
+  return if (remaining == 0 || position < 0 || position + 2 > text.length(data)) { "" }
+  else { refresh_slot(data, position, record_end(data, position), remaining, mask, snapshot) };
+}
+
+private fn refresh_slot(data: String, start: Int, end: Int, remaining: Int, mask: Int, snapshot: String) -> String effects {}
+  decreases 2 * remaining + 1;
+  requires 1 <= remaining && remaining <= 8;
+{
+  return if (start < 0 || end < start + 2 || end > text.length(data)) { "" }
+  else { (if (mask % 2 == 1) { snapshot } else { text.slice(data, start, end) })
+    + refresh_slots(data, end, remaining - 1, mask / 2, snapshot) };
+}
+
+fn refresh(table: Table, mask: Int, snapshot: Snapshot) -> Table effects {}
+  decreases 19;
+{
+  return match (table) {
+    Slots(data) => Table.Slots(refresh_slots(data, 0, 8, mask, with_length(encode(snapshot)))),
+  };
+}
+
+fn primary(table: Table, refs: String, index: Int) -> Snapshot effects {}
+  decreases 22;
+{
+  return if (index == 7) { Snapshot.Saved(av1_video_tail.Previous.Reset, av1_grain.Parameters.None) }
+  else { if (index < 0 || index > 6 || text.length(refs) != 7) { Snapshot.Empty }
+    else { slot(table, text.byte(refs, index)) } };
+}

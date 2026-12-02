@@ -542,6 +542,9 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `av1_video_header` を指定すると、`start(sequence)` が `av1_sequence.payload` で解析したシーケンスから参照状態を作ります。`read(decoder, payload, temporal, spatial)` はフレーム OBU かフレームヘッダー OBU のペイロードを量子化パラメーターまで読み、`Read(header, next_decoder)` を返します。`header` には表示種別、画像寸法、動き補償とタイルの設定、参照スロット番号、量子化開始と終了のビット位置が含まれます。後続の OBU には `next_decoder` を渡し、シーケンスが変わる場合は `start` で初期化します。表示・非表示・既存参照の再表示を処理し、必要な参照が得られない場合は `MissingReference` を返します。 [AV1 フレームヘッダー構文](https://aomediacodec.github.io/av1-spec/#uncompressed-header-syntax)
 
+
+`stdlib` に `av1_video_picture` を指定すると、`start(sequence)` で参照状態を作れます。`read(decoder, data, position)` は指定バイト位置のフレーム OBU、またはフレームヘッダーと後続のタイルグループを読み、`Read(picture, next_decoder, next_position)` を返します。変換モード、セグメンテーション、ループフィルター、大域動き、フィルムグレインを読み、再利用される設定を参照スロットに保存します。`Coded` のタイル範囲は元の `data` を参照する64ビット LE の開始・終了位置の列です。終了位置は範囲に含みません。`Existing` は再表示する参照と保存済みのフィルムグレイン設定を返します。 [AV1 フレーム OBU とタイルグループ](https://aomediacodec.github.io/av1-spec/#frame-obu-syntax)
+
 `stdlib` に `avif_pixels` を指定すると、`decode_lossless(data, pixel_limit)` が可逆 AVIF のプライマリ画像を `Pixels(width, height, depth, mono, subx, suby, Samples(y, u, v))` として返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 に対応します。各プレーンは行優先の符号なし16ビットリトルエンディアンです。`subx`・`suby` が真の軸ではクロマの寸法を半分に切り上げます。モノクロ画像の `u`・`v` は空です。`pixel_limit` は画像の幅と高さの積に適用し、超過時は `OutputLimit` を返します。
 
 複数タイルのキーフレームを扱います。セグメンテーション、超解像、フィルムグレイン、パレット、イントラブロックコピーを含む入力や、非可逆画像は `Unsupported` を返します。`decode_lossless_mono` は従来どおりモノクロ画像を `Pixels(width, height, depth, samples)` で返します。AV1 の OBU 列は `av1_lossless.decode(data, pixel_limit)` または `av1_lossless_mono.decode(data, pixel_limit)` で直接扱えます。 [AVIF ファイル形式](https://aomediacodec.github.io/av1-avif/) [AV1 タイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)

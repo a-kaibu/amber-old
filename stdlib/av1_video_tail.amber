@@ -1,0 +1,177 @@
+module av1_video_tail layer stdlib;
+
+enum Options { Frame(av1_frame_control.Display, Color, Tools, Prediction, Bool, Bool) }
+enum Color { Planes(Bool, Bool) }
+enum Tools { Enabled(Bool, Bool, Bool, Bool) }
+enum Prediction { Settings(Bool, Bool, Int, Int) }
+enum Previous { Reset, Saved(av1_segments.Map, String, String) }
+enum Parsed { Tail(av1_segments.Updated, av1_filters.Parsed, Transform, Motion, String, av1_grain.Inter, Int), Invalid }
+enum Transform { Mode(Int, Bool) }
+enum Motion { Prediction(Bool, Bool, av1_skip_mode.Pair, Bool) }
+
+private fn done(segments: av1_segments.Updated, filters: av1_filters.Parsed, transform: Transform, motion: Motion,
+  models: String, grain: av1_grain.Inter) -> Parsed effects {}
+  decreases 0;
+{
+  return match (grain) {
+    Invalid => Parsed.Invalid,
+    Inline(parameters, end) => Parsed.Tail(segments, filters, transform, motion, models, grain, end),
+    Reference(slot, seed, end) => Parsed.Tail(segments, filters, transform, motion, models, grain, end),
+  };
+}
+
+private fn intra_grain(parsed: av1_grain.Parsed) -> av1_grain.Inter effects {}
+  decreases 0;
+{
+  return match (parsed) {
+    Invalid => av1_grain.Inter.Invalid,
+    Grain(parameters, end) => av1_grain.Inter.Inline(parameters, end),
+  };
+}
+
+private fn grain(data: String, position: Int, segments: av1_segments.Updated, filters: av1_filters.Parsed, transform: Transform,
+  motion: Motion, models: String, kind: Int, enabled: Bool, mono: Bool, sub: Bool) -> Parsed effects {}
+  decreases 69;
+{
+  return done(segments, filters, transform, motion, models,
+    if (kind == 1) { av1_grain.read_inter(data, position, enabled, mono, sub) }
+    else { intra_grain(av1_grain.read(data, position, enabled, mono, sub)) });
+}
+
+private fn models(data: String, position: Int, segments: av1_segments.Updated, filters: av1_filters.Parsed, transform: Transform,
+  motion: Motion, prior: Previous, options: Options, intra: Bool) -> Parsed effects {}
+  decreases 16450;
+{
+  return match (options) {
+    Frame(display, color, tools, prediction, intrabc, unscaled) =>
+    match (display) {
+      State(kind, shown, showable, resilient) => match (color) {
+        Planes(mono, sub) => match (tools) {
+          Enabled(large, cdef, restore, film) => match (prediction) {
+            Settings(high, warp, bits, order) =>
+            if (intra) { grain(data, position, segments, filters, transform, motion, "", kind, film && (shown || showable), mono, sub) }
+            else { match (av1_global_motion.read(data, position, previous_models(prior), high)) {
+                Invalid => Parsed.Invalid,
+                Motion(table, end) => grain(data, end, segments, filters, transform, motion, table, kind, film && (shown || showable), mono, sub),
+            } },
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn previous_models(prior: Previous) -> String effects {}
+  decreases 0;
+{
+  return match (prior) {
+    Reset => "",
+    Saved(segments, filter, models) => models,
+  };
+}
+
+private fn warped(data: String, position: Int, segments: av1_segments.Updated, filters: av1_filters.Parsed, mode: Int,
+  compound: Bool, skip: Bool, pair: av1_skip_mode.Pair, prior: Previous, options: Options, intra: Bool, allow: Bool) -> Parsed effects {}
+  decreases 16451;
+{
+  let enabled = if (allow) { av1_bits.bit(data, position) } else { 0 };
+  let first = position + (if (allow) { 1 } else { 0 });
+  let reduced = av1_bits.bit(data, first);
+  return if (enabled < 0 || reduced < 0) { Parsed.Invalid }
+  else { models(data, first + 1, segments, filters, Transform.Mode(mode, reduced == 1),
+      Motion.Prediction(compound, skip, pair, enabled == 1), prior, options, intra) };
+}
+
+private fn reference_mode(data: String, position: Int, segments: av1_segments.Updated, filters: av1_filters.Parsed, prior: Previous,
+  options: Options, hints: String, intra: Bool, warped_motion: Bool, mode: Int, order: Int, bits: Int) -> Parsed effects {}
+  decreases 16452;
+{
+  let compound = if (intra) { 0 } else { av1_bits.bit(data, position) };
+  let first = position + (if (intra) { 0 } else { 1 });
+  return if (compound < 0) { Parsed.Invalid }
+  else { match (av1_skip_mode.read(data, first, av1_skip_mode.candidates(hints, bits, order, compound == 1))) {
+      Invalid => Parsed.Invalid,
+      Read(skip, pair, end) => warped(data, end, segments, filters, mode, compound == 1, skip, pair, prior, options, intra, warped_motion),
+  } };
+}
+
+private fn transform(data: String, position: Int, segments: av1_segments.Updated, filters: av1_filters.Parsed, prior: Previous,
+  options: Options, hints: String, lossless: Bool) -> Parsed effects {}
+  decreases 16453;
+{
+  let mode = if (lossless) { 0 } else { av1_bits.bit(data, position) + 1 };
+  let first = position + (if (lossless) { 0 } else { 1 });
+  return if (!lossless && mode < 1) { Parsed.Invalid }
+  else { match (options) {
+      Frame(display, color, tools, prediction, intrabc, unscaled) =>
+      match (display) {
+        State(kind, shown, showable, resilient) => match (prediction) {
+          Settings(high, warp, bits, order) =>
+          reference_mode(data, first, segments, filters, prior, options, hints,
+            kind == 0 || kind == 2, warp && !resilient && kind != 0 && kind != 2, mode, order, bits),
+        },
+      },
+  } };
+}
+
+private fn prior_filters(data: String, position: Int, flags: av1_filters.Options, prior: Previous) -> av1_filters.Parsed effects {}
+  decreases 67;
+{
+  return match (prior) {
+    Reset => av1_filters.read(data, position, flags),
+    Saved(segments, filter, models) => av1_filters.read_with_reference(data, position, flags, filter),
+  };
+}
+
+private fn filters(data: String, segments: av1_segments.Updated, prior: Previous, options: Options, hints: String) -> Parsed effects {}
+  decreases 16455;
+{
+  return match (segments) {
+    Invalid => Parsed.Invalid,
+    Revision(parameters, update_map, temporal, update_data) => match (parameters) {
+      Coding(map, deltas, lossless_flags, lossless, position) => match (options) {
+        Frame(display, color, tools, prediction, intrabc, unscaled) =>
+        match (color) {
+          Planes(mono, sub) => match (tools) {
+            Enabled(large, cdef, restore, film) =>
+            filter_result(data, segments, prior, options, hints, lossless, prior_filters(data, position,
+                av1_filters.Options.Flags(mono, sub, large, lossless || intrabc, lossless || intrabc || !cdef,
+                  (lossless && unscaled) || intrabc || !restore), prior)),
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn filter_result(data: String, segments: av1_segments.Updated, prior: Previous, options: Options, hints: String,
+  lossless: Bool, parsed: av1_filters.Parsed) -> Parsed effects {}
+  decreases 16454;
+{
+  return match (parsed) {
+    Invalid => Parsed.Invalid,
+    Filters(deblock, cdef, restoration, end) => transform(data, end, segments, parsed, prior, options, hints, lossless),
+  };
+}
+
+private fn segmentation(data: String, position: Int, base: Int, zero: Bool, intrabc: Bool, prior: Previous) -> av1_segments.Updated effects {}
+  decreases 169;
+{
+  return match (prior) {
+    Reset => match (av1_segments.read(data, position, base, zero, intrabc)) {
+      Invalid => av1_segments.Updated.Invalid,
+      Settings(parameters) => av1_segments.Updated.Revision(parameters, av1_bits.bit(data, position) == 1,
+        false, av1_bits.bit(data, position) == 1),
+    },
+    Saved(map, filter, models) => av1_segments.read_with_reference(data, position, base, zero, intrabc, map),
+  };
+}
+
+fn read(data: String, position: Int, base: Int, zero: Bool, options: Options, prior: Previous, hints: String) -> Parsed effects {}
+  decreases 16456;
+{
+  return match (options) {
+    Frame(display, color, tools, prediction, intrabc, unscaled) =>
+    filters(data, segmentation(data, position, base, zero, intrabc, prior), prior, options, hints),
+  };
+}

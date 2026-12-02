@@ -110,3 +110,90 @@ fn read(data: String, position: Int, base: Int, delta_zero: Bool, intrabc: Bool)
       Ready(seg, flags, end) => block_deltas(data, end, seg, flags, base, intrabc),
   } };
 }
+
+enum Updated { Revision(Parameters, Bool, Bool, Bool), Invalid }
+
+private fn inherited_lossless(features: String, segment: Int, base: Int, delta_zero: Bool) -> String effects {}
+  decreases 8 - segment;
+  requires text.length(features) == 192 && 0 <= segment && segment <= 8;
+{
+  let first = 24 * segment;
+  return if (segment == 8) { "" }
+  else { (if (delta_zero && base + read_q(features, first) <= 0) { "\x01" } else { "\x00" })
+    + inherited_lossless(features, segment + 1, base, delta_zero) };
+}
+
+private fn read_q(features: String, first: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= first && first + 3 <= text.length(features);
+{
+  let enabled = text.byte(features, first) == 1;
+  let raw = 256 * text.byte(features, first + 1) + text.byte(features, first + 2);
+  return if (!enabled) { 0 } else { if (raw >= 32768) { raw - 65536 } else { raw } };
+}
+
+private fn zero_features() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 192;
+{
+  let slot = "\x00\x00\x00";
+  let pair = slot + slot;
+  let four = pair + pair;
+  let eight = four + four;
+  let group = eight + eight;
+  let half = group + group;
+  return half + half;
+}
+
+private fn inherited(previous: Map, position: Int, base: Int, delta_zero: Bool) -> Segments effects {}
+  decreases 9;
+{
+  return match (previous) {
+    Disabled => Segments.Ready(Map.Features(zero_features(), 0, false),
+      inherited_lossless(zero_features(), 0, base, delta_zero), position),
+    Features(features, last, pre_skip) => if (text.length(features) != 192) { Segments.Invalid }
+    else { Segments.Ready(previous, inherited_lossless(features, 0, base, delta_zero), position) },
+  };
+}
+
+private fn revised(parsed: Parsed, map: Bool, temporal: Bool, data_changed: Bool) -> Updated effects {}
+  decreases 0;
+{
+  return match (parsed) {
+    Invalid => Updated.Invalid,
+    Settings(parameters) => Updated.Revision(parameters, map, temporal, data_changed),
+  };
+}
+
+private fn ready(data: String, segments: Segments, base: Int, intrabc: Bool, map: Bool, temporal: Bool,
+  data_changed: Bool) -> Updated effects {}
+  decreases 37;
+{
+  return match (segments) {
+    Invalid => Updated.Invalid,
+    Ready(seg, flags, end) => revised(block_deltas(data, end, seg, flags, base, intrabc), map, temporal, data_changed),
+  };
+}
+
+private fn update_flags(data: String, position: Int, base: Int, delta_zero: Bool, intrabc: Bool, previous: Map) -> Updated effects {}
+  decreases 167;
+{
+  let map = av1_bits.bit(data, position);
+  let temporal = if (map == 1) { av1_bits.bit(data, position + 1) } else { 0 };
+  let first = position + (if (map == 1) { 2 } else { 1 });
+  let updated = av1_bits.bit(data, first);
+  return if (map < 0 || temporal < 0 || updated < 0) { Updated.Invalid }
+  else { ready(data,
+      if (updated == 0) { inherited(previous, first + 1, base, delta_zero) }
+      else { fields(data, first + 1, 0, base, delta_zero, "", "", 0, false) },
+      base, intrabc, map == 1, temporal == 1, updated == 1) };
+}
+
+fn read_with_reference(data: String, position: Int, base: Int, delta_zero: Bool, intrabc: Bool, previous: Map) -> Updated effects {}
+  decreases 168;
+{
+  let enabled = av1_bits.bit(data, position);
+  return if (base < 0 || base > 255 || enabled < 0) { Updated.Invalid }
+  else { if (enabled == 0) { revised(read(data, position, base, delta_zero, intrabc), false, false, false) }
+    else { update_flags(data, position + 1, base, delta_zero, intrabc, previous) } };
+}

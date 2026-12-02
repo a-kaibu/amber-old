@@ -1,0 +1,93 @@
+module av1_header_subexp layer stdlib;
+
+enum Parsed { Read(Int, Int), Invalid }
+
+private fn power(width: Int) -> Int effects {}
+  decreases width;
+  requires width >= 0;
+{
+  return if (width == 0) { 1 } else { 2 * power(width - 1) };
+}
+
+private fn log2(value: Int) -> Int effects {}
+  decreases value;
+  requires value >= 1;
+{
+  return if (value < 2) { 0 } else { 1 + log2(value / 2) };
+}
+
+private fn uniform(data: String, position: Int, symbols: Int, width: Int) -> Parsed effects {}
+  decreases 36;
+{
+  let initial = av1_bits.value(data, position, width - 1);
+  let gap = if (width >= 1 && width <= 15) { power(width) - symbols } else { -1 };
+  let extra = av1_bits.bit(data, position + width - 1);
+  return if (initial < 0 || gap < 0) { Parsed.Invalid }
+  else { if (initial < gap) { Parsed.Read(initial, position + width - 1) }
+    else { if (extra < 0) { Parsed.Invalid } else { Parsed.Read(2 * initial - gap + extra, position + width) } } };
+}
+
+private fn add(part: Parsed, base: Int) -> Parsed effects {}
+  decreases 0;
+{
+  return match (part) {
+    Invalid => Parsed.Invalid,
+    Read(value, end) => Parsed.Read(value + base, end),
+  };
+}
+
+private fn decode(data: String, position: Int, symbols: Int, width: Int, base: Int, left: Int) -> Parsed effects {}
+  decreases 2 * left + 16400;
+  requires left >= 0;
+{
+  return if (left == 0 || width < 3 || width > 14 || base >= symbols || base < 0) { Parsed.Invalid }
+  else { segment(data, position, symbols, width, base, power(width), left) };
+}
+
+private fn segment(data: String, position: Int, symbols: Int, width: Int, base: Int, span: Int, left: Int) -> Parsed effects {}
+  decreases 2 * left + 16399;
+  requires left >= 1;
+{
+  let more = av1_bits.bit(data, position);
+  let rem = symbols - base;
+  return if (rem < 1 || rem > 16384) { Parsed.Invalid }
+  else { if (rem <= 3 * span) { add(uniform(data, position, rem, log2(rem) + 1), base) }
+    else { if (more < 0) { Parsed.Invalid }
+      else { if (more == 0) { literal(data, position + 1, width, base) }
+        else { decode(data, position + 1, symbols, width + (if (base == 0) { 0 } else { 1 }), base + span, left - 1) } } } };
+}
+
+private fn literal(data: String, position: Int, width: Int, base: Int) -> Parsed effects {}
+  decreases 35;
+{
+  let val = av1_bits.value(data, position, width);
+  return if (val < 0) { Parsed.Invalid } else { Parsed.Read(base + val, position + width) };
+}
+
+private fn inverse(reference: Int, raw: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (raw > 2 * reference) { raw }
+  else { if (raw % 2 == 0) { reference + raw / 2 } else { reference - (raw + 1) / 2 } };
+}
+
+private fn recenter(code: Parsed, low: Int, symbols: Int, center: Int) -> Parsed effects {}
+  decreases 1;
+{
+  return match (code) {
+    Invalid => Parsed.Invalid,
+    Read(raw, end) => if (raw < 0 || raw >= symbols) { Parsed.Invalid }
+    else { Parsed.Read(low + (if (2 * center <= symbols) { inverse(center, raw) }
+          else { symbols - 1 - inverse(symbols - 1 - center, raw) }), end) },
+  };
+}
+
+// Frame headers use raw bits and k=3. Tile restoration subexponentials
+// use arithmetic literals and are decoded by av1_subexp.
+fn signed(data: String, position: Int, low: Int, high: Int, reference: Int) -> Parsed effects {}
+  decreases 16431;
+{
+  let symbols = high - low;
+  return if (symbols < 1 || symbols > 16384 || reference < low || reference >= high) { Parsed.Invalid }
+  else { recenter(decode(data, position, symbols, 3, 0, 15), low, symbols, reference - low) };
+}

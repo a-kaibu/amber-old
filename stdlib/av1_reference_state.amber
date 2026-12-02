@@ -182,3 +182,18 @@ fn valid_map(table: Table, map: String, distances: String, ids: Identifiers, cur
 {
   return text.length(map) == 7 && check_map(table, map, ids, current, distances, 0);
 }
+
+private fn mapped_hints(table: Table, refs: String, index: Int) -> String effects {}
+  decreases 9 - index;
+  requires text.length(refs) == 7 && 0 <= index && index <= 7;
+{
+  return if (index == 7) { "" }
+  else { bytes.from_byte(order_hint(lookup(table, text.byte(refs, index))) % 256)
+    + mapped_hints(table, refs, index + 1) };
+}
+
+fn prediction_hints(table: Table, refs: String) -> String effects {}
+  decreases 10;
+{
+  return if (text.length(refs) != 7) { "" } else { mapped_hints(table, refs, 0) };
+}

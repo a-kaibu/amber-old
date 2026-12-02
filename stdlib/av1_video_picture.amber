@@ -1,0 +1,270 @@
+module av1_video_picture layer stdlib;
+
+enum State { Stream(av1_video_header.State, av1_video_history.Table) }
+enum Error { Malformed, MissingReference, Missing }
+enum Picture {
+  Coded(av1_video_header.Header, Coding, av1_grain.Parameters, Int, String),
+  Existing(av1_frame_control.Frame, av1_frame_size.Size, av1_grain.Parameters)
+}
+enum Step { Read(Picture, State, Int) }
+enum Coding { Tail(av1_segments.Updated, av1_filters.Parsed, av1_video_tail.Transform, av1_video_tail.Motion, String, Int) }
+
+fn start(sequence: av1_sequence.Header) -> State effects {}
+  decreases 4;
+{
+  return State.Stream(av1_video_header.start(sequence), av1_video_history.start());
+}
+
+private fn malformed() -> Result<Step, Error> effects {}
+  decreases 0;
+{
+  return Result::<Step, Error>.Err(Error.Malformed);
+}
+
+private fn missing_reference() -> Result<Step, Error> effects {}
+  decreases 0;
+{
+  return Result::<Step, Error>.Err(Error.MissingReference);
+}
+
+private fn contains_slot(refs: String, index: Int, slot: Int) -> Bool effects {}
+  decreases text.length(refs) - index;
+  requires 0 <= index && index <= text.length(refs);
+{
+  return index < text.length(refs) && (text.byte(refs, index) == slot || contains_slot(refs, index + 1, slot));
+}
+
+private fn reseeded(snapshot: av1_video_history.Snapshot, seed: Int, end: Int) -> av1_grain.Parsed effects {}
+  decreases 1;
+{
+  return match (snapshot) {
+    Empty => av1_grain.Parsed.Invalid,
+    Saved(previous, parameters) => av1_grain.reseed(parameters, seed, end),
+  };
+}
+
+private fn film(grain: av1_grain.Inter, history: av1_video_history.Table, refs: String) -> av1_grain.Parsed effects {}
+  decreases 22;
+{
+  return match (grain) {
+    Invalid => av1_grain.Parsed.Invalid,
+    Inline(parameters, end) => av1_grain.Parsed.Grain(parameters, end),
+    Reference(slot, seed, end) =>
+    if (text.length(refs) != 7 || !contains_slot(refs, 0, slot)) { av1_grain.Parsed.Invalid }
+    else { reseeded(av1_video_history.slot(history, slot), seed, end) },
+  };
+}
+
+private fn snapshot(segments: av1_segments.Updated, filters: av1_filters.Parsed, motion: String,
+  grain: av1_grain.Parameters) -> av1_video_history.Snapshot effects {}
+  decreases 0;
+{
+  return match (segments) {
+    Invalid => av1_video_history.Snapshot.Empty,
+    Revision(parameters, update_map, temporal, update_data) => match (parameters) {
+      Coding(map, deltas, lossless_flags, lossless, position) => match (filters) {
+        Invalid => av1_video_history.Snapshot.Empty,
+        Filters(deblock, cdef, restoration, end) => match (deblock) {
+          Levels(y0, y1, u, v, sharp, enabled, saved) =>
+          av1_video_history.Snapshot.Saved(av1_video_tail.Previous.Saved(map, saved, motion), grain),
+        },
+      },
+    },
+  };
+}
+
+private fn registered(prefix: av1_video_header.Header, coding: Coding, grain: av1_grain.Parameters,
+  count: Int, directory: String, next: Int, after_header: av1_video_header.State, history: av1_video_history.Table, refresh: Int) -> Result<Step, Error> effects {}
+  decreases 20;
+{
+  return match (coding) {
+    Tail(segments, filters, transform, motion, models, bits) => Result::<Step, Error>.Ok(
+      Step.Read(Picture.Coded(prefix, coding, grain, count, directory),
+        State.Stream(after_header, av1_video_history.refresh(history, refresh, snapshot(segments, filters, models, grain))), next)),
+  };
+}
+
+private fn publish(prefix: av1_video_header.Header, coding: Coding, tiles: av1_tile_group.Directory,
+  parameters: av1_grain.Parsed, after_header: av1_video_header.State, history: av1_video_history.Table, refresh: Int) -> Result<Step, Error> effects {}
+  decreases 21;
+{
+  return match (tiles) {
+    Invalid => malformed(),
+    Packed(count, directory, next) => match (parameters) {
+      Invalid => malformed(),
+      Grain(grain, end) => registered(prefix, coding, grain, count, directory, next, after_header, history, refresh),
+    },
+  };
+}
+
+private fn complete(data: String, obu: av1_tile_group.Frame, prefix: av1_video_header.Header, layout: av1_tiles.Layout,
+  refs: String, tail: av1_video_tail.Parsed, after_header: av1_video_header.State, history: av1_video_history.Table,
+  refresh: Int) -> Result<Step, Error> effects {}
+  decreases 8 * text.length(data) + 8203;
+{
+  return match (tail) {
+    Invalid => malformed(),
+    Tail(segments, filters, transform, motion, models, grain, bits) =>
+    publish(prefix, Coding.Tail(segments, filters, transform, motion, models, bits),
+      av1_tile_group.frame(data, obu, bits, layout), film(grain, history, refs), after_header, history, refresh),
+  };
+}
+
+private fn options(sequence: av1_sequence.Header, display: av1_frame_control.Display, tools: av1_frame_control.Tools,
+  prediction: av1_video_header.Prediction, size: av1_frame_size.Size) -> av1_video_tail.Options effects {}
+  decreases 1;
+{
+  return match (sequence) {
+    Sequence(profile, still, reduced, maximum, points, clock, features, color) => match (features) {
+      Coding(ids, intra, inter, compound, screen, mv, bits, flags, grain) => match (color) {
+        Channels(depth, mono, full, x, y, chroma, p, t, m, separate) => match (tools) {
+          Motion(disable, allow_screen, integer, id, override, order) => match (size) {
+            Raster(w, h, upscaled, rw, rh, denom) => av1_video_tail.Options.Frame(display,
+              av1_video_tail.Color.Planes(mono, x && y),
+              av1_video_tail.Tools.Enabled(intra >= 4, flags / 2 % 2 == 1, flags % 2 == 1, grain),
+              motion_options(prediction, inter / 4 % 2 == 1, bits, order), intrabc(prediction), w == upscaled),
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn intrabc(prediction: av1_video_header.Prediction) -> Bool effects {}
+  decreases 0;
+{
+  return match (prediction) {
+    Intra(copy) => copy,
+    Inter(high, filter, switchable, use_ref) => false,
+  };
+}
+
+private fn motion_options(prediction: av1_video_header.Prediction, warp: Bool, bits: Int, order: Int) -> av1_video_tail.Prediction effects {}
+  decreases 0;
+{
+  return match (prediction) {
+    Intra(copy) => av1_video_tail.Prediction.Settings(false, warp, bits, order),
+    Inter(high, filter, switchable, use_ref) => av1_video_tail.Prediction.Settings(high, warp, bits, order),
+  };
+}
+
+private fn decode_tail(payload: String, position: Int, quantization: av1_quant.Parameters, plan: av1_video_tail.Options,
+  prior: av1_video_tail.Previous, hints: String) -> av1_video_tail.Parsed effects {}
+  decreases 16457;
+{
+  return match (quantization) {
+    Values(base, deltas, matrix) => match (deltas) {
+      Delta(y, udc, uac, vdc, vac) =>
+      av1_video_tail.read(payload, position, base, y == 0 && udc == 0 && uac == 0 && vdc == 0 && vac == 0, plan, prior, hints),
+    },
+  };
+}
+
+private fn coded(data: String, payload: String, obu: av1_tile_group.Frame, prefix: av1_video_header.Header,
+  after_header: av1_video_header.State, before: State, reference: av1_video_history.Snapshot, refresh: Int) -> Result<Step, Error> effects {}
+  decreases 8 * text.length(data) + 16458;
+{
+  return match (reference) {
+    Empty => missing_reference(),
+    Saved(prior, unused_grain) => match (prefix) {
+      Existing(control, size) => malformed(),
+      Coded(control, size, prediction, freeze, layout, quantization, refs, start, position) => match (control) {
+        ShowExisting(slot, id, end) => malformed(),
+        Coded(display, tools, indexes, geometry) => match (before) {
+          Stream(header_decoder, history) => match (header_decoder) {
+            Stream(sequence, table, previous) => complete(data, obu, prefix, layout, refs,
+              decode_tail(payload, position, quantization, options(sequence, display, tools, prediction, size),
+                prior, av1_reference_state.prediction_hints(table, refs)), after_header, history, refresh),
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn replay(control: av1_frame_control.Frame, data: String, obu: av1_tile_group.Frame,
+  after_header: av1_video_header.State, before: State) -> Result<Step, Error> effects {}
+  decreases 8 * text.length(data) + 23;
+{
+  return match (control) {
+    Coded(display, tools, refs, geometry) => malformed(),
+    ShowExisting(slot, id, bits) => match (obu) {
+      Bounds(kind, first, end, temporal, spatial) => if (kind != 3 || !av1_bits.trailing(data, bits)) { malformed() }
+      else { match (before) {
+          Stream(header_decoder, history) => match (header_decoder) {
+            Stream(sequence, table, previous) => shown(control, after_header, history, av1_video_history.slot(history, slot),
+              av1_reference_state.lookup(table, slot), end),
+          },
+      } },
+    },
+  };
+}
+
+private fn shown(control: av1_frame_control.Frame, header: av1_video_header.State, history: av1_video_history.Table,
+  saved: av1_video_history.Snapshot, slot: av1_reference_state.Slot, next: Int) -> Result<Step, Error> effects {}
+  decreases 22;
+{
+  return match (saved) {
+    Empty => missing_reference(),
+    Saved(previous, grain) => match (slot) {
+      Empty(hint) => missing_reference(),
+      Stored(kind, id, hint, showable, size) => Result::<Step, Error>.Ok(Step.Read(Picture.Existing(control, size, grain),
+          State.Stream(header, if (kind == 0) { av1_video_history.refresh(history, 255, saved) } else { history }), next)),
+    },
+  };
+}
+
+private fn choose_reference(data: String, payload: String, obu: av1_tile_group.Frame, prefix: av1_video_header.Header,
+  after_header: av1_video_header.State, before: State, refs: String, signaled: av1_frame_control.References) -> Result<Step, Error> effects {}
+  decreases 8 * text.length(data) + 16459;
+{
+  return match (before) {
+    Stream(header_decoder, history) => match (signaled) {
+      Intra(refresh, hints) => coded(data, payload, obu, prefix, after_header, before,
+        av1_video_history.primary(history, refs, 7), refresh),
+      Explicit(primary, refresh, hints, slots, deltas) => coded(data, payload, obu, prefix, after_header, before,
+        av1_video_history.primary(history, refs, primary), refresh),
+      Short(primary, refresh, hints, last, golden, deltas) => coded(data, payload, obu, prefix, after_header, before,
+        av1_video_history.primary(history, refs, primary), refresh),
+    },
+  };
+}
+
+private fn header_step(data: String, payload: String, obu: av1_tile_group.Frame, before: State,
+  parsed: Result<av1_video_header.Step, av1_video_header.Error>) -> Result<Step, Error> effects {}
+  decreases 8 * text.length(data) + 8 * text.length(payload) + 16461;
+{
+  return match (parsed) {
+    Err(error) => match (error) { MissingReference => missing_reference(), Malformed => malformed() },
+    Ok(step) => match (step) {
+      Read(prefix, after_header) => match (prefix) {
+        Existing(control, size) => replay(control, payload, obu, after_header, before),
+        Coded(control, size, prediction, freeze, layout, quantization, refs, start, position) => match (control) {
+          ShowExisting(slot, id, end) => malformed(),
+          Coded(display, tools, indexes, geometry) => choose_reference(data, payload, obu, prefix, after_header, before, refs, indexes),
+        },
+      },
+    },
+  };
+}
+
+private fn frame(data: String, payload: String, obu: av1_tile_group.Frame, before: State, temporal: Int, spatial: Int) -> Result<Step, Error> effects {}
+  decreases 8 * text.length(data) + 8 * text.length(payload) + 16462;
+{
+  return match (before) {
+    Stream(header_decoder, history) => header_step(data, payload, obu, before, av1_video_header.read(header_decoder, payload, temporal, spatial)),
+  };
+}
+
+// Read one frame OBU or a frame header followed by its tile groups.
+fn read(decoder: State, data: String, position: Int) -> Result<Step, Error> effects {}
+  decreases 16 * text.length(data) + 16463;
+{
+  return match (av1_obu.read(data, position)) {
+    Invalid => malformed(),
+    End => Result::<Step, Error>.Err(Error.Missing),
+    Payload(kind, temporal, spatial, first, end, sized) =>
+    if (first < 0 || end <= first || end > text.length(data) || (kind != 3 && kind != 6)) { malformed() }
+    else { frame(data, text.slice(data, first, end), av1_tile_group.Frame.Bounds(kind, first, end, temporal, spatial), decoder, temporal, spatial) },
+  };
+}

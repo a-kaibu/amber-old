@@ -1,0 +1,85 @@
+module av1_skip_mode layer stdlib;
+
+enum Pair { Selected(Int, Int), None }
+enum Candidate { Found(Int, Int), None }
+enum Side { Forward, Backward }
+enum Setting { Read(Bool, Pair, Int), Invalid }
+
+private fn relative(left: Int, right: Int, period: Int) -> Int effects {}
+  decreases 0;
+  requires period >= 2;
+{
+  return (left - right + period / 2) % period - period / 2;
+}
+
+private fn closer(hint: Int, current: Int, period: Int, side: Side, best: Candidate) -> Bool effects {}
+  decreases 1;
+  requires period >= 2;
+{
+  let delta = relative(hint, current, period);
+  return match (side) {
+    Forward => delta < 0 && match (best) {
+      None => true,
+      Found(slot, saved) => relative(hint, saved, period) > 0,
+    },
+    Backward => delta > 0 && match (best) {
+      None => true,
+      Found(slot, saved) => relative(hint, saved, period) < 0,
+    },
+  };
+}
+
+private fn closest(hints: String, current: Int, period: Int, index: Int, side: Side, best: Candidate) -> Candidate effects {}
+  decreases 9 - index;
+  requires 0 <= index && index <= 7 && text.length(hints) == 7 && period >= 2;
+{
+  return if (index == 7) { best }
+  else { closest(hints, current, period, index + 1, side,
+      if (closer(text.byte(hints, index), current, period, side, best)) {
+        Candidate.Found(index, text.byte(hints, index))
+      } else { best }) };
+}
+
+private fn select(first: Int, second: Candidate) -> Pair effects {}
+  decreases 0;
+{
+  return match (second) {
+    None => Pair.None,
+    Found(last, hint) => if (first < last) { Pair.Selected(first, last) } else { Pair.Selected(last, first) },
+  };
+}
+
+private fn alternatives(hints: String, hint: Int, period: Int, forward: Candidate, backward: Candidate) -> Pair effects {}
+  decreases 10;
+  requires text.length(hints) == 7 && period >= 2;
+{
+  return match (forward) {
+    None => Pair.None,
+    Found(slot, closest_hint) => match (backward) {
+      Found(other, saved) => select(slot, backward),
+      None => select(slot, closest(hints, closest_hint, period, 0, Side.Forward, Candidate.None)),
+    },
+  };
+}
+
+// Hints are in prediction reference order, from LAST to ALTREF.
+fn candidates(hints: String, bits: Int, current: Int, compound: Bool) -> Pair effects {}
+  decreases 11;
+{
+  let period = if (bits == 8) { 256 }
+  else { if (bits >= 1 && bits < 8) { text.byte("\x02\x04\x08\x10\x20\x40\x80", bits - 1) } else { 0 } };
+  return if (!compound || period < 2 || text.length(hints) != 7) { Pair.None }
+  else { alternatives(hints, current, period, closest(hints, current, period, 0, Side.Forward, Candidate.None),
+      closest(hints, current, period, 0, Side.Backward, Candidate.None)) };
+}
+
+fn read(data: String, position: Int, pairs: Pair) -> Setting effects {}
+  decreases 1;
+{
+  let signaled = av1_bits.bit(data, position);
+  return match (pairs) {
+    None => Setting.Read(false, pairs, position),
+    Selected(first, second) => if (signaled < 0) { Setting.Invalid }
+    else { Setting.Read(signaled == 1, pairs, position + 1) },
+  };
+}

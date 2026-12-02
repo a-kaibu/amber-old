@@ -70,3 +70,11 @@ fn trailing(data: String, position: Int) -> Bool effects {}
   return position >= 0 && position < 8 * text.length(data) && bit(data, position) == 1
   && zeros(data, position + 1, 8 * text.length(data) - position - 1);
 }
+
+fn aligned_byte(payload: String, header_bits: Int) -> Int effects {}
+  decreases 35;
+{
+  let padding = (8 - header_bits % 8) % 8;
+  return if (header_bits < 0 || av1_bits.value(payload, header_bits, padding) != 0) { -1 }
+  else { (header_bits + padding) / 8 };
+}

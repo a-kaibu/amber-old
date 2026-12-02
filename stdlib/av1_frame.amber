@@ -307,9 +307,7 @@ fn complete(data: String) -> Result<Complete, Error> effects {}
 }
 
 fn tile_offset(payload: String, header_bits: Int) -> Int effects {}
-  decreases 35;
+  decreases 36;
 {
-  let padding = (8 - header_bits % 8) % 8;
-  return if (header_bits < 0 || av1_bits.value(payload, header_bits, padding) != 0) { -1 }
-  else { (header_bits + padding) / 8 };
+  return av1_bits.aligned_byte(payload, header_bits);
 }

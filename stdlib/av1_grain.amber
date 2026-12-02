@@ -159,3 +159,117 @@ fn read(data: String, position: Int, enabled: Bool, mono: Bool, subsampled: Bool
     else { if (apply < 0 || seed < 0) { Parsed.Invalid }
       else { luma_points(data, seed, Color.Format(mono, subsampled), points(data, position + 17, 14)) } } };
 }
+
+enum Inter { Inline(Parameters, Int), Reference(Int, Int, Int), Invalid }
+
+private fn inline(parsed: Parsed) -> Inter effects {}
+  decreases 0;
+{
+  return match (parsed) {
+    Invalid => Inter.Invalid,
+    Grain(parameters, end) => Inter.Inline(parameters, end),
+  };
+}
+
+fn read_inter(data: String, position: Int, enabled: Bool, mono: Bool, subsampled: Bool) -> Inter effects {}
+  decreases 68;
+{
+  let apply = av1_bits.bit(data, position);
+  let seed = av1_bits.value(data, position + 1, 16);
+  let update = av1_bits.bit(data, position + 17);
+  return if (!enabled) { Inter.Inline(Parameters.None, position) }
+  else { if (apply == 0) { Inter.Inline(Parameters.None, position + 1) }
+    else { if (apply < 0 || seed < 0 || update < 0) { Inter.Invalid }
+      else { if (update == 0) { ref_grain(data, position + 18, seed) }
+        else { inline(luma_points(data, seed, Color.Format(mono, subsampled), points(data, position + 18, 14))) } } } };
+}
+
+private fn ref_grain(data: String, position: Int, seed: Int) -> Inter effects {}
+  decreases 35;
+{
+  let slot = av1_bits.value(data, position, 3);
+  return if (slot < 0) { Inter.Invalid } else { Inter.Reference(slot, seed, position + 3) };
+}
+
+fn reseed(model: Parameters, seed: Int, position: Int) -> Parsed effects {}
+  decreases 0;
+{
+  return match (model) {
+    None => Parsed.Grain(Parameters.None, position),
+    Model(prior_seed, curves, coeff, u, v, overlap, restricted) =>
+    if (seed < 0 || seed > 65535) { Parsed.Invalid }
+    else { Parsed.Grain(Parameters.Model(seed, curves, coeff, u, v, overlap, restricted), position) },
+  };
+}
+
+private fn octet(value: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(value % 256);
+}
+
+private fn pack_chroma(chroma: Chroma) -> String effects {}
+  decreases 1;
+{
+  return match (chroma) {
+    None => "\x00\x00\x00\x00\x00",
+    Mix(coefficient, luma, offset) => "\x01" + octet(coefficient) + octet(luma) + octet(offset) + octet(offset / 256),
+  };
+}
+
+// Saved grain parameters use a fixed 25-byte prefix followed by the six
+// variable-size scaling curves and coefficient lists.
+fn pack(model: Parameters) -> String effects {}
+  decreases 2;
+{
+  return match (model) {
+    None => "",
+    Model(seed, curves, coefficients, u, v, overlap, restricted) => match (curves) {
+      Scaling(y, cb, cr, from_luma, scale) => match (coefficients) {
+        Taps(yt, ut, vt, lag, shift, grain_scale) =>
+        octet(seed) + octet(seed / 256) + octet(text.length(y)) + octet(text.length(cb)) + octet(text.length(cr))
+        + octet(text.length(yt)) + octet(text.length(ut)) + octet(text.length(vt))
+        + (if (from_luma) { "\x01" } else { "\x00" }) + octet(scale) + octet(lag) + octet(shift) + octet(grain_scale)
+        + pack_chroma(u) + pack_chroma(v) + (if (overlap) { "\x01" } else { "\x00" })
+        + (if (restricted) { "\x01" } else { "\x00" }) + y + cb + cr + yt + ut + vt,
+      },
+    },
+  };
+}
+
+private fn saved_chroma(data: String, first: Int) -> Chroma effects {}
+  decreases 0;
+  requires 0 <= first && first + 5 <= text.length(data);
+{
+  return if (text.byte(data, first) == 1) { Chroma.Mix(text.byte(data, first + 1), text.byte(data, first + 2),
+      text.byte(data, first + 3) + 256 * text.byte(data, first + 4)) }
+  else { Chroma.None };
+}
+
+private fn saved_model(data: String, y: Int, u: Int, v: Int, yt: Int, ut: Int, vt: Int) -> Parsed effects {}
+  decreases 1;
+  requires text.length(data) >= 25 && y >= 0 && u >= 0 && v >= 0 && yt >= 0 && ut >= 0 && vt >= 0;
+{
+  let b = 25 + y;
+  let c = b + u;
+  let d = c + v;
+  let e = d + yt;
+  let f = e + ut;
+  let g = f + vt;
+  return if (g != text.length(data)) { Parsed.Invalid }
+  else { Parsed.Grain(Parameters.Model(text.byte(data, 0) + 256 * text.byte(data, 1),
+        Curves.Scaling(text.slice(data, 25, b), text.slice(data, b, c), text.slice(data, c, d),
+          text.byte(data, 8) == 1, text.byte(data, 9)),
+        Coefficients.Taps(text.slice(data, d, e), text.slice(data, e, f), text.slice(data, f, g),
+          text.byte(data, 10), text.byte(data, 11), text.byte(data, 12)),
+        saved_chroma(data, 13), saved_chroma(data, 18), text.byte(data, 23) == 1, text.byte(data, 24) == 1), 0) };
+}
+
+fn unpack(data: String) -> Parsed effects {}
+  decreases 2;
+{
+  return if (text.length(data) == 0) { Parsed.Grain(Parameters.None, 0) }
+  else { if (text.length(data) < 25) { Parsed.Invalid }
+    else { saved_model(data, text.byte(data, 2), text.byte(data, 3), text.byte(data, 4),
+        text.byte(data, 5), text.byte(data, 6), text.byte(data, 7)) } };
+}

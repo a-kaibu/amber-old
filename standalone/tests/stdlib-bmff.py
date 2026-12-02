@@ -1604,6 +1604,107 @@ def video_invalid_hint_test(command, payload, decoder, record):
     assert request(command, "video_header", changed, decoder, 0, 0) == refused("MissingReference")
 
 
+def video_packet(kind, payload):
+    size = len(payload)
+    encoded = bytearray((kind << 3 | 2,))
+    while size >= 128:
+        encoded.append((size & 127) | 128)
+        size >>= 7
+    encoded.append(size)
+    return bytes(encoded) + payload
+
+
+def video_picture_tests(command):
+    # FFmpeg trace_headers marks the end of the uncompressed header.
+    # Hashes address the tile data at the resulting byte boundary.
+    count = 0
+    for label in ("closed", "reordered", "resilient", "grain", "global"):
+        data = (fixtures / f"av1-video-{label}.obu").read_bytes()
+        frames = iter(json.loads((fixtures / f"av1-video-{label}.json").read_text())["frames"])
+        position = 0
+        while position < len(data):
+            start = position
+            kind, temporal, spatial, first, end, sized = request(command, "obu", data, position)["values"]
+            assert start < first <= end <= len(data)
+            position = end
+            if kind == 1:
+                decoder, = request(command, "open_video", data[first:end])["values"]
+            if kind not in (3, 6):
+                continue
+            expected = next(frames)
+            picture, after, end_of_picture = ok(request(command, "video_picture", data, decoder, start), "Read")
+            assert end_of_picture == end
+            if "existing" in expected:
+                control, size, grain = picture["values"]
+                assert picture["tag"] == "Existing" and grain == "None"
+                assert control == variant("ShowExisting", *expected["existing"])
+                assert after == decoder
+            else:
+                assert picture["tag"] == "Coded"
+                prefix, tail, grain, tiles, directory = picture["values"]
+                assert prefix["tag"] == "Coded" and tail["tag"] == "Tail" and tiles == 1
+                _, filters, transform, motion, models, end_bits = tail["values"]
+                known = expected["tail"]
+                assert end_bits == known["bits"]
+                assert transform == variant("Mode", *known["tx"])
+                compound, skip, _, warp = motion["values"]
+                assert [compound, skip, warp] == known["motion"]
+                assert filters["values"][0]["values"][:4] == known["deblock"]
+                start_tile, stop_tile = struct.unpack("<QQ", binary(directory))
+                assert start_tile == first + (end_bits + 7) // 8 and stop_tile == end
+                assert hashlib.sha256(data[start_tile:stop_tile]).hexdigest() == known["tile"]
+                if "models" in known:
+                    assert hashlib.sha256(binary(models)).hexdigest() == known["models"]
+                if label == "grain":
+                    assert grain["tag"] == "Model" and grain["values"][0] == known["seed"]
+                    if expected["display"][0] == 0:
+                        key_grain = grain
+                    elif expected["tools"][-1] == 1:
+                        video_grain_reuse_test(command, decoder, data[first:start_tile], data[start_tile:end], known, key_grain)
+                else:
+                    assert grain == "None"
+                assert request(command, "video_picture", video_packet(6, data[first:start_tile]), decoder, 0) == refused("Malformed")
+            decoder = after
+            count += 1
+        assert next(frames, None) is None
+    assert count == 64
+    video_split_picture_tests(command)
+
+
+def video_grain_reuse_test(command, decoder, header, tile, known, key_model):
+    fields = "".join(f"{value:08b}" for value in header)
+    update = known["grain_update"]
+    assert fields[update] == "1"
+    # Use the saved model from slot zero and preserve the new seed.
+    for slot in (0, 1):
+        coded = video_packet(6, video_header_bits(fields[:update] + f"0{slot:03b}") + tile)
+        result = request(command, "video_picture", coded, decoder, 0)
+        if slot == 0:
+            picture, _, _ = ok(result, "Read")
+            assert picture["values"][2] == variant("Model", known["seed"], *key_model["values"][1:])
+        else:
+            assert result == refused("Malformed")
+
+
+def video_split_picture_tests(command):
+    # The equivalent standalone header and two tile groups use the
+    # four-tile AVIF layout exercised by tile_group_tests.
+    raw = (fixtures / "tiled.avif").read_bytes()[289:]
+    decoder, = request(command, "open_video", raw[2:9])["values"]
+    payload = raw[12:23]
+    header = video_packet(3, payload[:-1] + bytes((payload[-1] | 1,)))
+    first = b"\x22\x06\x88\x00\x00abc"
+    last = b"\x22\x06\xd8\x00\x00def"
+    coded = header + first + b"\x7a\x01\x80" + last
+    picture, _, position = ok(request(command, "video_picture", coded, decoder, 0), "Read")
+    assert picture["tag"] == "Coded" and position == len(coded)
+    assert picture["values"][3] == 4
+    positions = struct.iter_unpack("<QQ", binary(picture["values"][4]))
+    assert [coded[a:b] for a, b in positions] == [b"a", b"bc", b"d", b"ef"]
+    for invalid in (header + first, header + last, header + first + first, video_packet(3, payload) + first + last):
+        assert request(command, "video_picture", invalid, decoder, 0) == refused("Malformed")
+
+
 def inter_prediction_tests(command):
     # AV1 block-inter equations evaluated independently for all four filters,
     # edge extension, scaled strides, small blocks and signed compound samples.
@@ -2291,7 +2392,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_prediction","av1_video_header","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_prediction","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -2528,6 +2629,21 @@ fn video_header(payload: String, decoder: av1_video_header.State, temporal: Int,
   return av1_video_header.read(decoder, payload, temporal, spatial);
 }
 
+fn open_video(sequence: String) -> Option<av1_video_picture.State> effects {}
+  decreases 8 * text.length(sequence) + 108;
+{
+  return match (av1_sequence.payload(sequence)) {
+    Err(error) => Option::<av1_video_picture.State>.None,
+    Ok(header) => Option::<av1_video_picture.State>.Some(av1_video_picture.start(header)),
+  };
+}
+
+fn video_picture(data: String, decoder: av1_video_picture.State, position: Int) -> Result<av1_video_picture.Step, av1_video_picture.Error> effects {}
+  decreases 16 * text.length(data) + 16464;
+{
+  return av1_video_picture.read(decoder, data, position);
+}
+
 fn inter_prediction(data: String, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int,
   dx: Int, dy: Int, hf: Int, vf: Int, depth: Int, compound: Bool) -> Option<String> effects {} {
   return av1_inter_prediction.predict(data, width, height, av1_inter_prediction.Block.At(x, y, w, h, dx, dy, hf, vf, depth, compound));
@@ -2624,6 +2740,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         cfl_tests(command)
         inter_prediction_tests(command)
         video_header_tests(command)
+        video_picture_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

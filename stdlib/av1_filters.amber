@@ -17,17 +17,17 @@ private fn defaults() -> String effects {}
   return "\x01\x00\x00\x00\xff\x00\xff\xff\x00\x00";
 }
 
-private fn delta_entries(data: String, position: Int, index: Int, values: String) -> Series effects {}
+private fn delta_entries(data: String, position: Int, index: Int, values: String, saved: String) -> Series effects {}
   decreases 2 * (10 - index) + 36;
-  requires 0 <= index && index <= 10;
+  requires 0 <= index && index <= 10 && text.length(saved) == 10;
 {
   let update = av1_bits.bit(data, position);
   let raw = av1_bits.value(data, position + 1, 7);
   return if (index == 10) { Series.Bytes(values, position) }
   else { if (update < 0) { Series.Invalid }
-    else { if (update == 0) { delta_entries(data, position + 1, index + 1, values + text.slice(defaults(), index, index + 1)) }
+    else { if (update == 0) { delta_entries(data, position + 1, index + 1, values + text.slice(saved, index, index + 1), saved) }
       else { if (raw < 0) { Series.Invalid }
-        else { delta_entries(data, position + 8, index + 1, values + bytes.from_byte((if (raw >= 64) { raw + 128 } else { raw }) % 256)) } } } };
+        else { delta_entries(data, position + 8, index + 1, values + bytes.from_byte((if (raw >= 64) { raw + 128 } else { raw }) % 256), saved) } } } };
 }
 
 private fn loop_result(y0: Int, y1: Int, u: Int, v: Int, sharp: Int, series: Series) -> Loop effects {}
@@ -39,28 +39,30 @@ private fn loop_result(y0: Int, y1: Int, u: Int, v: Int, sharp: Int, series: Ser
   };
 }
 
-private fn loop_deltas(data: String, position: Int, y0: Int, y1: Int, u: Int, v: Int) -> Loop effects {}
+private fn loop_deltas(data: String, position: Int, y0: Int, y1: Int, u: Int, v: Int, saved: String) -> Loop effects {}
   decreases 57;
+  requires text.length(saved) == 10;
 {
   let sharp = av1_bits.value(data, position, 3);
   let enabled = av1_bits.bit(data, position + 3);
   let update = av1_bits.bit(data, position + 4);
   return if (u < 0 || v < 0 || sharp < 0 || enabled < 0) { Loop.Invalid }
-  else { if (enabled == 0) { Loop.Found(Deblock.Levels(y0, y1, u, v, sharp, false, defaults()), position + 4) }
+  else { if (enabled == 0) { Loop.Found(Deblock.Levels(y0, y1, u, v, sharp, false, saved), position + 4) }
     else { if (update < 0) { Loop.Invalid }
-      else { if (update == 0) { Loop.Found(Deblock.Levels(y0, y1, u, v, sharp, true, defaults()), position + 5) }
-        else { loop_result(y0, y1, u, v, sharp, delta_entries(data, position + 5, 0, "")) } } } };
+      else { if (update == 0) { Loop.Found(Deblock.Levels(y0, y1, u, v, sharp, true, saved), position + 5) }
+        else { loop_result(y0, y1, u, v, sharp, delta_entries(data, position + 5, 0, "", saved)) } } } };
 }
 
-private fn loop_filter(data: String, position: Int, monochrome: Bool, disabled: Bool) -> Loop effects {}
+private fn loop_filter(data: String, position: Int, monochrome: Bool, disabled: Bool, saved: String) -> Loop effects {}
   decreases 58;
+  requires text.length(saved) == 10;
 {
   let y0 = av1_bits.value(data, position, 6);
   let y1 = av1_bits.value(data, position + 6, 6);
   return if (disabled) { Loop.Found(Deblock.Levels(0, 0, 0, 0, 0, false, defaults()), position) }
   else { if (y0 < 0 || y1 < 0) { Loop.Invalid }
-    else { if (monochrome || (y0 == 0 && y1 == 0)) { loop_deltas(data, position + 12, y0, y1, 0, 0) }
-      else { loop_deltas(data, position + 24, y0, y1, av1_bits.value(data, position + 12, 6), av1_bits.value(data, position + 18, 6)) } } };
+    else { if (monochrome || (y0 == 0 && y1 == 0)) { loop_deltas(data, position + 12, y0, y1, 0, 0, saved) }
+      else { loop_deltas(data, position + 24, y0, y1, av1_bits.value(data, position + 12, 6), av1_bits.value(data, position + 18, 6), saved) } } };
 }
 
 private fn cdef_pair(raw: Int) -> String effects {}
@@ -146,14 +148,22 @@ private fn after_loop(data: String, filter: Deblock, position: Int, options: Opt
   };
 }
 
-fn read(data: String, position: Int, options: Options) -> Parsed effects {}
+fn read_with_reference(data: String, position: Int, options: Options, saved: String) -> Parsed effects {}
   decreases 59;
 {
-  return match (options) {
-    Flags(mono, subsampled, large, no_loop, no_cdef, no_restoration) =>
-    match (loop_filter(data, position, mono, no_loop)) {
-      Invalid => Parsed.Invalid,
-      Found(filter, next) => after_loop(data, filter, next, options),
-    },
-  };
+  return if (text.length(saved) != 10) { Parsed.Invalid }
+  else { match (options) {
+      Flags(mono, subsampled, large, no_loop, no_cdef, no_restoration) =>
+      match (loop_filter(data, position, mono, no_loop, saved)) {
+        Invalid => Parsed.Invalid,
+        Found(filter, next) => after_loop(data, filter, next, options),
+      },
+  } };
+}
+
+
+fn read(data: String, position: Int, options: Options) -> Parsed effects {}
+  decreases 66;
+{
+  return read_with_reference(data, position, options, defaults());
 }

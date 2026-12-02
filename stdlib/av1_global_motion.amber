@@ -1,0 +1,125 @@
+module av1_global_motion layer stdlib;
+
+enum Parsed { Motion(String, Int), Invalid }
+enum Linear { Matrix(Int, Int, Int, Int, Int), Invalid }
+
+private fn word(n: Int) -> String effects {}
+  decreases 1;
+{
+  return byteorder.encode_u32_le(n % 4294967296);
+}
+
+private fn identity() -> String effects {}
+  decreases 2;
+{
+  return "\x00" + word(0) + word(0) + word(65536) + word(0) + word(0) + word(65536);
+}
+
+private fn previous(table: String, reference: Int, index: Int) -> Int effects {}
+  decreases 2;
+{
+  let first = 25 * reference + 1 + 4 * index;
+  return if (first < 0 || first + 4 > text.length(table)) { if (index == 2 || index == 5) { 65536 } else { 0 } }
+  else { byteorder.decode_i32_le_at(table, first) };
+}
+
+private fn param(data: String, position: Int, saved: Int, index: Int, kind: Int, precision: Bool) -> av1_header_subexp.Parsed effects {}
+  decreases 16433;
+{
+  let scale = if (index >= 2) { 2 }
+  else { if (kind == 1) { if (precision) { 8192 } else { 16384 } } else { 1024 } };
+  let limit = if (index < 2 && kind == 1) { if (precision) { 512 } else { 256 } } else { 4096 };
+  let diagonal = if (index == 2 || index == 5) { 65536 } else { 0 };
+  return if (scale < 1) { av1_header_subexp.Parsed.Invalid }
+  else { rescale(av1_header_subexp.signed(data, position, -limit, limit + 1, (saved - diagonal) / scale), scale, diagonal) };
+}
+
+private fn rescale(value: av1_header_subexp.Parsed, scale: Int, offset: Int) -> av1_header_subexp.Parsed effects {}
+  decreases 0;
+{
+  return match (value) {
+    Invalid => av1_header_subexp.Parsed.Invalid,
+    Read(raw, end) => av1_header_subexp.Parsed.Read(raw * scale + offset, end),
+  };
+}
+
+private fn alpha(data: String, position: Int, saved: String, reference: Int, kind: Int) -> Linear effects {}
+  decreases 16436;
+{
+  return if (kind == 1) { Linear.Matrix(65536, 0, 0, 65536, position) }
+  else { match (param(data, position, previous(saved, reference, 2), 2, kind, false)) {
+      Invalid => Linear.Invalid,
+      Read(a, next) => match (param(data, next, previous(saved, reference, 3), 3, kind, false)) {
+        Invalid => Linear.Invalid,
+        Read(b, end) => if (kind == 2) { Linear.Matrix(a, b, -b, a, end) }
+        else { affine_tail(data, end, saved, reference, a, b) },
+      },
+  } };
+}
+
+private fn affine_tail(data: String, position: Int, saved: String, reference: Int, a: Int, b: Int) -> Linear effects {}
+  decreases 16435;
+{
+  return match (param(data, position, previous(saved, reference, 4), 4, 3, false)) {
+    Invalid => Linear.Invalid,
+    Read(c, next) => match (param(data, next, previous(saved, reference, 5), 5, 3, false)) {
+      Invalid => Linear.Invalid,
+      Read(d, end) => Linear.Matrix(a, b, c, d, end),
+    },
+  };
+}
+
+private fn translated(data: String, saved: String, reference: Int, kind: Int, precision: Bool, matrix: Linear) -> Parsed effects {}
+  decreases 16436;
+{
+  return match (matrix) {
+    Invalid => Parsed.Invalid,
+    Matrix(a, b, c, d, position) => match (param(data, position, previous(saved, reference, 0), 0, kind, precision)) {
+      Invalid => Parsed.Invalid,
+      Read(x, next) => match (param(data, next, previous(saved, reference, 1), 1, kind, precision)) {
+        Invalid => Parsed.Invalid,
+        Read(y, end) => Parsed.Motion(bytes.from_byte(kind % 256) + word(x) + word(y) + word(a) + word(b) + word(c) + word(d), end),
+      },
+    },
+  };
+}
+
+private fn nonidentity(data: String, position: Int, saved: String, reference: Int, precision: Bool) -> Parsed effects {}
+  decreases 16437;
+{
+  let rotation = av1_bits.bit(data, position);
+  let translation = if (rotation == 0) { av1_bits.bit(data, position + 1) } else { 0 };
+  let kind = if (rotation == 1) { 2 } else { if (translation == 1) { 1 } else { 3 } };
+  let end = position + (if (rotation == 1) { 1 } else { 2 });
+  return if (rotation < 0 || translation < 0) { Parsed.Invalid }
+  else { translated(data, saved, reference, kind, precision, alpha(data, end, saved, reference, kind)) };
+}
+
+private fn record(data: String, position: Int, saved: String, reference: Int, precision: Bool) -> Parsed effects {}
+  decreases 16438;
+{
+  let global = av1_bits.bit(data, position);
+  return if (global < 0) { Parsed.Invalid }
+  else { if (global == 0) { Parsed.Motion(identity(), position + 1) }
+    else { nonidentity(data, position + 1, saved, reference, precision) } };
+}
+
+private fn records(data: String, position: Int, saved: String, reference: Int, precision: Bool, packed: String) -> Parsed effects {}
+  decreases 16447 - reference;
+  requires 0 <= reference && reference <= 7;
+{
+  return if (reference == 7) { Parsed.Motion(packed, position) }
+  else { match (record(data, position, saved, reference, precision)) {
+      Invalid => Parsed.Invalid,
+      Motion(entry, end) => records(data, end, saved, reference + 1, precision, packed + entry),
+  } };
+}
+
+// Each entry is a type byte followed by six signed little-endian Q16 terms.
+// An empty prior table selects the identity models of a primary-ref reset.
+fn read(data: String, position: Int, saved: String, precision: Bool) -> Parsed effects {}
+  decreases 16448;
+{
+  return if (text.length(saved) != 0 && text.length(saved) != 175) { Parsed.Invalid }
+  else { records(data, position, saved, 0, precision, "") };
+}
