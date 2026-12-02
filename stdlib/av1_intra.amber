@@ -1,0 +1,236 @@
+module av1_intra layer stdlib;
+
+enum ResultMode { Mode(Bool, Int, Prediction, av1_entropy.Decoder, String), Unsupported, Invalid }
+enum Prediction { Planes(Int, Int, Int, Int, Int, Int, Int) }
+enum Block { Shape(Int, Int, Bool, Bool) }
+enum Neighbors { Context(Int, Int, Int, Int) }
+enum Tools { Settings(Bool, Bool, Int) }
+enum Shape { Flags(Bool, Bool, Bool, Bool, Int, Int, Int) }
+enum Read { Value(Int, av1_entropy.Decoder, String), Invalid }
+enum Prefix { Fields(Bool, Int) }
+enum Luma { Fields(Int, Int) }
+
+fn defaults() -> String effects {}
+  decreases 1;
+{
+  return av1_intra_tables.defaults();
+}
+
+private fn keep(value: Int, decoder: av1_entropy.Decoder, model: String, row: String, first: Int, end: Int, update: Bool) -> Read effects {}
+  decreases 0;
+  requires 0 <= first && first <= end && end <= text.length(model);
+{
+  return Read.Value(value, decoder, if (update) { text.slice(model, 0, first) + row + text.slice(model, end, text.length(model)) } else { model });
+}
+
+private fn symbol(decoder: av1_entropy.Decoder, model: String, first: Int, width: Int, update: Bool) -> Read effects {}
+  decreases 39;
+{
+  let end = first + width;
+  return if (first < 0 || width < 1 || end > text.length(model)) { Read.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(model, first, end), update)) {
+      Invalid => Read.Invalid,
+      Read(value, next, row) => keep(value, next, model, row, first, end, update),
+  } };
+}
+
+private fn angle(decoder: av1_entropy.Decoder, model: String, mode: Int, large: Bool, update: Bool) -> Read effects {}
+  decreases 40;
+{
+  return if (!large || mode < 1 || mode > 8) { Read.Value(0, decoder, model) }
+  else { match (symbol(decoder, model, 1472 + 16 * (mode - 1), 16, update)) {
+      Invalid => Read.Invalid,
+      Value(value, next, tables) => Read.Value(value - 3, next, tables),
+  } };
+}
+
+private fn alpha(decoder: av1_entropy.Decoder, model: String, sign: Int, other: Int, update: Bool) -> Read effects {}
+  decreases 40;
+{
+  let context = 3 * (sign - 1) + other;
+  return if (sign == 0) { Read.Value(0, decoder, model) }
+  else { if (context < 0 || context > 5) { Read.Invalid }
+    else { match (symbol(decoder, model, 1618 + 34 * context, 34, update)) {
+        Invalid => Read.Invalid,
+        Value(value, next, tables) => Read.Value(if (sign == 1) { -value - 1 } else { value + 1 }, next, tables),
+  } } };
+}
+
+private fn result_mode(prefix: Prefix, prediction: Prediction, decoder: av1_entropy.Decoder, model: String) -> ResultMode effects {}
+  decreases 0;
+{
+  return match (prefix) {
+    Fields(skip, cdef) => ResultMode.Mode(skip, cdef, prediction, decoder, model),
+  };
+}
+
+private fn filtered(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, prediction: Prediction, shape: Shape, update: Bool) -> ResultMode effects {}
+  decreases 40;
+{
+  return match (shape) {
+    Flags(large, palette, filter, has_chroma, index, pctx, area) => match (prediction) {
+      Planes(y, ya, uv, uva, u, v, f) => if (y != 0 || !filter) { result_mode(prefix, prediction, decoder, model) }
+      else { match (symbol(decoder, model, 1960 + 6 * index, 6, update)) {
+          Invalid => ResultMode.Invalid,
+          Value(flag, next, tables) => if (flag == 0) { result_mode(prefix, prediction, next, tables) }
+          else { match (symbol(next, tables, 2092, 12, update)) {
+              Invalid => ResultMode.Invalid,
+              Value(mode, last, updated) => result_mode(prefix, Prediction.Planes(y, ya, uv, uva, u, v, mode), last, updated),
+          } },
+      } },
+    },
+  };
+}
+
+private fn palette_uv(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, prediction: Prediction, shape: Shape, update: Bool) -> ResultMode effects {}
+  decreases 41;
+{
+  return match (prediction) {
+    Planes(y, ya, uv, uva, u, v, f) => if (uv != 0) { filtered(decoder, model, prefix, prediction, shape, update) }
+    else { match (symbol(decoder, model, 1948, 6, update)) {
+        Invalid => ResultMode.Invalid,
+        Value(flag, next, tables) => if (flag != 0) { ResultMode.Unsupported } else { filtered(next, tables, prefix, prediction, shape, update) },
+    } },
+  };
+}
+
+private fn palette(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, prediction: Prediction, shape: Shape, update: Bool) -> ResultMode effects {}
+  decreases 42;
+{
+  return match (shape) {
+    Flags(large, use_palette, filter, has_chroma, index, context, area) => match (prediction) {
+      Planes(y, ya, uv, uva, u, v, f) => if (!use_palette) { filtered(decoder, model, prefix, prediction, shape, update) }
+      else { if (y != 0) { palette_uv(decoder, model, prefix, prediction, shape, update) }
+        else { match (symbol(decoder, model, 1822 + 6 * (3 * area + context), 6, update)) {
+            Invalid => ResultMode.Invalid,
+            Value(flag, next, tables) => if (flag != 0) { ResultMode.Unsupported } else { palette_uv(next, tables, prefix, prediction, shape, update) },
+      } } },
+    },
+  };
+}
+
+private fn angles_uv(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, luma: Luma, uv: Int, shape: Shape, update: Bool) -> ResultMode effects {}
+  decreases 43;
+{
+  return match (shape) {
+    Flags(large, enable_palette, filter, has_chroma, index, context, area) => match (luma) {
+      Fields(y, ya) => match (angle(decoder, model, uv, large, update)) {
+        Invalid => ResultMode.Invalid,
+        Value(delta, next, tables) => palette(next, tables, prefix, Prediction.Planes(y, ya, uv, delta, 0, 0, -1), shape, update),
+      },
+    },
+  };
+}
+
+private fn cfl(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, luma: Luma, shape: Shape, update: Bool) -> ResultMode effects {}
+  decreases 43;
+{
+  return match (symbol(decoder, model, 1600, 18, update)) {
+    Invalid => ResultMode.Invalid,
+    Value(joint, next, tables) => match (alpha(next, tables, (joint + 1) / 3, (joint + 1) % 3, update)) {
+      Invalid => ResultMode.Invalid,
+      Value(u, next_uv, uv_tables) => match (alpha(next_uv, uv_tables, (joint + 1) % 3, (joint + 1) / 3, update)) {
+        Invalid => ResultMode.Invalid,
+        Value(v, last, updated) => match (luma) {
+          Fields(y, ya) => palette(last, updated, prefix, Prediction.Planes(y, ya, 13, 0, u, v, -1), shape, update),
+        },
+      },
+    },
+  };
+}
+
+private fn chroma(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, luma: Luma, shape: Shape, allow_cfl: Bool, update: Bool) -> ResultMode effects {}
+  decreases 44;
+{
+  return match (shape) {
+    Flags(large, use_palette, filter, has_chroma, index, pctx, area) => match (luma) {
+      Fields(y, ya) => if (!has_chroma) { palette(decoder, model, prefix, Prediction.Planes(y, ya, -1, 0, 0, 0, -1), shape, update) }
+      else { match (symbol(decoder, model, if (allow_cfl) { 1082 + 30 * y } else { 718 + 28 * y },
+            if (allow_cfl) { 30 } else { 28 }, update)) {
+          Invalid => ResultMode.Invalid,
+          Value(uv, next, tables) => if (uv == 13) { cfl(next, tables, prefix, luma, shape, update) }
+          else { angles_uv(next, tables, prefix, luma, uv, shape, update) },
+      } },
+    },
+  };
+}
+
+private fn luma(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, shape: Shape, context: Int, allow_cfl: Bool, update: Bool) -> ResultMode effects {}
+  decreases 45;
+{
+  return match (shape) {
+    Flags(large, palette, filter, chroma, index, pctx, area) => match (symbol(decoder, model, 18 + 28 * context, 28, update)) {
+      Invalid => ResultMode.Invalid,
+      Value(y, next, tables) => match (angle(next, tables, y, large, update)) {
+        Invalid => ResultMode.Invalid,
+        Value(delta, last, updated) => chroma(last, updated, prefix, Luma.Fields(y, delta), shape, allow_cfl, update),
+      },
+    },
+  };
+}
+
+private fn cdef(decoder: av1_entropy.Decoder, model: String, skip: Int, bits: Int, shape: Shape, context: Int,
+  allow_cfl: Bool, update: Bool) -> ResultMode effects {}
+  decreases 73;
+{
+  return if (skip == 1 || bits < 0) { luma(decoder, model, Prefix.Fields(skip == 1, -1), shape, context, allow_cfl, update) }
+  else { match (av1_entropy.literal(decoder, bits)) {
+      Invalid => ResultMode.Invalid,
+      Read(index, next) => luma(next, model, Prefix.Fields(false, index), shape, context, allow_cfl, update),
+  } };
+}
+
+private fn decode(decoder: av1_entropy.Decoder, model: String, shape: Shape, skip_context: Int, y_context: Int, bits: Int,
+  allow_cfl: Bool, update: Bool) -> ResultMode effects {}
+  decreases 74;
+{
+  return match (symbol(decoder, model, 6 * skip_context, 6, update)) {
+    Invalid => ResultMode.Invalid,
+    Value(skip, next, tables) => cdef(next, tables, skip, bits, shape, y_context, allow_cfl, update),
+  };
+}
+
+private fn geometry(width: Int, height: Int, index: Int) -> Int effects {}
+  decreases 22 - index;
+  requires 0 <= index && index <= 22;
+{
+  let pairs = "\x01\x01\x01\x02\x02\x01\x02\x02\x02\x04\x04\x02\x04\x04\x04\x08\x08\x04\x08\x08\x08\x10\x10\x08\x10\x10\x10\x20\x20\x10\x20\x20\x01\x04\x04\x01\x02\x08\x08\x02\x04\x10\x10\x04";
+  return if (index == 22) { -1 }
+  else { if (text.byte(pairs, 2 * index) == width && text.byte(pairs, 2 * index + 1) == height) { index }
+    else { geometry(width, height, index + 1) } };
+}
+
+private fn log_size(n: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (n == 1) { 0 } else { if (n == 2) { 1 } else { if (n == 4) { 2 }
+      else { if (n == 8) { 3 } else { if (n == 16) { 4 } else { 5 } } } } };
+}
+
+fn read(decoder: av1_entropy.Decoder, model: String, block: Block, neighbors: Neighbors, tools: Tools, update: Bool) -> ResultMode effects {}
+  decreases 76;
+{
+  let y_contexts = "\x00\x01\x02\x03\x04\x04\x04\x04\x03\x00\x01\x02\x00";
+  return match (block) {
+    Shape(w, h, chroma, allow_cfl) => match (neighbors) {
+      Context(skip, above, left, palette_context) => match (tools) {
+        Settings(screen, filter, bits) => if (skip < 0 || skip > 2 || above < 0 || above > 12 || left < 0 || left > 12
+          || palette_context < 0 || palette_context > 2 || bits < -1 || bits > 3 || text.length(model) != 2104) { ResultMode.Invalid }
+        else { start(decoder, model, w, h, chroma, allow_cfl, skip, 5 * text.byte(y_contexts, above) + text.byte(y_contexts, left),
+            palette_context, tools, update, geometry(w, h, 0)) },
+      },
+    },
+  };
+}
+
+private fn start(decoder: av1_entropy.Decoder, model: String, w: Int, h: Int, chroma: Bool, allow_cfl: Bool,
+  skip: Int, y_context: Int, palette_context: Int, tools: Tools, update: Bool, index: Int) -> ResultMode effects {}
+  decreases 75;
+{
+  let large = index >= 3;
+  return if (index < 0) { ResultMode.Invalid }
+  else { match (tools) {
+      Settings(screen, filter, bits) => decode(decoder, model, Shape.Flags(large, large && w <= 16 && h <= 16 && screen,
+          filter && w <= 8 && h <= 8, chroma, index, palette_context, log_size(w) + log_size(h) - 2), skip, y_context, bits, allow_cfl, update),
+  } };
+}

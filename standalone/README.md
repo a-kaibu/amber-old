@@ -518,6 +518,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `av1_tile` を指定すると、`av1_tile.open(bytes, picture, ordinal, byte_limit)` が、タイル先頭スーパーブロックの原点・復号状態・走査カーソルを用意します。ループ復元を使うタイルでは、分割の前に復元パラメーターを復号する処理が必要です。 [AV1 タイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)
 
+`av1_tile.predict_first(bytes, picture, decoder, width, height)` は、タイル先頭の葉ブロックのスキップ、CDEF インデックス、輝度・色差の予測モード、角度差分、CfL の係数、フィルターイントラのモードを読み取ります。`av1_intra.read` にはブロック寸法、周囲のモード、更新済み CDF を渡せます。戻り値には予測情報と、その直後の復号状態・CDF が含まれます。先頭ブロックの API は、セグメント、ブロックごとの差分、イントラブロックコピーを使う設定や、パレットが選ばれたブロックで `Unsupported` を返します。残差の復号に進むには変換サイズの構文が必要です。 [AV1 イントラフレームのモード情報](https://aomediacodec.github.io/av1-spec/#intra-frame-mode-info-syntax)
+
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 
 `stdlib` に `webm` を指定すると、`webm.video_track(data, ordinal)` は VP8・VP9・AV1 の映像トラックについて `Track.Video(number, codec, width, height, timestamp_scale, default_duration, codec_delay, codec_private)` を返します。映像トラックの番号 `ordinal` は 0 から始まり、`number` はコンテナ内のトラック番号です。`timestamp_scale` はタイムスタンプ単位あたりのナノ秒で、`default_duration` と `codec_delay` もナノ秒です。

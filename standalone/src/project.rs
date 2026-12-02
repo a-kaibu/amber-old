@@ -440,6 +440,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_tile") {
         names.insert("av1_blocks");
+        names.insert("av1_intra");
         names.insert("av1_picture");
     }
     if names.contains("av1_picture") {
@@ -468,6 +469,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_blocks") {
         names.insert("av1_partition");
+    }
+    if names.contains("av1_intra") {
+        names.insert("av1_entropy");
+        names.insert("av1_intra_tables");
     }
     if names.contains("av1_partition") {
         names.insert("av1_entropy");
@@ -703,6 +708,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_filters" => Ok(include_bytes!("../../stdlib/av1_filters.amber").as_slice()),
             "av1_frame" => Ok(include_bytes!("../../stdlib/av1_frame.amber").as_slice()),
             "av1_grain" => Ok(include_bytes!("../../stdlib/av1_grain.amber").as_slice()),
+            "av1_intra" => Ok(include_bytes!("../../stdlib/av1_intra.amber").as_slice()),
+            "av1_intra_tables" => Ok(include_bytes!("../../stdlib/av1_intra_tables.amber").as_slice()),
             "av1_obu" => Ok(include_bytes!("../../stdlib/av1_obu.amber").as_slice()),
             "av1_partition" => Ok(include_bytes!("../../stdlib/av1_partition.amber").as_slice()),
             "av1_picture" => Ok(include_bytes!("../../stdlib/av1_picture.amber").as_slice()),

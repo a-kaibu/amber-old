@@ -666,6 +666,107 @@ def first_tile_block_tests(command):
         assert request(command, "tile_start", raw, picture, ordinal, length - 1) == refused("OutputLimit")
 
 
+def reference_intra(content, state, tables, width, height, screen, bits, has_chroma, update=True):
+    source = entropy_bits(content)
+    model = bytearray(tables)
+    block_sizes = [(1, 1), (1, 2), (2, 1), (2, 2), (2, 4), (4, 2), (4, 4), (4, 8), (8, 4),
+                   (8, 8), (8, 16), (16, 8), (16, 16), (16, 32), (32, 16), (32, 32),
+                   (1, 4), (4, 1), (2, 8), (8, 2), (4, 16), (16, 4)]
+    shape = block_sizes.index((width, height))
+
+    def read(offset, count):
+        nonlocal state
+        size = 2 * (count + 1)
+        cdf = [int.from_bytes(model[i:i + 2], "big") for i in range(offset, offset + size, 2)]
+        value, state, updated = reference_symbol(source, state, cdf, update)
+        model[offset:offset + size] = uint(*updated, size=2)
+        return value
+
+    def angle(mode):
+        return read(1472 + 16 * (mode - 1), 7) - 3 if shape >= 3 and 1 <= mode <= 8 else 0
+
+    skip = bool(read(0, 2))
+    index = -1
+    if not skip and bits >= 0:
+        index = 0
+        for _ in range(bits):
+            bit, state, _ = reference_symbol(source, state, [16384, 32768, 0], False)
+            index = 2 * index + bit
+    y = read(18, 13)
+    ya = angle(y)
+    uv, uva, u, v = -1, 0, 0, 0
+    if has_chroma:
+        cfl = max(width, height) <= 8
+        uv = read(1082 + 30 * y, 14) if cfl else read(718 + 28 * y, 13)
+        if uv == 13:
+            signs = 1 + read(1600, 8)
+            us, vs = divmod(signs, 3)
+            if us:
+                u = (1 + read(1618 + 34 * (3 * (us - 1) + vs), 16)) * (-1 if us == 1 else 1)
+            if vs:
+                v = (1 + read(1618 + 34 * (3 * (vs - 1) + us), 16)) * (-1 if vs == 1 else 1)
+        else:
+            uva = angle(uv)
+    if screen and shape >= 3 and max(width, height) <= 16:
+        area = width.bit_length() + height.bit_length() - 4
+        if (y == 0 and read(1822 + 18 * area, 2)) or (uv == 0 and read(1948, 2)):
+            return None
+    filtered = -1
+    if y == 0 and max(width, height) <= 8 and read(1960 + 6 * shape, 2):
+        filtered = read(2092, 5)
+    return skip, index, [y, ya, uv, uva, u, v, filtered], state, bytes(model)
+
+
+def assert_intra(result, expected, raw_tile):
+    if expected is None:
+        assert result == "Unsupported"
+        return
+    skip, index, modes, decoder, model = result["values"]
+    assert result["tag"] == "Mode"
+    assert [skip, index, modes] == [expected[0], expected[1], variant("Planes", *expected[2])]
+    assert state_values(decoder, raw_tile) == expected[3]
+    assert binary(model) == expected[4]
+
+
+def intra_tests(command):
+    defaults = request(command, "intra_defaults", b"")
+    tables = binary(defaults)
+    assert len(tables) == 2104
+    observed = set()
+    for case in range(40):
+        content = hashlib.shake_128(b"av1-intra" + bytes((case,))).digest(48)
+        source = entropy_bits(content)
+        initial = (32768, 32767 ^ int(source[:15], 2), 15)
+        decoder = variant("State", {"bytes": content.hex()}, *initial)
+        expected = reference_intra(content, initial, tables, 2, 2, False, 2, True, bool(case % 2))
+        actual = request(command, "intra_read", b"", decoder, defaults, variant("Shape", 2, 2, True, True),
+                         variant("Context", 0, 0, 0, 0), variant("Settings", False, True, 2), bool(case % 2))
+        assert_intra(actual, expected, content)
+        observed.add(expected[2][2])
+    assert 13 in observed  # CfL carries separate signed U and V alphas.
+
+
+def first_intra_tests(command):
+    tables = binary(request(command, "intra_defaults", b""))
+    still = (fixtures / "testsrc.avif").read_bytes()[289:]
+    tiled = (fixtures / "tiled.avif").read_bytes()[289:]
+    cases = [(still, 0, 20, len(still) - 20, False, 0)]
+    cases += [(tiled, i, start, length, True, 1) for i, (start, length) in
+              enumerate(((26, 583), (611, 437), (1050, 60), (1110, 568)))]
+    count = 0
+    for raw, ordinal, start, length, screen, bits in cases:
+        picture = request(command, "picture", raw)["values"][0]
+        _, _, decoder, cursor = ok(request(command, "tile_start", raw, picture, ordinal, length), "Superblock")
+        _, _, width, height, decoder, _ = request(command, "block_next", b"", cursor, decoder)["values"]
+        tile = raw[start:start + length]
+        state = state_values(decoder, tile)
+        expected = reference_intra(tile, state, tables, width, height, screen, bits, width > 1 and height > 1)
+        actual = request(command, "intra_first", raw, picture, decoder, width, height)
+        assert_intra(actual, expected, tile)
+        count += expected is not None
+    assert count == 3  # The other two tiles signal palette prediction.
+
+
 def jxl_container(*contents, minor=0, brand=b"jxl "):
     return box(b"JXL ", b"\x0d\x0a\x87\x0a") + box(b"ftyp", brand + uint(minor) + brand) + b"".join(contents)
 
@@ -979,6 +1080,18 @@ fn tile_start(input: String, picture: av1_picture.Picture, ordinal: Int, limit: 
   return av1_tile.open(input, picture, ordinal, limit);
 }
 
+fn intra_defaults(data: String) -> String effects {} {
+  return av1_intra.defaults();
+}
+
+fn intra_read(data: String, decoder: av1_entropy.Decoder, model: String, block: av1_intra.Block, neighbors: av1_intra.Neighbors, tools: av1_intra.Tools, update: Bool) -> av1_intra.ResultMode effects {} {
+  return av1_intra.read(decoder, model, block, neighbors, tools, update);
+}
+
+fn intra_first(data: String, picture: av1_picture.Picture, decoder: av1_entropy.Decoder, width: Int, height: Int) -> av1_intra.ResultMode effects {} {
+  return av1_tile.predict_first(data, picture, decoder, width, height);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -1012,6 +1125,8 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         entropy_tests(command)
         superblock_tests(command)
         first_tile_block_tests(command)
+        intra_tests(command)
+        first_intra_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

@@ -93,3 +93,60 @@ fn open(data: String, picture: av1_picture.Picture, ordinal: Int, byte_limit: In
     },
   };
 }
+
+private fn first_prediction(sequence: av1_sequence.Header, decoder: av1_entropy.Decoder, width: Int, height: Int,
+  coded_lossless: Bool, bits: Int, disable: Bool, screen: Bool) -> av1_intra.ResultMode effects {}
+  decreases 77;
+{
+  return match (sequence) {
+    Sequence(profile, still, reduced, dims, points, clock, settings, color) => match (settings) {
+      Coding(ids, intra, inter, compound, force_screen, motion, order, flags, grain) => match (color) {
+        Channels(depth, mono, full, x, y, chroma, p, t, m, separate) =>
+        av1_intra.read(decoder, av1_intra.defaults(), av1_intra.Block.Shape(width, height,
+            !mono && !(x && width == 1) && !(y && height == 1),
+            if (coded_lossless) { width <= (if (x) { 2 } else { 1 }) && height <= (if (y) { 2 } else { 1 }) }
+            else { width <= 8 && height <= 8 }),
+          av1_intra.Neighbors.Context(0, 0, 0, 0),
+          av1_intra.Tools.Settings(screen, intra / 2 % 2 == 1,
+            if (coded_lossless || flags / 2 % 2 == 0) { -1 } else { bits }), !disable),
+      },
+    },
+  };
+}
+
+private fn first_mode(data: String, decoder: av1_entropy.Decoder, width: Int, height: Int, header: av1_frame.Header,
+  cdef: av1_filters.Cdef, coded_lossless: Bool) -> av1_intra.ResultMode effects {}
+  decreases 8 * text.length(data) + 109;
+{
+  return match (header) {
+    Key(size, coding, layout, position) => match (coding) {
+      Tools(id, order, disable, end_update, screen, intrabc) => if (intrabc) { av1_intra.ResultMode.Unsupported }
+      else { match (av1_sequence.read(data)) {
+          Err(error) => av1_intra.ResultMode.Invalid,
+          Ok(sequence) => match (cdef) {
+            Strengths(damping, bits, entries) => first_prediction(sequence, decoder, width, height, coded_lossless, bits, disable, screen),
+          },
+      } },
+    },
+  };
+}
+
+fn predict_first(data: String, picture: av1_picture.Picture, decoder: av1_entropy.Decoder, width: Int, height: Int) -> av1_intra.ResultMode effects {}
+  decreases 8 * text.length(data) + 110;
+{
+  return match (picture) {
+    Key(header, count, directory) => match (header) {
+      Key(quantized, loop, cdef, restoration, tx, grain, position) => match (quantized) {
+        Key(prefix, quant, segments, all_lossless) => match (segments) {
+          Coding(map, block, flags, coded_lossless, end) => match (map) {
+            Features(features, highest, preskip) => av1_intra.ResultMode.Unsupported,
+            Disabled => match (block) {
+              Steps(q, lf, multi) => if (q != 0 || lf != 0) { av1_intra.ResultMode.Unsupported }
+              else { first_mode(data, decoder, width, height, prefix, cdef, coded_lossless) },
+            },
+          },
+        },
+      },
+    },
+  };
+}
