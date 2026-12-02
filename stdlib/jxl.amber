@@ -208,7 +208,7 @@ fn group(frame: Frame, index: Int, byte_limit: Int) -> Result<String, Error> eff
 enum Pixels { Raster(Int, Int, Int, Int, String) }
 
 private fn modular_pixels(group: Result<String, Error>, w: Int, h: Int, channels: Int, depth: Int) -> Result<Pixels, Error> effects {}
-  decreases 5273533;
+  decreases 5757490;
 {
   return match (group) {
     Err(error) => Result::<Pixels, Error>.Err(error),
@@ -239,14 +239,14 @@ private fn alpha_channels(data: String, metadata: jxl_metadata.Header, extras: S
 }
 
 private fn decoded(frame: Frame, data: String, metadata: jxl_metadata.Header, w: Int, h: Int, space: Int, alpha: Int, depth: Int) -> Result<Pixels, Error> effects {}
-  decreases 5273534;
+  decreases 5757491;
 {
   return if (space < 0 || space > 1 || alpha < 0 || depth < 1 || depth > 16) { Result::<Pixels, Error>.Err(Error.Unsupported) }
   else { modular_pixels(group(frame, 0, text.length(data)), w, h, alpha + (if (space == 1) { 1 } else { 3 }), depth) };
 }
 
 private fn original(frame: Frame, data: String, metadata: jxl_metadata.Header, w: Int, h: Int) -> Result<Pixels, Error> effects {}
-  decreases 5273535;
+  decreases 5757492;
 {
   return match (metadata) {
     Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
@@ -262,7 +262,7 @@ private fn original(frame: Frame, data: String, metadata: jxl_metadata.Header, w
 }
 
 private fn pixels(frame: Frame, limit: Int) -> Result<Pixels, Error> effects {}
-  decreases 5273536;
+  decreases 5757493;
 {
   return match (frame) {
     Coded(w, h, metadata, coding, filter, directory, data) =>

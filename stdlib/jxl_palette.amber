@@ -260,7 +260,7 @@ private fn planes(input: Input, area: Int, channel: Int, count: Int) -> String e
 }
 
 fn expand(palette: String, indices: String, geometry: jxl_layout.Plane, spec: Spec, depth: Int, params: String) -> Image effects {}
-  decreases 5271873;
+  decreases 5272620;
 {
   return match (spec) {
     Lookup(first, channels, colors, deltas, mode) => match (geometry) {
@@ -271,10 +271,10 @@ fn expand(palette: String, indices: String, geometry: jxl_layout.Plane, spec: Sp
 
 private fn checked(palette: String, indices: String, w: Int, h: Int, entries: Int, deltas: Int, mode: Int, channels: Int,
   depth: Int, params: String) -> Image effects {}
-  decreases 5271872;
+  decreases 5272619;
 {
   let area = jxl_samples.mult(w, h);
-  return if (w < 0 || w > 137727 || h < 1 || h > 1024 || area < 0 || area > 4718592 || channels < 1 || channels > 277
+  return if (w < 0 || w > 137727 || h < 1 || h > 1024 || area < 0 || area > 4718592 || channels < 1 || channels > 1024
     || jxl_samples.mult(4 * area, channels) > 18874368 || deltas < 0 || entries < deltas || mode < 0 || mode > 13 || depth < 1 || depth > 16
     || text.length(palette) != jxl_samples.mult(4 * entries, channels) || text.length(indices) != 4 * area) { Image.Invalid }
   else { if (area == 0) { Image.Planes("") }

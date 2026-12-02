@@ -172,18 +172,18 @@ private fn planes(data: String, cursor: jxl_entropy.Stream, tree: jxl_ma.Tree, m
   requires index >= 0 && count >= 0;
 {
   return if (count == 0) { finish(packed, jxl_entropy.finish(cursor)) }
-  else { if (index > 277) { Reconstructed.Invalid }
+  else { if (index >= 4096) { Reconstructed.Invalid }
     else { decode_plane(data, cursor, tree, model, params, layout, index, count, packed, jxl_layout.size(layout, index)) } };
 }
 
 private fn decode_plane(data: String, cursor: jxl_entropy.Stream, tree: jxl_ma.Tree, model: jxl_entropy.Model, params: String,
   layout: String, index: Int, count: Int, packed: String, plane: jxl_layout.Plane) -> Reconstructed effects {}
   decreases 3 * count + 555015;
-  requires index >= 0 && index <= 277 && count >= 1;
+  requires index >= 0 && index < 4096 && count >= 1;
 {
   return match (plane) {
-    Size(w, h, sx, sy) => if (w < 0 || w > 137727 || h < 1 || h > 1024) { Reconstructed.Invalid }
-    else { if (w == 0) { planes(data, cursor, tree, model, params, layout, index + 1, count - 1, packed) }
+    Size(w, h, sx, sy) => if (w < 0 || w > 137727 || h < 0 || h > 1024) { Reconstructed.Invalid }
+    else { if (w == 0 || h == 0) { planes(data, cursor, tree, model, params, layout, index + 1, count - 1, packed) }
       else { match (tree) {
           Nodes(nodes, leaves, weighted) => add_plane(data, rows(data, cursor, Plan.Decode(w, h, tree, model, params, weighted),
               Sources.Raster("", "", "", jxl_layout.references(packed, layout, index, plane)), index, 0, h),
@@ -210,15 +210,15 @@ private fn finish(packed: String, cursor: Int) -> Reconstructed effects {}
 }
 
 fn decode_layout(data: String, cursor: Int, layout: String, tree: jxl_ma.Tree, model: jxl_entropy.Model, params: String) -> Reconstructed effects {}
-  decreases 555848;
+  decreases 567305;
 {
   let count = text.length(layout) / 16;
-  return if (count < 1 || count > 277 || text.length(layout) % 16 != 0 || jxl_layout.offset(layout, count) > 18874368) { Reconstructed.Invalid }
+  return if (count < 1 || count > 4096 || text.length(layout) % 16 != 0 || jxl_layout.offset(layout, count) > 18874368) { Reconstructed.Invalid }
   else { planes(data, jxl_entropy.open(data, cursor, model, jxl_layout.maximum_width(layout, count)), tree, model, params, layout, 0, count, "") };
 }
 
 fn decode(data: String, cursor: Int, w: Int, h: Int, count: Int, tree: jxl_ma.Tree, model: jxl_entropy.Model, params: String) -> Reconstructed effects {}
-  decreases 555849;
+  decreases 567306;
 {
   return if (w < 1 || w > 1024 || h < 1 || h > 1024 || count < 1 || count > 4) { Reconstructed.Invalid }
   else { decode_layout(data, cursor, jxl_layout.repeat(jxl_layout.record(w, h, 0, 0), count), tree, model, params) };

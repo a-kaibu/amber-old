@@ -1,0 +1,466 @@
+module jxl_squeeze layer stdlib;
+
+enum Pair { Values(Int, Int) }
+enum Stripe { Rows(String, String) }
+enum Range { Planes(String, String) }
+enum Image { Plane(String), Invalid }
+
+private fn descending(before: Int, average: Int, following: Int) -> Int effects {}
+  decreases 0;
+{
+  let estimate = (4 * before - 3 * following - average + 6) / 12;
+  let upper = 2 * (before - average);
+  let lower = 2 * (average - following);
+  let adjusted = if (estimate - estimate % 2 > upper) { upper + 1 } else { estimate };
+  return if (adjusted + adjusted % 2 > lower) { lower } else { adjusted };
+}
+
+private fn tendency(before: Int, average: Int, following: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (before >= average && average >= following) { descending(before, average, following) }
+  else { if (before <= average && average <= following) { -descending(-before, -average, -following) } else { 0 } };
+}
+
+fn pair(before: Int, average: Int, following: Int, residual: Int) -> Pair effects {}
+  decreases 2;
+{
+  let diff = residual + tendency(before, average, following);
+  let first = average + (if (diff >= 0) { diff / 2 } else { -((-diff) / 2) });
+  return Pair.Values(jxl_samples.normalize(first), jxl_samples.normalize(first - diff));
+}
+
+private fn merge(left: Range, right: Range) -> Range effects {}
+  decreases 0;
+{
+  return match (left) { Planes(a, prior) => match (right) { Planes(b, last) => Range.Planes(a + b, last), }, };
+}
+
+private fn complete(prefix: Range, suffix: String) -> String effects {}
+  decreases 0;
+{
+  return match (prefix) { Planes(samples, last) => samples + suffix, };
+}
+
+private fn row(averages: String, residuals: String, start_a: Int, start_r: Int, aw: Int, x: Int, count: Int, previous: Int) -> Range effects {}
+  decreases 2 * count + 6;
+  requires count >= 1;
+{
+  let a = jxl_samples.sample(averages, start_a + x);
+  let half = count / 2;
+  return if (count == 1) { match (pair(if (x == 0) { a } else { previous }, a,
+        if (x + 1 < aw) { jxl_samples.sample(averages, start_a + x + 1) } else { a }, jxl_samples.sample(residuals, start_r + x))) {
+      Values(first, second) => Range.Planes(jxl_samples.word(first) + jxl_samples.word(second), jxl_samples.word(second)),
+  } } else { right(averages, residuals, start_a, start_r, aw, x + half, count - half,
+      row(averages, residuals, start_a, start_r, aw, x, half, previous)) };
+}
+
+private fn right(averages: String, residuals: String, start_a: Int, start_r: Int, aw: Int, x: Int, count: Int, left: Range) -> Range effects {}
+  decreases 2 * count + 7;
+  requires count >= 1;
+{
+  return match (left) {
+    Planes(samples, before) => merge(left, row(averages, residuals, start_a, start_r, aw, x, count, jxl_samples.sample(before, 0))),
+  };
+}
+
+private fn across(averages: String, residuals: String, aw: Int, rw: Int, first: Int, count: Int) -> String effects {}
+  decreases count + 137740;
+  requires count >= 1 && aw >= 1 && rw >= 1 && rw <= 68863;
+{
+  let half = count / 2;
+  return if (count == 1) { complete(row(averages, residuals, jxl_samples.mult(first, aw), jxl_samples.mult(first, rw), aw, 0, rw, 0),
+      if (aw > rw) { jxl_samples.word(jxl_samples.sample(averages, jxl_samples.mult(first + 1, aw) - 1)) } else { "" }) }
+  else { across(averages, residuals, aw, rw, first, half) + across(averages, residuals, aw, rw, first + half, count - half) };
+}
+
+fn horizontal(averages: String, residuals: String, aw: Int, rw: Int, h: Int) -> Image effects {}
+  decreases 138765;
+{
+  return if (h < 0 || h > 1024 || rw < 0 || rw > 68863 || aw < rw || aw > rw + 1
+    || text.length(averages) != jxl_samples.mult(4 * aw, h) || text.length(residuals) != jxl_samples.mult(4 * rw, h)) { Image.Invalid }
+  else { if (h == 0 || rw == 0) { Image.Plane(averages) } else { Image.Plane(across(averages, residuals, aw, rw, 0, h)) } };
+}
+
+private fn join(left: Stripe, right: Stripe) -> Stripe effects {}
+  decreases 0;
+{
+  return match (left) { Rows(a, b) => match (right) { Rows(c, d) => Stripe.Rows(a + c, b + d), }, };
+}
+
+private fn column_pairs(averages: String, residuals: String, previous: String, start: Int, ahead: Int, x: Int, count: Int) -> Stripe effects {}
+  decreases count + 3;
+  requires count >= 1;
+{
+  let half = count / 2;
+  let average = jxl_samples.sample(averages, start + x);
+  return if (count == 1) { match (pair(if (text.length(previous) == 0) { average } else { jxl_samples.sample(previous, x) },
+        average, jxl_samples.sample(averages, ahead + x), jxl_samples.sample(residuals, start + x))) {
+      Values(first, second) => Stripe.Rows(jxl_samples.word(first), jxl_samples.word(second)),
+  } } else { join(column_pairs(averages, residuals, previous, start, ahead, x, half),
+      column_pairs(averages, residuals, previous, start, ahead, x + half, count - half)) };
+}
+
+private fn down(averages: String, residuals: String, previous: String, w: Int, ah: Int, y: Int, count: Int) -> Range effects {}
+  decreases 2 * count + 137733;
+  requires count >= 1 && w >= 1 && w <= 137727;
+{
+  let half = count / 2;
+  return if (count == 1) { match (column_pairs(averages, residuals, previous,
+        jxl_samples.mult(y, w), jxl_samples.mult(jxl_samples.minimum(y + 1, ah - 1), w), 0, w)) {
+      Rows(a, b) => Range.Planes(a + b, b),
+  } } else { below(averages, residuals, w, ah, y + half, count - half, down(averages, residuals, previous, w, ah, y, half)) };
+}
+
+private fn below(averages: String, residuals: String, w: Int, ah: Int, y: Int, count: Int, above: Range) -> Range effects {}
+  decreases 2 * count + 137734;
+  requires count >= 1 && w >= 1 && w <= 137727;
+{
+  return match (above) {
+    Planes(prefix, prior) => merge(above, down(averages, residuals, prior, w, ah, y, count)),
+  };
+}
+
+fn vertical(averages: String, residuals: String, w: Int, ah: Int, rh: Int) -> Image effects {}
+  decreases 138758;
+{
+  return if (w < 0 || w > 137727 || rh < 0 || rh > 512 || ah < rh || ah > rh + 1
+    || text.length(averages) != jxl_samples.mult(4 * w, ah) || text.length(residuals) != jxl_samples.mult(4 * w, rh)) { Image.Invalid }
+  else { if (w == 0 || rh == 0) { Image.Plane(averages) }
+    else { Image.Plane(complete(down(averages, residuals, "", w, ah, 0, rh),
+          if (ah > rh) { jxl_layout.suffix(averages, text.length(averages) - 4 * w) } else { "" })) } };
+}
+
+enum Header { Default(Int), Steps(String, Int), Invalid }
+enum Parameters { Step(String, Int), Invalid }
+
+private fn channels(number: jxl_bits.Field, horizontal: Int, in_place: Int, first: Int) -> Parameters effects {}
+  decreases 2;
+{
+  return match (number) {
+    Invalid => Parameters.Invalid,
+    Value(count, cursor) => Parameters.Step(jxl_samples.word(horizontal) + jxl_samples.word(in_place)
+      + jxl_samples.word(first) + jxl_samples.word(count), cursor),
+  };
+}
+
+private fn range(data: String, first: jxl_bits.Field, horizontal: Int, in_place: Int) -> Parameters effects {}
+  decreases 47;
+{
+  return match (first) {
+    Invalid => Parameters.Invalid,
+    Value(channel, cursor) => channels(jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 1, 0, 2, 0, 3, 4, 4)),
+      horizontal, in_place, channel),
+  };
+}
+
+private fn parameter(data: String, cursor: Int) -> Parameters effects {}
+  decreases 48;
+{
+  let flags = jxl_bits.read(data, cursor, 2);
+  let bits = jxl_bits.value(flags);
+  return if (bits < 0) { Parameters.Invalid }
+  else { range(data, jxl_bits.u32(data, jxl_bits.next(flags), jxl_bits.Choices.Four(3, 0, 6, 8, 10, 72, 13, 1096)),
+      bits % 2, bits / 2) };
+}
+
+private fn list(data: String, cursor: Int, remaining: Int, records: String) -> Header effects {}
+  decreases remaining + 48;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { Header.Steps(records, cursor) }
+  else { match (parameter(data, cursor)) {
+      Invalid => Header.Invalid,
+      Step(record, next) => list(data, next, remaining - 1, records + record),
+  } };
+}
+
+fn read(data: String, cursor: Int) -> Header effects {}
+  decreases 345;
+{
+  let count = jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 0, 4, 1, 6, 9, 8, 41));
+  let n = jxl_bits.value(count);
+  return if (n < 0 || n > 296) { Header.Invalid }
+  else { if (n == 0) { Header.Default(jxl_bits.next(count)) } else { list(data, jxl_bits.next(count), n, "") } };
+}
+
+enum Layout { Packed(String, Int), Invalid }
+enum Bands { Halves(String, String), Invalid }
+
+private fn divide_plane(plane: jxl_layout.Plane, horizontal: Bool) -> Bands effects {}
+  decreases 4;
+{
+  return match (plane) {
+    Size(w, h, sx, sy) => if (sx > 30 || sy > 30 || w <= 0 || h <= 0) { Bands.Invalid }
+    else { if (horizontal) { widths(w, h, if (sx < 0) { sx } else { sx + 1 }, sy) }
+      else { heights(w, h, sx, if (sy < 0) { sy } else { sy + 1 }) } },
+  };
+}
+
+private fn widths(w: Int, h: Int, sx: Int, sy: Int) -> Bands effects {}
+  decreases 3;
+{
+  return Bands.Halves(jxl_layout.record((w + 1) / 2, h, sx, sy), jxl_layout.record(w / 2, h, sx, sy));
+}
+
+private fn heights(w: Int, h: Int, sx: Int, sy: Int) -> Bands effects {}
+  decreases 3;
+{
+  return Bands.Halves(jxl_layout.record(w, (h + 1) / 2, sx, sy), jxl_layout.record(w, h / 2, sx, sy));
+}
+
+private fn all(layout: String, index: Int, count: Int, horizontal: Bool, low: String, high: String) -> Bands effects {}
+  decreases 2 * count + 7;
+  requires count >= 0;
+{
+  return if (count == 0) { Bands.Halves(low, high) }
+  else { add_band(layout, index, count, horizontal, low, high, divide_plane(jxl_layout.size(layout, index), horizontal)) };
+}
+
+private fn add_band(layout: String, index: Int, count: Int, horizontal: Bool, low: String, high: String, bands: Bands) -> Bands effects {}
+  decreases 2 * count + 6;
+  requires count >= 1;
+{
+  return match (bands) {
+    Invalid => Bands.Invalid,
+    Halves(a, b) => all(layout, index + 1, count - 1, horizontal, low + a, high + b),
+  };
+}
+
+private fn packed(region: jxl_layout.Range, bands: Bands, first: Int, count: Int, channels: Int, in_place: Bool) -> Layout effects {}
+  decreases 0;
+{
+  return match (region) {
+    Invalid => Layout.Invalid,
+    Span(before, unused, after) => match (bands) {
+      Invalid => Layout.Invalid,
+      Halves(low, high) => if (in_place) { Layout.Packed(before + low + high + after, first + count) }
+      else { Layout.Packed(before + low + after + high, channels) },
+    },
+  };
+}
+
+private fn meta(plane: jxl_layout.Plane) -> Bool effects {}
+  decreases 0;
+{
+  return match (plane) { Size(w, h, sx, sy) => sx < 0 && sy < 0, };
+}
+
+fn layout(layout: String, first: Int, count: Int, horizontal: Bool, in_place: Bool) -> Layout effects {}
+  decreases text.length(layout) + 15;
+{
+  let channels = text.length(layout) / 16;
+  return if (first < 0 || count < 1 || first + count > channels || text.length(layout) % 16 != 0) { Layout.Invalid }
+  else { if ((meta(jxl_layout.size(layout, first)) && !in_place)
+      || meta(jxl_layout.size(layout, first)) != meta(jxl_layout.size(layout, first + count - 1))) { Layout.Invalid }
+    else { packed(jxl_layout.span(layout, first * 16, (first + count) * 16), all(layout, first, count, horizontal, "", ""),
+        first, count, channels, in_place) } };
+}
+
+private fn directive(horizontal: Bool, in_place: Bool, first: Int, count: Int) -> String effects {}
+  decreases 2;
+{
+  return jxl_samples.word(if (horizontal) { 1 } else { 0 }) + jxl_samples.word(if (in_place) { 1 } else { 0 })
+  + jxl_samples.word(first) + jxl_samples.word(count);
+}
+
+private fn count_meta(layout: String, first: Int, count: Int) -> Int effects {}
+  decreases count + 3;
+  requires count >= 0;
+{
+  return if (count == 0) { first }
+  else { if (meta(jxl_layout.size(layout, first))) { count_meta(layout, first + 1, count - 1) } else { first } };
+}
+
+private fn defaults_loop(w: Int, h: Int, first: Int, count: Int, fuel: Int) -> String effects {}
+  decreases fuel + 3;
+  requires fuel >= 0;
+{
+  return if (fuel == 0 || (w <= 8 && h <= 8)) { "" }
+  else { (if (w > 8) { directive(true, true, first, count) } else { "" })
+    + (if (h > 8) { directive(false, true, first, count) } else { "" })
+    + defaults_loop(if (w > 8) { (w + 1) / 2 } else { w }, if (h > 8) { (h + 1) / 2 } else { h }, first, count, fuel - 1) };
+}
+
+private fn chroma(plane: jxl_layout.Plane, w: Int, h: Int, first: Int, count: Int) -> String effects {}
+  decreases 3;
+{
+  return match (plane) {
+    Size(ww, hh, sx, sy) => if (count <= 2 || ww != w || hh != h) { "" }
+    else { directive(true, false, first + 1, 2) + directive(false, false, first + 1, 2) },
+  };
+}
+
+private fn default_planes(layout: String, first: Int, count: Int) -> String effects {}
+  decreases 132;
+{
+  return match (jxl_layout.size(layout, first)) {
+    Size(w, h, sx, sy) => if (count < 1) { "" }
+    else { chroma(jxl_layout.size(layout, first + 1), w, h, first, count)
+      + (if (w <= h && h > 8) { directive(false, true, first, count) + defaults_loop(w, (h + 1) / 2, first, count, 128) }
+        else { defaults_loop(w, h, first, count, 128) }) },
+  };
+}
+
+private fn default_with_meta(layout: String, channels: Int, meta_count: Int) -> String effects {}
+  decreases 133;
+{
+  return default_planes(layout, meta_count, channels - meta_count);
+}
+
+fn defaults(layout: String) -> String effects {}
+  decreases text.length(layout) + 134;
+{
+  let channels = text.length(layout) / 16;
+  return default_with_meta(layout, channels, count_meta(layout, 0, channels));
+}
+
+enum Schedule { Ready(String, String), Invalid, Unsupported }
+enum Reconstruction { Restored(String, String), Invalid }
+enum Split { Bands(String, String, String, String, String), Invalid }
+
+private fn undo_record(first: Int, count: Int, offset: Int, horizontal: Bool) -> String effects {}
+  decreases 2;
+{
+  return jxl_samples.word(2) + jxl_samples.word(first) + jxl_samples.word(count)
+  + jxl_samples.word(offset) + jxl_samples.word(if (horizontal) { 1 } else { 0 }) + jxl_samples.word(0);
+}
+
+private fn plan(layout: String, parameters: String, index: Int, left: Int, undo: String) -> Schedule effects {}
+  decreases 3 * left + 65558;
+  requires left >= 0;
+{
+  let word = 4 * index;
+  return if (text.length(layout) > 65536) { Schedule.Unsupported }
+  else { if (left == 0) { Schedule.Ready(layout, undo) }
+    else { schedule(layout, parameters, index, left, undo, jxl_samples.sample(parameters, word + 2),
+        jxl_samples.sample(parameters, word + 3), jxl_samples.sample(parameters, word) == 1, jxl_samples.sample(parameters, word + 1) == 1) } };
+}
+
+private fn schedule(current: String, parameters: String, index: Int, left: Int, undo: String,
+  first: Int, count: Int, horizontal: Bool, in_place: Bool) -> Schedule effects {}
+  decreases 3 * left + 65557;
+  requires left >= 1 && text.length(current) <= 65536;
+{
+  return advance(layout(current, first, count, horizontal, in_place), parameters, index, left, undo, first, count, horizontal);
+}
+
+private fn advance(next: Layout, parameters: String, index: Int, left: Int, undo: String, first: Int, count: Int, horizontal: Bool) -> Schedule effects {}
+  decreases 3 * left + 65556;
+  requires left >= 1;
+{
+  return match (next) {
+    Invalid => Schedule.Invalid,
+    Packed(current, offset) => plan(current, parameters, index + 1, left - 1, undo_record(first, count, offset, horizontal) + undo),
+  };
+}
+
+fn prepare(current: String, parameters: String) -> Schedule effects {}
+  decreases 66447;
+{
+  let count = text.length(parameters) / 16;
+  return if (count > 296 || text.length(parameters) % 16 != 0) { Schedule.Invalid }
+  else { plan(current, parameters, 0, count, "") };
+}
+
+// Split the packed buffers at the same two plane ranges.
+private fn split(data: String, a: Int, b: Int, c: Int, d: Int) -> Split effects {}
+  decreases 0;
+{
+  return if (a < 0 || a > b || b > c || c > d || d > text.length(data)) { Split.Invalid }
+  else { Split.Bands(text.slice(data, 0, a), text.slice(data, a, b), text.slice(data, b, c),
+      text.slice(data, c, d), text.slice(data, d, text.length(data))) };
+}
+
+private fn source(data: String, first: Int, plane: jxl_layout.Plane) -> String effects {}
+  decreases 2;
+{
+  let after = first + jxl_layout.bytes(plane);
+  return if (first < 0 || after < first || after > text.length(data)) { "" } else { text.slice(data, first, after) };
+}
+
+private fn combined(image: Image, w: Int, h: Int, sx: Int, sy: Int) -> Reconstruction effects {}
+  decreases 3;
+{
+  return match (image) {
+    Invalid => Reconstruction.Invalid,
+    Plane(data) => Reconstruction.Restored(data, jxl_layout.record(w, h, sx, sy)),
+  };
+}
+
+private fn shift_back(shift: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (shift > 0) { shift - 1 } else { shift };
+}
+
+private fn one(average: String, residual: String, low: jxl_layout.Plane, high: jxl_layout.Plane, along_row: Bool) -> Reconstruction effects {}
+  decreases 138766;
+{
+  return match (low) {
+    Size(aw, ah, sx, sy) => match (high) {
+      Size(rw, rh, tx, ty) => if (aw < 1 || ah < 1 || sx != tx || sy != ty || sx < -1 || sy < -1 || sx > 31 || sy > 31) { Reconstruction.Invalid }
+      else { if (along_row) {
+          if (sx == 0 || ah != rh) { Reconstruction.Invalid }
+          else { combined(horizontal(average, residual, aw, rw, ah), aw + rw, ah, shift_back(sx), sy) }
+        } else { if (sy == 0 || aw != rw || ah + rh > 1024) { Reconstruction.Invalid }
+          else { combined(vertical(average, residual, aw, ah, rh), aw, ah + rh, sx, shift_back(sy)) } } },
+    },
+  };
+}
+
+private fn restore_bands(a: String, b: String, lows: String, highs: String, ia: Int, ib: Int,
+  index: Int, left: Int, horizontal: Bool, data: String, current: String) -> Reconstruction effects {}
+  decreases 3 * left + 138769;
+  requires left >= 0;
+{
+  return if (left == 0) { Reconstruction.Restored(data, current) }
+  else { recover(a, b, lows, highs, ia, ib, index, left, horizontal, data, current,
+      jxl_layout.size(lows, index), jxl_layout.size(highs, index)) };
+}
+
+private fn recover(a: String, b: String, lows: String, highs: String, ia: Int, ib: Int,
+  index: Int, left: Int, horizontal: Bool, data: String, current: String, low: jxl_layout.Plane, high: jxl_layout.Plane) -> Reconstruction effects {}
+  decreases 3 * left + 138768;
+  requires left >= 1;
+{
+  return add_restored(a, b, lows, highs, ia + jxl_layout.bytes(low), ib + jxl_layout.bytes(high), index, left, horizontal, data, current,
+    one(source(a, ia, low), source(b, ib, high), low, high, horizontal));
+}
+
+private fn add_restored(a: String, b: String, lows: String, highs: String, ia: Int, ib: Int,
+  index: Int, left: Int, horizontal: Bool, data: String, current: String, decoded: Reconstruction) -> Reconstruction effects {}
+  decreases 3 * left + 138767;
+  requires left >= 1;
+{
+  return match (decoded) {
+    Invalid => Reconstruction.Invalid,
+    Restored(samples, plane) => restore_bands(a, b, lows, highs, ia, ib, index + 1, left - 1, horizontal, data + samples, current + plane),
+  };
+}
+
+private fn append_bands(data: Split, current: Split, count: Int, horizontal: Bool) -> Reconstruction effects {}
+  decreases 151058;
+  requires count >= 1 && count <= 4096;
+{
+  return match (data) {
+    Invalid => Reconstruction.Invalid,
+    Bands(prefix, a, middle, b, suffix) => match (current) {
+      Invalid => Reconstruction.Invalid,
+      Bands(before, lows, between, highs, after) => match (restore_bands(a, b, lows, highs, 0, 0, 0, count, horizontal, "", "")) {
+        Invalid => Reconstruction.Invalid,
+        Restored(samples, planes) => Reconstruction.Restored(prefix + samples + middle + suffix, before + planes + between + after),
+      },
+    },
+  };
+}
+
+fn restore(data: String, current: String, first: Int, count: Int, offset: Int, horizontal: Bool) -> Reconstruction effects {}
+  decreases 151059;
+{
+  let channels = text.length(current) / 16;
+  return if (first < 0 || count < 1 || count > 4096 || first + count > offset || offset + count > channels || channels > 4096) { Reconstruction.Invalid }
+  else { append_bands(split(data, jxl_layout.offset(current, first), jxl_layout.offset(current, first + count),
+        jxl_layout.offset(current, offset), jxl_layout.offset(current, offset + count)),
+      split(current, 16 * first, 16 * (first + count), 16 * offset, 16 * (offset + count)), count, horizontal) };
+}

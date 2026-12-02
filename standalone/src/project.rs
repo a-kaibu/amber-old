@@ -673,9 +673,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_raster");
     }
     if names.contains("jxl_transform") {
+        names.insert("jxl_squeeze");
         names.insert("jxl_bits");
         names.insert("jxl_palette");
         names.insert("jxl_rct");
+        names.insert("jxl_layout");
+    }
+    if names.contains("jxl_squeeze") {
+        names.insert("jxl_bits");
         names.insert("jxl_layout");
     }
     if names.contains("jxl_palette") {
@@ -1064,6 +1069,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_rct" => Ok(include_bytes!("../../stdlib/jxl_rct.amber").as_slice()),
             "jxl_samples" => Ok(include_bytes!("../../stdlib/jxl_samples.amber").as_slice()),
             "jxl_size" => Ok(include_bytes!("../../stdlib/jxl_size.amber").as_slice()),
+            "jxl_squeeze" => Ok(include_bytes!("../../stdlib/jxl_squeeze.amber").as_slice()),
             "jxl_toc" => Ok(include_bytes!("../../stdlib/jxl_toc.amber").as_slice()),
             "jxl_transform" => Ok(include_bytes!("../../stdlib/jxl_transform.amber").as_slice()),
             "jxl_weighted" => Ok(include_bytes!("../../stdlib/jxl_weighted.amber").as_slice()),

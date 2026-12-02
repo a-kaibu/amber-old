@@ -19,7 +19,7 @@ private fn picture(planes: jxl_transform.Image, shape: Shape) -> Image effects {
 }
 
 private fn finish(data: String, decoded: jxl_raster.Reconstructed, shape: Shape, layout: String, transforms: String, params: String) -> Image effects {}
-  decreases 5273524;
+  decreases 5757481;
 {
   return match (decoded) {
     Invalid => Image.Invalid,
@@ -31,7 +31,7 @@ private fn finish(data: String, decoded: jxl_raster.Reconstructed, shape: Shape,
 }
 
 private fn samples(data: String, cursor: Int, shape: Shape, params: String, layout: String, transforms: String, tree: jxl_ma.Tree, model: jxl_entropy.Model) -> Image effects {}
-  decreases 5273525;
+  decreases 5757482;
 {
   return finish(data, jxl_raster.decode_layout(data, cursor, layout, tree, model, params), shape, layout, transforms, params);
 }
@@ -45,7 +45,7 @@ private fn global_budget(shape: Shape) -> Int effects {}
 }
 
 private fn inline_model(data: String, tree: jxl_ma.Header, shape: Shape, params: String, layout: String, transforms: String) -> Image effects {}
-  decreases 5273526;
+  decreases 5757483;
 {
   return match (tree) {
     Invalid => Image.Invalid,
@@ -61,9 +61,9 @@ private fn inline_model(data: String, tree: jxl_ma.Header, shape: Shape, params:
 }
 
 private fn model(data: String, cursor: Int, shape: Shape, params: String, layout: String, transforms: String, models: Models, global: Bool) -> Image effects {}
-  decreases 5273527;
+  decreases 5757484;
 {
-  return if (text.length(layout) > 4432) { Image.Invalid }
+  return if (text.length(layout) > 65536) { Image.Invalid }
   else { if (!global) { inline_model(data, jxl_ma.read(data, cursor, 1024 + jxl_layout.offset(layout, text.length(layout) / 16) / 4),
         shape, params, layout, transforms) }
     else { match (models) {
@@ -73,7 +73,7 @@ private fn model(data: String, cursor: Int, shape: Shape, params: String, layout
 }
 
 private fn header(data: String, weighted: jxl_weighted.Header, shape: Shape, models: Models, global: Bool) -> Image effects {}
-  decreases 5273528;
+  decreases 5757485;
 {
   return match (weighted) {
     Invalid => Image.Invalid,
@@ -88,14 +88,14 @@ private fn header(data: String, weighted: jxl_weighted.Header, shape: Shape, mod
 }
 
 private fn group(data: String, cursor: Int, shape: Shape, models: Models) -> Image effects {}
-  decreases 5273529;
+  decreases 5757486;
 {
   let flag = jxl_bits.read(data, cursor, 1);
   return header(data, jxl_weighted.read(data, jxl_bits.next(flag)), shape, models, jxl_bits.value(flag) == 1);
 }
 
 private fn global_model(data: String, tree: jxl_ma.Header, shape: Shape) -> Image effects {}
-  decreases 5273530;
+  decreases 5757487;
 {
   return match (tree) {
     Invalid => Image.Invalid,
@@ -111,7 +111,7 @@ private fn global_model(data: String, tree: jxl_ma.Header, shape: Shape) -> Imag
 }
 
 private fn globals(data: String, cursor: Int, shape: Shape) -> Image effects {}
-  decreases 5273531;
+  decreases 5757488;
 {
   let flag = jxl_bits.read(data, cursor, 1);
   return if (jxl_bits.value(flag) < 0) { Image.Invalid }
@@ -130,7 +130,7 @@ private fn matrix(data: String, cursor: Int) -> Int effects {}
 }
 
 fn decode(data: String, width: Int, height: Int, channels: Int, depth: Int) -> Image effects {}
-  decreases 5273532;
+  decreases 5757489;
 {
   let flag = jxl_bits.read(data, 0, 1);
   let cursor = if (jxl_bits.value(flag) == 1) { jxl_bits.next(flag) } else { matrix(data, jxl_bits.next(flag)) };

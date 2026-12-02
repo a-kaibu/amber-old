@@ -1633,6 +1633,21 @@ def jxl_pixel_tests(command):
         ("jxl-palette-mono-empty.jxl", 4, 3, 1, 8, "9d908ecfb6b256def8b49a7c504e6c889c4b0e41fe6ce3e01863dd7b61a20aa0"),
         ("jxl-palette-mono-maximum-table.jxl", 4, 3, 1, 8, "9d908ecfb6b256def8b49a7c504e6c889c4b0e41fe6ce3e01863dd7b61a20aa0"),
         ("jxl-modular-wide-tree.jxl", 353, 19, 3, 8, "f2afc40d4a2c3343652630ec0c7354dbfc8cc70842b758a7ad608e021f5b4bd0"),
+        # Libjxl verifies the default and explicit Squeeze schedules.
+        # The mono palette fixture also squeezes its metadata plane.
+        ("jxl-squeeze-gray-one-wide.jxl", 1, 35, 1, 8, "0ea242fafe946a04f948fa3d95b3ff2ed0604fc14b15ad3f750c28c8a1f11ea3"),
+        ("jxl-squeeze-wide-gray.jxl", 33, 13, 1, 8, "7407db0a4f7490e6bd36f7aab3bfd0855019c6fbd75aeb84448bd33b7903149b"),
+        ("jxl-squeeze-tall-gray.jxl", 11, 35, 1, 8, "562c8b5b0f00f69da390d8930733ef2892dcc51610f63758c74767ddd2602b17"),
+        ("jxl-squeeze-rgb-narrow.jxl", 3, 27, 3, 8, "ad0ba976dedbfb4318ce8dfd54a309e1a17c77577756461cc7d57c197cd42fe5"),
+        ("jxl-squeeze-rgb-odd.jxl", 23, 25, 3, 8, "918da9ff780e1318b38c5c7efd189be9de713d198c8d064e0567013ef56555b2"),
+        ("jxl-squeeze-rgb-rct.jxl", 47, 43, 3, 8, "309b676c2f190bd55b4a492ca149e0bb9135730a9dce8ed6e867bfa0fa59d572"),
+        ("jxl-squeeze-rgb-square.jxl", 13, 13, 3, 8, "69eda40539cfaf24402a9b44ae1dcadcb98768048a04f09c50d62f3aec8024c3"),
+        ("jxl-squeeze-wide-gray-explicit.jxl", 33, 13, 1, 8, "7407db0a4f7490e6bd36f7aab3bfd0855019c6fbd75aeb84448bd33b7903149b"),
+        ("jxl-squeeze-rgb-square-explicit.jxl", 13, 13, 3, 8, "69eda40539cfaf24402a9b44ae1dcadcb98768048a04f09c50d62f3aec8024c3"),
+        ("jxl-squeeze-mono-palette-meta.jxl", 4, 3, 1, 8, "9d908ecfb6b256def8b49a7c504e6c889c4b0e41fe6ce3e01863dd7b61a20aa0"),
+        ("jxl-squeeze-rgb-palette.jxl", 43, 19, 3, 8, "3209cd49e1dd270064bb3e523e810ce286b88b754e4401d7d9d8a0c0c0d7b0a4"),
+        ("jxl-squeeze-rgb-palette-shifts.jxl", 61, 55, 3, 8, "7db220d5c52ca1057a4248b2b1e096d5302ac2132f16229a5d76e1cd60c2b858"),
+        ("jxl-squeeze-rgb-native16.jxl", 29, 17, 3, 16, "3491ffe6bee8aef3e27cfbd94e596d8fbd84cacd4b6032eff80dc4bd922bf36a"),
     )
     for name, width, height, channels, depth, digest in cases:
         data = (fixtures / name).read_bytes()
@@ -1658,6 +1673,10 @@ def jxl_pixel_tests(command):
     assert request(command, "jpeg_xl_decode", bytes(raw), len(raw), 13 * 9) == refused("Malformed")
     gap = (fixtures / "jxl-coded-map-gap.jxl").read_bytes()
     assert request(command, "jpeg_xl_decode", gap, len(gap), 16 * 5) == refused("Malformed")
+    # Select a channel outside the grayscale layout in an explicit Squeeze step.
+    raw = bytearray((fixtures / "jxl-squeeze-wide-gray-explicit.jxl").read_bytes())
+    raw[17] |= 28
+    assert request(command, "jpeg_xl_decode", bytes(raw), len(raw), 33 * 13) == refused("Malformed")
     # VarDCT pixel coefficients take a different reconstruction path.
     vardct = (fixtures / "odd.jxl").read_bytes()
     assert request(command, "jpeg_xl_decode", vardct, len(vardct), 19 * 13) == refused("Unsupported")
