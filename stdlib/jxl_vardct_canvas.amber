@@ -223,23 +223,23 @@ fn edge_preserved(planes: jxl_vardct_render.Planes, sigma: String, width: Int, h
   return if (iterations == 2 || iterations == 3) { edge_pass(second, sigma, width, height, 2) } else { second };
 }
 
-private fn pixel(x: String, y: String, b: String, index: Int, gray: Bool) -> String effects {}
+private fn pixel(x: String, y: String, b: String, index: Int, gray: Bool, maximum: Int) -> String effects {}
   decreases 260;
 {
-  return if (gray) { jxl_opsin.srgb_gray(jxl_dct.value(x, index), jxl_dct.value(y, index), jxl_dct.value(b, index)) }
-  else { jxl_opsin.srgb(jxl_dct.value(x, index), jxl_dct.value(y, index), jxl_dct.value(b, index)) };
+  return if (gray) { jxl_opsin.srgb_gray_maximum(jxl_dct.value(x, index), jxl_dct.value(y, index), jxl_dct.value(b, index), maximum) }
+  else { jxl_opsin.srgb_maximum(jxl_dct.value(x, index), jxl_dct.value(y, index), jxl_dct.value(b, index), maximum) };
 }
 
-private fn pixels(x: String, y: String, b: String, index: Int, left: Int, gray: Bool) -> String effects {}
+private fn pixels(x: String, y: String, b: String, index: Int, left: Int, gray: Bool, maximum: Int) -> String effects {}
   decreases left + 260;
   requires left >= 1;
 {
   let half = left / 2;
-  return if (left == 1) { pixel(x, y, b, index, gray) }
-  else { pixels(x, y, b, index, half, gray) + pixels(x, y, b, index + half, left - half, gray) };
+  return if (left == 1) { pixel(x, y, b, index, gray, maximum) }
+  else { pixels(x, y, b, index, half, gray, maximum) + pixels(x, y, b, index + half, left - half, gray, maximum) };
 }
 
-fn rgb(planes: jxl_vardct_render.Planes, count: Int, gray: Bool) -> jxl_modular.Image effects {}
+fn rgb_maximum(planes: jxl_vardct_render.Planes, count: Int, gray: Bool, maximum: Int) -> jxl_modular.Image effects {}
   decreases 1048837;
 {
   return match (planes) {
@@ -247,6 +247,12 @@ fn rgb(planes: jxl_vardct_render.Planes, count: Int, gray: Bool) -> jxl_modular.
     Unsupported => jxl_modular.Image.Unsupported,
     Values(x, y, b) => if (count < 1 || count > 1048576 || text.length(x) != 8 * count
       || text.length(y) != 8 * count || text.length(b) != 8 * count) { jxl_modular.Image.Invalid }
-    else { jxl_modular.Image.Raster(pixels(x, y, b, 0, count, gray)) },
+    else { jxl_modular.Image.Raster(pixels(x, y, b, 0, count, gray, maximum)) },
   };
+}
+
+fn rgb(planes: jxl_vardct_render.Planes, count: Int, gray: Bool) -> jxl_modular.Image effects {}
+  decreases 1048838;
+{
+  return rgb_maximum(planes, count, gray, 255);
 }

@@ -31,7 +31,7 @@ private fn search(table: String, value: Int, low: Int, high: Int) -> Index<256> 
     else { search(table, value, mid + 1, high) } };
 }
 
-private fn pixel(value: Int) -> String effects {}
+private fn pixel(value: Int, maximum: Int) -> String effects {}
   decreases 258;
 {
   let table = "\x2b\xf2\x09\x00\x82\xd6\x1d\x00\xd8\xba\x31\x00\x2f\x9f\x45\x00\x85\x83\x59\x00\xdc\x67\x6d\x00\x32\x4c\x81\x00\x89\x30\x95\x00"
@@ -66,25 +66,38 @@ private fn pixel(value: Int) -> String effects {}
   + "\x9f\xbc\x96\xcf\x77\x91\x9d\xd1\xac\x57\xa7\xd3\x76\x10\xb4\xd5\x0a\xbd\xc3\xd7\x9f\x5e\xd6\xd9\x69\xf6\xeb\xdb\x9e\x85\x04\xde"
   + "\x70\x0d\x20\xe0\x12\x8f\x3e\xe2\xb6\x0b\x60\xe4\x8f\x84\x84\xe6\xcc\xfa\xab\xe8\x9e\x6f\xd6\xea\x34\xe4\x03\xed\xbc\x59\x34\xef"
   + "\x64\xd1\x67\xf1\x5a\x4c\x9e\xf3\xca\xcb\xd7\xf5\xe0\x50\x14\xf8\xc7\xdc\x53\xfa\xa9\x70\x96\xfc\xb1\x0d\xdc\xfe";
-  return bytes.from_byte(search(table, value, 0, 255)) + "\x00";
+  return if (maximum == 255) { bytes.from_byte(search(table, value, 0, 255)) + "\x00" }
+  else { jxl_srgb.pixel(value, maximum) };
+}
+
+fn srgb_maximum(x: Int, y: Int, b: Int, maximum: Int) -> String effects {}
+  decreases 259;
+{
+  let a = inverse_channel(y + x);
+  let g = inverse_channel(y - x);
+  let z = inverse_channel(b);
+  return pixel(mix(a, g, z, 47380219068, -42378201455, -707050386), maximum)
+  + pixel(mix(a, g, z, -13976456575, 18978474323, -707050386), maximum)
+  + pixel(mix(a, g, z, -15714646615, 11651915764, 8357698148), maximum);
+}
+
+fn srgb_gray_maximum(x: Int, y: Int, b: Int, maximum: Int) -> String effects {}
+  decreases 259;
+{
+  let a = inverse_channel(y + x);
+  let g = inverse_channel(y - x);
+  let z = inverse_channel(b);
+  return pixel(mix(a, g, z, -1057524654, 5405067525, -52575542), maximum);
 }
 
 fn srgb(x: Int, y: Int, b: Int) -> String effects {}
-  decreases 259;
+  decreases 260;
 {
-  let a = inverse_channel(y + x);
-  let g = inverse_channel(y - x);
-  let z = inverse_channel(b);
-  return pixel(mix(a, g, z, 47380219068, -42378201455, -707050386))
-  + pixel(mix(a, g, z, -13976456575, 18978474323, -707050386))
-  + pixel(mix(a, g, z, -15714646615, 11651915764, 8357698148));
+  return srgb_maximum(x, y, b, 255);
 }
 
 fn srgb_gray(x: Int, y: Int, b: Int) -> String effects {}
-  decreases 259;
+  decreases 260;
 {
-  let a = inverse_channel(y + x);
-  let g = inverse_channel(y - x);
-  let z = inverse_channel(b);
-  return pixel(mix(a, g, z, -1057524654, 5405067525, -52575542));
+  return srgb_gray_maximum(x, y, b, 255);
 }

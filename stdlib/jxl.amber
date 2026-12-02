@@ -336,28 +336,28 @@ private fn color_channels(profile: jxl_color.Profile) -> Int effects {}
 
 private fn transform_pixels(data: String, directory: jxl_toc.Directory, metadata: jxl_metadata.Header,
   w: Int, h: Int, flags: Int, qm: Int, gab: Bool, epf: Int, shifts: String) -> Result<Pixels, Error> effects {}
-  decreases 5757494;
+  decreases 5757495;
 {
   return match (metadata) {
     Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
     Image(sample, narrow, xyb, profile, display, tone, extras, cursor) => match (sample) {
-      Sample(depth, extra_bits) => if (!xyb || depth != 8 || extra_bits != 0 || text.length(extras) != 0 || !default_opsin(data, cursor)) {
+      Sample(depth, extra_bits) => if (!xyb || depth < 1 || depth > 16 || extra_bits != 0 || text.length(extras) != 0 || !default_opsin(data, cursor)) {
         Result::<Pixels, Error>.Err(Error.Unsupported)
       } else { match (tone) {
           Levels(target, minimum, relative, lower) => Result::<Pixels, Error>.Err(Error.Unsupported),
-          Default => transform_color(data, directory, w, h, color_channels(profile), flags, qm, gab, epf, shifts),
+          Default => transform_color(data, directory, w, h, color_channels(profile), flags, qm, gab, epf, shifts, depth),
       } },
     },
   };
 }
 
 private fn transform_color(data: String, directory: jxl_toc.Directory, w: Int, h: Int, channels: Int,
-  flags: Int, qm: Int, gab: Bool, epf: Int, shifts: String) -> Result<Pixels, Error> effects {}
-  decreases 5757493;
+  flags: Int, qm: Int, gab: Bool, epf: Int, shifts: String, depth: Int) -> Result<Pixels, Error> effects {}
+  decreases 5757494;
 {
   return if (channels != 1 && channels != 3) { Result::<Pixels, Error>.Err(Error.Unsupported) }
-  else { modular_pixels(jxl_vardct.decode_passes(data, directory,
-        jxl_vardct.Frame.Picture(w, h, channels == 1, qm, flags != 128, gab, epf), shifts), w, h, channels, 8) };
+  else { modular_pixels(jxl_vardct.decode_output(data, directory,
+        jxl_vardct.Frame.Picture(w, h, channels == 1, qm, flags != 128, gab, epf), shifts, jxl_hybrid.power(depth) - 1), w, h, channels, depth) };
 }
 
 private fn pixels(frame: Frame, limit: Int, schedule: String, shifts: String, standard_filters: Bool) -> Result<Pixels, Error> effects {}

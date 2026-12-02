@@ -1,0 +1,54 @@
+module jxl_srgb layer stdlib;
+
+private fn scaled(a: Int, b: Int) -> Int effects {}
+  decreases 1;
+{
+  return jxl_samples.mult(a, b) / 4294967296;
+}
+
+// Binomial expansion of x^(5/12) around 3/2, evaluated on [1, 2).
+private fn power(value: Int) -> Int effects {}
+  decreases 2;
+{
+  let z = 2 * value / 3 - 4294967296;
+  let p8 = -75696728 + scaled(z, 63781502);
+  let p7 = 91985897 + scaled(z, p8);
+  let p6 = -115325602 + scaled(z, p7);
+  let p5 = 150971697 + scaled(z, p6);
+  let p4 = -210658182 + scaled(z, p5);
+  let p3 = 326180411 + scaled(z, p4);
+  let p2 = -618026042 + scaled(z, p3);
+  let p1 = 2118946431 + scaled(z, p2);
+  return 5085471434 + scaled(z, p1);
+}
+
+private fn normalized(value: Int, factor: Int, left: Int) -> Int effects {}
+  decreases left + 3;
+  requires left >= 0;
+{
+  // Each input doubling contributes 2^(-5/12) to the scale factor.
+  return if (value >= 4294967296 || left == 0) { scaled(power(value), factor) }
+  else { normalized(2 * value, scaled(factor, 3217589947), left - 1) };
+}
+
+fn curve(value: Int) -> Int effects {}
+  decreases 13;
+{
+  return if (value <= 0) { 0 } else { if (value >= 4294967296) { 4294967296 }
+    else { if (value <= 13446684) { 1292 * value / 100 }
+      else { (1055 * normalized(value, 4294967296, 9) - 236223201280) / 1000 } } };
+}
+
+fn quantize(value: Int, maximum: Int) -> Int effects {}
+  decreases 14;
+{
+  let high = jxl_samples.clip(maximum, 1, 65535);
+  return (jxl_samples.mult(curve(value), high) + 2147483648) / 4294967296;
+}
+
+fn pixel(value: Int, maximum: Int) -> String effects {}
+  decreases 15;
+{
+  let sample = quantize(value, maximum);
+  return bytes.from_byte(sample % 256) + bytes.from_byte((sample / 256) % 256);
+}

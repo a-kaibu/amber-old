@@ -1,7 +1,7 @@
 module jxl_vardct_smooth layer stdlib;
 
 enum Planes { Values(String, String, String), Invalid }
-enum Context { Filter(String, String, String, Int, Int, Int, Int) }
+enum Context { Filter(String, String, String, Int, Int, Int, Int, Int, Int, Int) }
 
 private fn filter(plane: String, index: Int, above: Int, below: Int, center: Int) -> Int effects {}
   decreases 3;
@@ -13,17 +13,17 @@ private fn filter(plane: String, index: Int, above: Int, below: Int, center: Int
   return (224466739 * center + 873817099 * side + 143808040 * corner) / 4294967296 - center;
 }
 
-private fn size(delta: Int, divisor: Int) -> Int effects {}
+private fn size(delta: Int, divisor: Int, weight: Int) -> Int effects {}
   decreases 1;
 {
-  return jxl_samples.mult(if (delta < 0) { -delta } else { delta }, divisor) / 65536;
+  return if (weight < 1) { 0 } else { jxl_samples.mult(if (delta < 0) { -delta } else { delta }, 32768 * divisor) / weight };
 }
 
-private fn corrected(x: Int, y: Int, b: Int, dx: Int, dy: Int, db: Int, divisor: Int) -> Planes effects {}
+private fn corrected(x: Int, y: Int, b: Int, dx: Int, dy: Int, db: Int, divisor: Int, wx: Int, wy: Int, wb: Int) -> Planes effects {}
   decreases 3;
 {
-  let measure = jxl_samples.maximum(2147483648, jxl_samples.maximum(size(dx, 4096 * divisor),
-      jxl_samples.maximum(size(dy, 512 * divisor), size(db, 256 * divisor))));
+  let measure = jxl_samples.maximum(2147483648, jxl_samples.maximum(size(dx, divisor, wx),
+      jxl_samples.maximum(size(dy, divisor, wy), size(db, divisor, wb))));
   let amount = jxl_samples.maximum(0, 12884901888 - 4 * measure);
   return Planes.Values(jxl_dct.word(x + jxl_samples.mult(dx, amount) / 4294967296),
     jxl_dct.word(y + jxl_samples.mult(dy, amount) / 4294967296),
@@ -34,14 +34,14 @@ private fn pixel(settings: Context, index: Int) -> Planes effects {}
   decreases 6;
 {
   return match (settings) {
-    Filter(px, py, pb, w, h, n, divisor) => if (w < 1) { Planes.Invalid }
-    else { smooth(px, py, pb, index, w, n, divisor,
+    Filter(px, py, pb, w, h, n, divisor, wx, wy, wb) => if (w < 1) { Planes.Invalid }
+    else { smooth(px, py, pb, index, w, n, divisor, wx, wy, wb,
         jxl_dct.value(px, index), jxl_dct.value(py, index), jxl_dct.value(pb, index)) },
   };
 }
 
 private fn smooth(px: String, py: String, pb: String, index: Int, w: Int, n: Int,
-  divisor: Int, x: Int, y: Int, b: Int) -> Planes effects {}
+  divisor: Int, wx: Int, wy: Int, wb: Int, x: Int, y: Int, b: Int) -> Planes effects {}
   decreases 5;
   requires w >= 1;
 {
@@ -49,7 +49,7 @@ private fn smooth(px: String, py: String, pb: String, index: Int, w: Int, n: Int
   return if (col == 0 || col + 1 == w || index < w || index + w >= n) {
     Planes.Values(jxl_dct.word(x), jxl_dct.word(y), jxl_dct.word(b))
   } else { corrected(x, y, b, filter(px, index, index - w, index + w, x),
-      filter(py, index, index - w, index + w, y), filter(pb, index, index - w, index + w, b), divisor) };
+      filter(py, index, index - w, index + w, y), filter(pb, index, index - w, index + w, b), divisor, wx, wy, wb) };
 }
 
 private fn concatenate(first: Planes, last: Planes) -> Planes effects {}
@@ -73,13 +73,19 @@ private fn plane(settings: Context, start: Int, count: Int) -> Planes effects {}
   else { concatenate(plane(settings, start, cut), plane(settings, start + cut, count - cut)) };
 }
 
-fn adaptive(px: String, py: String, pb: String, width: Int, height: Int, scale: Int, quant: Int) -> Planes effects {}
+fn adaptive_weights(px: String, py: String, pb: String, width: Int, height: Int, scale: Int, quant: Int, wx: Int, wy: Int, wb: Int) -> Planes effects {}
   decreases 65543;
 {
   let count = jxl_samples.mult(width, height);
   let divisor = jxl_samples.mult(scale, quant);
-  return if (width < 1 || height < 1 || count < 1 || count > 65536 || scale < 1 || quant < 1
+  return if (width < 1 || height < 1 || count < 1 || count > 65536 || scale < 1 || quant < 1 || wx < 1 || wy < 1 || wb < 1
     || text.length(px) != 8 * count || text.length(py) != 8 * count || text.length(pb) != 8 * count) { Planes.Invalid }
   else { if (width < 3 || height < 3) { Planes.Values(px, py, pb) }
-    else { plane(Context.Filter(px, py, pb, width, height, count, divisor), 0, count) } };
+    else { plane(Context.Filter(px, py, pb, width, height, count, divisor, wx, wy, wb), 0, count) } };
+}
+
+fn adaptive(px: String, py: String, pb: String, width: Int, height: Int, scale: Int, quant: Int) -> Planes effects {}
+  decreases 65544;
+{
+  return adaptive_weights(px, py, pb, width, height, scale, quant, 524288, 4194304, 8388608);
 }

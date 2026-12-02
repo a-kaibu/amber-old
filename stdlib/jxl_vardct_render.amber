@@ -2,8 +2,9 @@ module jxl_vardct_render layer stdlib;
 
 enum Planes { Values(String, String, String), Invalid, Unsupported }
 enum Shape { Block(Int, Int, Int) }
-enum Quantization { Factors(Int, Int, Int, Int) }
-enum Spectrum { Block(String, String, Int, Quantization, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights) }
+enum Quantization { Factors(Int, Int, Int, Int), Correlated(Int, Int, Int, Int, Int) }
+enum Ratios { Values(Int, Int, Int, Int, Int) }
+enum Spectrum { Block(String, String, Int, Ratios, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights) }
 
 private fn join(left: Planes, right: Planes) -> Planes effects {}
   decreases 0;
@@ -27,46 +28,93 @@ private fn bounded(x: Int, y: Int, b: Int) -> Planes effects {}
   else { Planes.Values(jxl_dct.word(x), jxl_dct.word(y), jxl_dct.word(b)) };
 }
 
-private fn dc_level(data: String, area: Int, index: Int, norm: Int) -> Planes effects {}
-  decreases 4;
-  requires norm >= 1;
+enum Dc { Quantized(Int, Int, Int, Int, Int, Int), Invalid }
+
+private fn dc_correlation(correlation: jxl_vardct_lf.Correlation, wx: Int, wy: Int, wb: Int) -> Dc effects {}
+  decreases 1;
 {
-  let y = 549755813888 * jxl_samples.sample(data, index) / norm;
-  let x = 68719476736 * jxl_samples.sample(data, area + index) / norm;
-  let b = 1099511627776 * jxl_samples.sample(data, 2 * area + index) / norm + y;
-  return bounded(x, y, b);
+  return match (correlation) {
+    Invalid => Dc.Invalid,
+    Default => Dc.Quantized(wx, wy, wb, 0, 1, 1),
+    Custom(factor, x, b, dx, db) => if (factor < 1) { Dc.Invalid }
+    else { Dc.Quantized(wx, wy, wb, jxl_samples.mult(x, factor) + 16777216 * dx,
+        jxl_samples.mult(b, factor) + 16777216 * db, 16777216 * factor) },
+  };
 }
 
-private fn dc_levels(data: String, area: Int, first: Int, left: Int, norm: Int) -> Planes effects {}
-  decreases left + 4;
+fn dc_config(weights: jxl_vardct_lf.Weights, correlation: jxl_vardct_lf.Correlation) -> Dc effects {}
+  decreases 2;
+{
+  return match (weights) {
+    Invalid => Dc.Invalid,
+    Default => dc_correlation(correlation, 524288, 4194304, 8388608),
+    Custom(x, y, b) => dc_correlation(correlation, x, y, b),
+  };
+}
+
+private fn dc_level(data: String, area: Int, index: Int, norm: Int, config: Dc) -> Planes effects {}
+  decreases 5;
+  requires norm >= 1;
+{
+  return match (config) {
+    Invalid => Planes.Invalid,
+    Quantized(wx, wy, wb, cx, cb, denominator) => if (denominator < 1) { Planes.Invalid }
+    else { dequant_dc(data, area, index, norm, wx, wy, wb, cx, cb, denominator) },
+  };
+}
+
+private fn dequant_dc(data: String, area: Int, index: Int, norm: Int, wx: Int, wy: Int, wb: Int,
+  cx: Int, cb: Int, denominator: Int) -> Planes effects {}
+  decreases 4;
+  requires norm >= 1 && denominator >= 1;
+{
+  // Convert the stored Q24 weights, including the 1/128 scale, to Q32.
+  let y = 131072 * jxl_samples.mult(wy, jxl_samples.sample(data, index)) / norm;
+  let x = 131072 * jxl_samples.mult(wx, jxl_samples.sample(data, area + index)) / norm;
+  let b = 131072 * jxl_samples.mult(wb, jxl_samples.sample(data, 2 * area + index)) / norm;
+  return bounded(x + jxl_samples.mult(y, cx) / denominator, y, b + jxl_samples.mult(y, cb) / denominator);
+}
+
+private fn dc_levels(data: String, area: Int, first: Int, left: Int, norm: Int, config: Dc) -> Planes effects {}
+  decreases left + 5;
   requires left >= 1 && norm >= 1;
 {
   let half = left / 2;
-  return if (left == 1) { dc_level(data, area, first, norm) }
-  else { join(dc_levels(data, area, first, half, norm), dc_levels(data, area, first + half, left - half, norm)) };
+  return if (left == 1) { dc_level(data, area, first, norm, config) }
+  else { join(dc_levels(data, area, first, half, norm, config), dc_levels(data, area, first + half, left - half, norm, config)) };
 }
 
-private fn adaptive(dc: Planes, width: Int, height: Int, scale: Int, quant: Int, smooth: Bool) -> Planes effects {}
+private fn adaptive(dc: Planes, width: Int, height: Int, scale: Int, quant: Int, smooth: Bool, config: Dc) -> Planes effects {}
   decreases 65544;
 {
   return match (dc) {
     Values(x, y, b) => if (!smooth) { dc }
-    else { match (jxl_vardct_smooth.adaptive(x, y, b, width, height, scale, quant)) {
+    else { match (config) {
         Invalid => Planes.Invalid,
-        Values(px, py, pb) => Planes.Values(px, py, pb),
+        Quantized(wx, wy, wb, cx, cb, denominator) => match (jxl_vardct_smooth.adaptive_weights(x, y, b, width, height, scale, quant, wx, wy, wb)) {
+          Invalid => Planes.Invalid,
+          Values(px, py, pb) => Planes.Values(px, py, pb),
+        },
     } },
     Invalid => Planes.Invalid,
     Unsupported => Planes.Unsupported,
   };
 }
 
-fn low_frequencies(data: String, width: Int, height: Int, scale: Int, quant: Int, precision: Int, smooth: Bool) -> Planes effects {}
+fn low_frequencies_dc(data: String, width: Int, height: Int, scale: Int, quant: Int, precision: Int, smooth: Bool, config: Dc) -> Planes effects {}
   decreases 65545;
 {
   let area = jxl_samples.mult(width, height);
   let norm = jxl_samples.mult(jxl_samples.mult(scale, quant), jxl_hybrid.power(precision));
   return if (width < 1 || height < 1 || area < 1 || area > 65536 || text.length(data) != 12 * area || norm < 1) { Planes.Invalid }
-  else { adaptive(dc_levels(data, area, 0, area, norm), width, height, scale, quant, smooth) };
+  else { adaptive(dc_levels(data, area, 0, area, norm, config), width, height, scale, quant, smooth, config) };
+}
+
+fn low_frequencies(data: String, width: Int, height: Int, scale: Int, quant: Int, precision: Int, smooth: Bool) -> Planes effects {}
+  decreases 65546;
+{
+  return low_frequencies_dc(data, width, height, scale, quant, precision, smooth,
+    dc_config(jxl_vardct_lf.Weights.Default, jxl_vardct_lf.Correlation.Default));
 }
 
 private fn slice(plane: String, first: Int, bytes: Int) -> String effects {}
@@ -152,13 +200,33 @@ private fn dequant(n: Int, matrix: jxl_vardct_matrix.Weights, x: Int, y: Int, no
   else { 65536 * jxl_samples.mult(bias(n, ch), scale(qm, ch)) / divisor };
 }
 
+fn quantization(correlation: jxl_vardct_lf.Correlation, norm: Int, qm: Int, x: Int, b: Int) -> Quantization effects {}
+  decreases 1;
+{
+  return match (correlation) {
+    Invalid => Quantization.Correlated(norm, qm, 0, 0, 0),
+    Default => Quantization.Factors(norm, qm, x, b),
+    Custom(factor, bx, bb, dx, db) => Quantization.Correlated(norm, qm,
+      jxl_samples.mult(bx, factor) + 16777216 * x, jxl_samples.mult(bb, factor) + 16777216 * b, 16777216 * factor),
+  };
+}
+
+private fn ratios(quantization: Quantization) -> Ratios effects {}
+  decreases 0;
+{
+  return match (quantization) {
+    Factors(norm, qm, x, b) => Ratios.Values(norm, qm, x, b + 84, 84),
+    Correlated(norm, qm, x, b, denominator) => Ratios.Values(norm, qm, x, b, denominator),
+  };
+}
+
 private fn ac(spectrum: Spectrum, area: Int, x: Int, y: Int, rank: Int) -> Planes effects {}
   decreases 139;
 {
   return match (spectrum) {
     Block(data, inverse, start, factors, mx, my, mb) => match (factors) {
-      Factors(norm, qm, cx, cb) =>
-      ac_values(cx, cb,
+      Values(norm, qm, cx, cb, denominator) =>
+      ac_values(cx, cb, denominator,
         dequant(jxl_samples.sample(data, jxl_vardct_order.scan_index(inverse, start, 1, rank, area)), my, x, y, norm, qm, 1),
         dequant(jxl_samples.sample(data, area + jxl_vardct_order.scan_index(inverse, start, 0, rank, area)), mx, x, y, norm, qm, 0),
         dequant(jxl_samples.sample(data, 2 * area + jxl_vardct_order.scan_index(inverse, start, 2, rank, area)), mb, x, y, norm, qm, 2)),
@@ -166,10 +234,11 @@ private fn ac(spectrum: Spectrum, area: Int, x: Int, y: Int, rank: Int) -> Plane
   };
 }
 
-private fn ac_values(cx: Int, cb: Int, y: Int, x: Int, b: Int) -> Planes effects {}
+private fn ac_values(cx: Int, cb: Int, denominator: Int, y: Int, x: Int, b: Int) -> Planes effects {}
   decreases 4;
 {
-  return bounded(x + jxl_samples.mult(y, cx) / 84, y, b + jxl_samples.mult(y, cb + 84) / 84);
+  return if (denominator < 1) { Planes.Invalid }
+  else { bounded(x + jxl_samples.mult(y, cx) / denominator, y, b + jxl_samples.mult(y, cb) / denominator) };
 }
 
 private fn frequency(dc: Planes, spectrum: Spectrum, shape: Shape, position: Int, area: Int) -> Planes effects {}
@@ -256,7 +325,7 @@ private fn transform_area(data: String, inverse_scan: String, dc: Planes, first:
   let high = 8 * jxl_samples.minimum(cols, rows);
   return if (area < 1 || area > 65536 || text.length(data) != 12 * area) { Planes.Invalid }
   else { spatial(frequencies(low(dc, first, stride, cols, rows),
-        Spectrum.Block(data, inverse_scan, jxl_vardct_order.scan_start(inverse_scan, kind), quant, jxl_vardct_matrix.standard(kind, wide, high, 0),
+        Spectrum.Block(data, inverse_scan, jxl_vardct_order.scan_start(inverse_scan, kind), ratios(quant), jxl_vardct_matrix.standard(kind, wide, high, 0),
           jxl_vardct_matrix.standard(kind, wide, high, 1), jxl_vardct_matrix.standard(kind, wide, high, 2)),
         shape, area, 0, area), shape) };
 }

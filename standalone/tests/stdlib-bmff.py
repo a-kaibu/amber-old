@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import tempfile
 import zlib
@@ -1850,6 +1851,31 @@ def jxl_vardct_progressive_tests(command):
     ok(request(command, "jpeg_xl_frame", short, len(short)), "Coded")
     assert request(command, "jpeg_xl_decode", short, len(short), 48 * 84) == refused("Malformed")
 
+def jxl_vardct_precision_tests(command):
+    # The 16-bit two-pass file exercises precision after AC refinement.
+    # The DC fixtures alter the global settings of a libjxl codestream.
+    cases = (
+        ("gray-10", 37, 29, 1, 10),
+        ("rgb-12", 53, 39, 3, 12),
+        ("rgb-16", 64, 48, 3, 16),
+        ("gray-16", 64, 48, 1, 16),
+        ("rgb-16-refined", 64, 48, 3, 16),
+        ("dc-weights", 270, 84, 3, 8),
+        ("dc-correlation", 270, 84, 3, 8),
+        ("dc-weights-and-correlation", 270, 84, 3, 8),
+    )
+    for name, w, h, channels, depth in cases:
+        base = fixtures / ("jxl-vardct-precision-" + name)
+        data = base.with_suffix(".jxl").read_bytes()
+        raster = ok(request(command, "jpeg_xl_decode", data, len(data), w * h), "Raster")
+        assert raster[:4] == [w, h, channels, depth], name
+        count = w * h * channels
+        expected = struct.unpack(f"<{count}H", zlib.decompress(base.with_suffix(".samples.zlib").read_bytes()))
+        actual = struct.unpack(f"<{count}H", binary(raster[4]))
+        assert all(a < 1 << depth and abs(a - b) <= 1 for a, b in zip(actual, expected)), name
+        assert request(command, "jpeg_xl_decode", data, len(data), w * h - 1) == refused("OutputLimit"), name
+
+
 def jxl_epf_tests(command):
     # Exercise all three EPF strengths, the cropped image edge, and a reordered
     # four-group image whose filtered pixels differ across iteration settings.
@@ -2352,6 +2378,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         jxl_scheduled_tests(command)
         jxl_vardct_tests(command)
         jxl_vardct_progressive_tests(command)
+        jxl_vardct_precision_tests(command)
         jxl_epf_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)
