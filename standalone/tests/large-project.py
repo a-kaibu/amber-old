@@ -93,8 +93,13 @@ with tempfile.TemporaryDirectory(prefix="large-project-", dir="build") as tempor
     assert "domain_03.bad" in native_error, native_error
     early.write_text(initial, encoding="utf-8")
 
-    last.write_text(previous + "\n//" + "x" * (1024 * 1024), encoding="utf-8")
-    oversized = invoke(native, "check", project, "--json", success=False)
-    assert "project source exceeds 1048576 bytes" in oversized.stdout, oversized.stdout
+    last.write_text(previous + "\n//" + "x" * (1024 * 1024) + "\n", encoding="utf-8")
+    invoke(native, "check", project)
+    invoke(wasi, "check", project)
 
-print(f"Amber verified and built a {size:,}-byte project on native and WASI Preview 3")
+    last.write_text(previous + "\n//" + "x" * (4 * 1024 * 1024), encoding="utf-8")
+    for host in (native, wasi):
+        oversized = invoke(host, "check", project, "--json", success=False)
+        assert "project source exceeds 4194304 bytes" in oversized.stdout, oversized.stdout
+
+print(f"Amber built a {size:,}-byte project and checked both sides of the 4 MiB source limit on native and WASI Preview 3")

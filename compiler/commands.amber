@@ -14,7 +14,7 @@ fn module_start(source: String) -> Token effects {} {
 fn verified_source_size(source: String) -> String effects {} {
     let size = text.length(source);
     if source_is_project(source) {
-        if size > 1048576 { return text.fail("project source exceeds 1048576 bytes"); }
+        if size > 4194304 { return text.fail("project source exceeds 4194304 bytes"); }
         return "";
     }
     if size > 65536 { return text.fail("source exceeds 65536 bytes"); }
