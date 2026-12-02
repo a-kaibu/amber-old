@@ -1894,7 +1894,7 @@ def motion_delta(bits, state, precision, update, bank):
     return variant("Coded", *axes), state
 
 
-def video_first_motion_tests(command, name, expected_count, expected_vectors):
+def video_first_motion_tests(command, name, expected_count, expected_vectors, vectors=False):
     data = (fixtures / name).read_bytes()
     position = inter_blocks = coded_vectors = 0
     rows = {
@@ -1915,11 +1915,11 @@ def video_first_motion_tests(command, name, expected_count, expected_vectors):
             continue
         picture, video, _ = ok(request(command, "video_picture", data, video, obu), "Read")
         header, tail, _, count, directory = picture["values"]
-        control, _, prediction, _, layout, _, _, _, _ = header["values"]
+        control, geometry, prediction, _, layout, _, _, _, _ = header["values"]
         display, frame_tools, frame_refs, _ = control["values"]
         if display["values"][0] != 1:
             continue
-        segments, filters, _, tools, _, _ = tail["values"]
+        segments, filters, _, tools, global_motion, _ = tail["values"]
         assert count == 1 and frame_refs["values"][0] == 7 and not prediction["values"][3]
         assert segments["values"][0]["values"][0] == "Disabled"
         assert filters["values"][2] == "None" and not tools["values"][1]
@@ -1979,6 +1979,23 @@ def video_first_motion_tests(command, name, expected_count, expected_vectors):
         assert motion["tag"] == "Motion", motion
         assert motion["values"][:6] == [first, second, mode, index, d0, d1]
         assert decoder_state(motion["values"][6]) == state and binary(motion["values"][7]["values"][0]) == refs
+        if vectors:
+            mi_cols, mi_rows = (2 * ((n + 7) // 8) for n in geometry["values"][:2])
+            scene = motion_scene(mi_cols, mi_rows)
+            point = (x, y, width, height)
+            signs = "\0" * 7
+            projected = [
+                reference_global(binary(global_motion), ref, point, precision) for ref in (first, second)
+            ]
+            expected = [v if delta == "Predicted" else tuple(a + b for a, b in zip(v, delta["values"], strict=True))
+                        for v, delta in zip(projected, (d0, d1), strict=True)]
+            decoded = request(command, "vector_block", b"", decoder, update, variant("Coded", compound_allowed),
+                              scene, variant("Block", *point), variant("Models", global_motion, signs, precision))
+            assert decoded["tag"] == "Decoded", decoded
+            assert decoded["values"][:5] == [first, second, mode, index, motion_pair(*expected)]
+            assert decoder_state(decoded["values"][5]) == state
+            grid = binary(decoded["values"][7]["values"][0]["values"][-1])
+            assert struct.unpack_from(">5B4h", grid) == (width, height, first, second, mode, *expected[0], *expected[1])
     assert (inter_blocks, coded_vectors) == (expected_count, expected_vectors), (inter_blocks, coded_vectors)
 
 
@@ -2020,6 +2037,142 @@ def video_motion_tests(command):
         result = request(command, "block_motion", b"", decoder, True, selection, "Integer")
         assert result["values"][:6] == [*expected, 0, "Predicted", "Predicted"]
         assert result["values"][6] == decoder
+
+
+def motion_pair(first, second=(0, 0)):
+    return variant("Motion", variant("At", *first), variant("At", *second))
+
+
+def motion_scene(width, height, cells=()):
+    grid = bytearray(width * height * 13)
+    for col, row, shape in cells:
+        struct.pack_into(">5B4h", grid, 13 * (row * width + col), *shape)
+    return variant("Frame", variant("Cells", 0, 0, width, height, {"bytes": grid.hex()}),
+                   variant("Tile", 0, 0, width, height), width, height)
+
+
+def motion_cell(first, mode, row, col, second=0, y1=0, x1=0):
+    return 1, 1, first, second, mode, row, col, y1, x1
+
+
+def found_vectors(command, scene, block, refs, signs, globals=((0, 0), (0, 0))):
+    target = variant("References", *refs, motion_pair(*globals), False, False, "Eighth")
+    result = request(command, "mv_stack", b"", scene, block, target, signs)
+    assert result["tag"] == "Candidates", result
+    entries, contexts = result["values"]
+    return list(struct.iter_unpack(">4hH", binary(entries))), contexts
+
+
+def reference_global(data, reference, block, precision):
+    if reference == 0 or not data:
+        return 0, 0
+    kind, tx, ty, a, b, c, d = struct.unpack_from("<B6i", data, 25 * (reference - 1))
+    if kind == 0:
+        return 0, 0
+    if kind == 1:
+        motion = tx // 8192, ty // 8192
+    else:
+        col, row, width, height = block
+        x, y = 4 * col + 2 * width - 1, 4 * row + 2 * height - 1
+        terms = c * x + (d - 65536) * y + ty, (a - 65536) * x + b * y + tx
+        denominator = 8192 if precision == "Eighth" else 16384
+        motion = tuple((-1 if n < 0 else 1) * ((abs(n) + denominator // 2) // denominator)
+                       * (denominator // 8192) for n in terms)
+    if precision == "Integer":
+        return tuple((-1 if n < 0 else 1) * ((abs(n) + 3) // 8) * 8 for n in motion)
+    if precision == "Quarter":
+        return tuple((-1 if n < 0 else 1) * (abs(n) // 2) * 2 for n in motion)
+    return motion
+
+
+def spatial_motion_tests(command):
+    block = variant("Block", 6, 6, 2, 2)
+    a = motion_cell(1, 17, -10, 14)
+    b = motion_cell(1, 14, 20, 21)
+    c = motion_cell(1, 14, 500, -800)
+    d = motion_cell(1, 14, -40, 40)
+    e = motion_cell(1, 14, 50, -50)
+    f = motion_cell(1, 14, 60, 60)
+    signs = "\0" * 4 + "\1" * 3
+    scene = motion_scene(16, 16, ((6, 5, a), (7, 5, b), (5, 6, a), (5, 7, c), (8, 5, d),
+                                  (5, 5, b), (7, 3, e), (3, 7, f), (7, 1, e)))
+    entries, ctx = found_vectors(command, scene, block, (1, 0), signs)
+    assert entries == [(20, 21, 0, 0, 646), (-10, 14, 0, 0, 644), (-40, 40, 0, 0, 644),
+                       (448, -384, 0, 0, 642), (50, -50, 0, 0, 8), (60, 60, 0, 0, 4)]
+    assert ctx == variant("Motion", 4, 0, 5, 7, "\0\0\0", 6)
+    scene = motion_scene(16, 16, ((5, 5, b), (7, 3, e), (3, 7, f)))
+    entries, ctx = found_vectors(command, scene, block, (1, 0), signs)
+    assert entries == [(20, 21, 0, 0, 4), (50, -50, 0, 0, 4), (60, 60, 0, 0, 4)]
+    assert ctx == variant("Motion", 1, 0, 2, 2, "\2\2\0", 3)
+    scene = motion_scene(16, 16, ((6, 5, a), (7, 3, e)))
+    entries, ctx = found_vectors(command, scene, block, (1, 0), signs)
+    assert entries == [(-10, 14, 0, 0, 642), (50, -50, 0, 0, 4)]
+    assert ctx == variant("Motion", 2, 0, 3, 3, "\1\0\0", 2)
+
+    block = variant("Block", 4, 4, 2, 2)
+    scene = motion_scene(12, 12, ((4, 3, motion_cell(1, 14, 10, -11)), (5, 3, motion_cell(6, 14, 30, 31)),
+                                  (3, 4, motion_cell(5, 14, 20, 21)), (3, 5, motion_cell(2, 14, 40, 41))))
+    entries, ctx = found_vectors(command, scene, block, (1, 5), signs)
+    assert entries == [(10, -11, 20, 21, 2), (-30, -31, -10, 11, 2)]
+    assert ctx == variant("Motion", 0, 0, 0, 0, "\2\0\0", 2)
+    entries, ctx = found_vectors(command, scene, block, (1, 0), signs)
+    assert entries == [(10, -11, 0, 0, 642), (-30, -31, 0, 0, 2)]
+    assert ctx == variant("Motion", 3, 0, 3, 4, "\1\0\0", 2)
+    p = motion_cell(1, 18, 10, -11, 5, 20, 21)
+    scene = motion_scene(12, 12, ((4, 3, p), (5, 3, p)))
+    entries, ctx = found_vectors(command, scene, block, (1, 5), signs)
+    assert entries == [(10, -11, 20, 21, 644), (10, -11, 20, 21, 2)]
+    assert ctx == variant("Motion", 3, 0, 3, 4, "\1\0\0", 2)
+    scene = motion_scene(12, 12)
+    entries, ctx = found_vectors(command, scene, block, (1, 5), signs, ((7, -8), (9, 10)))
+    assert entries == [(7, -8, 9, 10, 2)] * 2
+    assert ctx == variant("Motion", 0, 0, 0, 0, "\2\0\0", 2)
+    entries, ctx = found_vectors(command, scene, block, (1, 0), signs)
+    assert entries == [] and ctx == variant("Motion", 0, 0, 0, 0, "\0\0\0", 0)
+
+    model = (struct.pack("<B6i", 1, -32768, 40960, 65536, 0, 0, 65536)
+             + struct.pack("<B6i", 3, 8192, -16384, 67584, -2048, 4096, 61440)
+             + bytes(125))
+    origin = (3, 5, 4, 2)
+    for precision in ("Integer", "Quarter", "Eighth"):
+        for reference in (0, 1, 2, 3):
+            vector = reference_global(model, reference, origin, precision)
+            assert request(command, "global_vector", model, reference, variant("Block", *origin), precision) == (
+                variant("Motion", variant("At", *vector), reference == 2))
+    signed = request(command, "reference_signs", bytes((126, 127, 0, 1, 2, 62, 64)), 128, 127)
+    assert binary(signed["values"][0]) == bytes((0, 0, 1, 1, 1, 1, 0))
+    assert request(command, "reference_signs", b"", 0, 0) == variant("Some", "\0" * 7)
+
+    # Force a single reference and use the second near candidate for NEWMV.
+    # The returned grid is fed into a later block to test vector continuity.
+    from random import Random
+    scene = motion_scene(12, 12, ((0, 3, a), (1, 3, b)))
+    block = variant("Block", 0, 4, 2, 2)
+    frame = variant("Models", "", signs, "Eighth")
+    selection = variant("Segment", 1, False)
+    rng = Random(1837)
+    for _ in range(128):
+        data = rng.randbytes(24)
+        bits, start = av1_range_start(data)
+        is_reference, state, _ = reference_symbol(bits, start, [15339, 32768, 0], True)
+        if is_reference:
+            continue
+        index, state, _ = reference_symbol(bits, state, [13104, 32768, 0], True)
+        if index == 1:
+            break
+    else:
+        raise AssertionError("expected coded second motion candidate")
+    delta, state = motion_delta(bits, state, "Eighth", True, {})
+    expected = tuple(a + b for a, b in zip((20, 21), delta["values"], strict=True))
+    result = request(command, "vector_block", b"", variant("State", {"bytes": data.hex()}, *start), True, selection, scene, block, frame)
+    assert result["tag"] == "Decoded", result
+    assert result["values"][:5] == [1, 0, 17, 1, motion_pair(expected)]
+    assert decoder_state(result["values"][5]) == state
+    following, context = found_vectors(command, result["values"][7], variant("Block", 0, 6, 2, 2), (1, 0), signs)
+    assert following[0] == (*expected, 0, 0, 644) and context["values"][0] == 2
+
+    video_first_motion_tests(command, "av1-video-resilient.obu", 7, 0, vectors=True)
+    video_first_motion_tests(command, "av1-video-translating.obu", 3, 3, vectors=True)
 
 
 def inter_prediction_tests(command):
@@ -2709,7 +2862,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_motion","av1_inter_prediction","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_vectors","av1_inter_prediction","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -3014,6 +3167,32 @@ private fn first_block_motion(refs: av1_ref_choice.Parsed, models: av1_inter_mot
   };
 }
 
+fn mv_stack(data: String, scene: av1_mv_spatial.Scene, block: av1_mv_scan.Region, target: av1_mv_neighbor.Target,
+  signs: String) -> av1_mv_spatial.Located effects {}
+  decreases 53;
+{
+  return av1_mv_spatial.find(scene, block, target, signs);
+}
+
+fn global_vector(data: String, reference: Int, block: av1_mv_scan.Region, precision: av1_mv.Precision) -> av1_mv_global.Projected effects {}
+  decreases 6;
+{
+  return av1_mv_global.project(data, reference, block, precision);
+}
+
+fn reference_signs(data: String, period: Int, current: Int) -> Option<String> effects {}
+  decreases 9;
+{
+  return av1_mv_global.sign_bias(data, period, current);
+}
+
+fn vector_block(data: String, decoder: av1_entropy.Decoder, update: Bool, selection: av1_inter_motion.Selection,
+  scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, frame: av1_inter_vectors.Frame) -> av1_inter_vectors.Block effects {}
+  decreases 62;
+{
+  return av1_inter_vectors.read_spatial(decoder, av1_inter_motion.defaults(), update, selection, scene, region, frame);
+}
+
 fn inter_prediction(data: String, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int,
   dx: Int, dy: Int, hf: Int, vf: Int, depth: Int, compound: Bool) -> Option<String> effects {} {
   return av1_inter_prediction.predict(data, width, height, av1_inter_prediction.Block.At(x, y, w, h, dx, dy, hf, vf, depth, compound));
@@ -3112,6 +3291,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         video_header_tests(command)
         video_picture_tests(command)
         video_motion_tests(command)
+        spatial_motion_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

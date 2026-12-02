@@ -1,0 +1,147 @@
+module av1_mv_extra layer stdlib;
+
+enum Slots { Vectors(String, String) }
+enum Search { Single(String), Compound(String, Slots, Slots), Invalid }
+
+private fn adjusted(source: Int, target: Int, vector: av1_mv_candidates.Vector, signs: String) -> av1_mv_candidates.Vector effects {}
+  decreases 0;
+{
+  return match (vector) {
+    At(row, col) => if (text.byte(signs, source - 1) != text.byte(signs, target - 1)) {
+      av1_mv_candidates.Vector.At(-row, -col)
+    } else { vector },
+  };
+}
+
+private fn add_slot(slots: Slots, source: Int, target: Int, vector: av1_mv_candidates.Vector, signs: String) -> Slots effects {}
+  decreases 2;
+{
+  return match (slots) {
+    Vectors(same, other) => if (source == target && text.length(same) < 8) {
+      match (av1_mv_candidates.pack_vector(vector)) {
+        None => slots,
+        Some(bytes) => Slots.Vectors(same + bytes, other),
+      }
+    } else { if (text.length(other) >= 8) { slots }
+      else { match (av1_mv_candidates.pack_vector(adjusted(source, target, vector, signs))) {
+          None => slots,
+          Some(bytes) => Slots.Vectors(same, other + bytes),
+    } } },
+  };
+}
+
+private fn add(search: Search, source: Int, vector: av1_mv_candidates.Vector, first: Int, second: Int, signs: String) -> Search effects {}
+  decreases 13;
+{
+  return if (source < 1 || source > 7) { search }
+  else { match (search) {
+      Invalid => search,
+      Single(entries) => match (av1_mv_candidates.unique(entries,
+          av1_mv_candidates.Pair.Motion(adjusted(source, first, vector, signs), av1_mv_candidates.Vector.At(0, 0)))) {
+        None => Search.Invalid,
+        Some(next) => Search.Single(next),
+      },
+      Compound(entries, a, b) => Search.Compound(entries,
+        add_slot(a, source, first, vector, signs), add_slot(b, source, second, vector, signs)),
+  } };
+}
+
+private fn sample(search: Search, neighbor: av1_mv_neighbor.Neighbor, first: Int, second: Int, signs: String) -> Search effects {}
+  decreases 14;
+{
+  return match (neighbor) {
+    Missing => search,
+    Intra(width, height) => search,
+    Inter(ref0, ref1, mode, width, height, vectors) => match (vectors) {
+      Motion(a, b) => add(add(search, ref0, a, first, second, signs), ref1, b, first, second, signs),
+    },
+  };
+}
+
+private fn enough(search: Search) -> Bool effects {}
+  decreases 0;
+{
+  return match (search) {
+    Invalid => true,
+    Single(entries) => text.length(entries) >= 20,
+    Compound(entries, a, b) => false,
+  };
+}
+
+private fn walk(grid: av1_mv_grid.Grid, bounds: av1_mv_scan.Bounds, cursor: av1_mv_scan.Cursor, search: Search,
+  first: Int, second: Int, signs: String, left: Int) -> Search effects {}
+  decreases 2 * left + 15;
+  requires left >= 0;
+{
+  return if (left == 0 || enough(search)) { search }
+  else { match (av1_mv_scan.current(cursor, bounds)) {
+      Outside => search,
+      Cell(col, row) => follow(grid, bounds, cursor, search, av1_mv_grid.get(grid, col, row), first, second, signs, left - 1),
+  } };
+}
+
+private fn follow(grid: av1_mv_grid.Grid, bounds: av1_mv_scan.Bounds, cursor: av1_mv_scan.Cursor, search: Search,
+  neighbor: av1_mv_neighbor.Neighbor, first: Int, second: Int, signs: String, left: Int) -> Search effects {}
+  decreases 2 * left + 16;
+  requires left >= 0;
+{
+  return match (av1_mv_neighbor.advance(cursor, neighbor)) {
+    Invalid => search,
+    Candidate(weight, next) => walk(grid, bounds, next, sample(search, neighbor, first, second, signs), first, second, signs, left),
+  };
+}
+
+private fn slot_vector(slots: Slots, index: Int, global: av1_mv_candidates.Vector) -> av1_mv_candidates.Vector effects {}
+  decreases 3;
+{
+  return match (slots) {
+    Vectors(same, different) => match (av1_mv_candidates.vector_at(same + different, 4 * index)) {
+      None => global,
+      Some(vector) => vector,
+    },
+  };
+}
+
+private fn combined(a: Slots, b: Slots, index: Int, globals: av1_mv_candidates.Pair) -> av1_mv_candidates.Pair effects {}
+  decreases 4;
+{
+  return match (globals) {
+    Motion(g0, g1) => av1_mv_candidates.Pair.Motion(slot_vector(a, index, g0), slot_vector(b, index, g1)),
+  };
+}
+
+private fn append_pair(entries: String, head: av1_mv_candidates.Pair, tail: av1_mv_candidates.Pair) -> Option<String> effects {}
+  decreases 5;
+{
+  return if (text.length(entries) == 0) { match (av1_mv_candidates.append(entries, head, 2)) {
+      None => Option::<String>.None,
+      Some(saved) => av1_mv_candidates.append(saved, tail, 2),
+  } }
+  else { match (av1_mv_candidates.entry(entries, 0)) {
+      Invalid => Option::<String>.None,
+      Weighted(original, weight) => av1_mv_candidates.append(entries, if (original == head) { tail } else { head }, 2),
+  } };
+}
+
+private fn finish(search: Search, globals: av1_mv_candidates.Pair) -> Option<String> effects {}
+  decreases 6;
+{
+  return match (search) {
+    Invalid => Option::<String>.None,
+    Single(entries) => Option::<String>.Some(entries),
+    Compound(entries, a, b) => append_pair(entries, combined(a, b, 0, globals), combined(a, b, 1, globals)),
+  };
+}
+
+fn fill(entries: String, grid: av1_mv_grid.Grid, bounds: av1_mv_scan.Bounds, block: av1_mv_scan.Region,
+  frame_cols: Int, frame_rows: Int, first: Int, second: Int, signs: String, globals: av1_mv_candidates.Pair) -> Option<String> effects {}
+  decreases 48;
+{
+  let empty = Slots.Vectors("", "");
+  let search = if (second == 0) { Search.Single(entries) } else { Search.Compound(entries, empty, empty) };
+  let above = av1_mv_scan.extra(block, av1_mv_scan.Axis.Across, frame_cols, frame_rows);
+  let left = av1_mv_scan.extra(block, av1_mv_scan.Axis.Down, frame_cols, frame_rows);
+  return if (text.length(entries) >= 20) { Option::<String>.Some(entries) }
+  else { finish(walk(grid, bounds, left, walk(grid, bounds, above, search, first, second, signs, 16),
+        first, second, signs, 16), globals) };
+}

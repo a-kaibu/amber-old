@@ -1,0 +1,147 @@
+module av1_mv_grid layer stdlib;
+
+// Columns belong to one tile. The window holds a superblock row and the rows
+// above it still needed by the spatial MV search.
+enum Grid { Cells(Int, Int, Int, Int, String), Invalid }
+enum Put { Record(Int, Int, String), Invalid }
+
+private fn area(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn min(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn repeat(value: String, n: Int) -> String effects {}
+  decreases n;
+  requires n >= 0;
+{
+  return if (n == 0) { "" } else { if (n == 1) { value }
+    else { repeat(value, n / 2) + repeat(value, n - n / 2) } };
+}
+
+private fn empty(cols: Int, rows: Int) -> String effects {}
+  decreases 655361;
+{
+  let count = area(cols, rows);
+  return if (count < 0 || count > 655360) { "" }
+  else { repeat("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", count) };
+}
+
+fn open(left: Int, top: Int, cols: Int, rows: Int) -> Grid effects {}
+  decreases 655362;
+{
+  return if (left < 0 || top < 0 || cols < 1 || cols > 16384 || rows < 1 || rows > 40) { Grid.Invalid }
+  else { Grid.Cells(left, top, cols, rows, empty(cols, rows)) };
+}
+
+private fn shifted(left: Int, cols: Int, rows: Int, data: String, start: Int, shift: Int) -> Grid effects {}
+  decreases 655362;
+{
+  let offset = 13 * area(cols, shift);
+  return if (offset < 0 || offset > text.length(data)) { Grid.Invalid }
+  else { Grid.Cells(left, start, cols, rows, text.slice(data, offset, text.length(data)) + empty(cols, shift)) };
+}
+
+fn slide(grid: Grid, top: Int) -> Grid effects {}
+  decreases 655363;
+{
+  return match (grid) {
+    Invalid => Grid.Invalid,
+    Cells(left, past, cols, rows, data) => if (top < past) { Grid.Invalid }
+    else { if (top == past) { grid } else { shifted(left, cols, rows, data, top, min(rows, top - past)) } },
+  };
+}
+
+private fn neighbor(data: String, offset: Int) -> av1_mv_neighbor.Neighbor effects {}
+  decreases 4;
+{
+  let width = text.byte(data, offset);
+  let height = text.byte(data, offset + 1);
+  let first = text.byte(data, offset + 2);
+  let second = text.byte(data, offset + 3);
+  let mode = text.byte(data, offset + 4);
+  return if (offset < 0 || offset + 13 > text.length(data) || width < 1 || height < 1) { av1_mv_neighbor.Neighbor.Missing }
+  else { if (first == 0) { av1_mv_neighbor.Neighbor.Intra(width, height) }
+    else { match (av1_mv_candidates.pair_at(data, offset + 5)) {
+        None => av1_mv_neighbor.Neighbor.Missing,
+        Some(vectors) => av1_mv_neighbor.Neighbor.Inter(first, second, mode, width, height, vectors),
+  } } };
+}
+
+fn get(grid: Grid, col: Int, row: Int) -> av1_mv_neighbor.Neighbor effects {}
+  decreases 5;
+{
+  return match (grid) {
+    Invalid => av1_mv_neighbor.Neighbor.Missing,
+    Cells(left, top, cols, rows, data) => if (col < left || col >= left + cols || row < top || row >= top + rows) {
+      av1_mv_neighbor.Neighbor.Missing
+    } else { neighbor(data, 13 * (area(cols, row - top) + col - left)) },
+  };
+}
+
+private fn record(value: av1_mv_neighbor.Neighbor) -> Put effects {}
+  decreases 3;
+{
+  return match (value) {
+    Missing => Put.Invalid,
+    Intra(w, h) => Put.Record(w, h, bytes.from_byte(w % 256) + bytes.from_byte(h % 256) + "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"),
+    Inter(a, b, mode, w, h, vectors) => if (a < 1 || a > 7 || b < 0 || b > 7 || a == b || mode < 14 || mode > 25) { Put.Invalid }
+    else { match (av1_mv_candidates.pack(vectors)) {
+        None => Put.Invalid,
+        Some(pair) => Put.Record(w, h, bytes.from_byte(w % 256) + bytes.from_byte(h % 256)
+          + bytes.from_byte(a % 256) + bytes.from_byte(b % 256) + bytes.from_byte(mode % 256) + pair),
+    } },
+  };
+}
+
+private fn row(data: String, cols: Int, x: Int, y: Int, value: String) -> String effects {}
+  decreases 1;
+{
+  let first = 13 * (area(cols, y) + x);
+  let end = first + text.length(value);
+  return if (first < 0 || end > text.length(data)) { "" }
+  else { text.slice(data, 0, first) + value + text.slice(data, end, text.length(data)) };
+}
+
+private fn rows(data: String, cols: Int, x: Int, y: Int, value: String, remaining: Int) -> String effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  return if (remaining == 0 || text.length(data) == 0) { data }
+  else { rows(row(data, cols, x, y, value), cols, x, y + 1, value, remaining - 1) };
+}
+
+private fn fill(grid: Grid, col: Int, pos: Int, width: Int, height: Int, value: String) -> Grid effects {}
+  decreases 36;
+{
+  return match (grid) {
+    Invalid => Grid.Invalid,
+    Cells(left, top, cols, lines, data) => if (col < left || pos < top || width < 1 || height < 1 || width > 32 || height > 32) { Grid.Invalid }
+    else { filled(grid, col - left, pos - top, min(width, left + cols - col), min(height, top + lines - pos), value) },
+  };
+}
+
+private fn filled(grid: Grid, x: Int, y: Int, width: Int, height: Int, value: String) -> Grid effects {}
+  decreases 35;
+{
+  return match (grid) {
+    Invalid => Grid.Invalid,
+    Cells(left, top, cols, lines, data) => if (width < 1 || height < 1 || width > 32 || height > 32) { Grid.Invalid }
+    else { Grid.Cells(left, top, cols, lines, rows(data, cols, x, y, repeat(value, width), height)) },
+  };
+}
+
+fn put(grid: Grid, col: Int, row: Int, value: av1_mv_neighbor.Neighbor) -> Grid effects {}
+  decreases 37;
+{
+  return match (record(value)) {
+    Invalid => Grid.Invalid,
+    Record(w, h, entry) => fill(grid, col, row, w, h, entry),
+  };
+}

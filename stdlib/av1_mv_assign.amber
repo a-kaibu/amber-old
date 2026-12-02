@@ -1,0 +1,90 @@
+module av1_mv_assign layer stdlib;
+
+enum Predictors { Candidates(String, av1_mv_candidates.Pair) }
+enum Assigned { Motion(Int, Int, Int, av1_mv_candidates.Pair), Invalid }
+
+private fn submode(mode: Int, list: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (mode <= 17) { mode }
+  else { text.byte("\x0e\x0e\x0f\x0f\x0e\x11\x11\x0e\x0f\x11\x11\x0f\x10\x10\x11\x11", 2 * (mode - 18) + list) };
+}
+
+private fn pick(candidates: String, global: av1_mv_candidates.Vector, comp_mode: Int, index: Int, list: Int, compound: Bool) -> Option<av1_mv_candidates.Vector> effects {}
+  decreases 3;
+{
+  let count = text.length(candidates) / 10;
+  let position = if (comp_mode == 14 || (comp_mode == 17 && count <= 1)) { 0 } else { index };
+  let offset = 10 * position + 4 * list;
+  return if (comp_mode == 16) { Option::<av1_mv_candidates.Vector>.Some(global) }
+  else { if (position < 0 || position >= count) {
+      if (!compound && position >= 0 && position < 2) { Option::<av1_mv_candidates.Vector>.Some(global) }
+      else { Option::<av1_mv_candidates.Vector>.None }
+    } else { av1_mv_candidates.vector_at(candidates, offset) } };
+}
+
+private fn bounded(row: Int, col: Int) -> Option<av1_mv_candidates.Vector> effects {}
+  decreases 0;
+{
+  return if (row <= -16384 || row >= 16384 || col <= -16384 || col >= 16384) {
+    Option::<av1_mv_candidates.Vector>.None
+  } else { Option::<av1_mv_candidates.Vector>.Some(av1_mv_candidates.Vector.At(row, col)) };
+}
+
+private fn resolved(vector: av1_mv_candidates.Vector, delta: av1_inter_motion.Delta, new_vector: Bool) -> Option<av1_mv_candidates.Vector> effects {}
+  decreases 1;
+{
+  return match (vector) {
+    At(row, col) => match (delta) {
+      Predicted => if (new_vector) { Option::<av1_mv_candidates.Vector>.None } else { bounded(row, col) },
+      Coded(dr, dc) => if (new_vector) { bounded(row + dr, col + dc) } else { Option::<av1_mv_candidates.Vector>.None },
+    },
+  };
+}
+
+private fn vector(candidates: String, global: av1_mv_candidates.Vector, comp_mode: Int, index: Int, list: Int, compound: Bool,
+  delta: av1_inter_motion.Delta) -> Option<av1_mv_candidates.Vector> effects {}
+  decreases 4;
+{
+  return match (pick(candidates, global, comp_mode, index, list, compound)) {
+    None => Option::<av1_mv_candidates.Vector>.None,
+    Some(prediction) => resolved(prediction, delta, comp_mode == 17),
+  };
+}
+
+private fn second_vector(candidates: String, global: av1_mv_candidates.Vector, first: Int, second: Int, mode: Int, index: Int,
+  a: av1_mv_candidates.Vector, delta: av1_inter_motion.Delta) -> Assigned effects {}
+  decreases 5;
+{
+  return if (second == 0) {
+    Assigned.Motion(first, second, mode, av1_mv_candidates.Pair.Motion(a, av1_mv_candidates.Vector.At(0, 0)))
+  } else { match (vector(candidates, global, submode(mode, 1), index, 1, true, delta)) {
+      None => Assigned.Invalid,
+      Some(b) => Assigned.Motion(first, second, mode, av1_mv_candidates.Pair.Motion(a, b)),
+  } };
+}
+
+private fn block(predictors: Predictors, first: Int, second: Int, mode: Int, index: Int, dr0: av1_inter_motion.Delta,
+  dr1: av1_inter_motion.Delta) -> Assigned effects {}
+  decreases 6;
+{
+  return match (predictors) {
+    Candidates(entries, globals) => match (globals) {
+      Motion(global0, global1) => if (text.length(entries) > 80 || text.length(entries) % 10 != 0
+        || index < 0 || index > 3 || mode < 14 || mode > 25 || ((mode >= 18) != (second != 0))) { Assigned.Invalid }
+      else { match (vector(entries, global0, submode(mode, 0), index, 0, second != 0, dr0)) {
+          None => Assigned.Invalid,
+          Some(a) => second_vector(entries, global1, first, second, mode, index, a, dr1),
+      } },
+    },
+  };
+}
+
+fn read(motion: av1_inter_motion.Parsed, predictors: Predictors) -> Assigned effects {}
+  decreases 7;
+{
+  return match (motion) {
+    Invalid => Assigned.Invalid,
+    Motion(first, second, mode, index, d0, d1, decoder, models) => block(predictors, first, second, mode, index, d0, d1),
+  };
+}

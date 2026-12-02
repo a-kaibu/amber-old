@@ -542,6 +542,38 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_tiles");
         names.insert("byteorder");
     }
+    if names.contains("av1_inter_vectors") {
+        names.insert("av1_inter_motion");
+        names.insert("av1_mv_assign");
+        names.insert("av1_mv_global");
+        names.insert("av1_mv_spatial");
+    }
+    if names.contains("av1_mv_spatial") {
+        names.insert("av1_inter_mode");
+        names.insert("av1_mv_extra");
+        names.insert("av1_mv_grid");
+    }
+    if names.contains("av1_mv_extra") {
+        names.insert("av1_mv_grid");
+    }
+    if names.contains("av1_mv_grid") || names.contains("av1_mv_global") {
+        names.insert("av1_mv_neighbor");
+        names.insert("byteorder");
+    }
+    if names.contains("av1_mv_neighbor") {
+        names.insert("av1_mv_candidates");
+        names.insert("av1_mv");
+        names.insert("av1_mv_scan");
+        names.insert("av1_ref_choice");
+    }
+    if names.contains("av1_mv_assign") {
+        names.insert("av1_inter_motion");
+        names.insert("av1_mv_candidates");
+    }
+    if names.contains("av1_mv_candidates") {
+        names.insert("byteorder");
+        names.insert("bytes");
+    }
     if names.contains("av1_inter_motion") {
         names.insert("av1_entropy");
         names.insert("av1_inter_mode");
@@ -1188,6 +1220,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_inter_block_header" => Ok(include_bytes!("../../stdlib/av1_inter_block_header.amber").as_slice()),
             "av1_inter_mode" => Ok(include_bytes!("../../stdlib/av1_inter_mode.amber").as_slice()),
             "av1_inter_motion" => Ok(include_bytes!("../../stdlib/av1_inter_motion.amber").as_slice()),
+            "av1_inter_vectors" => Ok(include_bytes!("../../stdlib/av1_inter_vectors.amber").as_slice()),
             "av1_intra" => Ok(include_bytes!("../../stdlib/av1_intra.amber").as_slice()),
             "av1_intra_edges" => Ok(include_bytes!("../../stdlib/av1_intra_edges.amber").as_slice()),
             "av1_intra_predict" => Ok(include_bytes!("../../stdlib/av1_intra_predict.amber").as_slice()),
@@ -1224,6 +1257,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_sequence" => Ok(include_bytes!("../../stdlib/av1_sequence.amber").as_slice()),
             "av1_subpel_filters" => Ok(include_bytes!("../../stdlib/av1_subpel_filters.amber").as_slice()),
             "av1_mv" => Ok(include_bytes!("../../stdlib/av1_mv.amber").as_slice()),
+            "av1_mv_assign" => Ok(include_bytes!("../../stdlib/av1_mv_assign.amber").as_slice()),
+            "av1_mv_candidates" => Ok(include_bytes!("../../stdlib/av1_mv_candidates.amber").as_slice()),
+            "av1_mv_extra" => Ok(include_bytes!("../../stdlib/av1_mv_extra.amber").as_slice()),
+            "av1_mv_global" => Ok(include_bytes!("../../stdlib/av1_mv_global.amber").as_slice()),
+            "av1_mv_grid" => Ok(include_bytes!("../../stdlib/av1_mv_grid.amber").as_slice()),
+            "av1_mv_neighbor" => Ok(include_bytes!("../../stdlib/av1_mv_neighbor.amber").as_slice()),
+            "av1_mv_scan" => Ok(include_bytes!("../../stdlib/av1_mv_scan.amber").as_slice()),
+            "av1_mv_spatial" => Ok(include_bytes!("../../stdlib/av1_mv_spatial.amber").as_slice()),
             "av1_ref_choice" => Ok(include_bytes!("../../stdlib/av1_ref_choice.amber").as_slice()),
             "av1_tile" => Ok(include_bytes!("../../stdlib/av1_tile.amber").as_slice()),
             "av1_tile_begin" => Ok(include_bytes!("../../stdlib/av1_tile_begin.amber").as_slice()),

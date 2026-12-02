@@ -1,0 +1,103 @@
+module av1_mv_scan layer stdlib;
+
+enum Axis { Across, Down }
+enum Region { Block(Int, Int, Int, Int) }
+enum Bounds { Tile(Int, Int, Int, Int) }
+enum Cursor { Line(Axis, Int, Int, Int, Int, Int, Int), End }
+enum Position { Cell(Int, Int), Outside }
+enum Step { Candidate(Int, Cursor), Invalid }
+
+private fn min(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn max(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a > b) { a } else { b };
+}
+
+private fn line(axis: Axis, col: Int, row: Int, span: Int, frame: Int, delta: Int) -> Cursor effects {}
+  decreases 1;
+{
+  let start = if (axis == Axis.Across) { col } else { row };
+  let far = delta < -1;
+  let limit = min(16, min(span, frame - start));
+  let stride = if (span >= 16) { 4 } else { if (far) { 2 } else { 1 } };
+  return if (limit < 1 || (delta != -1 && delta != -3 && delta != -5)) { Cursor.End }
+  else { match (axis) {
+      Across => Cursor.Line(axis, col + (if (far) { 1 - col % 2 } else { 0 }),
+        row + delta + (if (far) { row % 2 } else { 0 }), 0, limit, span, stride),
+      Down => Cursor.Line(axis, col + delta + (if (far) { col % 2 } else { 0 }),
+        row + (if (far) { 1 - row % 2 } else { 0 }), 0, limit, span, stride),
+  } };
+}
+
+fn start(block: Region, axis: Axis, delta: Int, frame_cols: Int, frame_rows: Int) -> Cursor effects {}
+  decreases 2;
+{
+  return match (block) {
+    Block(col, row, width, height) => match (axis) {
+      Across => line(axis, col, row, width, frame_cols, delta),
+      Down => line(axis, col, row, height, frame_rows, delta),
+    },
+  };
+}
+
+fn extra(block: Region, axis: Axis, frame_cols: Int, frame_rows: Int) -> Cursor effects {}
+  decreases 1;
+{
+  return match (block) {
+    Block(col, row, width, height) => match (axis) {
+      Across => Cursor.Line(axis, col, row - 1, 0,
+        min(16, min(min(width, frame_cols - col), min(height, frame_rows - row))), 32, 1),
+      Down => Cursor.Line(axis, col - 1, row, 0,
+        min(16, min(min(width, frame_cols - col), min(height, frame_rows - row))), 32, 1),
+    },
+  };
+}
+
+fn point(col: Int, row: Int, bounds: Bounds) -> Position effects {}
+  decreases 0;
+{
+  return match (bounds) {
+    Tile(left, top, right, bottom) => if (col < left || col >= right || row < top || row >= bottom) { Position.Outside }
+    else { Position.Cell(col, row) },
+  };
+}
+
+fn current(cursor: Cursor, bounds: Bounds) -> Position effects {}
+  decreases 1;
+{
+  return match (cursor) {
+    End => Position.Outside,
+    Line(axis, col, row, offset, limit, span, stride) => if (offset < 0 || offset >= limit) { Position.Outside }
+    else { match (axis) {
+        Across => point(col + offset, row, bounds),
+        Down => point(col, row + offset, bounds),
+    } },
+  };
+}
+
+private fn advance(axis: Axis, col: Int, row: Int, offset: Int, limit: Int, span: Int, stride: Int, neighbor: Int) -> Step effects {}
+  decreases 1;
+{
+  let length = max(stride, min(span, neighbor));
+  return if (neighbor < 1 || length < 1) { Step.Invalid }
+  else { Step.Candidate(2 * length, if (offset + length >= limit) { Cursor.End }
+      else { Cursor.Line(axis, col, row, offset + length, limit, span, stride) }) };
+}
+
+fn step(cursor: Cursor, neighbor_width: Int, neighbor_height: Int) -> Step effects {}
+  decreases 2;
+{
+  return match (cursor) {
+    End => Step.Invalid,
+    Line(axis, col, row, offset, limit, span, stride) => match (axis) {
+      Across => advance(axis, col, row, offset, limit, span, stride, neighbor_width),
+      Down => advance(axis, col, row, offset, limit, span, stride, neighbor_height),
+    },
+  };
+}

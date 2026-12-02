@@ -1,0 +1,234 @@
+module av1_mv_candidates layer stdlib;
+
+enum Vector { At(Int, Int) }
+enum Pair { Motion(Vector, Vector) }
+enum Stack { Pending(String, Int), Invalid }
+enum Entry { Weighted(Pair, Int), Invalid }
+enum Limits { Axes(Int, Int, Int, Int) }
+enum Finished { Ready(String, String), Invalid }
+
+fn open() -> Stack effects {}
+  decreases 0;
+{
+  return Stack.Pending("", 0);
+}
+
+// Stack records contain two signed row-column vectors and an unsigned weight,
+// all stored as big-endian 16-bit words.
+private fn word(value: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(value % 65536 / 256) + bytes.from_byte(value % 256);
+}
+
+fn pack_vector(value: Vector) -> Option<String> effects {}
+  decreases 1;
+{
+  return match (value) {
+    At(row, column) => if (row < -32768 || row > 32767 || column < -32768 || column > 32767) { Option::<String>.None }
+    else { Option::<String>.Some(word(row) + word(column)) },
+  };
+}
+
+fn pack(pair: Pair) -> Option<String> effects {}
+  decreases 2;
+{
+  return match (pair) {
+    Motion(first, second) => match (pack_vector(first)) {
+      None => Option::<String>.None,
+      Some(a) => match (pack_vector(second)) {
+        None => Option::<String>.None,
+        Some(b) => Option::<String>.Some(a + b),
+      },
+    },
+  };
+}
+
+private fn signed(data: String, first: Int) -> Int effects {}
+  decreases 1;
+  requires 0 <= first && first + 2 <= text.length(data);
+{
+  let raw = byteorder.decode_u16_be_at(data, first);
+  return if (raw >= 32768) { raw - 65536 } else { raw };
+}
+
+fn vector_at(data: String, first: Int) -> Option<Vector> effects {}
+  decreases 2;
+{
+  return if (first < 0 || first + 4 > text.length(data)) { Option::<Vector>.None }
+  else { Option::<Vector>.Some(Vector.At(signed(data, first), signed(data, first + 2))) };
+}
+
+fn pair_at(data: String, first: Int) -> Option<Pair> effects {}
+  decreases 3;
+{
+  return if (first < 0 || first + 8 > text.length(data)) { Option::<Pair>.None }
+  else { Option::<Pair>.Some(Pair.Motion(Vector.At(signed(data, first), signed(data, first + 2)),
+        Vector.At(signed(data, first + 4), signed(data, first + 6)))) };
+}
+
+fn entry(data: String, index: Int) -> Entry effects {}
+  decreases 4;
+{
+  let first = 10 * index;
+  return if (index < 0 || first + 10 > text.length(data)) { Entry.Invalid }
+  else { match (pair_at(data, first)) {
+      None => Entry.Invalid,
+      Some(pair) => Entry.Weighted(pair, byteorder.decode_u16_be_at(data, first + 8)),
+  } };
+}
+
+private fn add_at(entries: String, count: Int, pair: String, weight: Int, merge: Bool, position: Int, remaining: Int) -> Stack effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  return if (position < 0 || position > text.length(entries)) { Stack.Invalid }
+  else { if (position == text.length(entries)) {
+      if (position >= 80) { Stack.Pending(entries, count) }
+      else { Stack.Pending(entries + pair + word(weight), count) }
+    } else { if (remaining == 0 || position + 10 > text.length(entries)) { Stack.Invalid }
+      else { if (text.slice(entries, position, position + 8) == pair) {
+          if (!merge) { Stack.Pending(entries, count) }
+          else { Stack.Pending(text.slice(entries, 0, position + 8)
+              + word(byteorder.decode_u16_be_at(entries, position + 8) + weight)
+              + text.slice(entries, position + 10, text.length(entries)), count) }
+        } else { add_at(entries, count, pair, weight, merge, position + 10, remaining - 1) } } } };
+}
+
+private fn insert_pair(stack: Stack, pair: Pair, weight: Int, merge: Bool) -> Stack effects {}
+  decreases 11;
+{
+  return if (weight < 1 || weight > 128) { Stack.Invalid }
+  else { match (stack) {
+      Invalid => Stack.Invalid,
+      Pending(entries, nearest) => match (pack(pair)) {
+        None => Stack.Invalid,
+        Some(bytes) => add_at(entries, nearest, bytes, weight, merge, 0, 8),
+      },
+  } };
+}
+
+fn add(stack: Stack, pair: Pair, weight: Int) -> Stack effects {}
+  decreases 12;
+{
+  return insert_pair(stack, pair, weight, true);
+}
+
+fn unique(entries: String, pair: Pair) -> Option<String> effects {}
+  decreases 12;
+{
+  return match (insert_pair(Stack.Pending(entries, 0), pair, 2, false)) {
+    Invalid => Option::<String>.None,
+    Pending(data, nearest) => Option::<String>.Some(data),
+  };
+}
+
+fn append(entries: String, pair: Pair, weight: Int) -> Option<String> effects {}
+  decreases 3;
+{
+  return if (text.length(entries) >= 80 || text.length(entries) % 10 != 0 || weight < 1 || weight > 65535) { Option::<String>.None }
+  else { match (pack(pair)) {
+      None => Option::<String>.None,
+      Some(value) => Option::<String>.Some(entries + value + word(weight)),
+  } };
+}
+
+private fn boost(entries: String, position: Int, output: String, remaining: Int) -> String effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  return if (remaining == 0 || position < 0 || position + 10 > text.length(entries)) { output }
+  else { boost(entries, position + 10, output + text.slice(entries, position, position + 8)
+      + word(byteorder.decode_u16_be_at(entries, position + 8) + 640), remaining - 1) };
+}
+
+fn mark_close(stack: Stack) -> Stack effects {}
+  decreases 10;
+{
+  return match (stack) {
+    Invalid => Stack.Invalid,
+    Pending(entries, nearest) => if (nearest != 0 || text.length(entries) > 80 || text.length(entries) % 10 != 0) { Stack.Invalid }
+    else { Stack.Pending(boost(entries, 0, "", 8), text.length(entries) / 10) },
+  };
+}
+
+private fn insert(entries: String, entry: String, weight: Int, position: Int, remaining: Int) -> String effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  return if (position < 0 || position > text.length(entries)) { entries }
+  else { if (remaining == 0 || position + 10 > text.length(entries)
+      || byteorder.decode_u16_be_at(entries, position + 8) < weight) {
+      text.slice(entries, 0, position) + entry + text.slice(entries, position, text.length(entries))
+    } else { insert(entries, entry, weight, position + 10, remaining - 1) } };
+}
+
+private fn ordered(entries: String, position: Int, end: Int, sorted: String, remaining: Int) -> String effects {}
+  decreases remaining + 10;
+  requires remaining >= 0;
+{
+  return if (remaining == 0 || position < 0 || position + 10 > end || position + 10 > text.length(entries)) { sorted }
+  else { ordered(entries, position + 10, end,
+      insert(sorted, text.slice(entries, position, position + 10), byteorder.decode_u16_be_at(entries, position + 8), 0, 8),
+      remaining - 1) };
+}
+
+fn sorted(stack: Stack) -> Option<String> effects {}
+  decreases 19;
+{
+  return match (stack) {
+    Invalid => Option::<String>.None,
+    Pending(entries, nearest) => if (nearest < 0 || 10 * nearest > text.length(entries) || text.length(entries) > 80
+      || text.length(entries) % 10 != 0) { Option::<String>.None }
+    else { Option::<String>.Some(ordered(entries, 0, 10 * nearest, "", 8)
+        + ordered(entries, 10 * nearest, text.length(entries), "", 8)) },
+  };
+}
+
+private fn clip(value: Int, lower: Int, upper: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < lower) { lower } else { if (value > upper) { upper } else { value } };
+}
+
+private fn clipped(vector: Vector, limits: Limits) -> Vector effects {}
+  decreases 1;
+{
+  return match (vector) {
+    At(row, col) => match (limits) {
+      Axes(r0, r1, c0, c1) => Vector.At(clip(row, r0, r1), clip(col, c0, c1)),
+    },
+  };
+}
+
+private fn clamp_pair(pair: Pair, limits: Limits, compound: Bool) -> Pair effects {}
+  decreases 2;
+{
+  return match (pair) {
+    Motion(a, b) => Pair.Motion(clipped(a, limits), if (compound) { clipped(b, limits) } else { b }),
+  };
+}
+
+private fn collect(entries: String, limits: Limits, compound: Bool, index: Int, left: Int,
+  output: String, priorities: String) -> Finished effects {}
+  decreases left + 5;
+  requires left >= 0;
+{
+  return if (left == 0) { Finished.Ready(output, priorities) }
+  else { match (entry(entries, index)) {
+      Invalid => Finished.Invalid,
+      Weighted(pair, weight) => match (append(output, clamp_pair(pair, limits, compound), weight)) {
+        None => Finished.Invalid,
+        Some(data) => collect(entries, limits, compound, index + 1, left - 1,
+          data, priorities + (if (weight >= 640) { "\x01" } else { "\x00" })),
+      },
+  } };
+}
+
+fn finish(entries: String, limits: Limits, compound: Bool) -> Finished effects {}
+  decreases 14;
+{
+  let count = text.length(entries) / 10;
+  return if (count > 8 || text.length(entries) % 10 != 0) { Finished.Invalid }
+  else { collect(entries, limits, compound, 0, count, "", "") };
+}

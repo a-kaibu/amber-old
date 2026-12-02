@@ -1,0 +1,90 @@
+module av1_mv_neighbor layer stdlib;
+
+enum Neighbor { Missing, Intra(Int, Int), Inter(Int, Int, Int, Int, Int, av1_mv_candidates.Pair) }
+enum Target { References(Int, Int, av1_mv_candidates.Pair, Bool, Bool, av1_mv.Precision) }
+enum Match { Candidate(av1_mv_candidates.Pair, Bool), Miss }
+
+fn references(neighbor: Neighbor) -> av1_ref_choice.Neighbor effects {}
+  decreases 0;
+{
+  return match (neighbor) {
+    Missing => av1_ref_choice.Neighbor.Missing,
+    Intra(width, height) => av1_ref_choice.Neighbor.Intra,
+    Inter(first, second, mode, width, height, vectors) =>
+    if (second == 0) { av1_ref_choice.Neighbor.Single(first) } else { av1_ref_choice.Neighbor.Pair(first, second) },
+  };
+}
+
+fn advance(cursor: av1_mv_scan.Cursor, neighbor: Neighbor) -> av1_mv_scan.Step effects {}
+  decreases 3;
+{
+  return match (neighbor) {
+    Missing => av1_mv_scan.Step.Invalid,
+    Intra(width, height) => av1_mv_scan.step(cursor, width, height),
+    Inter(first, second, mode, width, height, vectors) => av1_mv_scan.step(cursor, width, height),
+  };
+}
+
+private fn reduced(value: Int, precision: av1_mv.Precision) -> Int effects {}
+  decreases 0;
+{
+  let magnitude = if (value < 0) { -value } else { value };
+  let rounded = match (precision) {
+    Eighth => magnitude,
+    Quarter => 2 * (magnitude / 2),
+    Integer => 8 * ((magnitude + 3) / 8),
+  };
+  return if (value < 0) { -rounded } else { rounded };
+}
+
+fn limit_precision(vector: av1_mv_candidates.Vector, precision: av1_mv.Precision) -> av1_mv_candidates.Vector effects {}
+  decreases 1;
+{
+  return match (vector) {
+    At(row, col) => av1_mv_candidates.Vector.At(reduced(row, precision), reduced(col, precision)),
+  };
+}
+
+private fn sample(local: av1_mv_candidates.Vector, global: av1_mv_candidates.Vector, use_global: Bool, precision: av1_mv.Precision)
+-> av1_mv_candidates.Vector effects {}
+  decreases 2;
+{
+  return limit_precision(if (use_global) { global } else { local }, precision);
+}
+
+private fn new_motion(mode: Int) -> Bool effects {}
+  decreases 0;
+{
+  return mode == 17 || (20 <= mode && mode <= 23) || mode == 25;
+}
+
+private fn matched(ref0: Int, ref1: Int, mode: Int, global_mode: Bool, candidate: av1_mv_candidates.Pair, target: Target) -> Match effects {}
+  decreases 3;
+{
+  return match (candidate) {
+    Motion(a, b) => match (target) {
+      References(first, second, globals, warp0, warp1, precision) => match (globals) {
+        Motion(g0, g1) => if (first <= 0) { Match.Miss }
+        else { if (second == 0) {
+            if (ref0 != first && ref1 != first) { Match.Miss }
+            else { Match.Candidate(av1_mv_candidates.Pair.Motion(
+                  sample(if (ref0 == first) { a } else { b }, g0, global_mode && warp0, precision),
+                  av1_mv_candidates.Vector.At(0, 0)), new_motion(mode)) }
+          } else { if (first != ref0 || second != ref1) { Match.Miss }
+            else { Match.Candidate(av1_mv_candidates.Pair.Motion(sample(a, g0, global_mode && warp0, precision),
+                  sample(b, g1, global_mode && warp1, precision)), new_motion(mode)) } } },
+      },
+    },
+  };
+}
+
+fn match_refs(neighbor: Neighbor, target: Target) -> Match effects {}
+  decreases 4;
+{
+  return match (neighbor) {
+    Missing => Match.Miss,
+    Intra(width, height) => Match.Miss,
+    Inter(ref0, ref1, mode, width, height, vector) =>
+    matched(ref0, ref1, mode, (mode == 16 || mode == 24) && width >= 2 && height >= 2, vector, target),
+  };
+}

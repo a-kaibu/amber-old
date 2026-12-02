@@ -1,0 +1,94 @@
+module av1_mv_global layer stdlib;
+
+enum Projected { Motion(av1_mv_candidates.Vector, Bool), Invalid }
+
+private fn rounded(value: Int, divisor: Int) -> Int effects {}
+  decreases 0;
+  requires divisor > 0;
+{
+  let magnitude = if (value < 0) { -value } else { value };
+  let scaled = (magnitude + divisor / 2) / divisor;
+  return if (value < 0) { -scaled } else { scaled };
+}
+
+private fn affine_component(value: Int, precision: av1_mv.Precision) -> Int effects {}
+  decreases 1;
+{
+  return match (precision) {
+    Eighth => rounded(value, 8192),
+    Quarter => 2 * rounded(value, 16384),
+    Integer => 2 * rounded(value, 16384),
+  };
+}
+
+private fn affine(parameters: String, first: Int, x: Int, y: Int, precision: av1_mv.Precision) -> Projected effects {}
+  decreases 3;
+  requires first >= 0 && first + 24 <= text.length(parameters);
+{
+  let a = byteorder.decode_i32_le_at(parameters, first + 8) - 65536;
+  let b = byteorder.decode_i32_le_at(parameters, first + 12);
+  let c = byteorder.decode_i32_le_at(parameters, first + 16);
+  let d = byteorder.decode_i32_le_at(parameters, first + 20) - 65536;
+  let x_fixed = a * x + b * y + byteorder.decode_i32_le_at(parameters, first);
+  let y_fixed = c * x + d * y + byteorder.decode_i32_le_at(parameters, first + 4);
+  return Projected.Motion(av1_mv_neighbor.limit_precision(av1_mv_candidates.Vector.At(
+        affine_component(y_fixed, precision), affine_component(x_fixed, precision)), precision), true);
+}
+
+private fn model(parameters: String, offset: Int, x: Int, y: Int, precision: av1_mv.Precision) -> Projected effects {}
+  decreases 4;
+  requires offset >= 0 && offset + 25 <= text.length(parameters);
+{
+  let kind = text.byte(parameters, offset);
+  return if (kind == 0) { Projected.Motion(av1_mv_candidates.Vector.At(0, 0), false) }
+  else { if (kind == 1) {
+      Projected.Motion(av1_mv_neighbor.limit_precision(av1_mv_candidates.Vector.At(
+            byteorder.decode_i32_le_at(parameters, offset + 1) / 8192,
+            byteorder.decode_i32_le_at(parameters, offset + 5) / 8192), precision), false)
+    } else { if (kind == 2 || kind == 3) { affine(parameters, offset + 1, x, y, precision) } else { Projected.Invalid } } };
+}
+
+fn project(parameters: String, reference: Int, block: av1_mv_scan.Region, precision: av1_mv.Precision) -> Projected effects {}
+  decreases 5;
+{
+  return if (reference < 0 || reference > 7 || (text.length(parameters) != 0 && text.length(parameters) != 175)) { Projected.Invalid }
+  else { if (reference == 0 || text.length(parameters) == 0) { Projected.Motion(av1_mv_candidates.Vector.At(0, 0), false) }
+    else { match (block) {
+        Block(col, row, width, height) => model(parameters, 25 * (reference - 1), 4 * col + 2 * width - 1, 4 * row + 2 * height - 1, precision),
+  } } };
+}
+
+fn target(parameters: String, first: Int, second: Int, block: av1_mv_scan.Region, precision: av1_mv.Precision)
+-> Option<av1_mv_neighbor.Target> effects {}
+  decreases 6;
+{
+  return if (first < 1 || first > 7 || second < 0 || second > 7 || first == second) { Option::<av1_mv_neighbor.Target>.None }
+  else { match (project(parameters, first, block, precision)) {
+      Invalid => Option::<av1_mv_neighbor.Target>.None,
+      Motion(a, warp0) => match (project(parameters, second, block, precision)) {
+        Invalid => Option::<av1_mv_neighbor.Target>.None,
+        Motion(b, warp1) => Option::<av1_mv_neighbor.Target>.Some(av1_mv_neighbor.Target.References(first, second,
+            av1_mv_candidates.Pair.Motion(a, b), warp0, warp1, precision)),
+      },
+  } };
+}
+
+private fn signs(hints: String, period: Int, current: Int, index: Int) -> String effects {}
+  decreases 7 - index;
+  requires 0 <= index && index <= 7 && text.length(hints) == 7 && period >= 2;
+{
+  return if (index == 7) { "" }
+  else {
+    (if ((text.byte(hints, index) - current + period / 2) % period > period / 2) { "\x01" } else { "\x00" })
+    + signs(hints, period, current, index + 1)
+  };
+}
+
+// Hints are in reference-frame order (LAST through ALTREF).
+fn sign_bias(hints: String, period: Int, current: Int) -> Option<String> effects {}
+  decreases 8;
+{
+  return if (period == 0) { Option::<String>.Some("\x00\x00\x00\x00\x00\x00\x00") }
+  else { if (period < 2 || period > 256 || text.length(hints) != 7) { Option::<String>.None }
+    else { Option::<String>.Some(signs(hints, period, current, 0)) } };
+}
