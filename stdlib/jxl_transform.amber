@@ -112,13 +112,20 @@ private fn change_layout(data: String, cursor: Int, before: String, selected: St
   };
 }
 
-fn read(data: String, cursor: Int, w: Int, h: Int, channels: Int) -> Plan effects {}
+fn read_layout(data: String, cursor: Int, layout: String) -> Plan effects {}
   decreases 67866;
 {
   let count = jxl_bits.code(data, cursor);
   let remaining = jxl_bits.value(count);
-  return if (remaining < 0 || remaining > 273 || channels < 1 || channels > 4) { Plan.Invalid }
-  else { steps(data, jxl_bits.next(count), jxl_layout.repeat(jxl_layout.record(w, h, 0, 0), channels), "", remaining) };
+  return if (remaining < 0 || remaining > 273 || text.length(layout) % 16 != 0) { Plan.Invalid }
+  else { steps(data, jxl_bits.next(count), layout, "", remaining) };
+}
+
+fn read(data: String, cursor: Int, w: Int, h: Int, channels: Int) -> Plan effects {}
+  decreases 67867;
+{
+  return if (channels < 1 || channels > 4) { Plan.Invalid }
+  else { read_layout(data, cursor, jxl_layout.repeat(jxl_layout.record(w, h, 0, 0), channels)) };
 }
 
 private fn color_words(data: String, area: Int, first: Int, count: Int, typ: Int) -> Triple effects {}

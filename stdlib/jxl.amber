@@ -207,16 +207,22 @@ fn group(frame: Frame, index: Int, byte_limit: Int) -> Result<String, Error> eff
 
 enum Pixels { Raster(Int, Int, Int, Int, String) }
 
-private fn modular_pixels(group: Result<String, Error>, w: Int, h: Int, channels: Int, depth: Int) -> Result<Pixels, Error> effects {}
-  decreases 5757490;
+private fn modular_pixels(decoded: jxl_modular.Image, w: Int, h: Int, channels: Int, depth: Int) -> Result<Pixels, Error> effects {}
+  decreases 0;
 {
-  return match (group) {
+  return match (decoded) {
+    Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Pixels, Error>.Err(Error.Unsupported),
+    Raster(bytes) => Result::<Pixels, Error>.Ok(Pixels.Raster(w, h, channels, depth, bytes)),
+  };
+}
+
+private fn single_pixels(section: Result<String, Error>, w: Int, h: Int, channels: Int, depth: Int) -> Result<Pixels, Error> effects {}
+  decreases 5757484;
+{
+  return match (section) {
     Err(error) => Result::<Pixels, Error>.Err(error),
-    Ok(data) => match (jxl_modular.decode(data, w, h, channels, depth)) {
-      Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
-      Unsupported => Result::<Pixels, Error>.Err(Error.Unsupported),
-      Raster(bytes) => Result::<Pixels, Error>.Ok(Pixels.Raster(w, h, channels, depth, bytes)),
-    },
+    Ok(data) => modular_pixels(jxl_modular.decode(data, w, h, channels, depth), w, h, channels, depth),
   };
 }
 
@@ -238,15 +244,23 @@ private fn alpha_channels(data: String, metadata: jxl_metadata.Header, extras: S
   } } };
 }
 
-private fn decoded(frame: Frame, data: String, metadata: jxl_metadata.Header, w: Int, h: Int, space: Int, alpha: Int, depth: Int) -> Result<Pixels, Error> effects {}
-  decreases 5757491;
+private fn decoded(frame: Frame, w: Int, h: Int, space: Int, alpha: Int, depth: Int) -> Result<Pixels, Error> effects {}
+  decreases 6085171;
 {
+  let channels = alpha + (if (space == 1) { 1 } else { 3 });
   return if (space < 0 || space > 1 || alpha < 0 || depth < 1 || depth > 16) { Result::<Pixels, Error>.Err(Error.Unsupported) }
-  else { modular_pixels(group(frame, 0, text.length(data)), w, h, alpha + (if (space == 1) { 1 } else { 3 }), depth) };
+  else { match (frame) {
+      Coded(width, height, metadata, coding, filter, directory, data) => match (coding) {
+        Mode(modular, flags, transform, sampled, shift, passes, quantization) =>
+        if (jxl_frame.groups(coding, w, h) == 1) { single_pixels(group(frame, 0, text.length(data)), w, h, channels, depth) }
+        else { modular_pixels(jxl_multigroup.decode(data, directory, jxl_modular.Shape.Frame(w, h, channels, depth),
+              128 * jxl_hybrid.power(shift)), w, h, channels, depth) },
+      },
+  } };
 }
 
 private fn original(frame: Frame, data: String, metadata: jxl_metadata.Header, w: Int, h: Int) -> Result<Pixels, Error> effects {}
-  decreases 5757492;
+  decreases 6085172;
 {
   return match (metadata) {
     Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
@@ -255,14 +269,14 @@ private fn original(frame: Frame, data: String, metadata: jxl_metadata.Header, w
       else { match (color) {
           Embedded(space) => Result::<Pixels, Error>.Err(Error.Unsupported),
           Enumerated(space, white, primaries, transfer, intent) => decoded(
-            frame, data, metadata, w, h, space, alpha_channels(data, metadata, extras, depth), depth),
+            frame, w, h, space, alpha_channels(data, metadata, extras, depth), depth),
       } },
     },
   };
 }
 
 private fn pixels(frame: Frame, limit: Int) -> Result<Pixels, Error> effects {}
-  decreases 5757493;
+  decreases 6085173;
 {
   return match (frame) {
     Coded(w, h, metadata, coding, filter, directory, data) =>
@@ -270,7 +284,7 @@ private fn pixels(frame: Frame, limit: Int) -> Result<Pixels, Error> effects {}
     else { match (coding) {
         Mode(modular, flags, transform, sampled, shift, passes, quantization) =>
         if (!modular || (flags != 0 && flags != 128) || transform != 1 || sampled != 1 || passes != 1
-          || jxl_frame.groups(coding, w, h) != 1 || w < 1 || w > 1024 || h < 1 || h > 1024) { Result::<Pixels, Error>.Err(Error.Unsupported) }
+          || w < 1 || w > 1024 || h < 1 || h > 1024) { Result::<Pixels, Error>.Err(Error.Unsupported) }
         else { match (filter) {
             Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
             Loops(gaborish, epf, defaults) => if (gaborish || epf != 0) { Result::<Pixels, Error>.Err(Error.Unsupported) }

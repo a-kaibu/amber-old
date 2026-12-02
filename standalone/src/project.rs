@@ -666,9 +666,16 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("bmff");
         names.insert("jxl_frame");
         names.insert("jxl_modular");
+        names.insert("jxl_multigroup");
+        names.insert("jxl_toc");
+    }
+    if names.contains("jxl_multigroup") {
+        names.insert("jxl_modular");
+        names.insert("jxl_group_records");
         names.insert("jxl_toc");
     }
     if names.contains("jxl_modular") {
+        names.insert("jxl_group_layout");
         names.insert("jxl_transform");
         names.insert("jxl_raster");
     }
@@ -734,6 +741,18 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("jxl_window") || names.contains("jxl_lz77") {
         names.insert("jxl_samples");
+    }
+    if names.contains("jxl_group_records") {
+        names.insert("jxl_group_join");
+        names.insert("jxl_layout");
+    }
+    if names.contains("jxl_group_join") {
+        names.insert("jxl_samples");
+    }
+    if names.contains("jxl_group_layout") {
+        names.insert("jxl_layout");
+        names.insert("jxl_hybrid");
+        names.insert("jxl_bits");
     }
     if names.contains("jxl_layout") {
         names.insert("jxl_samples");
@@ -1054,6 +1073,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_entropy" => Ok(include_bytes!("../../stdlib/jxl_entropy.amber").as_slice()),
             "jxl_filter" => Ok(include_bytes!("../../stdlib/jxl_filter.amber").as_slice()),
             "jxl_frame" => Ok(include_bytes!("../../stdlib/jxl_frame.amber").as_slice()),
+            "jxl_group_join" => Ok(include_bytes!("../../stdlib/jxl_group_join.amber").as_slice()),
+            "jxl_group_layout" => Ok(include_bytes!("../../stdlib/jxl_group_layout.amber").as_slice()),
+            "jxl_group_records" => Ok(include_bytes!("../../stdlib/jxl_group_records.amber").as_slice()),
             "jxl_histogram" => Ok(include_bytes!("../../stdlib/jxl_histogram.amber").as_slice()),
             "jxl_huffman" => Ok(include_bytes!("../../stdlib/jxl_huffman.amber").as_slice()),
             "jxl_hybrid" => Ok(include_bytes!("../../stdlib/jxl_hybrid.amber").as_slice()),
@@ -1062,6 +1084,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_ma" => Ok(include_bytes!("../../stdlib/jxl_ma.amber").as_slice()),
             "jxl_metadata" => Ok(include_bytes!("../../stdlib/jxl_metadata.amber").as_slice()),
             "jxl_modular" => Ok(include_bytes!("../../stdlib/jxl_modular.amber").as_slice()),
+            "jxl_multigroup" => Ok(include_bytes!("../../stdlib/jxl_multigroup.amber").as_slice()),
             "jxl_palette" => Ok(include_bytes!("../../stdlib/jxl_palette.amber").as_slice()),
             "jxl_predict" => Ok(include_bytes!("../../stdlib/jxl_predict.amber").as_slice()),
             "jxl_prefix" => Ok(include_bytes!("../../stdlib/jxl_prefix.amber").as_slice()),

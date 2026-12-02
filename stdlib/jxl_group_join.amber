@@ -1,0 +1,102 @@
+module jxl_group_join layer stdlib;
+
+// Pieces of one channel are in tile row order. Each record stores
+// x, y, width, height and the starting byte in the packed group data.
+enum Image { Pixels(String), Invalid }
+
+private fn join(a: Image, b: Image) -> Image effects {}
+  decreases 0;
+{
+  return match (a) {
+    Invalid => Image.Invalid,
+    Pixels(a_data) => match (b) {
+      Invalid => Image.Invalid,
+      Pixels(b_data) => Image.Pixels(a_data + b_data),
+    },
+  };
+}
+
+private fn strip_remaining(pieces: String, cursor: Int, left: Int, w: Int, y: Int, h: Int, x: Int) -> Int effects {}
+  decreases left + 3;
+  requires left >= 0;
+{
+  let i = 5 * cursor;
+  let cw = jxl_samples.sample(pieces, i + 2);
+  return if (x == w) { left }
+  else { if (left == 0 || cw < 1 || x + cw > w || jxl_samples.sample(pieces, i) != x
+      || jxl_samples.sample(pieces, i + 1) != y || jxl_samples.sample(pieces, i + 3) != h) { -1 }
+    else { strip_remaining(pieces, cursor + 1, left - 1, w, y, h, x + cw) } };
+}
+
+private fn slice(data: String, start: Int, width: Int) -> Image effects {}
+  decreases 0;
+{
+  return if (start < 0 || width < 1 || start + 4 * width > text.length(data)) { Image.Invalid }
+  else { Image.Pixels(text.slice(data, start, start + 4 * width)) };
+}
+
+private fn piece_row(data: String, pieces: String, i: Int, y: Int) -> Image effects {}
+  decreases 3;
+{
+  let width = jxl_samples.sample(pieces, i + 2);
+  return slice(data, jxl_samples.sample(pieces, i + 4) + jxl_samples.mult(4 * y, width), width);
+}
+
+private fn row(data: String, pieces: String, y: Int, first: Int, count: Int) -> Image effects {}
+  decreases count + 3;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { piece_row(data, pieces, 5 * first, y) }
+  else { join(row(data, pieces, y, first, half), row(data, pieces, y, first + half, count - half)) };
+}
+
+private fn strip_rows(data: String, pieces: String, first: Int, pieces_wide: Int, y: Int, count: Int) -> Image effects {}
+  decreases count + pieces_wide + 4;
+  requires count >= 1 && pieces_wide >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { row(data, pieces, y, first, pieces_wide) }
+  else { join(strip_rows(data, pieces, first, pieces_wide, y, half),
+      strip_rows(data, pieces, first, pieces_wide, y + half, count - half)) };
+}
+
+private fn stripes(data: String, pieces: String, width: Int, height: Int, index: Int, left: Int, y: Int, output: String) -> Image effects {}
+  decreases 3 * left + 1030;
+  requires left >= 0 && height >= 0 && height <= 1024 && y >= 0;
+{
+  let h = jxl_samples.sample(pieces, 5 * index + 3);
+  return if (left == 0) { if (y == height) { Image.Pixels(output) } else { Image.Invalid } }
+  else { if (h < 1 || y + h > height) { Image.Invalid }
+    else { next_stripe(data, pieces, width, height, index, left, y, h, output, strip_remaining(pieces, index, left, width, y, h, 0)) } };
+}
+
+private fn next_stripe(data: String, pieces: String, width: Int, height: Int, index: Int, left: Int,
+  y: Int, h: Int, output: String, after: Int) -> Image effects {}
+  decreases 3 * left + 1029;
+  requires left >= 1 && height >= 0 && height <= 1024 && y >= 0 && h >= 1 && y + h <= height;
+{
+  return if (after < 0 || after >= left) { Image.Invalid }
+  else { next(data, pieces, width, height, index + left - after, after, left, y + h, output,
+      strip_rows(data, pieces, index, left - after, 0, h)) };
+}
+
+private fn next(data: String, pieces: String, width: Int, height: Int, index: Int,
+  left: Int, previous: Int, y: Int, output: String, strip: Image) -> Image effects {}
+  decreases 3 * previous + 1028;
+  requires left >= 0 && left < previous && height >= 0 && height <= 1024 && y >= 0;
+{
+  return match (strip) {
+    Invalid => Image.Invalid,
+    Pixels(lines) => stripes(data, pieces, width, height, index, left, y, output + lines),
+  };
+}
+
+fn plane(data: String, pieces: String, w: Int, h: Int) -> Image effects {}
+  decreases 3 * (text.length(pieces) / 20) + 1031;
+{
+  let count = text.length(pieces) / 20;
+  return if (w < 0 || h < 0 || h > 1024 || text.length(pieces) % 20 != 0) { Image.Invalid }
+  else { if (w == 0 || h == 0) { if (count == 0) { Image.Pixels("") } else { Image.Invalid } }
+    else { stripes(data, pieces, w, h, 0, count, 0, "") } };
+}

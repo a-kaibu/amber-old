@@ -1,0 +1,72 @@
+module jxl_group_records layer stdlib;
+
+enum Ledger { Parts(String, String), Invalid }
+
+fn empty() -> Ledger effects {}
+  decreases 0;
+{
+  return Ledger.Parts("", "");
+}
+
+private fn collect(layout: String, places: String, byte: Int, index: Int, left: Int, records: String) -> String effects {}
+  decreases 2 * left + 5;
+  requires left >= 0;
+{
+  return if (left == 0) { records }
+  else { next(layout, places, byte, index, left, records, jxl_layout.size(layout, index)) };
+}
+
+private fn next(layout: String, places: String, byte: Int, index: Int, left: Int, records: String, plane: jxl_layout.Plane) -> String effects {}
+  decreases 2 * left + 4;
+  requires left >= 1;
+{
+  return match (plane) {
+    Size(w, h, sx, sy) => collect(layout, places, byte + jxl_layout.bytes(plane), index + 1, left - 1,
+      if (w == 0 || h == 0) { records } else { records + entry(places, index, w, h, byte) }),
+  };
+}
+
+private fn entry(places: String, index: Int, w: Int, h: Int, byte: Int) -> String effects {}
+  decreases 3;
+{
+  let location = 3 * index;
+  return jxl_samples.word(jxl_samples.sample(places, location)) + jxl_samples.word(jxl_samples.sample(places, location + 1))
+  + jxl_samples.word(jxl_samples.sample(places, location + 2)) + jxl_samples.word(w) + jxl_samples.word(h) + jxl_samples.word(byte);
+}
+
+fn append(ledger: Ledger, samples: String, layout: String, places: String) -> Ledger effects {}
+  decreases 2 * (text.length(layout) / 16) + 6;
+{
+  let count = text.length(layout) / 16;
+  return if (text.length(layout) % 16 != 0 || text.length(places) != 12 * count || jxl_layout.offset(layout, count) != text.length(samples)) { Ledger.Invalid }
+  else { match (ledger) {
+      Invalid => Ledger.Invalid,
+      Parts(data, records) => Ledger.Parts(data + samples, collect(layout, places, text.length(data), 0, count, records)),
+  } };
+}
+
+private fn for_channel(records: String, channel: Int, offset: Int, left: Int, pieces: String) -> String effects {}
+  decreases left + 2;
+  requires left >= 0;
+{
+  return if (left == 0 || offset < 0 || offset + 24 > text.length(records)) { pieces }
+  else { for_channel(records, channel, offset + 24, left - 1,
+      if (jxl_samples.sample(records, offset / 4) == channel) { pieces + text.slice(records, offset + 4, offset + 24) } else { pieces }) };
+}
+
+fn plane(ledger: Ledger, channel: Int, w: Int, h: Int) -> jxl_group_join.Image effects {}
+  decreases 262147;
+{
+  return match (ledger) {
+    Invalid => jxl_group_join.Image.Invalid,
+    Parts(data, records) => if (text.length(records) % 24 != 0 || text.length(records) > 6291456) { jxl_group_join.Image.Invalid }
+    else { stitch(data, for_channel(records, channel, 0, text.length(records) / 24, ""), w, h) },
+  };
+}
+
+private fn stitch(data: String, pieces: String, w: Int, h: Int) -> jxl_group_join.Image effects {}
+  decreases 197640;
+{
+  return if (text.length(pieces) > 1310720) { jxl_group_join.Image.Invalid }
+  else { jxl_group_join.plane(data, pieces, w, h) };
+}

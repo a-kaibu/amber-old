@@ -1682,6 +1682,46 @@ def jxl_pixel_tests(command):
     assert request(command, "jpeg_xl_decode", vardct, len(vardct), 19 * 13) == refused("Unsupported")
 
 
+def jxl_multigroup_tests(command):
+    # Libjxl decodes each frame, including global or tile-local palettes,
+    # Squeeze across odd tile edges, alpha, and 16-bit samples.
+    cases = (
+        ("jxl-groups-gray-right-edge.jxl", 173, 11, 1, 8, "48e0021caa74fa24ad002cb2bfdc184bfc5e9507396ed6c929d9264341f5de7a"),
+        ("jxl-groups-gray-bottom-edge.jxl", 19, 171, 1, 8, "d0222e4a81e9d5fbd3dfa62aa77e441796a183eb1d7e116c6302e05a695ed775"),
+        ("jxl-groups-rgb-four-tiles-rct.jxl", 173, 147, 3, 8, "40fe2c8df412ac8e6890a102577b8cd3fdb6856f80a7976c190b04edeaba4d42"),
+        ("jxl-groups-rgba-four-tiles.jxl", 149, 141, 4, 8, "2f814acf0d817f89d83170ca98e24e479104bca6331c87f083e833b908c59c22"),
+        ("jxl-groups-rgb-palette-four-tiles.jxl", 143, 133, 3, 8, "6078e676a3e1a82fa05b686fde62ec48fa43107ba3a0d2c853bfdb30d5ad80fb"),
+        ("jxl-groups-rgb-squeeze-four-tiles.jxl", 185, 137, 3, 8, "921fa5549d0dd029ad52a0952465ad67da60d4fb1c60d21cd9b9c1347166df5d"),
+        ("jxl-groups-gray-squeeze-two-tiles.jxl", 289, 25, 1, 8, "6d3549f7f61bab17f0f14628fbd3e40d25f5a1065e9583616fea87df4869aa78"),
+        ("jxl-groups-rgb-squeeze-shifted-edge.jxl", 519, 263, 3, 8, "03f8ac2ee357af6f5dc861b6a37b38ffbc8db6639ca547630d5ad2e797de91c2"),
+        ("jxl-groups-gray-local-palettes.jxl", 179, 149, 1, 8, "e58d531f407d4c8f6381c8d461581f434e68b1a2e68d335462c0cdfb37a3697a"),
+        ("jxl-groups-rgb-local-palettes.jxl", 161, 143, 3, 8, "f4c63ecc00720f58819cf651a14f030052da385a283290972187c463881d6cdf"),
+        ("jxl-groups-rgb-native16.jxl", 131, 23, 3, 16, "804aa85c00ee2f1bc83f203187147f58c1745f159dba68828fe993498d8410d1"),
+    )
+    for name, width, height, channels, depth, digest in cases:
+        data = (fixtures / name).read_bytes()
+        result = ok(request(command, "jpeg_xl_decode", data, len(data), width * height), "Raster")
+        assert result[:4] == [width, height, channels, depth], name
+        samples = binary(result[4])
+        assert len(samples) == 2 * width * height * channels, name
+        assert hashlib.sha256(samples).hexdigest() == digest, name
+
+    # This LF global stream has a shared ANS model and no pixel symbols.
+    # The encoder still emits the 32-bit signature starting at bit 315.
+    data = (fixtures / "jxl-groups-gray-right-edge.jxl").read_bytes()
+    frame = ok(request(command, "jpeg_xl_frame", data, len(data)), "Coded")
+    _, start, _ = frame[5]["values"]
+    raw = binary(frame[6])
+    wrapped = jxl_container(*jxl_parts(raw))
+    result = ok(request(command, "jpeg_xl_decode", wrapped, len(raw), 173 * 11), "Raster")
+    assert hashlib.sha256(binary(result[4])).hexdigest() == cases[0][-1]
+    assert request(command, "jpeg_xl_decode", raw[:-1], len(raw), 173 * 11) == refused("Malformed")
+    assert request(command, "jpeg_xl_decode", raw, len(raw), 173 * 11 - 1) == refused("OutputLimit")
+    broken = bytearray(raw)
+    broken[start + 39] ^= 8
+    assert request(command, "jpeg_xl_decode", bytes(broken), len(raw), 173 * 11) == refused("Malformed")
+
+
 def visual_entry(codec=b"avc1", reference=1):
     base = bytes(6) + uint(reference, size=2) + bytes(16) + uint(32, 24, size=2) + bytes(50)
     config_tag = {b"avc1": b"avcC", b"avc3": b"avcC", b"hvc1": b"hvcC", b"hev1": b"hvcC",
@@ -2153,6 +2193,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)
+        jxl_multigroup_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)
         fragment_field_tests(command)

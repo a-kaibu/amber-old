@@ -1,0 +1,200 @@
+module jxl_multigroup layer stdlib;
+
+// The directory and Modular predictor use different indices for the same group.
+enum Grid { Geometry(Int, Int, Int, Int, Int) }
+enum Scene { Image(jxl_modular.Shape, jxl_modular.Models, String, String, String, Int, Grid) }
+enum Section { Data(String), Invalid }
+
+private fn chunk(data: String, directory: jxl_toc.Directory, index: Int) -> Section effects {}
+  decreases 65538;
+{
+  return match (jxl_toc.section(directory, index)) {
+    Missing => Section.Invalid,
+    At(first, size) => if (first < 0 || size < 0 || first + size > text.length(data)) { Section.Invalid }
+    else { Section.Data(text.slice(data, first, first + size)) },
+  };
+}
+
+private fn combine(ledger: jxl_group_records.Ledger, layout: String, channel: Int, left: Int, output: String) -> jxl_modular.Samples effects {}
+  decreases 3 * left + 262151;
+  requires left >= 0;
+{
+  return if (left == 0) { jxl_modular.Samples.Decoded(output) }
+  else { plane(ledger, layout, channel, left, output, jxl_layout.size(layout, channel)) };
+}
+
+private fn plane(ledger: jxl_group_records.Ledger, layout: String, channel: Int, left: Int, output: String,
+  dimensions: jxl_layout.Plane) -> jxl_modular.Samples effects {}
+  decreases 3 * left + 262150;
+  requires left >= 1;
+{
+  return match (dimensions) {
+    Size(w, h, sx, sy) => append_plane(ledger, layout, channel, left, output, jxl_group_records.plane(ledger, channel, w, h)),
+  };
+}
+
+private fn append_plane(ledger: jxl_group_records.Ledger, layout: String, channel: Int, left: Int, output: String,
+  decoded: jxl_group_join.Image) -> jxl_modular.Samples effects {}
+  decreases 3 * left + 262149;
+  requires left >= 1;
+{
+  return match (decoded) {
+    Invalid => jxl_modular.Samples.Invalid,
+    Pixels(data) => combine(ledger, layout, channel + 1, left - 1, output + data),
+  };
+}
+
+private fn pixels(decoded: jxl_modular.Samples, layout: String, transforms: String, params: String,
+  shape: jxl_modular.Shape) -> jxl_modular.Image effects {}
+  decreases 5757482;
+{
+  return match (decoded) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Decoded(data) => jxl_modular.finish(data, layout, transforms, params, shape),
+  };
+}
+
+private fn finish(scene: Scene, ledger: jxl_group_records.Ledger) -> jxl_modular.Image effects {}
+  decreases 5757483;
+{
+  return match (scene) {
+    Image(shape, models, layout, transforms, params, prefix, grid) =>
+    if (text.length(layout) > 65536) { jxl_modular.Image.Unsupported }
+    else { pixels(combine(ledger, layout, 0, text.length(layout) / 16, ""), layout, transforms, params, shape) },
+  };
+}
+
+private fn groups(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger,
+  index: Int, left: Int) -> jxl_modular.Image effects {}
+  decreases 5 * left + 5757491;
+  requires left >= 0;
+{
+  return if (left == 0) { finish(scene, ledger) }
+  else { match (scene) {
+      Image(shape, models, layout, transforms, params, prefix, grid) =>
+      place(data, directory, scene, ledger, index, left, layout, prefix, grid),
+  } };
+}
+
+private fn place(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger, index: Int, left: Int,
+  layout: String, prefix: Int, grid: Grid) -> jxl_modular.Image effects {}
+  decreases 5 * left + 5757490;
+  requires left >= 1;
+{
+  return if (text.length(layout) > 65536) { jxl_modular.Image.Unsupported }
+  else { match (grid) {
+      Geometry(w, h, side, dc, ac) =>
+      if (index < dc) { section(data, directory, scene, ledger, index, left, 1 + index, 1 + dc + index,
+          jxl_group_layout.project(layout, jxl_group_layout.tile(w, h, 8 * side, index), prefix, 3, 31)) }
+      else { section(data, directory, scene, ledger, index, left, 2 + index, 18 + 2 * dc + index,
+          jxl_group_layout.project(layout, jxl_group_layout.tile(w, h, side, index - dc), prefix, 0, 2)) },
+  } };
+}
+
+private fn section(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger, index: Int, left: Int,
+  toc: Int, stream: Int, tile: jxl_group_layout.Group) -> jxl_modular.Image effects {}
+  decreases 5 * left + 5757489;
+  requires left >= 1;
+{
+  return match (tile) {
+    Invalid => jxl_modular.Image.Invalid,
+    Coded(layout, positions) => decode_section(data, directory, scene, ledger, index, left, chunk(data, directory, toc), stream, layout, positions),
+  };
+}
+
+private fn decode_section(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger, index: Int, left: Int,
+  section: Section, stream: Int, layout: String, positions: String) -> jxl_modular.Image effects {}
+  decreases 5 * left + 5757488;
+  requires left >= 1;
+{
+  return match (section) {
+    Invalid => jxl_modular.Image.Invalid,
+    Data(payload) => match (scene) {
+      Image(shape, models, original, transforms, params, prefix, grid) => match (shape) {
+        Frame(w, h, channels, depth) => store_section(data, directory, scene, ledger, index, left,
+          jxl_modular.section(payload, layout, models, stream, depth), layout, positions),
+      },
+    },
+  };
+}
+
+private fn store_section(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger, index: Int, left: Int,
+  decoded: jxl_modular.Samples, layout: String, positions: String) -> jxl_modular.Image effects {}
+  decreases 5 * left + 5757487;
+  requires left >= 1;
+{
+  return match (decoded) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Decoded(samples) => if (text.length(layout) > 65536) { jxl_modular.Image.Unsupported }
+    else { groups(data, directory, scene, jxl_group_records.append(ledger, samples, layout, positions), index + 1, left - 1) },
+  };
+}
+
+private fn begin_groups(data: String, directory: jxl_toc.Directory, global: jxl_modular.Global, shape: jxl_modular.Shape, grid: Grid) -> jxl_modular.Image effects {}
+  decreases 6085166;
+{
+  return match (global) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Decoded(models, layout, undo, params, samples, prefix) => match (grid) {
+      Geometry(w, h, side, dc, ac) => if (text.length(layout) > 65536 || prefix < 0 || 16 * prefix > text.length(layout)
+        || dc < 1 || ac < 1 || dc + ac > 65534) { jxl_modular.Image.Invalid }
+      else { if (jxl_layout.offset(layout, text.length(layout) / 16) > 18874368) { jxl_modular.Image.Unsupported }
+        else { groups(data, directory, Scene.Image(shape, models, layout, undo, params, prefix, grid),
+            jxl_group_records.append(jxl_group_records.empty(), samples, text.slice(layout, 0, 16 * prefix), jxl_group_layout.origin_places(0, prefix)),
+            0, dc + ac) } },
+    },
+  };
+}
+
+private fn global_section(data: String, directory: jxl_toc.Directory, section: Section, shape: jxl_modular.Shape, grid: Grid, side: Int) -> jxl_modular.Image effects {}
+  decreases 6085167;
+{
+  return match (section) {
+    Invalid => jxl_modular.Image.Invalid,
+    Data(payload) => begin_groups(data, directory, jxl_modular.begin(payload, shape, side), shape, grid),
+  };
+}
+
+private fn complete_directory(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, grid: Grid, section: Section) -> jxl_modular.Image effects {}
+  decreases 6085168;
+{
+  return match (section) {
+    Invalid => jxl_modular.Image.Invalid,
+    Data(ac_global) => match (grid) {
+      Geometry(w, h, side, dc, ac) => if (text.length(ac_global) != 0) { jxl_modular.Image.Invalid }
+      else { global_section(data, directory, chunk(data, directory, 0), shape, grid, side) },
+    },
+  };
+}
+
+private fn directory_ok(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, grid: Grid) -> jxl_modular.Image effects {}
+  decreases 6085169;
+{
+  return match (directory) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Groups(sizes, start, end) => match (grid) {
+      Geometry(w, h, side, dc, ac) => if (dc < 1 || ac < 2 || text.length(sizes) != 4 * (2 + dc + ac)) { jxl_modular.Image.Invalid }
+      else { complete_directory(data, directory, shape, grid, chunk(data, directory, 1 + dc)) },
+    },
+  };
+}
+
+private fn tile_count(w: Int, h: Int, side: Int) -> Int effects {}
+  decreases 1;
+  requires side >= 1;
+{
+  return jxl_samples.mult(1 + (w - 1) / side, 1 + (h - 1) / side);
+}
+
+fn decode(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, side: Int) -> jxl_modular.Image effects {}
+  decreases 6085170;
+{
+  return match (shape) {
+    Frame(w, h, channels, depth) => if (side < 1 || w < 1 || h < 1) { jxl_modular.Image.Invalid }
+    else { directory_ok(data, directory, shape, Grid.Geometry(w, h, side, tile_count(w, h, 8 * side), tile_count(w, h, side))) },
+  };
+}

@@ -3,6 +3,10 @@ module jxl_modular layer stdlib;
 enum Image { Raster(String), Invalid, Unsupported }
 enum Models { Local, Global(jxl_ma.Tree, jxl_entropy.Model) }
 enum Shape { Frame(Int, Int, Int, Int) }
+enum Header { Ready(String, String, String, Bool, Int), Invalid, Unsupported }
+enum ModelHeader { Ready(jxl_ma.Tree, jxl_entropy.Model, Int), Invalid, Unsupported }
+enum Samples { Decoded(String), Invalid, Unsupported }
+enum Global { Decoded(Models, String, String, String, String, Int), Invalid, Unsupported }
 
 private fn picture(planes: jxl_transform.Image, shape: Shape) -> Image effects {}
   decreases 1048853;
@@ -18,105 +22,187 @@ private fn picture(planes: jxl_transform.Image, shape: Shape) -> Image effects {
   };
 }
 
-private fn finish(data: String, decoded: jxl_raster.Reconstructed, shape: Shape, layout: String, transforms: String, params: String) -> Image effects {}
+fn finish(samples: String, layout: String, transforms: String, params: String, shape: Shape) -> Image effects {}
   decreases 5757481;
 {
-  return match (decoded) {
-    Invalid => Image.Invalid,
-    Planes(planes, cursor) => if (jxl_bits.align(data, cursor) != 8 * text.length(data)) { Image.Invalid }
-    else { match (shape) {
-        Frame(w, h, channels, depth) => picture(jxl_transform.apply(planes, layout, transforms, depth, params), shape),
-    } },
-  };
-}
-
-private fn samples(data: String, cursor: Int, shape: Shape, params: String, layout: String, transforms: String, tree: jxl_ma.Tree, model: jxl_entropy.Model) -> Image effects {}
-  decreases 5757482;
-{
-  return finish(data, jxl_raster.decode_layout(data, cursor, layout, tree, model, params), shape, layout, transforms, params);
-}
-
-private fn global_budget(shape: Shape) -> Int effects {}
-  decreases 1;
-{
   return match (shape) {
-    Frame(w, h, count, depth) => 1024 + jxl_samples.mult(jxl_samples.mult(w, h), count) / 16,
+    Frame(w, h, channels, depth) => picture(jxl_transform.apply(samples, layout, transforms, depth, params), shape),
   };
 }
 
-private fn inline_model(data: String, tree: jxl_ma.Header, shape: Shape, params: String, layout: String, transforms: String) -> Image effects {}
-  decreases 5757483;
+private fn read_entropy(data: String, model: jxl_ma.Header) -> ModelHeader effects {}
+  decreases 131388;
 {
-  return match (tree) {
-    Invalid => Image.Invalid,
-    Unsupported => Image.Unsupported,
-    Found(t, cursor) => match (t) {
+  return match (model) {
+    Invalid => ModelHeader.Invalid,
+    Unsupported => ModelHeader.Unsupported,
+    Found(tree, cursor) => match (tree) {
       Nodes(nodes, leaves, weighted) => match (jxl_entropy.read(data, cursor, leaves)) {
-        Invalid => Image.Invalid,
-        Unsupported => Image.Unsupported,
-        Found(model, next) => samples(data, next, shape, params, layout, transforms, t, model),
+        Invalid => ModelHeader.Invalid,
+        Unsupported => ModelHeader.Unsupported,
+        Found(entropy, next) => ModelHeader.Ready(tree, entropy, next),
       },
     },
   };
 }
 
-private fn model(data: String, cursor: Int, shape: Shape, params: String, layout: String, transforms: String, models: Models, global: Bool) -> Image effects {}
-  decreases 5757484;
+private fn transformed(plan: jxl_transform.Plan, params: String, global: Bool) -> Header effects {}
+  decreases 0;
 {
-  return if (text.length(layout) > 65536) { Image.Invalid }
-  else { if (!global) { inline_model(data, jxl_ma.read(data, cursor, 1024 + jxl_layout.offset(layout, text.length(layout) / 16) / 4),
-        shape, params, layout, transforms) }
+  return match (plan) {
+    Invalid => Header.Invalid,
+    Unsupported => Header.Unsupported,
+    Found(layout, undo, cursor) => Header.Ready(layout, undo, params, global, cursor),
+  };
+}
+
+private fn header(data: String, weighted: jxl_weighted.Header, layout: String, global: Bool) -> Header effects {}
+  decreases 67867;
+{
+  return match (weighted) {
+    Invalid => Header.Invalid,
+    Found(params, cursor) => transformed(jxl_transform.read_layout(data, cursor, layout), params, global),
+  };
+}
+
+private fn group(data: String, cursor: Int, layout: String) -> Header effects {}
+  decreases 67868;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.value(flag) < 0) { Header.Invalid }
+  else { header(data, jxl_weighted.read(data, jxl_bits.next(flag)), layout, jxl_bits.value(flag) == 1) };
+}
+
+private fn checked(data: String, planes: jxl_raster.Reconstructed) -> Samples effects {}
+  decreases 46;
+{
+  return match (planes) {
+    Invalid => Samples.Invalid,
+    Planes(samples, cursor) => if (jxl_bits.align(data, cursor) != 8 * text.length(data)) { Samples.Invalid }
+    else { Samples.Decoded(samples) },
+  };
+}
+
+private fn raster(data: String, layout: String, params: String, header: ModelHeader, stream: Int) -> Samples effects {}
+  decreases 567306;
+{
+  return match (header) {
+    Invalid => Samples.Invalid,
+    Unsupported => Samples.Unsupported,
+    Ready(tree, model, cursor) => checked(data, jxl_raster.decode_stream(data, cursor, layout, tree, model, params, stream)),
+  };
+}
+
+private fn samples(data: String, cursor: Int, layout: String, params: String, models: Models, global: Bool, stream: Int) -> Samples effects {}
+  decreases 567308;
+{
+  return if (text.length(layout) > 65536) { Samples.Unsupported }
+  else { choose_model(data, cursor, layout, params, models, global, stream, jxl_layout.offset(layout, text.length(layout) / 16) / 4) };
+}
+
+// With no samples, an ANS stream can consist of its terminal signature.
+private fn empty(data: String, cursor: Int, models: Models, global: Bool) -> Samples effects {}
+  decreases 47;
+{
+  return if (jxl_bits.align(data, cursor) == 8 * text.length(data)) { Samples.Decoded("") }
+  else { if (!global) { Samples.Invalid }
     else { match (models) {
-        Local => Image.Invalid,
-        Global(tree, entropy) => samples(data, cursor, shape, params, layout, transforms, tree, entropy),
+        Local => Samples.Invalid,
+        Global(tree, entropy) => checked(data, jxl_raster.Reconstructed.Planes("",
+            jxl_entropy.finish(jxl_entropy.open(data, cursor, entropy, 0)))),
   } } };
 }
 
-private fn header(data: String, weighted: jxl_weighted.Header, shape: Shape, models: Models, global: Bool) -> Image effects {}
-  decreases 5757485;
+private fn choose_model(data: String, cursor: Int, layout: String, params: String, models: Models,
+  global: Bool, stream: Int, area: Int) -> Samples effects {}
+  decreases 567307;
 {
-  return match (weighted) {
-    Invalid => Image.Invalid,
-    Found(params, cursor) => match (shape) {
-      Frame(w, h, channels, depth) => match (jxl_transform.read(data, cursor, w, h, channels)) {
-        Invalid => Image.Invalid,
-        Unsupported => Image.Unsupported,
-        Found(layout, transforms, next) => model(data, next, shape, params, layout, transforms, models, global),
-      },
+  return if (area < 0) { Samples.Invalid }
+  else { if (area == 0) { empty(data, cursor, models, global) }
+    else { if (!global) { raster(data, layout, params, read_entropy(data, jxl_ma.read(data, cursor, 1024 + area)), stream) }
+      else { match (models) {
+          Local => Samples.Invalid,
+          Global(tree, entropy) => raster(data, layout, params, ModelHeader.Ready(tree, entropy, cursor), stream),
+  } } } };
+}
+
+private fn inverse(decoded: Samples, layout: String, undo: String, params: String, depth: Int) -> Samples effects {}
+  decreases 5757481;
+{
+  return match (decoded) {
+    Invalid => Samples.Invalid,
+    Unsupported => Samples.Unsupported,
+    Decoded(data) => match (jxl_transform.apply(data, layout, undo, depth, params)) {
+      Invalid => Samples.Invalid,
+      Planes(samples) => Samples.Decoded(samples),
     },
   };
 }
 
-private fn group(data: String, cursor: Int, shape: Shape, models: Models) -> Image effects {}
-  decreases 5757486;
+private fn local(data: String, header: Header, models: Models, stream: Int, depth: Int) -> Samples effects {}
+  decreases 5757482;
 {
-  let flag = jxl_bits.read(data, cursor, 1);
-  return header(data, jxl_weighted.read(data, jxl_bits.next(flag)), shape, models, jxl_bits.value(flag) == 1);
-}
-
-private fn global_model(data: String, tree: jxl_ma.Header, shape: Shape) -> Image effects {}
-  decreases 5757487;
-{
-  return match (tree) {
-    Invalid => Image.Invalid,
-    Unsupported => Image.Unsupported,
-    Found(t, cursor) => match (t) {
-      Nodes(nodes, leaves, weighted) => match (jxl_entropy.read(data, cursor, leaves)) {
-        Invalid => Image.Invalid,
-        Unsupported => Image.Unsupported,
-        Found(model, next) => group(data, next, shape, Models.Global(t, model)),
-      },
-    },
+  return match (header) {
+    Invalid => Samples.Invalid,
+    Unsupported => Samples.Unsupported,
+    Ready(layout, undo, params, global, cursor) => inverse(samples(data, cursor, layout, params, models, global, stream), layout, undo, params, depth),
   };
 }
 
-private fn globals(data: String, cursor: Int, shape: Shape) -> Image effects {}
-  decreases 5757488;
+fn section(data: String, layout: String, models: Models, stream: Int, depth: Int) -> Samples effects {}
+  decreases 5757483;
+{
+  return if (text.length(layout) == 0) { if (text.length(data) == 0) { Samples.Decoded("") } else { Samples.Invalid } }
+  else { local(data, group(data, 0, layout), models, stream, depth) };
+}
+
+private fn initialized(decoded: Samples, models: Models, layout: String, undo: String, params: String, count: Int) -> Global effects {}
+  decreases 0;
+{
+  return match (decoded) {
+    Invalid => Global.Invalid,
+    Unsupported => Global.Unsupported,
+    Decoded(data) => Global.Decoded(models, layout, undo, params, data, count),
+  };
+}
+
+private fn prefix(data: String, cursor: Int, layout: String, undo: String, params: String, models: Models, global: Bool, count: Int) -> Global effects {}
+  decreases 567309;
+{
+  return if (count < 0 || 16 * count > text.length(layout)) { Global.Invalid }
+  else { initialized(samples(data, cursor, text.slice(layout, 0, 16 * count), params, models, global, 0), models, layout, undo, params, count) };
+}
+
+private fn initial(data: String, header: Header, models: Models, side: Int) -> Global effects {}
+  decreases 567310;
+{
+  return match (header) {
+    Invalid => Global.Invalid,
+    Unsupported => Global.Unsupported,
+    Ready(layout, undo, params, global, cursor) => if (text.length(layout) > 65536) { Global.Unsupported }
+    else { prefix(data, cursor, layout, undo, params, models, global,
+        if (side == 0) { text.length(layout) / 16 } else { jxl_group_layout.global_count(layout, side) }) },
+  };
+}
+
+private fn with_models(data: String, header: ModelHeader, layout: String, side: Int) -> Global effects {}
+  decreases 567311;
+{
+  return match (header) {
+    Invalid => Global.Invalid,
+    Unsupported => Global.Unsupported,
+    Ready(tree, entropy, cursor) => initial(data, group(data, cursor, layout), Models.Global(tree, entropy), side),
+  };
+}
+
+private fn globals(data: String, cursor: Int, w: Int, h: Int, channels: Int, layout: String, side: Int) -> Global effects {}
+  decreases 567312;
 {
   let flag = jxl_bits.read(data, cursor, 1);
-  return if (jxl_bits.value(flag) < 0) { Image.Invalid }
-  else { if (jxl_bits.value(flag) == 0) { group(data, jxl_bits.next(flag), shape, Models.Local) }
-    else { global_model(data, jxl_ma.read(data, jxl_bits.next(flag), global_budget(shape)), shape) } };
+  return if (jxl_bits.value(flag) < 0) { Global.Invalid }
+  else { if (jxl_bits.value(flag) == 0) { initial(data, group(data, jxl_bits.next(flag), layout), Models.Local, side) }
+    else { with_models(data, read_entropy(data, jxl_ma.read(data, jxl_bits.next(flag), 1024 + jxl_samples.mult(jxl_samples.mult(w, h), channels) / 16)),
+        layout, side) } };
 }
 
 private fn matrix(data: String, cursor: Int) -> Int effects {}
@@ -129,12 +215,30 @@ private fn matrix(data: String, cursor: Int) -> Int effects {}
   else { cursor + 48 };
 }
 
-fn decode(data: String, width: Int, height: Int, channels: Int, depth: Int) -> Image effects {}
-  decreases 5757489;
+fn begin(data: String, shape: Shape, side: Int) -> Global effects {}
+  decreases 567313;
 {
   let flag = jxl_bits.read(data, 0, 1);
   let cursor = if (jxl_bits.value(flag) == 1) { jxl_bits.next(flag) } else { matrix(data, jxl_bits.next(flag)) };
-  return if (width < 1 || width > 1024 || height < 1 || height > 1024 || channels < 1 || channels > 4
-    || depth < 1 || depth > 16 || cursor < 0) { Image.Invalid }
-  else { globals(data, cursor, Shape.Frame(width, height, channels, depth)) };
+  return match (shape) {
+    Frame(w, h, channels, depth) => if (w < 1 || w > 1024 || h < 1 || h > 1024 || channels < 1 || channels > 4
+      || depth < 1 || depth > 16 || cursor < 0) { Global.Invalid }
+    else { globals(data, cursor, w, h, channels, jxl_layout.repeat(jxl_layout.record(w, h, 0, 0), channels), side) },
+  };
+}
+
+private fn whole(global: Global, shape: Shape) -> Image effects {}
+  decreases 5757482;
+{
+  return match (global) {
+    Invalid => Image.Invalid,
+    Unsupported => Image.Unsupported,
+    Decoded(models, layout, undo, params, data, count) => finish(data, layout, undo, params, shape),
+  };
+}
+
+fn decode(data: String, w: Int, h: Int, channels: Int, depth: Int) -> Image effects {}
+  decreases 5757483;
+{
+  return whole(begin(data, Shape.Frame(w, h, channels, depth), 0), Shape.Frame(w, h, channels, depth));
 }

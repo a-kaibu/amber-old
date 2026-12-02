@@ -1,0 +1,104 @@
+module jxl_group_layout layer stdlib;
+
+enum Area { Tile(Int, Int, Int), Invalid }
+enum Placement { Region(Int, Int, Int, Int, Int, Int), Skipped, Invalid }
+enum Group { Coded(String, String), Invalid }
+
+private fn position(columns: Int, rows: Int, side: Int, index: Int) -> Area effects {}
+  decreases 1;
+  requires columns > 0;
+{
+  return if (index < 0 || index >= jxl_samples.mult(columns, rows)) { Area.Invalid }
+  else { Area.Tile(jxl_samples.mult(index % columns, side), jxl_samples.mult(index / columns, side), side) };
+}
+
+fn tile(width: Int, height: Int, side: Int, index: Int) -> Area effects {}
+  decreases 2;
+{
+  return if (width < 1 || height < 1 || side < 1) { Area.Invalid }
+  else { position(1 + (width - 1) / side, 1 + (height - 1) / side, side, index) };
+}
+
+// The global stream ends at the first ordinary plane larger than the group.
+// Earlier empty planes retain their ordinal even though no symbols are read.
+private fn prefix(layout: String, index: Int, left: Int, side: Int) -> Int effects {}
+  decreases left + 3;
+  requires left >= 0;
+{
+  return if (left == 0) { index }
+  else { match (jxl_layout.size(layout, index)) {
+      Size(w, h, sx, sy) => if (sx >= 0 && sy >= 0 && (w > side || h > side)) { index }
+      else { prefix(layout, index + 1, left - 1, side) },
+  } };
+}
+
+fn global_count(layout: String, side: Int) -> Int effects {}
+  decreases 4 + text.length(layout) / 16;
+{
+  return prefix(layout, 0, text.length(layout) / 16, side);
+}
+
+private fn crop(w: Int, h: Int, x: Int, y: Int, side: Int, sx: Int, sy: Int) -> Placement effects {}
+  decreases 34;
+{
+  let hs = jxl_hybrid.power(sx);
+  let vs = jxl_hybrid.power(sy);
+  let at_x = x / hs;
+  let at_y = y / vs;
+  let across = jxl_samples.minimum(w - at_x, side / hs);
+  let down = jxl_samples.minimum(h - at_y, side / vs);
+  return if (across < 1 || down < 1) { Placement.Skipped }
+  else { Placement.Region(at_x, at_y, across, down, sx, sy) };
+}
+
+fn placement(rect: Area, plane: jxl_layout.Plane, min_shift: Int, max_shift: Int) -> Placement effects {}
+  decreases 35;
+{
+  return match (rect) {
+    Invalid => Placement.Invalid,
+    Tile(x, y, side) => match (plane) {
+      Size(w, h, sx, sy) => if (sx < 0 || sx > 31 || sy < 0 || sy > 31 || x < 0 || y < 0 || side < 1) { Placement.Invalid }
+      else { if (jxl_samples.minimum(sx, sy) < min_shift || jxl_samples.minimum(sx, sy) > max_shift) { Placement.Skipped }
+        else { crop(w, h, x, y, side, sx, sy) } },
+    },
+  };
+}
+
+private fn projected(layout: String, rect: Area, lo: Int, hi: Int, channel: Int, left: Int,
+  coded: String, placements: String) -> Group effects {}
+  decreases 2 * left + 37;
+  requires left >= 0;
+{
+  return if (left == 0) { Group.Coded(coded, placements) }
+  else { gather(layout, rect, lo, hi, channel, left, coded, placements, placement(rect, jxl_layout.size(layout, channel), lo, hi)) };
+}
+
+private fn gather(layout: String, rect: Area, lo: Int, hi: Int, channel: Int, left: Int, coded: String, placements: String,
+  location: Placement) -> Group effects {}
+  decreases 2 * left + 36;
+  requires left >= 1;
+{
+  return match (location) {
+    Invalid => Group.Invalid,
+    Skipped => projected(layout, rect, lo, hi, channel + 1, left - 1, coded, placements),
+    Region(x, y, w, h, sx, sy) => projected(layout, rect, lo, hi, channel + 1, left - 1,
+      coded + jxl_layout.record(w, h, sx, sy),
+      placements + jxl_samples.word(channel) + jxl_samples.word(x) + jxl_samples.word(y)),
+  };
+}
+
+fn project(layout: String, rect: Area, first: Int, min_shift: Int, max_shift: Int) -> Group effects {}
+  decreases 2 * (text.length(layout) / 16) + 38;
+{
+  let channels = text.length(layout) / 16;
+  return if (first < 0 || first > channels || text.length(layout) % 16 != 0) { Group.Invalid }
+  else { match (rect) { Invalid => Group.Invalid, Tile(x, y, side) => projected(layout, rect, min_shift, max_shift, first, channels - first, "", ""), } };
+}
+
+fn origin_places(channel: Int, left: Int) -> String effects {}
+  decreases left + 1;
+  requires left >= 0;
+{
+  return if (left == 0) { "" }
+  else { jxl_samples.word(channel) + "\x00\x00\x00\x00\x00\x00\x00\x00" + origin_places(channel + 1, left - 1) };
+}

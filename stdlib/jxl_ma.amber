@@ -125,7 +125,7 @@ private fn verified(tree: Header) -> Header effects {}
 }
 
 private fn choose_inner(tree: String, context: jxl_predict.Context, node: Int, remaining: Int) -> Choice effects {}
-  decreases remaining + 6;
+  decreases remaining + 7;
   requires remaining >= 0;
 {
   let first = 5 * node;
@@ -138,7 +138,7 @@ private fn choose_inner(tree: String, context: jxl_predict.Context, node: Int, r
 }
 
 fn choose(tree: Tree, context: jxl_predict.Context) -> Choice effects {}
-  decreases 2055;
+  decreases 2056;
 {
   return match (tree) { Nodes(nodes, leaves, weighted) => choose_inner(nodes, context, 0, 2048), };
 }

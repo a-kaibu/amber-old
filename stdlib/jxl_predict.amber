@@ -1,7 +1,7 @@
 module jxl_predict layer stdlib;
 
 enum Neighbors { Edge(Int, Int, Int, Int, Int, Int, Int) }
-enum Location { Pixel(Int, Int, Int, Int, Int) }
+enum Location { Pixel(Int, Int, Int, Int, Int), InStream(Int, Int, Int, Int, Int, Int) }
 enum Context { Values(Location, Neighbors, Int, Int, String) }
 
 fn neighbors(above: String, high: String, current: String, w: Int, x: Int, y: Int) -> Neighbors effects {}
@@ -119,17 +119,25 @@ private fn nearby(neighbors: Neighbors, prev_gradient: Int, weighted: Int, crite
   };
 }
 
-fn criterion(input: Context, id: Int) -> Int effects {}
+private fn property_at(channel: Int, x: Int, y: Int, w: Int, h: Int, stream: Int,
+  neighbors: Neighbors, previous: Int, weighted: Int, references: String, id: Int) -> Int effects {}
   decreases 6;
+{
+  return if (id == 0) { channel }
+  else { if (id == 1) { stream }
+    else { if (id == 2) { y }
+      else { if (id == 3) { x }
+        else { if (id < 16) { nearby(neighbors, previous, weighted, id) }
+          else { other(references, channel, x, y, w, h, id) } } } } };
+}
+
+fn criterion(input: Context, id: Int) -> Int effects {}
+  decreases 7;
 {
   return match (input) {
     Values(location, neighbors, previous, weighted, references) => match (location) {
-      Pixel(channel, x, y, w, h) => if (id == 0) { channel }
-      else { if (id == 1) { 0 }
-        else { if (id == 2) { y }
-          else { if (id == 3) { x }
-            else { if (id < 16) { nearby(neighbors, previous, weighted, id) }
-              else { other(references, channel, x, y, w, h, id) } } } } },
+      Pixel(channel, x, y, w, h) => property_at(channel, x, y, w, h, 0, neighbors, previous, weighted, references, id),
+      InStream(channel, x, y, w, h, stream) => property_at(channel, x, y, w, h, stream, neighbors, previous, weighted, references, id),
     },
   };
 }
