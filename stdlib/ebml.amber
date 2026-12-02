@@ -1,0 +1,111 @@
+module ebml layer stdlib;
+
+enum Vint { Value(Int, Int, Bool), Invalid }
+enum Element { Contents(String, Int, Int, Bool), End, Invalid }
+
+private fn marker(first: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (first >= 128) { 128 } else { if (first >= 64) { 64 } else { if (first >= 32) { 32 }
+      else { if (first >= 16) { 16 } else { if (first >= 8) { 8 } else { if (first >= 4) { 4 }
+            else { if (first >= 2) { 2 } else { 1 } } } } } } };
+}
+
+private fn width(marker: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (marker == 128) { 1 } else { if (marker == 64) { 2 } else { if (marker == 32) { 3 }
+      else { if (marker == 16) { 4 } else { if (marker == 8) { 5 } else { if (marker == 4) { 6 }
+            else { if (marker == 2) { 7 } else { 8 } } } } } } };
+}
+
+private fn accumulate(data: String, offset: Int, end: Int, value: Int, ones: Bool) -> Vint effects {}
+  decreases end - offset;
+  requires 0 <= offset && offset <= end && end <= text.length(data);
+{
+  return if (offset == end) { Vint.Value(value, end, ones) }
+  else { accumulate(data, offset + 1, end, 256 * value + text.byte(data, offset), ones && text.byte(data, offset) == 255) };
+}
+
+private fn sized(data: String, offset: Int, bound: Int, first: Int, mask: Int, count: Int) -> Vint effects {}
+  decreases 8;
+  requires 0 <= offset && offset < bound && bound <= text.length(data);
+{
+  return if (count < 1 || count > 8 || offset + count > bound) { Vint.Invalid }
+  else { accumulate(data, offset + 1, offset + count, first - mask, first - mask == mask - 1) };
+}
+
+private fn encoded(data: String, offset: Int, bound: Int, first: Int) -> Vint effects {}
+  decreases 9;
+  requires 0 <= offset && offset < bound && bound <= text.length(data);
+{
+  let mask = marker(first);
+  return if (first == 0) { Vint.Invalid } else { sized(data, offset, bound, first, mask, width(mask)) };
+}
+
+fn vint(data: String, offset: Int, bound: Int) -> Vint effects {}
+  decreases 10;
+  ensures match (result) { Value(value, end, unknown) => offset < end && end <= bound, Invalid => true, };
+{
+  return if (offset < 0 || offset >= bound || bound > text.length(data)) { Vint.Invalid }
+  else { checked(offset, bound, encoded(data, offset, bound, text.byte(data, offset))) };
+}
+
+private fn checked(offset: Int, bound: Int, decoded: Vint) -> Vint effects {}
+  decreases 0;
+  ensures match (result) { Value(value, end, unknown) => offset < end && end <= bound, Invalid => true, };
+{
+  return match (decoded) {
+    Invalid => Vint.Invalid,
+    Value(value, end, unknown) => if (offset >= end || end > bound) { Vint.Invalid } else { decoded },
+  };
+}
+
+private fn payload(data: String, offset: Int, id_end: Int, bound: Int, size: Vint) -> Element effects {}
+  decreases 0;
+  requires 0 <= offset && offset < id_end && id_end <= bound && bound <= text.length(data);
+  ensures match (result) { Contents(kind, first, end, unknown) => offset < first && first <= end && end <= bound, End => false, Invalid => true, };
+{
+  return match (size) {
+    Invalid => Element.Invalid,
+    Value(length, first, unknown) => if (first <= id_end || first > bound || length < 0 || (!unknown && first + length > bound)) {
+      Element.Invalid
+    } else { Element.Contents(text.slice(data, offset, id_end), first, if (unknown) { bound } else { first + length }, unknown) },
+  };
+}
+
+fn read(data: String, offset: Int, bound: Int) -> Element effects {}
+  decreases 11;
+  ensures match (result) { Contents(kind, first, end, unknown) => offset < first && first <= end && end <= bound, End => offset == bound, Invalid => true, };
+{
+  return if (offset < 0 || offset > bound || bound > text.length(data)) { Element.Invalid }
+  else { if (offset == bound) { Element.End }
+    else { match (vint(data, offset, bound)) {
+        Invalid => Element.Invalid,
+        Value(value, id_end, reserved) => if (reserved || id_end <= offset || id_end > bound || id_end - offset > 4) { Element.Invalid }
+        else { payload(data, offset, id_end, bound, vint(data, id_end, bound)) },
+  } } };
+}
+
+fn find(data: String, offset: Int, bound: Int, id: String) -> Element effects {}
+  decreases bound - offset + 12;
+  requires 0 <= offset && offset <= bound && bound <= text.length(data);
+{
+  return match (read(data, offset, bound)) {
+    Contents(kind, first, end, unknown) => if (first <= offset || end < first || end > bound) { Element.Invalid }
+    else { if (kind == id) { Element.Contents(kind, first, end, unknown) }
+      else { if (unknown) { Element.Invalid } else { find(data, end, bound, id) } } },
+    End => Element.End,
+    Invalid => Element.Invalid,
+  };
+}
+
+fn unsigned(data: String, first: Int, end: Int) -> Option<Int> effects {}
+  decreases 9;
+{
+  return if (first < 0 || end < first || end - first > 8 || end > text.length(data)) { Option::<Int>.None }
+  else { match (accumulate(data, first, end, 0, false)) {
+      Value(value, cursor, ones) => Option::<Int>.Some(value),
+      Invalid => Option::<Int>.None,
+  } };
+}

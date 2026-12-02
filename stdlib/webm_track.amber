@@ -1,0 +1,156 @@
+module webm_track layer stdlib;
+
+enum Error { Malformed, Unsupported, OutOfRange, OutputLimit }
+enum Track { Video(Int, String, Int, Int, Int, Int, Int, String) }
+enum Layout { Ready(Track, Int, Int) }
+
+fn child(data: String, first: Int, end: Int, tag: String) -> ebml.Element effects {}
+  decreases text.length(data) + 13;
+{
+  return if (first < 0 || first > end || end > text.length(data)) { ebml.Element.Invalid }
+  else { ebml.find(data, first, end, tag) };
+}
+
+fn number(data: String, field: ebml.Element, fallback: Int) -> Int effects {}
+  decreases 10;
+{
+  return match (field) {
+    End => fallback,
+    Invalid => -1,
+    Contents(tag, first, end, unknown) => if (unknown) { -1 }
+    else { match (ebml.unsigned(data, first, end)) { Some(value) => value, None => -1 } },
+  };
+}
+
+private fn string(data: String, field: ebml.Element) -> String effects {}
+  decreases 0;
+{
+  return match (field) {
+    Contents(tag, start, end, unknown) => if (unknown || start < 0 || start > end || end > text.length(data)) { "" }
+    else { text.slice(data, start, end) },
+    End => "",
+    Invalid => "",
+  };
+}
+
+private fn absent(field: ebml.Element) -> Bool effects {}
+  decreases 0;
+{
+  return match (field) { End => true, Invalid => false, Contents(tag, start, end, unknown) => false };
+}
+
+private fn video(data: String, first: Int, end: Int, track: Int, codec: String, scale: Int, duration: Int, delay: Int,
+  configuration: String) -> Result<Track, Error> effects {}
+  decreases text.length(data) + 15;
+{
+  let width = number(data, child(data, first, end, "\xb0"), -1);
+  let height = number(data, child(data, first, end, "\xba"), -1);
+  return if (track < 1 || width < 1 || height < 1 || scale < 1 || duration < 0 || delay < 0 || codec == "") {
+    Result::<Track, Error>.Err(Error.Malformed)
+  } else { if (codec != "V_VP8" && codec != "V_VP9" && codec != "V_AV1") { Result::<Track, Error>.Err(Error.Unsupported) }
+    else { Result::<Track, Error>.Ok(Track.Video(track, codec, width, height, scale, duration, delay, configuration)) } };
+}
+
+private fn description(data: String, first: Int, end: Int, scale: Int, dimensions: ebml.Element) -> Result<Track, Error> effects {}
+  decreases text.length(data) + 16;
+{
+  return match (dimensions) {
+    Contents(kind, start, stop, unknown) => if (unknown) { Result::<Track, Error>.Err(Error.Malformed) }
+    else { if (!absent(child(data, first, end, "\x6d\x80")) || !absent(child(data, first, end, "\x23\x31\x4f"))) {
+        Result::<Track, Error>.Err(Error.Unsupported)
+      } else { video(data, start, stop, number(data, child(data, first, end, "\xd7"), -1),
+          string(data, child(data, first, end, "\x86")), scale, number(data, child(data, first, end, "\x23\xe3\x83"), 0),
+          number(data, child(data, first, end, "\x56\xaa"), 0), string(data, child(data, first, end, "\x63\xa2"))) } },
+    End => Result::<Track, Error>.Err(Error.Malformed),
+    Invalid => Result::<Track, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn select(data: String, cursor: Int, bound: Int, ordinal: Int, scale: Int, entry: ebml.Element) -> Result<Track, Error> effects {}
+  decreases 3 * (bound - cursor) + text.length(data) + 21;
+  requires 0 <= cursor && cursor <= bound && bound <= text.length(data);
+{
+  return match (entry) {
+    End => Result::<Track, Error>.Err(Error.OutOfRange),
+    Invalid => Result::<Track, Error>.Err(Error.Malformed),
+    Contents(kind, first, end, unknown) => if (unknown || first <= cursor || end < first || end > bound) { Result::<Track, Error>.Err(Error.Malformed) }
+    else { choose(data, cursor, first, end, bound, ordinal, scale, number(data, child(data, first, end, "\x83"), -1)) },
+  };
+}
+
+private fn choose(data: String, cursor: Int, first: Int, end: Int, bound: Int, ordinal: Int, scale: Int, kind: Int) -> Result<Track, Error> effects {}
+  decreases 3 * (bound - cursor) + text.length(data) + 20;
+  requires 0 <= cursor && cursor < first && first <= end && end <= bound && bound <= text.length(data);
+{
+  return if (kind < 1) { Result::<Track, Error>.Err(Error.Malformed) }
+  else { if (kind == 1 && ordinal == 0) { description(data, first, end, scale, child(data, first, end, "\xe0")) }
+    else { tracks(data, end, bound, if (kind == 1) { ordinal - 1 } else { ordinal }, scale) } };
+}
+
+private fn tracks(data: String, cursor: Int, bound: Int, ordinal: Int, scale: Int) -> Result<Track, Error> effects {}
+  decreases 3 * (bound - cursor) + text.length(data) + 22;
+  requires 0 <= cursor && cursor <= bound && bound <= text.length(data);
+{
+  return select(data, cursor, bound, ordinal, scale, ebml.find(data, cursor, bound, "\xae"));
+}
+
+private fn ready(start: Int, end: Int, track: Result<Track, Error>) -> Result<Layout, Error> effects {}
+  decreases 0;
+{
+  return match (track) {
+    Ok(video) => Result::<Layout, Error>.Ok(Layout.Ready(video, start, end)),
+    Err(error) => Result::<Layout, Error>.Err(error),
+  };
+}
+
+private fn time_scale(data: String, info: ebml.Element) -> Int effects {}
+  decreases text.length(data) + 14;
+{
+  return match (info) {
+    Contents(kind, first, end, unknown) => if (unknown) { -1 } else { number(data, child(data, first, end, "\x2a\xd7\xb1"), 1000000) },
+    End => 1000000,
+    Invalid => -1,
+  };
+}
+
+private fn configured(data: String, start: Int, stop: Int, ordinal: Int, scale: Int, tables: ebml.Element) -> Result<Layout, Error> effects {}
+  decreases 4 * text.length(data) + 23;
+{
+  return match (tables) {
+    Contents(kind, first, end, unknown) => if (unknown || first < 0 || end < first || end > text.length(data) || scale <= 0) {
+      Result::<Layout, Error>.Err(Error.Malformed)
+    } else { ready(start, stop, tracks(data, first, end, ordinal, scale)) },
+    End => Result::<Layout, Error>.Err(Error.Malformed),
+    Invalid => Result::<Layout, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn segment(data: String, ordinal: Int, root: ebml.Element) -> Result<Layout, Error> effects {}
+  decreases 4 * text.length(data) + 24;
+{
+  return match (root) {
+    Contents(kind, first, end, unknown) => configured(data, first, end, ordinal,
+      time_scale(data, child(data, first, end, "\x15\x49\xa9\x66")), child(data, first, end, "\x16\x54\xae\x6b")),
+    End => Result::<Layout, Error>.Err(Error.Malformed),
+    Invalid => Result::<Layout, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn header(data: String, ordinal: Int, element: ebml.Element) -> Result<Layout, Error> effects {}
+  decreases 4 * text.length(data) + 25;
+{
+  return match (element) {
+    Contents(id, start, end, unknown) => if (id != "\x1a\x45\xdf\xa3" || unknown) { Result::<Layout, Error>.Err(Error.Malformed) }
+    else { if (string(data, child(data, start, end, "\x42\x82")) != "webm") { Result::<Layout, Error>.Err(Error.Unsupported) }
+      else { segment(data, ordinal, child(data, end, text.length(data), "\x18\x53\x80\x67")) } },
+    End => Result::<Layout, Error>.Err(Error.Malformed),
+    Invalid => Result::<Layout, Error>.Err(Error.Malformed),
+  };
+}
+
+fn open(data: String, ordinal: Int) -> Result<Layout, Error> effects {}
+  decreases 4 * text.length(data) + 26;
+{
+  return if (ordinal < 0) { Result::<Layout, Error>.Err(Error.OutOfRange) }
+  else { header(data, ordinal, ebml.read(data, 0, text.length(data))) };
+}

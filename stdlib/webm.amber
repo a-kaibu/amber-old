@@ -1,0 +1,213 @@
+module webm layer stdlib;
+
+enum Cursor { Reading(String, webm_track.Track, Int, Location) }
+enum Location { Segment(Int), Cluster(Int, Int, Bool, Int) }
+enum Sample { Coded(Int, Int, Bool, String) }
+enum Step { Packet(Sample, Cursor), End }
+enum Scan { Continue(Location), Packet(Sample, Location), End, Failed(webm_track.Error) }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+fn open(data: String, ordinal: Int) -> Result<Cursor, webm_track.Error> effects {}
+  decreases 4 * text.length(data) + 27;
+{
+  return match (webm_track.open(data, ordinal)) {
+    Err(error) => Result::<Cursor, webm_track.Error>.Err(error),
+    Ok(layout) => match (layout) {
+      Ready(track, start, stop) => Result::<Cursor, webm_track.Error>.Ok(Cursor.Reading(data, track, stop, Location.Segment(start))),
+    },
+  };
+}
+
+fn video_track(data: String, ordinal: Int) -> Result<webm_track.Track, webm_track.Error> effects {}
+  decreases 4 * text.length(data) + 27;
+{
+  return match (webm_track.open(data, ordinal)) {
+    Err(error) => Result::<webm_track.Track, webm_track.Error>.Err(error),
+    Ok(layout) => match (layout) {
+      Ready(track, start, stop) => Result::<webm_track.Track, webm_track.Error>.Ok(track),
+    },
+  };
+}
+
+private fn packet(data: String, first: Int, end: Int, stamp: Int, duration: Int, scale: Int, delay: Int, fallback: Int,
+  simple: Bool, key: Bool, limit: Int, following: Location) -> Scan effects {}
+  decreases 1;
+  requires 0 <= first && first + 3 < end && end <= text.length(data);
+{
+  let relative = 256 * text.byte(data, first) + text.byte(data, first + 1);
+  let ticks = stamp + (if (relative >= 32768) { relative - 65536 } else { relative });
+  let flags = text.byte(data, first + 2);
+  return if (stamp < 0 || duration < -1) { Scan.Failed(webm_track.Error.Malformed) }
+  else { if (flags / 2 % 4 != 0) { Scan.Failed(webm_track.Error.Unsupported) }
+    else { if (end - first - 3 > limit) { Scan.Failed(webm_track.Error.OutputLimit) }
+      else { Scan.Packet(Sample.Coded(product(ticks, scale) - delay, if (duration < 0) { fallback } else { product(duration, scale) },
+            if (simple) { flags >= 128 } else { key }, text.slice(data, first + 3, end)), following) } } };
+}
+
+private fn block(data: String, bound: Int, track: webm_track.Track, stamp: Int, duration: Int, simple: Bool,
+  key: Bool, limit: Int, following: Location, number: ebml.Vint) -> Scan effects {}
+  decreases 2;
+{
+  return match (number) {
+    Invalid => Scan.Failed(webm_track.Error.Malformed),
+    Value(id, first, unknown) => match (track) {
+      Video(which, codec, w, h, scale, fallback, delay, configuration) => if (id < 1 || first < 0 || first + 3 >= bound || bound > text.length(data)) {
+        Scan.Failed(webm_track.Error.Malformed)
+      } else { if (which != id) { Scan.Continue(following) }
+        else { packet(data, first, bound, stamp, duration, scale, delay, fallback, simple, key, limit, following) } },
+    },
+  };
+}
+
+private fn read_block(data: String, first: Int, end: Int, track: webm_track.Track, stamp: Int, duration: Int,
+  simple: Bool, key: Bool, limit: Int, following: Location) -> Scan effects {}
+  decreases 11;
+{
+  return block(data, end, track, stamp, duration, simple, key, limit, following, ebml.vint(data, first, end));
+}
+
+private fn group(data: String, first: Int, end: Int, track: webm_track.Track, stamp: Int, limit: Int,
+  following: Location, element: ebml.Element) -> Scan effects {}
+  decreases text.length(data) + 14;
+{
+  return match (element) {
+    Invalid => Scan.Failed(webm_track.Error.Malformed),
+    End => Scan.Failed(webm_track.Error.Malformed),
+    Contents(tag, start, stop, unknown) => if (unknown) { Scan.Failed(webm_track.Error.Malformed) }
+    else { grouped(data, start, stop, track, stamp, limit, following,
+        webm_track.child(data, first, end, "\x9b"), webm_track.child(data, first, end, "\xfb")) },
+  };
+}
+
+private fn grouped(data: String, first: Int, end: Int, track: webm_track.Track, stamp: Int, limit: Int,
+  following: Location, duration: ebml.Element, reference: ebml.Element) -> Scan effects {}
+  decreases 12;
+{
+  return match (reference) {
+    Invalid => Scan.Failed(webm_track.Error.Malformed),
+    End => read_block(data, first, end, track, stamp, block_duration(data, duration), false, true, limit, following),
+    Contents(tag, start, stop, unknown) => read_block(data, first, end, track, stamp, block_duration(data, duration),
+      false, false, limit, following),
+  };
+}
+
+private fn block_duration(data: String, duration: ebml.Element) -> Int effects {}
+  decreases 11;
+{
+  let value = webm_track.number(data, duration, 0);
+  return match (duration) { End => -1, Invalid => -2, Contents(tag, first, end, unknown) => if (value < 0) { -2 } else { value } };
+}
+
+private fn level_one(tag: String) -> Bool effects {}
+  decreases 0;
+{
+  return tag == "\x15\x49\xa9\x66" || tag == "\x16\x54\xae\x6b" || tag == "\x11\x4d\x9b\x74"
+  || tag == "\x1f\x43\xb6\x75" || tag == "\x1c\x53\xbb\x6b" || tag == "\x10\x43\xa7\x70"
+  || tag == "\x12\x54\xc3\x67" || tag == "\x19\x41\xa4\x69";
+}
+
+private fn child(data: String, track: webm_track.Track, limit: Int, first: Int, end: Int, cluster_end: Int, streaming: Bool,
+  stamp: Int, kind: String) -> Scan effects {}
+  decreases text.length(data) + 15;
+{
+  let following = Location.Cluster(end, cluster_end, streaming, stamp);
+  return if (kind == "\xa3") { read_block(data, first, end, track, stamp, -1, true, false, limit, following) }
+  else { if (kind == "\xa0") { group(data, first, end, track, stamp, limit, following, webm_track.child(data, first, end, "\xa1")) }
+    else { if (kind == "\xe7") { timestamp(end, cluster_end, streaming, stamp, ebml.unsigned(data, first, end)) }
+      else { Scan.Continue(following) } } };
+}
+
+private fn timestamp(end: Int, cluster_end: Int, streaming: Bool, prior: Int, stamp: Option<Int>) -> Scan effects {}
+  decreases 0;
+{
+  return match (stamp) {
+    None => Scan.Failed(webm_track.Error.Malformed),
+    Some(value) => if (prior >= 0) { Scan.Failed(webm_track.Error.Malformed) }
+    else { Scan.Continue(Location.Cluster(end, cluster_end, streaming, value)) },
+  };
+}
+
+private fn inside(data: String, track: webm_track.Track, limit: Int, cursor: Int, cluster_end: Int, streaming: Bool, stamp: Int,
+  element: ebml.Element) -> Scan effects {}
+  decreases text.length(data) + 16;
+{
+  return match (element) {
+    End => Scan.Continue(Location.Segment(cluster_end)),
+    Invalid => Scan.Failed(webm_track.Error.Malformed),
+    Contents(kind, first, end, unknown) => if (streaming && level_one(kind)) { Scan.Continue(Location.Segment(cursor)) }
+    else { if (unknown) { Scan.Failed(webm_track.Error.Malformed) } else { child(data, track, limit, first, end, cluster_end, streaming, stamp, kind) } },
+  };
+}
+
+private fn outside(element: ebml.Element) -> Scan effects {}
+  decreases 0;
+{
+  return match (element) {
+    End => Scan.End,
+    Invalid => Scan.Failed(webm_track.Error.Malformed),
+    Contents(kind, first, end, unknown) => if (kind == "\x1f\x43\xb6\x75") { Scan.Continue(Location.Cluster(first, end, unknown, -1)) }
+    else { if (unknown) { Scan.Failed(webm_track.Error.Malformed) } else { Scan.Continue(Location.Segment(end)) } },
+  };
+}
+
+private fn advance(data: String, track: webm_track.Track, stop: Int, limit: Int, location: Location) -> Scan effects {}
+  decreases text.length(data) + 17;
+{
+  return match (location) {
+    Segment(cursor) => outside(ebml.read(data, cursor, stop)),
+    Cluster(cursor, end, streaming, stamp) => if (end > stop) { Scan.Failed(webm_track.Error.Malformed) }
+    else { inside(data, track, limit, cursor, end, streaming, stamp, ebml.read(data, cursor, end)) },
+  };
+}
+
+private fn continue_scan(data: String, track: webm_track.Track, stop: Int, limit: Int, count: Int, previous: Scan) -> Scan effects {}
+  decreases 2 * count + text.length(data) + 20;
+  requires count >= 1;
+{
+  return match (previous) {
+    Continue(location) => scan(data, track, stop, limit, count, location),
+    Packet(sample, following) => previous,
+    End => previous,
+    Failed(error) => previous,
+  };
+}
+
+// Two steps per byte also cover a cluster boundary that switches back to segment scope.
+private fn scan(data: String, track: webm_track.Track, stop: Int, limit: Int, count: Int, location: Location) -> Scan effects {}
+  decreases 2 * count + text.length(data) + 19;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { advance(data, track, stop, limit, location) }
+  else { continue_scan(data, track, stop, limit, count - half, scan(data, track, stop, limit, half, location)) };
+}
+
+private fn step(data: String, track: webm_track.Track, stop: Int, result_scan: Scan) -> Result<Step, webm_track.Error> effects {}
+  decreases 0;
+{
+  return match (result_scan) {
+    Continue(location) => Result::<Step, webm_track.Error>.Err(webm_track.Error.Malformed),
+    Failed(error) => Result::<Step, webm_track.Error>.Err(error),
+    End => Result::<Step, webm_track.Error>.Ok(Step.End),
+    Packet(sample, following) => Result::<Step, webm_track.Error>.Ok(Step.Packet(sample, Cursor.Reading(data, track, stop, following))),
+  };
+}
+
+private fn next_packet(data: String, track: webm_track.Track, stop: Int, limit: Int, position: Location) -> Result<Step, webm_track.Error> effects {}
+  decreases 5 * text.length(data) + 24;
+{
+  return step(data, track, stop, scan(data, track, stop, limit, 2 * text.length(data) + 2, position));
+}
+
+fn next(cursor: Cursor, byte_limit: Int) -> Result<Step, webm_track.Error> effects {}
+  requires byte_limit >= 0;
+{
+  return match (cursor) {
+    Reading(data, track, stop, location) => next_packet(data, track, stop, byte_limit, location),
+  };
+}

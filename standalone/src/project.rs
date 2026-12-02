@@ -287,6 +287,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("riff");
         names.insert("byteorder");
     }
+    if names.contains("webm") {
+        names.insert("webm_track");
+    }
+    if names.contains("webm_track") {
+        names.insert("ebml");
+    }
     if names.contains("webp_canvas") {
         names.insert("webp_math");
     }
@@ -762,6 +768,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "vp8_token" => Ok(include_bytes!("../../stdlib/vp8_token.amber").as_slice()),
             "vp8_tree" => Ok(include_bytes!("../../stdlib/vp8_tree.amber").as_slice()),
             "vp8_video" => Ok(include_bytes!("../../stdlib/vp8_video.amber").as_slice()),
+            "ebml" => Ok(include_bytes!("../../stdlib/ebml.amber").as_slice()),
+            "webm" => Ok(include_bytes!("../../stdlib/webm.amber").as_slice()),
+            "webm_track" => Ok(include_bytes!("../../stdlib/webm_track.amber").as_slice()),
             "webp" => Ok(include_bytes!("../../stdlib/webp.amber").as_slice()),
             "webp_alpha" => Ok(include_bytes!("../../stdlib/webp_alpha.amber").as_slice()),
             "webp_animation" => Ok(include_bytes!("../../stdlib/webp_animation.amber").as_slice()),
