@@ -1452,7 +1452,7 @@ def video_header_tests(command):
     # Low-overhead OBUs from libaom IVF encodes with and without reordered frames.
     # Expected fields were recorded with FFmpeg trace_headers.
     counts = [0, 0, 0]
-    for kind in ("closed", "reordered"):
+    for kind in ("closed", "reordered", "resilient"):
         data = (fixtures / f"av1-video-{kind}.obu").read_bytes()
         expected = json.loads((fixtures / f"av1-video-{kind}.json").read_text())
         width, height = expected["width"], expected["height"]
@@ -1504,18 +1504,22 @@ def video_header_tests(command):
                 assert prediction == variant("Inter", *record["prediction"])
                 assert refs["tag"] == "Explicit"
                 primary, refresh, hints, selected, deltas = refs["values"]
-                assert primary == record["primary"] and deltas == ""
+                assert primary == record["primary"]
+                expected_deltas = b"".join(n.to_bytes(4, "little") for n in record.get("deltas", []))
+                assert binary(deltas) == expected_deltas
                 assert list(binary(selected)) == list(binary(ref_map)) == record["refs"]
                 if kind == "closed" and record["tools"][-1] == 1:
                     video_reference_syntax_tests(command, payload, decoder, empty_decoder, temporal, spatial, record, raster)
                     video_frame_id_tests(command, sequence, key_payload, payload, record)
                     video_hidden_key_tests(command, key_payload, empty_decoder, raster)
+                if kind == "resilient" and record["tools"][-1] == 1:
+                    video_invalid_hint_test(command, payload, decoder, record)
             assert refresh == record["refresh"] and list(binary(hints)) == record["hints"]
             assert request(command, "video_header", payload[:quant_at // 8],
                            decoder, temporal, spatial) == refused("Malformed")
             decoder = next_decoder
         assert next(records, None) is None
-    assert counts == [38, 2, 2]
+    assert counts == [46, 2, 2]
 
 
 def video_reference_syntax_tests(command, payload, decoder, empty_decoder, temporal, spatial, record, raster):
@@ -1588,6 +1592,16 @@ def video_hidden_key_tests(command, payload, decoder, raster):
     shown, decoder = ok(request(command, "video_header", frame, decoder, 0, 0), "Read")
     assert shown == variant("Existing", variant("ShowExisting", 0, 0, 4), raster)
     assert request(command, "video_header", frame, decoder, 0, 0) == refused("MissingReference")
+
+
+def video_invalid_hint_test(command, payload, decoder, record):
+    # The error-resilient header supplies eight order hints. Changing
+    # slot zero's hint must expire the slot that all seven references use.
+    bits = "".join(f"{b:08b}" for b in payload)
+    index = record["hint_at"]
+    assert bits[index:index + 7] == "0000000" and record["refs"] == [0] * 7
+    changed = video_header_bits(bits[:index] + "0000001" + bits[index + 7:])
+    assert request(command, "video_header", changed, decoder, 0, 0) == refused("MissingReference")
 
 
 def inter_prediction_tests(command):
