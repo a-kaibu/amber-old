@@ -508,6 +508,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `av1_frame.complete(bytes)` と `finish_key(frame)` は、表示キーフレームの非圧縮ヘッダーを末尾まで読みます。ループフィルター、CDEF、ループ復元、変換モード、フィルムグレインの設定を取得できます。`Complete.Key` の末尾のビット位置を、フレーム OBU のペイロードと一緒に `tile_offset(payload, header_bits)` に渡すと、ゼロパディングを検査してタイルグループの開始バイト位置を返します。別個のフレームヘッダー OBU には AV1 の trailing bits が付きます。 [AV1 非圧縮ヘッダーとフレーム OBU](https://aomediacodec.github.io/av1-spec/#frame-obu-syntax)
 
+`stdlib` に `av1_picture` を指定すると、`av1_picture.open(bytes)` が最初の表示キーフレームの圧縮タイルの境界を検査し、`Picture.Key(header, count, directory)` を返します。フレーム OBU に内包するグループと、フレームヘッダー OBU に続く複数のタイルグループに対応します。範囲が連続し、全タイルがそろうことを確認します。`av1_picture.tile(bytes, picture, ordinal, byte_limit)` に同じ入力と 0 始まりの番号を渡すと、指定タイルの圧縮データを取得できます。上限は取得するタイルのバイト数に適用されます。`directory` は各タイルの開始・終了オフセットをそれぞれリトルエンディアン 8 バイトで保持します。 [AV1 タイルグループ OBU](https://aomediacodec.github.io/av1-spec/#tile-group-obu-semantics)
+
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 
 `stdlib` に `webm` を指定すると、`webm.video_track(data, ordinal)` は VP8・VP9・AV1 の映像トラックについて `Track.Video(number, codec, width, height, timestamp_scale, default_duration, codec_delay, codec_private)` を返します。映像トラックの番号 `ordinal` は 0 から始まり、`number` はコンテナ内のトラック番号です。`timestamp_scale` はタイムスタンプ単位あたりのナノ秒で、`default_duration` と `codec_delay` もナノ秒です。

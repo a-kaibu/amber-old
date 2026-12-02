@@ -1,0 +1,125 @@
+module av1_tile_group layer stdlib;
+
+enum Group { Tiles(Int, Int, String), Invalid }
+enum Span { Bytes(Int, Int), Missing, Invalid }
+
+private fn area(cols: Int, rows: Int) -> Int effects {}
+  decreases 0;
+{
+  return cols * rows;
+}
+
+fn count(layout: av1_tiles.Layout) -> Int effects {}
+  decreases 1;
+{
+  return match (layout) {
+    Grid(cols, rows, cb, rb, xs, ys, update, size, uniform) =>
+    if (cols < 1 || cols > 64 || rows < 1 || rows > 64) { 0 } else { area(cols, rows) },
+  };
+}
+
+private fn word(data: String, position: Int, width: Int) -> Int effects {}
+  decreases 0;
+  requires 1 <= width && width <= 4 && 0 <= position && position + width <= text.length(data);
+{
+  let low = text.byte(data, position);
+  let second = if (width > 1) { text.byte(data, position + 1) } else { 0 };
+  let third = if (width > 2) { text.byte(data, position + 2) } else { 0 };
+  let fourth = if (width > 3) { text.byte(data, position + 3) } else { 0 };
+  return low + 256 * second + 65536 * third + 16777216 * fourth;
+}
+
+private fn entry(first: Int, end: Int) -> String effects {}
+  decreases 2;
+{
+  return byteorder.encode_u64_le(first % 18446744073709551616) + byteorder.encode_u64_le(end % 18446744073709551616);
+}
+
+private fn ranges(data: String, position: Int, end: Int, remaining: Int, size_bytes: Int, packed: String) -> String effects {}
+  decreases 2 * remaining + 3;
+  requires remaining >= 1;
+{
+  return if (position < 0 || position >= end || end > text.length(data)) { "" }
+  else { if (remaining == 1) { packed + entry(position, end) }
+    else { if (size_bytes < 1 || size_bytes > 4 || position + size_bytes > end) { "" }
+      else { range_end(data, position + size_bytes, end, remaining, size_bytes, packed, word(data, position, size_bytes) + 1) } } };
+}
+
+private fn range_end(data: String, first: Int, end: Int, remaining: Int, size_bytes: Int, packed: String, length: Int) -> String effects {}
+  decreases 2 * remaining + 2;
+  requires remaining > 1;
+{
+  let next = first + length;
+  return if (length < 1 || next >= end) { "" }
+  else { ranges(data, next, end, remaining - 1, size_bytes, packed + entry(first, next)) };
+}
+
+private fn directory(first: Int, last: Int, packed: String) -> Group effects {}
+  decreases 0;
+{
+  return if (text.length(packed) == 0) { Group.Invalid }
+  else { Group.Tiles(first, last, packed) };
+}
+
+private fn aligned(data: String, position: Int, end: Int, first: Int, last: Int, size: Int) -> Group effects {}
+  decreases 8196;
+{
+  let padding = (8 - position % 8) % 8;
+  let next = position + padding;
+  return if (position < 0 || next > 8 * end || first < 0 || last < first || last >= 4096
+    || av1_bits.value(data, position, padding) != 0) { Group.Invalid }
+  else { directory(first, last, ranges(data, next / 8, end, last - first + 1, size, "")) };
+}
+
+private fn explicit(data: String, position: Int, end: Int, total: Int, bits: Int, size: Int, expected: Int) -> Group effects {}
+  decreases 8197;
+{
+  let first = av1_bits.value(data, position, bits);
+  let last = av1_bits.value(data, position + bits, bits);
+  let next = position + 2 * bits;
+  return if (first < 0 || first != expected || last < first || last >= total || next > 8 * end) { Group.Invalid }
+  else { aligned(data, next, end, first, last, size) };
+}
+
+private fn extension(data: String, position: Int, end: Int, total: Int, bits: Int, size: Int, expected: Int, embedded: Bool) -> Group effects {}
+  decreases 8198;
+{
+  let flag = av1_bits.bit(data, position);
+  return if (flag < 0 || position >= 8 * end) { Group.Invalid }
+  else { if (flag == 0) {
+      if (expected != 0) { Group.Invalid } else { aligned(data, position + 1, end, 0, total - 1, size) }
+    } else { if (embedded) { Group.Invalid } else { explicit(data, position + 1, end, total, bits, size, expected) } } };
+}
+
+private fn parse(data: String, first: Int, end: Int, total: Int, cb: Int, rb: Int, size: Int, expected: Int, embedded: Bool) -> Group effects {}
+  decreases 8199;
+{
+  return if (total < 1 || total > 4096 || expected < 0 || expected >= total) { Group.Invalid }
+  else { if (total == 1) { aligned(data, 8 * first, end, 0, 0, 0) }
+    else { if (cb < 0 || cb > 6 || rb < 0 || rb > 6 || cb + rb < 1 || size < 1 || size > 4) { Group.Invalid }
+      else { extension(data, 8 * first, end, total, cb + rb, size, expected, embedded) } } };
+}
+
+fn read(data: String, first: Int, end: Int, layout: av1_tiles.Layout, expected: Int, embedded: Bool) -> Group effects {}
+  decreases 8200;
+{
+  return if (first < 0 || first >= end || end > text.length(data) || end >= 18446744073709551616) { Group.Invalid }
+  else { match (layout) {
+      Grid(cols, rows, cb, rb, xs, ys, update, size, uniform) => parse(data, first, end, count(layout), cb, rb, size, expected, embedded),
+  } };
+}
+
+private fn span(data: String, first: Int, end: Int) -> Span effects {}
+  decreases 0;
+{
+  return if (first < 0 || end <= first || end > text.length(data)) { Span.Invalid } else { Span.Bytes(first, end) };
+}
+
+fn find(data: String, directory: String, ordinal: Int) -> Span effects {}
+  decreases 2;
+{
+  let offset = 16 * ordinal;
+  return if (text.length(directory) % 16 != 0) { Span.Invalid }
+  else { if (ordinal < 0 || offset + 16 > text.length(directory)) { Span.Missing }
+    else { span(data, byteorder.decode_u64_le_at(directory, offset), byteorder.decode_u64_le_at(directory, offset + 8)) } };
+}

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -321,6 +322,82 @@ def filter_tests(command):
     assert request(command, "film_grain", repeated, True, False, True) == "Invalid"
 
 
+def tile_group_tests(command):
+    # FFmpeg/libaom 256x192 AVIF with a 2x2 tile layout. trace_headers
+    # identifies the embedded group at byte 23, with two-byte size fields.
+    content = (fixtures / "tiled.avif").read_bytes()
+    raw = content[289:]
+    assert len(raw) == 1678 and content[285:289] == b"mdat"
+    picture = request(command, "picture", raw)["values"][0]
+    header, count, packed = picture["values"]
+    assert count == 4 and header["values"][-1] == 87
+    starts = (26, 611, 1050, 1110)
+    lengths = (583, 437, 60, 568)
+    hashes = (
+        "f64b81f547a3b970e2cb254c54d7309bca4ef6f793fef23e35ac634c24465df7",
+        "10ec5a1936b3adb333cef857ce22e091acbc67c6bf1b38bfe4189029130b667f",
+        "ba746dadb9f7beaa4bcb7c5bc94ca52112bb3ec0654e18184f15d7c3b9973b3d",
+        "e08c21ef6de29c13a967592f11adf1646cdbff425ce8a00dec3a105bd9fede81",
+    )
+    assert binary(packed) == b"".join(
+        offset.to_bytes(8, "little") for start, length in zip(starts, lengths) for offset in (start, start + length))
+    for i, (length, digest) in enumerate(zip(lengths, hashes)):
+        tile, = ok(request(command, "tile", raw, picture, i, length), "Tile")
+        assert hashlib.sha256(binary(tile)).hexdigest() == digest
+        assert request(command, "tile", raw, picture, i, length - 1) == refused("OutputLimit")
+    assert request(command, "tile", raw, picture, 4, 999) == refused("Missing")
+
+    # Split the same uncompressed header into its own OBU, replacing
+    # alignment bits with the trailing marker. The test tile groups have
+    # explicit ranges and opaque tile byte strings.
+    seq, prefix = raw[:9], raw[12:23]
+    standalone = seq + b"\x1a\x0b" + prefix[:-1] + bytes((prefix[-1] | 1,))
+    first = b"\x22\x06\x88\x00\x00abc"
+    padding = b"\x7a\x01\x80"
+    last = b"\x22\x06\xd8\x00\x00def"
+    split = standalone + first + padding + last
+    picture = request(command, "picture", split)["values"][0]
+    assert picture["values"][1] == 4
+    for i, data in enumerate((b"a", b"bc", b"d", b"ef")):
+        tile, = ok(request(command, "tile", split, picture, i, len(data)), "Tile")
+        assert binary(tile) == data
+
+    bad_streams = (
+        raw[:23] + b"\x80" + raw[24:],  # embedded groups cannot signal a range
+        raw[:24] + b"\xff\xff" + raw[26:],  # size exceeds the OBU
+        standalone[:-1] + prefix[-1:] + first + last,  # missing Frame Header trailing marker
+        standalone + first,  # missing final group
+        standalone + last,  # gap at the start
+        standalone + first + first,  # overlapping groups
+        standalone + first + b"\x22\x06\xc8\x00\x00def",  # end precedes the start
+        standalone + first + b"\x22\x06\xd9\x00\x00def",  # nonzero group alignment
+        standalone + b"\x26\x20" + first[1:] + last,  # different temporal layer
+        standalone + b"\x22\x04\x88\x00\x00a",  # empty final tile
+    )
+    for data in bad_streams:
+        assert request(command, "picture", data) == refused("Malformed"), data[:32].hex()
+
+    for size in (1, 3, 4):
+        fields = bytearray(prefix)
+        fields[1] = (fields[1] & ~12) | ((size - 1) << 2)
+        fields[-1] |= 1
+        standalone = seq + b"\x1a\x0b" + fields
+        group = b"\x00" + (0).to_bytes(size, "little") + b"a" + (1).to_bytes(size, "little") + b"bc"
+        group += (2).to_bytes(size, "little") + b"def" + b"ghij"
+        data = standalone + bytes((34, len(group))) + group
+        picture = request(command, "picture", data)["values"][0]
+        for i, wanted in enumerate((b"a", b"bc", b"def", b"ghij")):
+            tile, = ok(request(command, "tile", data, picture, i, 4), "Tile")
+            assert binary(tile) == wanted
+
+    content = (fixtures / "testsrc.avif").read_bytes()
+    raw = content[289:]
+    picture = request(command, "picture", raw)["values"][0]
+    assert picture["values"][1] == 1
+    tile, = ok(request(command, "tile", raw, picture, 0, len(raw)), "Tile")
+    assert binary(tile) == raw[20:]
+
+
 def av1_tests(command):
     # Sequence OBUs extracted from libaom AVIF images. FFmpeg trace_headers
     # supplies the profile, chroma and coding metadata independently.
@@ -586,7 +663,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif","av1_frame","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif","av1_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -645,6 +722,16 @@ fn filters(input: String, mono: Bool, sub: Bool, large: Bool, loop_off: Bool, cd
   return av1_filters.read(input, 0, av1_filters.Options.Flags(mono, sub, large, loop_off, cdef_off, lr_off));
 }
 
+fn picture(input: String) -> Result<av1_picture.Picture, av1_frame.Error> effects {} {
+  return av1_picture.open(input);
+}
+
+fn tile(input: String, picture: av1_picture.Picture, ordinal: Int, limit: Int) -> Result<av1_picture.Coded, av1_picture.Error> effects {}
+  requires limit >= 0;
+{
+  return av1_picture.tile(input, picture, ordinal, limit);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -674,6 +761,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         frame_tests(command)
         quantization_tests(command)
         filter_tests(command)
+        tile_group_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

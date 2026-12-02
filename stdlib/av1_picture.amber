@@ -1,0 +1,125 @@
+module av1_picture layer stdlib;
+
+enum Picture { Key(av1_frame.Complete, Int, String) }
+enum Error { Missing, Malformed, OutputLimit }
+enum Layer { Ids(Int, Int) }
+enum OBU { Range(Int, Int, Int, Layer) }
+enum Coded { Tile(String) }
+
+private fn malformed() -> Result<Picture, av1_frame.Error> effects {}
+  decreases 0;
+{
+  return Result::<Picture, av1_frame.Error>.Err(av1_frame.Error.Malformed);
+}
+
+private fn groups(data: String, position: Int, layout: av1_tiles.Layout, layer_ids: Layer, total: Int, next: Int,
+  packed: String, header: av1_frame.Complete) -> Result<Picture, av1_frame.Error> effects {}
+  decreases text.length(data) - position + 8201;
+  requires 0 <= position && position <= text.length(data);
+{
+  return if (next == total) { Result::<Picture, av1_frame.Error>.Ok(Picture.Key(header, total, packed)) }
+  else { match (av1_obu.read(data, position)) {
+      End => malformed(),
+      Invalid => malformed(),
+      Payload(kind, temporal, spatial, first, end, sized) =>
+      if (first <= position || end < first || end > text.length(data)) { malformed() }
+      else { if (kind == 4) {
+          if (!same_layer(layer_ids, temporal, spatial)) { malformed() }
+          else { match (av1_tile_group.read(data, first, end, layout, next, false)) {
+              Invalid => malformed(),
+              Tiles(start, last, directory) => groups(data, end, layout, layer_ids, total, last + 1, packed + directory, header),
+          } }
+        } else { if (kind == 5 || kind == 7 || kind == 15) { groups(data, end, layout, layer_ids, total, next, packed, header) }
+          else { malformed() } } },
+  } };
+}
+
+private fn same_layer(ids: Layer, temporal: Int, spatial: Int) -> Bool effects {}
+  decreases 0;
+{
+  return match (ids) { Ids(t, s) => t == temporal && s == spatial };
+}
+
+private fn embedded(data: String, start: Int, end: Int, layout: av1_tiles.Layout, total: Int,
+  header: av1_frame.Complete) -> Result<Picture, av1_frame.Error> effects {}
+  decreases 8201;
+{
+  return match (av1_tile_group.read(data, start, end, layout, 0, true)) {
+    Invalid => malformed(),
+    Tiles(first, last, packed) => if (first != 0 || last + 1 != total) { malformed() }
+    else { Result::<Picture, av1_frame.Error>.Ok(Picture.Key(header, total, packed)) },
+  };
+}
+
+private fn tile_groups(data: String, payload: String, obu: OBU, bits: Int, layout: av1_tiles.Layout,
+  total: Int, header: av1_frame.Complete) -> Result<Picture, av1_frame.Error> effects {}
+  decreases 8 * text.length(data) + 8203;
+{
+  return match (obu) {
+    Range(kind, first, end, layer_ids) => if (first < 0 || end <= first || end > text.length(data) || text.length(payload) != end - first
+      || total < 1 || total > 4096) { malformed() }
+    else { if (kind == 6) { embedded_offset(data, payload, first, end, bits, layout, total, header) }
+      else { if (kind != 3 || !av1_bits.trailing(payload, bits)) { malformed() }
+        else { groups(data, end, layout, layer_ids, total, 0, "", header) } } },
+  };
+}
+
+private fn embedded_offset(data: String, payload: String, start: Int, end: Int, bits: Int, layout: av1_tiles.Layout,
+  total: Int, header: av1_frame.Complete) -> Result<Picture, av1_frame.Error> effects {}
+  decreases 8202;
+{
+  let offset = av1_frame.tile_offset(payload, bits);
+  return if (offset < 0) { malformed() }
+  else { embedded(data, start + offset, end, layout, total, header) };
+}
+
+private fn layout(data: String, payload: String, obu: OBU, header: av1_frame.Complete) -> Result<Picture, av1_frame.Error> effects {}
+  decreases 8 * text.length(data) + 8204;
+{
+  return match (header) {
+    Key(quantized, loop, cdef, restored, transform, grain, bits) => match (quantized) {
+      Key(prefix, quant, segments, lossless) => match (prefix) {
+        Key(size, tools, tiles, position) => tile_groups(data, payload, obu, bits, tiles, av1_tile_group.count(tiles), header),
+      },
+    },
+  };
+}
+
+private fn from_frame(data: String, frame: av1_frame.Frame, obu: OBU) -> Result<Picture, av1_frame.Error> effects {}
+  decreases 8 * text.length(data) + 8205;
+{
+  return match (av1_frame.finish_key(frame)) {
+    Err(error) => Result::<Picture, av1_frame.Error>.Err(error),
+    Ok(header) => match (frame) {
+      Payload(prefix, sequence, payload) => layout(data, payload, obu, header),
+    },
+  };
+}
+
+fn open(data: String) -> Result<Picture, av1_frame.Error> effects {}
+  decreases 8 * text.length(data) + 8206;
+{
+  return match (av1_frame.locate(data)) {
+    Err(error) => Result::<Picture, av1_frame.Error>.Err(error),
+    Ok(located) => match (located) {
+      Source(frame, kind, first, end, temporal, spatial) =>
+      from_frame(data, frame, OBU.Range(kind, first, end, Layer.Ids(temporal, spatial))),
+    },
+  };
+}
+
+fn tile(data: String, picture: Picture, ordinal: Int, byte_limit: Int) -> Result<Coded, Error> effects {}
+  decreases 3;
+  requires byte_limit >= 0;
+{
+  return match (picture) {
+    Key(header, count, packed) => if (ordinal < 0 || ordinal >= count) { Result::<Coded, Error>.Err(Error.Missing) }
+    else { match (av1_tile_group.find(data, packed, ordinal)) {
+        Missing => Result::<Coded, Error>.Err(Error.Malformed),
+        Invalid => Result::<Coded, Error>.Err(Error.Malformed),
+        Bytes(first, end) => if (first < 0 || end <= first || end > text.length(data)) { Result::<Coded, Error>.Err(Error.Malformed) }
+        else { if (end - first > byte_limit) { Result::<Coded, Error>.Err(Error.OutputLimit) }
+          else { Result::<Coded, Error>.Ok(Coded.Tile(text.slice(data, first, end))) } },
+    } },
+  };
+}

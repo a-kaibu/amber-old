@@ -3,6 +3,7 @@ module av1_frame layer stdlib;
 enum Error { Malformed, Missing, Unsupported }
 enum Header { Key(Size, Coding, av1_tiles.Layout, Int) }
 enum Frame { Payload(Header, av1_sequence.Header, String) }
+enum Located { Source(Frame, Int, Int, Int, Int, Int) }
 enum Quantized { Key(Header, av1_quant.Parameters, av1_segments.Parameters, Bool) }
 enum Complete { Key(Quantized, av1_filters.Deblock, av1_filters.Cdef, av1_filters.Restoration, Transform, av1_grain.Parameters, Int) }
 enum Transform { Mode(Int, Bool) }
@@ -243,47 +244,59 @@ fn key_payload(data: String, sequence: av1_sequence.Header, temporal: Int, spati
   };
 }
 
-private fn located_key(payload: String, sequence: av1_sequence.Header, temporal: Int, spatial: Int) -> Result<Frame, Error> effects {}
+private fn located_key(payload: String, sequence: av1_sequence.Header, temporal: Int, spatial: Int,
+  kind: Int, first: Int, end: Int) -> Result<Located, Error> effects {}
   decreases 316;
 {
   return match (key_payload(payload, sequence, temporal, spatial)) {
-    Err(error) => Result::<Frame, Error>.Err(error),
-    Ok(header) => Result::<Frame, Error>.Ok(Frame.Payload(header, sequence, payload)),
+    Err(error) => Result::<Located, Error>.Err(error),
+    Ok(header) => Result::<Located, Error>.Ok(Located.Source(Frame.Payload(header, sequence, payload), kind, first, end, temporal, spatial)),
   };
 }
 
-private fn first_frame(data: String, sequence: av1_sequence.Header, start: Int) -> Result<Frame, Error> effects {}
+private fn first_frame(data: String, sequence: av1_sequence.Header, start: Int) -> Result<Located, Error> effects {}
   decreases 8 * text.length(data) + 317;
   requires 0 <= start && start <= text.length(data);
 {
   return match (av1_obu.find_either(data, start, 3, 6)) {
-    End => Result::<Frame, Error>.Err(Error.Missing),
-    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
-    Payload(kind, temporal, spatial, first, end, sized) => if (first < start || first >= end || end > text.length(data)) { Result::<Frame, Error>.Err(Error.Malformed) }
-    else { located_key(text.slice(data, first, end), sequence, temporal, spatial) },
+    End => Result::<Located, Error>.Err(Error.Missing),
+    Invalid => Result::<Located, Error>.Err(Error.Malformed),
+    Payload(kind, temporal, spatial, first, end, sized) => if (first < start || first >= end || end > text.length(data)) { Result::<Located, Error>.Err(Error.Malformed) }
+    else { located_key(text.slice(data, first, end), sequence, temporal, spatial, kind, first, end) },
   };
 }
 
-fn open(data: String) -> Result<Frame, Error> effects {}
+fn locate(data: String) -> Result<Located, Error> effects {}
   decreases 8 * text.length(data) + 318;
 {
   return match (av1_obu.find(data, 0, 1)) {
-    End => Result::<Frame, Error>.Err(Error.Missing),
-    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
-    Payload(kind, t, s, first, end, sized) => if (first < 0 || first >= end || end > text.length(data) || t != 0 || s != 0) { Result::<Frame, Error>.Err(Error.Malformed) }
+    End => Result::<Located, Error>.Err(Error.Missing),
+    Invalid => Result::<Located, Error>.Err(Error.Malformed),
+    Payload(kind, t, s, first, end, sized) => if (first < 0 || first >= end || end > text.length(data) || t != 0 || s != 0) { Result::<Located, Error>.Err(Error.Malformed) }
     else { match (av1_sequence.payload(text.slice(data, first, end))) {
         Ok(sequence) => first_frame(data, sequence, end),
         Err(error) => match (error) {
-          Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
-          Malformed => Result::<Frame, Error>.Err(Error.Malformed),
-          Missing => Result::<Frame, Error>.Err(Error.Malformed),
+          Unsupported => Result::<Located, Error>.Err(Error.Unsupported),
+          Malformed => Result::<Located, Error>.Err(Error.Malformed),
+          Missing => Result::<Located, Error>.Err(Error.Malformed),
         },
     } },
   };
 }
 
-fn read(data: String) -> Result<Header, Error> effects {}
+fn open(data: String) -> Result<Frame, Error> effects {}
   decreases 8 * text.length(data) + 319;
+{
+  return match (locate(data)) {
+    Err(error) => Result::<Frame, Error>.Err(error),
+    Ok(located) => match (located) {
+      Source(frame, kind, first, end, temporal, spatial) => Result::<Frame, Error>.Ok(frame),
+    },
+  };
+}
+
+fn read(data: String) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 320;
 {
   return match (open(data)) {
     Err(error) => Result::<Header, Error>.Err(error),
@@ -340,7 +353,7 @@ fn quantize(frame: Frame) -> Result<Quantized, Error> effects {}
 }
 
 fn quantized(data: String) -> Result<Quantized, Error> effects {}
-  decreases 8 * text.length(data) + 319;
+  decreases 8 * text.length(data) + 320;
 {
   return match (open(data)) {
     Err(error) => Result::<Quantized, Error>.Err(error),
@@ -427,7 +440,7 @@ fn finish_key(frame: Frame) -> Result<Complete, Error> effects {}
 }
 
 fn complete(data: String) -> Result<Complete, Error> effects {}
-  decreases 8 * text.length(data) + 319;
+  decreases 8 * text.length(data) + 320;
 {
   return match (open(data)) {
     Err(error) => Result::<Complete, Error>.Err(error),
