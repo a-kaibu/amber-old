@@ -980,6 +980,147 @@ def first_residual_tests(command):
     skipped = variant("Mode", True, *mode["values"][1:])
     empty = request(command, "residual_first", b"", picture, skipped, transform, w, h)
     assert empty["tag"] == "Coefficients" and empty["values"][:3] == [0, 0, decoder]
+    initial_levels = request(command, "levels_defaults", b"", 152)
+    residual = request(command, "levels_first", b"", picture, transform, actual)
+    expected = reference_levels(tile, state, binary(initial_levels), kind, end, 0, 0, True)
+    assert expected[:3] == ([-10, 1, 1, 0, -1], 1, (38920, 18942, 65))
+    assert_levels(residual, tile, expected)
+    empty_levels = request(command, "levels_first", b"", picture, transform, empty)
+    assert_levels(empty_levels, tile, ([], 0, state_values(decoder, tile), binary(initial_levels)))
+
+
+SCAN_4X4 = (0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15)
+
+
+def reference_levels(tile, state, model, kind, end, plane, dc, update):
+    source = entropy_bits(tile)
+    scan = SCAN_4X4 if kind == 0 else (range(16) if kind == 10 else [4 * x + y for y in range(4) for x in range(4)])
+    levels = [0] * 16
+    offsets = ((0, 1, 6, 6), (1, 6, 6, 21), (6, 6, 21, 21), (6, 21, 21, 21))
+
+    def symbol(offset, width):
+        nonlocal state, model
+        value, state, model = model_symbol(source, state, model, offset, width, update)
+        return value
+
+    def bit():
+        nonlocal state
+        value, state, _ = reference_symbol(source, state, [16384, 32768, 0], False)
+        return value
+
+    for i in reversed(range(end)):
+        pos = scan[i]
+        y, x = divmod(pos, 4)
+
+        def total(points, limit):
+            return sum(min(limit, levels[4 * (y + dy) + x + dx])
+                       for dy, dx in points if y + dy < 4 and x + dx < 4)
+
+        if i == end - 1:
+            ctx = 0 if i == 0 else 1 if i <= 2 else 2 if i <= 4 else 3
+            level = 1 + symbol(8 * (4 * plane + ctx), 8)
+        else:
+            if kind == 0:
+                bias = offsets[y][x]
+                points = ((0, 1), (1, 0), (1, 1), (0, 2), (2, 0))
+            else:
+                vertical = kind == 10
+                bias = 26 + 5 * min(y if vertical else x, 2)
+                points = ((0, 1), (1, 0), *((d, 0) if vertical else (0, d) for d in (2, 3, 4)))
+            ctx = 0 if kind == 0 and pos == 0 else bias + min((total(points, 3) + 1) // 2, 4)
+            level = symbol(320 + 10 * (42 * plane + ctx), 10)
+        if level > 2:
+            near = max(y, x) <= 1 if kind == 0 else (y == 0 if kind == 10 else x == 0)
+            bias = 0 if pos == 0 else 7 if near else 14
+            extra = (1, 1) if kind == 0 else (2, 0) if kind == 10 else (0, 2)
+            ctx = bias + min((total(((0, 1), (1, 0), extra), 15) + 1) // 2, 6)
+            for _ in range(4):
+                more = symbol(4520 + 10 * (21 * plane + ctx), 10)
+                level += more
+                if more != 3:
+                    break
+        levels[pos] = level
+    values, category = [], 0
+    for i in range(end):
+        level = levels[scan[i]]
+        negative = level and (symbol(6200 + 6 * (3 * plane + dc), 6) if i == 0 else bit())
+        if level == 15:
+            width = 0
+            while not bit():
+                width += 1
+                assert width <= 31
+            suffix = 1
+            for _ in range(width):
+                suffix = 2 * suffix + bit()
+            level = 14 + suffix
+        if i == 0 and level:
+            category = 1 if negative else 2
+        level &= 0xfffff
+        values.append(-level if negative else level)
+    return values, category, state, model
+
+
+def assert_levels(actual, tile, expected):
+    values, dc, state, model = expected
+    assert isinstance(actual, dict) and actual["tag"] == "Quantized", actual
+    packed, cul, category, decoder, next_model = actual["values"]
+    assert binary(packed) == b"".join(v.to_bytes(4, "little", signed=True) for v in values)
+    assert (cul, category) == (min(63, sum(map(abs, values))), dc)
+    assert state_values(decoder, tile) == state
+    assert binary(next_model) == model
+
+
+def levels_tests(command):
+    for tx, dimensions in enumerate(TRANSFORM_DIMENSIONS):
+        w, h = (min(32, 4 * d) for d in dimensions)
+        for kind in (0, 9, 10, 11):
+            result = request(command, "levels_scan", b"", tx, kind)
+            if kind >= 10 and max(w, h) > 16:
+                assert result == "Invalid"
+                continue
+            scan = [(x, y) for y in range(h) for x in range(w)]
+            if kind < 10:
+                scan.sort(key=lambda pt: (sum(pt), -pt[1] if w > h or (w == h and sum(pt) % 2 == 0) else pt[1]))
+            elif kind == 11:
+                scan.sort()
+            cls = 0 if kind < 10 else 2 if kind == 10 else 1
+            assert result["tag"] == "Raster"
+            assert result["values"][:3] == [w, h, cls]
+            assert binary(result["values"][3]) == uint(*(w * y + x for x, y in scan), size=2)
+    assert request(command, "levels_scan", b"", 19, 0) == "Invalid"
+
+    # Give the largest base and extension symbols most of the probability
+    # mass so the Golomb tails are exercised even in these small blocks.
+    wide = (uint(64, 128, 32768, 0, size=2) * 40
+            + uint(64, 128, 192, 32768, 0, size=2) * 588
+            + uint(16384, 32768, 0, size=2) * 6)
+    covered = set()
+    for case in range(12):
+        tile = hashlib.shake_128(b"AV1 signed coefficients" + bytes((case,))).digest(64)
+        decoder = request(command, "entropy_open", tile)
+        initial = state_values(decoder, tile)
+        kind, plane, dc = (0, 10, 11)[case % 3], (case // 3) % 2, case % 3
+        end = (1, 5, 9, 16)[case % 4]
+        update = case < 8
+        model = binary(request(command, "levels_defaults", b"", (0, 35, 100, 150)[case % 4])) if update else wide
+        expected = reference_levels(tile, initial, model, kind, end, plane, dc, update)
+        covered.update(expected[0])
+        actual = request(command, "levels_read", b"", decoder, {"bytes": model.hex()}, 0, kind, end, bool(plane), dc, update)
+        assert_levels(actual, tile, expected)
+    assert min(covered) < -15 and max(covered) > 15 and 0 in covered
+    assert request(command, "levels_read", b"", decoder, {"bytes": wide.hex()}, 0, 0, 17, False, 0, True) == "Invalid"
+
+    # A 64x64 transform uses the full 1024-position adjusted scan.
+    tile = hashlib.shake_128(b"AV1 large transform").digest(4096)
+    model = (uint(32700, 32720, 32768, 0, size=2) * 40
+             + uint(32700, 32720, 32740, 32768, 0, size=2) * 588
+             + uint(16384, 32768, 0, size=2) * 6)
+    decoder = request(command, "entropy_open", tile)
+    result = request(command, "levels_read", b"", decoder, {"bytes": model.hex()}, 4, 0, 1024, False, 0, False)
+    assert result["tag"] == "Quantized"
+    packed, _, _, _, next_model = result["values"]
+    assert len(binary(packed)) == 4096 and binary(packed)[-4:] != bytes(4)
+    assert binary(next_model) == model
 
 
 def jxl_container(*contents, minor=0, brand=b"jxl "):
@@ -1342,6 +1483,18 @@ fn residual_first(data: String, picture: av1_picture.Picture, mode: av1_intra.Re
   return av1_tile.residual_first(picture, mode, transform, width, height);
 }
 
+fn levels_first(data: String, picture: av1_picture.Picture, transform: av1_transform.Step, header: av1_residual.Header) -> av1_levels.Block effects {} {
+  return av1_tile.levels_first(picture, transform, header);
+}
+
+fn levels_defaults(data: String, q: Int) -> String effects {} { return av1_levels.defaults(q); }
+
+fn levels_scan(data: String, tx: Int, kind: Int) -> av1_scan.Geometry effects {} { return av1_scan.geometry(tx, kind); }
+
+fn levels_read(data: String, decoder: av1_entropy.Decoder, model: String, tx: Int, kind: Int, end: Int, chroma: Bool, dc: Int, update: Bool) -> av1_levels.Block effects {} {
+  return av1_levels.read(decoder, model, tx, kind, end, chroma, dc, update);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -1381,6 +1534,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         first_transform_tests(command)
         residual_tests(command)
         first_residual_tests(command)
+        levels_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

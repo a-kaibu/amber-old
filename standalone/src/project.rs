@@ -441,6 +441,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_tile") {
         names.insert("av1_blocks");
         names.insert("av1_intra");
+        names.insert("av1_levels");
         names.insert("av1_picture");
         names.insert("av1_residual");
     }
@@ -477,6 +478,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_partition") {
         names.insert("av1_entropy");
+    }
+    if names.contains("av1_levels") {
+        names.insert("av1_coeff");
+        names.insert("av1_levels_tables");
+        names.insert("av1_scan");
+    }
+    if names.contains("av1_scan") {
+        names.insert("av1_transform");
     }
     if names.contains("av1_residual") {
         names.insert("av1_coeff");
@@ -724,12 +733,15 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_grain" => Ok(include_bytes!("../../stdlib/av1_grain.amber").as_slice()),
             "av1_intra" => Ok(include_bytes!("../../stdlib/av1_intra.amber").as_slice()),
             "av1_intra_tables" => Ok(include_bytes!("../../stdlib/av1_intra_tables.amber").as_slice()),
+            "av1_levels" => Ok(include_bytes!("../../stdlib/av1_levels.amber").as_slice()),
+            "av1_levels_tables" => Ok(include_bytes!("../../stdlib/av1_levels_tables.amber").as_slice()),
             "av1_obu" => Ok(include_bytes!("../../stdlib/av1_obu.amber").as_slice()),
             "av1_partition" => Ok(include_bytes!("../../stdlib/av1_partition.amber").as_slice()),
             "av1_picture" => Ok(include_bytes!("../../stdlib/av1_picture.amber").as_slice()),
             "av1_quant" => Ok(include_bytes!("../../stdlib/av1_quant.amber").as_slice()),
             "av1_residual" => Ok(include_bytes!("../../stdlib/av1_residual.amber").as_slice()),
             "av1_residual_tables" => Ok(include_bytes!("../../stdlib/av1_residual_tables.amber").as_slice()),
+            "av1_scan" => Ok(include_bytes!("../../stdlib/av1_scan.amber").as_slice()),
             "av1_segments" => Ok(include_bytes!("../../stdlib/av1_segments.amber").as_slice()),
             "av1_sequence" => Ok(include_bytes!("../../stdlib/av1_sequence.amber").as_slice()),
             "av1_tile" => Ok(include_bytes!("../../stdlib/av1_tile.amber").as_slice()),

@@ -1,0 +1,77 @@
+module av1_scan layer stdlib;
+
+enum Geometry { Raster(Int, Int, Int, String), Invalid }
+
+private fn word(value: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(value / 256 % 256) + bytes.from_byte(value % 256);
+}
+
+private fn index(row: Int, col: Int, width: Int) -> Int effects {}
+  decreases 0;
+{
+  return row * width + col;
+}
+
+private fn diagonal(width: Int, diagonal_index: Int, row: Int, stride: Int, count: Int, packed: String) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0) { packed }
+  else { diagonal(width, diagonal_index, row + stride, stride, count - 1, packed + word(index(row, diagonal_index - row, width))) };
+}
+
+private fn diagonals(width: Int, height: Int, d: Int, remaining: Int, packed: String) -> String effects {}
+  decreases remaining + 34;
+  requires remaining >= 0;
+{
+  let low = if (d < width) { 0 } else { d - width + 1 };
+  let high = if (d < height) { d } else { height - 1 };
+  let backwards = width > height || (width == height && d % 2 == 0);
+  let count = high - low + 1;
+  return if (remaining == 0 || count < 1 || count > 32) { packed }
+  else { diagonals(width, height, d + 1, remaining - 1,
+      diagonal(width, d, if (backwards) { high } else { low }, if (backwards) { -1 } else { 1 }, count, packed)) };
+}
+
+private fn axis_scan(width: Int, height: Int, position: Int, remaining: Int, columns: Bool, packed: String) -> String effects {}
+  decreases remaining + 1;
+  requires remaining >= 0 && height > 0;
+{
+  return if (remaining == 0) { packed }
+  else { axis_scan(width, height, position + 1, remaining - 1, columns,
+      packed + word(if (columns) { index(position % height, position / height, width) } else { position })) };
+}
+
+private fn area(w: Int, h: Int) -> Int effects {}
+  decreases 0;
+{
+  return w * h;
+}
+
+private fn raster(width: Int, height: Int, kind: Int, samples: Int) -> Geometry effects {}
+  decreases 1027;
+{
+  let class = if (kind < 10) { 0 } else { if (kind % 2 == 0) { 2 } else { 1 } };
+  return if (samples < 1 || samples > 1024 || width < 4 || width > 32 || height < 4 || height > 32) { Geometry.Invalid }
+  else { if (class == 0) { Geometry.Raster(width, height, class, diagonals(width, height, 0, width + height - 1, "")) }
+    else { if (width > 16 || height > 16) { Geometry.Invalid }
+      else { Geometry.Raster(width, height, class, axis_scan(width, height, 0, samples, class == 1, "")) } } };
+}
+
+private fn trimmed(width: Int, height: Int, kind: Int) -> Geometry effects {}
+  decreases 1028;
+{
+  return raster(width, height, kind, area(width, height));
+}
+
+fn geometry(transform: Int, kind: Int) -> Geometry effects {}
+  decreases 1029;
+{
+  return if (kind < 0 || kind > 15) { Geometry.Invalid }
+  else { match (av1_transform.size(transform)) {
+      Invalid => Geometry.Invalid,
+      Dimensions(id, w, h) => trimmed(if (w > 8) { 32 } else { 4 * w }, if (h > 8) { 32 } else { 4 * h }, kind),
+  } };
+}

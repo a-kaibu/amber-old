@@ -524,7 +524,9 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `av1_coeff` を指定すると、`defaults(base_q_idx)` が量子化パラメーターに応じた係数スキップ用 CDF を返します。`all_zero(decoder, model, transform, context, update)` は、変換ブロック内の全係数がゼロかを示すフラグを読みます。ブロック自体のスキップが真なら、このフラグは読みません。 [AV1 残差と係数構文](https://aomediacodec.github.io/av1-spec/#coefficients-syntax)
 
-`av1_tile.residual_first(picture, mode, transform, width, height)` は、先頭の輝度変換について、変換種別と EOB を返します。EOB が正のとき、最後の非ゼロ係数は走査順で `EOB - 1` 番目です。戻り値には係数値の直前の復号状態と、更新された3種類の CDF が含まれます。係数値の復号と画素の再構成は今後の対応です。 [AV1 変換種別](https://aomediacodec.github.io/av1-spec/#transform-type-syntax)
+`av1_tile.residual_first(picture, mode, transform, width, height)` は、先頭の輝度変換について、変換種別と EOB を返します。EOB が正のとき、最後の非ゼロ係数は走査順で `EOB - 1` 番目です。戻り値には係数値の直前の復号状態と、更新された3種類の CDF が含まれます。 [AV1 変換種別](https://aomediacodec.github.io/av1-spec/#transform-type-syntax)
+
+`av1_tile.levels_first(picture, transform, header)` にそのヘッダーを渡すと、`Quantized(coefficients, level, dc_category, next_decoder, next_model)` が得られます。`coefficients` は EOB までの符号付き32ビット整数を走査順に並べたリトルエンディアンのバイト列です。 `level` は係数の絶対値の合計を最大63に丸めた値、`dc_category` は DC 係数の符号を表す 0（ゼロ）、1（負）、2（正）です。独自に組み立てる場合は、`stdlib` に `av1_levels` を指定して `defaults(base_q_idx)` と `read(decoder, model, transform, kind, eob, chroma, dc_context, update)` を使えます。`av1_scan.geometry(transform, kind)` は、走査順を行優先の位置番号へ変換する符号なし16ビットのビッグエンディアン列を返します。逆量子化と画素の再構成は今後の対応です。 [AV1 係数構文](https://aomediacodec.github.io/av1-spec/#coefficients-syntax) [AV1 走査順](https://aomediacodec.github.io/av1-spec/#scan-tables)
 
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 

@@ -232,3 +232,36 @@ fn residual_first(picture: av1_picture.Picture, mode: av1_intra.ResultMode, tran
     },
   };
 }
+
+private fn levels_config(q: av1_frame.Quantized, size: av1_transform.Size, header: av1_residual.Header) -> av1_levels.Block effects {}
+  decreases 4213;
+{
+  return match (size) {
+    Invalid => av1_levels.Block.Invalid,
+    Dimensions(id, w, h) => match (header) {
+      Invalid => av1_levels.Block.Invalid,
+      Coefficients(kind, end, decoder, skip_model, type_model, end_model) => match (q) {
+        Key(prefix, quantizer, segments, lossless) => match (prefix) {
+          Key(dimensions, coding, layout, position) => match (coding) {
+            Tools(frame_id, hint, disable, end_update, screen, intrabc) => match (quantizer) {
+              Values(base, deltas, matrix) => av1_levels.read(decoder, av1_levels.defaults(base), id, kind, end, false, 0, !disable),
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+fn levels_first(picture: av1_picture.Picture, transform: av1_transform.Step, header: av1_residual.Header) -> av1_levels.Block effects {}
+  decreases 4214;
+{
+  return match (transform) {
+    Invalid => av1_levels.Block.Invalid,
+    Selected(size, decoder, model) => match (picture) {
+      Key(config, count, directory) => match (config) {
+        Key(quantized, loop, cdef, restoration, tx, grain, position) => levels_config(quantized, size, header),
+      },
+    },
+  };
+}

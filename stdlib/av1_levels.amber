@@ -1,0 +1,311 @@
+module av1_levels layer stdlib;
+
+enum Block { Quantized(String, Int, Int, av1_entropy.Decoder, String), Invalid }
+enum Shape { Grid(Int, Int, Int, Int, Int, Int, String) }
+enum Token { Value(Int, av1_entropy.Decoder, String), Invalid }
+enum Magnitudes { Ready(String, av1_entropy.Decoder, String), Invalid }
+
+private fn expand(data: String, offset: Int, rows: Int, width: Int, packed: String) -> String effects {}
+  decreases rows;
+  requires rows >= 0;
+{
+  return if (rows == 0) { packed }
+  else { if (offset < 0 || width < 1 || offset + width > text.length(data)) { "" }
+    else { expand(data, offset + width, rows - 1, width,
+        packed + text.slice(data, offset, offset + width) + "\x80\x00\x00\x00") } };
+}
+
+private fn initial(q: Int) -> String effects {}
+  decreases 421;
+{
+  let data = if (q == 0) { av1_levels_tables.group_0() } else { if (q == 1) { av1_levels_tables.group_1() }
+    else { if (q == 2) { av1_levels_tables.group_2() } else { av1_levels_tables.group_3() } } };
+  return expand(data, 0, 40, 4, "") + expand(data, 160, 420, 6, "")
+  + expand(data, 2680, 168, 6, "") + expand(data, 3688, 6, 2, "");
+}
+
+fn defaults(base: Int) -> String effects {}
+  decreases 422;
+{
+  return if (base < 0 || base > 255) { "" } else { initial(av1_coeff.quantizer_group(base)) };
+}
+
+private fn maximum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a > b) { a } else { b };
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn cell(row: Int, col: Int, width: Int) -> Int effects {}
+  decreases 0;
+{
+  return row * width + col;
+}
+
+private fn level_at(levels: String, offset: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (offset < 0 || offset >= text.length(levels)) { 0 } else { text.byte(levels, offset) };
+}
+
+private fn neighbors(levels: String, width: Int, height: Int, row: Int, col: Int,
+  offsets: String, start: Int, count: Int, limit: Int) -> Int effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0 || start < 0 || start + 2 > text.length(offsets)) { 0 }
+  else { neighbor(levels, width, height, row + text.byte(offsets, start), col + text.byte(offsets, start + 1), limit)
+    + neighbors(levels, width, height, row, col, offsets, start + 2, count - 1, limit) };
+}
+
+private fn neighbor(levels: String, width: Int, height: Int, r: Int, c: Int, limit: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (r < 0 || r >= height || c < 0 || c >= width) { 0 }
+  else { minimum(level_at(levels, cell(r, c, width)), limit) };
+}
+
+private fn base_offset(tx: Int, row: Int, col: Int) -> Int effects {}
+  decreases 1;
+{
+  let data = av1_levels_tables.base_offsets();
+  let offset = 25 * tx + 5 * minimum(row, 4) + minimum(col, 4);
+  return if (offset < 0 || offset >= text.length(data)) { 0 } else { text.byte(data, offset) };
+}
+
+private fn context(shape: Shape, levels: String, position: Int) -> Int effects {}
+  decreases 8;
+{
+  let offsets = "\x00\x01\x01\x00\x01\x01\x00\x02\x02\x00\x00\x01\x01\x00\x00\x02\x00\x03\x00\x04\x00\x01\x01\x00\x02\x00\x03\x00\x04\x00";
+  return match (shape) {
+    Grid(w, h, class, tx, tx_context, plane, scan) => if (w < 1 || position == 0 && class == 0) { 0 }
+    else { base_context(levels, w, h, position / w, position % w, class, tx, offsets) },
+  };
+}
+
+private fn base_context(levels: String, width: Int, height: Int, row: Int, col: Int, class: Int, tx: Int, offsets: String) -> Int effects {}
+  decreases 7;
+{
+  let bias = if (class == 0) { base_offset(tx, row, col) }
+  else { 26 + 5 * minimum(if (class == 2) { row } else { col }, 2) };
+  return bias + minimum((neighbors(levels, width, height, row, col, offsets, 10 * class, 5, 3) + 1) / 2, 4);
+}
+
+private fn br_offset(shape: Shape, levels: String, position: Int) -> Int effects {}
+  decreases 6;
+{
+  let offsets = "\x00\x01\x01\x00\x01\x01\x00\x01\x01\x00\x00\x02\x00\x01\x01\x00\x02\x00";
+  return match (shape) {
+    Grid(w, h, class, tx, tx_context, plane, scan) => if (w < 1) { -1 }
+    else { br_context(levels, w, h, position / w, position % w, class, tx_context, plane, offsets) },
+  };
+}
+
+private fn br_context(levels: String, width: Int, height: Int, row: Int, col: Int, class: Int,
+  tx_context: Int, plane: Int, offsets: String) -> Int effects {}
+  decreases 5;
+{
+  let mag = minimum((neighbors(levels, width, height, row, col, offsets, 6 * class, 3, 15) + 1) / 2, 6);
+  let near = if (class == 0) { row < 2 && col < 2 } else { if (class == 1) { col == 0 } else { row == 0 } };
+  let bias = if (row == 0 && col == 0) { 0 } else { if (near) { 7 } else { 14 } };
+  return 4520 + 10 * (42 * minimum(tx_context, 3) + 21 * plane + mag + bias);
+}
+
+private fn symbol(decoder: av1_entropy.Decoder, model: String, start: Int, size: Int, update: Bool) -> Token effects {}
+  decreases 39;
+{
+  let end = start + size;
+  return if (start < 0 || size < 1 || end > text.length(model)) { Token.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(model, start, end), update)) {
+      Invalid => Token.Invalid,
+      Read(value, next, row) => Token.Value(value, next,
+        if (update) { text.slice(model, 0, start) + row + text.slice(model, end, text.length(model)) } else { model }),
+  } };
+}
+
+private fn extend(decoder: av1_entropy.Decoder, model: String, value: Int, offset: Int, count: Int, update: Bool) -> Token effects {}
+  decreases count + 40;
+  requires count >= 0;
+{
+  return if (count == 0) { Token.Value(value, decoder, model) }
+  else { match (symbol(decoder, model, offset, 10, update)) {
+      Invalid => Token.Invalid,
+      Value(more, next, tables) => if (more < 3) { Token.Value(value + more, next, tables) }
+      else { extend(next, tables, value + more, offset, count - 1, update) },
+  } };
+}
+
+private fn base(decoder: av1_entropy.Decoder, model: String, shape: Shape, levels: String, pos: Int, index: Int,
+  end: Int, update: Bool) -> Token effects {}
+  decreases 40;
+{
+  return match (shape) {
+    Grid(w, h, class, tx, tc, plane, scan) => if (index == end - 1) {
+      symbol(decoder, model, 8 * (8 * tc + 4 * plane + eob_context(index, text.length(levels))), 8, update)
+    } else { symbol(decoder, model, 320 + 10 * (84 * tc + 42 * plane + context(shape, levels, pos)), 10, update) },
+  };
+}
+
+private fn eob_context(index: Int, size: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (index == 0) { 0 } else { if (index <= size / 8) { 1 } else { if (index <= size / 4) { 2 } else { 3 } } };
+}
+
+private fn magnitudes(decoder: av1_entropy.Decoder, model: String, shape: Shape, scan: String, levels: String, index: Int,
+  end: Int, update: Bool) -> Magnitudes effects {}
+  decreases 3 * (index + 1) + 49;
+  requires index >= -1;
+{
+  return if (index < 0) { Magnitudes.Ready(levels, decoder, model) }
+  else { if (2 * index + 2 > text.length(scan)) { Magnitudes.Invalid }
+    else { decode_level(decoder, model, shape, scan, levels, index, end, update, byteorder.decode_u16_be_at(scan, 2 * index)) } };
+}
+
+private fn decode_level(decoder: av1_entropy.Decoder, model: String, shape: Shape, scan: String, levels: String, index: Int,
+  end: Int, update: Bool, pos: Int) -> Magnitudes effects {}
+  decreases 3 * (index + 1) + 48;
+  requires index >= 0;
+{
+  return match (base(decoder, model, shape, levels, pos, index, end, update)) {
+    Invalid => Magnitudes.Invalid,
+    Value(raw, next, tables) => store(shape, scan, levels, index, end, update, pos,
+      if (raw + (if (index == end - 1) { 1 } else { 0 }) > 2) { extend(next, tables, raw + (if (index == end - 1) { 1 } else { 0 }), br_offset(shape, levels, pos), 4, update) }
+      else { Token.Value(raw + (if (index == end - 1) { 1 } else { 0 }), next, tables) }),
+  };
+}
+
+private fn store(shape: Shape, scan: String, levels: String, index: Int, end: Int, update: Bool, pos: Int, token: Token) -> Magnitudes effects {}
+  decreases 3 * (index + 1) + 47;
+  requires index >= 0;
+{
+  return match (token) {
+    Invalid => Magnitudes.Invalid,
+    Value(value, next, model) => if (pos < 0 || pos >= text.length(levels) || value < 0 || value > 15) { Magnitudes.Invalid }
+    else { magnitudes(next, model, shape, scan, text.slice(levels, 0, pos) + bytes.from_byte(value % 256)
+        + text.slice(levels, pos + 1, text.length(levels)), index - 1, end, update) },
+  };
+}
+
+private fn power(n: Int) -> Int effects {}
+  decreases n;
+  requires n >= 0;
+{
+  return if (n == 0) { 1 } else { 2 * power(n - 1) };
+}
+
+private fn suffix(decoder: av1_entropy.Decoder, model: String, width: Int) -> Token effects {}
+  decreases 73;
+{
+  return if (width < 0 || width > 31) { Token.Invalid }
+  else { match (av1_entropy.literal(decoder, width)) {
+      Invalid => Token.Invalid,
+      Read(value, next) => Token.Value(14 + power(width) + value, next, model),
+  } };
+}
+
+private fn golomb(decoder: av1_entropy.Decoder, model: String, zeros: Int, remaining: Int) -> Token effects {}
+  decreases remaining + 74;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { Token.Invalid }
+  else { match (av1_entropy.literal(decoder, 1)) {
+      Invalid => Token.Invalid,
+      Read(bit, next) => if (bit == 1) { suffix(next, model, zeros) }
+      else { golomb(next, model, zeros + 1, remaining - 1) },
+  } };
+}
+
+private fn sign_bit(decoder: av1_entropy.Decoder, model: String, index: Int, plane: Int, dc: Int, update: Bool) -> Token effects {}
+  decreases 73;
+{
+  return if (index == 0) { symbol(decoder, model, 6200 + 6 * (3 * plane + dc), 6, update) }
+  else { match (av1_entropy.literal(decoder, 1)) {
+      Invalid => Token.Invalid,
+      Read(bit, next) => Token.Value(bit, next, model),
+  } };
+}
+
+private fn signs(decoder: av1_entropy.Decoder, model: String, scan: String, levels: String, index: Int, remaining: Int, plane: Int,
+  dc: Int, update: Bool, packed: String, cul: Int, category: Int) -> Block effects {}
+  decreases 4 * remaining + 111;
+  requires remaining >= 0 && index >= 0;
+{
+  return if (remaining == 0) { Block.Quantized(packed, minimum(cul, 63), category, decoder, model) }
+  else { if (2 * index + 2 > text.length(scan)) { Block.Invalid }
+    else { sign_value(decoder, model, scan, levels, index, remaining, plane, dc, update, packed, cul, category,
+        level_at(levels, byteorder.decode_u16_be_at(scan, 2 * index))) } };
+}
+
+private fn sign_value(decoder: av1_entropy.Decoder, model: String, scan: String, levels: String, index: Int, remaining: Int,
+  plane: Int, dc: Int, update: Bool, packed: String, cul: Int, category: Int, level: Int) -> Block effects {}
+  decreases 4 * remaining + 110;
+  requires remaining >= 1 && index >= 0;
+{
+  return if (level == 0) { signs(decoder, model, scan, levels, index + 1, remaining - 1, plane, dc, update,
+      packed + "\x00\x00\x00\x00", cul, category) }
+  else { match (sign_bit(decoder, model, index, plane, dc, update)) {
+      Invalid => Block.Invalid,
+      Value(sign, next, tables) => packed_value(scan, levels, index, remaining, plane, dc, update, packed, cul, category, sign,
+        if (level >= 15) { golomb(next, tables, 0, 32) } else { Token.Value(level, next, tables) }),
+  } };
+}
+
+private fn packed_value(scan: String, levels: String, index: Int, remaining: Int, plane: Int, dc: Int, update: Bool, packed: String,
+  cul: Int, category: Int, sign: Int, token: Token) -> Block effects {}
+  decreases 4 * remaining + 109;
+  requires remaining >= 1 && index >= 0;
+{
+  return match (token) {
+    Invalid => Block.Invalid,
+    Value(raw, next, model) => apply_value(next, model, scan, levels, index, remaining, plane, dc, update, packed, cul,
+      if (index != 0 || raw <= 0) { category } else { if (sign == 1) { 1 } else { 2 } },
+      if (sign == 1) { -(raw % 1048576) } else { raw % 1048576 }, raw % 1048576),
+  };
+}
+
+private fn apply_value(decoder: av1_entropy.Decoder, model: String, scan: String, levels: String, index: Int, remaining: Int,
+  plane: Int, dc: Int, update: Bool, packed: String, cul: Int, category: Int, value: Int, magnitude: Int) -> Block effects {}
+  decreases 4 * remaining + 108;
+  requires remaining >= 1 && index >= 0;
+{
+  return signs(decoder, model, scan, levels, index + 1, remaining - 1, plane, dc, update,
+    packed + byteorder.encode_u32_le(value % 4294967296), cul + magnitude, category);
+}
+
+private fn zeros(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { "\x00" }
+    else { zeros(count / 2) + zeros(count - count / 2) } };
+}
+
+private fn decode(decoder: av1_entropy.Decoder, model: String, shape: Shape, samples: Int, end: Int, dc: Int, update: Bool) -> Block effects {}
+  decreases 4210;
+{
+  return if (end < 0 || end > samples || samples < 1 || samples > 1024) { Block.Invalid }
+  else { match (shape) {
+      Grid(w, h, class, tx, tc, plane, scan) => match (magnitudes(decoder, model, shape, scan, zeros(samples), end - 1, end, update)) {
+        Invalid => Block.Invalid,
+        Ready(levels, next, tables) => signs(next, tables, scan, levels, 0, end, plane, dc, update, "", 0, 0),
+      },
+  } };
+}
+
+fn read(decoder: av1_entropy.Decoder, model: String, transform: Int, kind: Int, end: Int, chroma: Bool, dc: Int, update: Bool) -> Block effects {}
+  decreases 4211;
+{
+  return if (dc < 0 || dc > 2 || text.length(model) != 6236) { Block.Invalid }
+  else { match (av1_scan.geometry(transform, kind)) {
+      Invalid => Block.Invalid,
+      Raster(w, h, class, scan) => decode(decoder, model, Shape.Grid(w, h, class, transform, av1_coeff.transform_context(transform),
+          if (chroma) { 1 } else { 0 }, scan), text.length(scan) / 2, end, dc, update),
+  } };
+}
