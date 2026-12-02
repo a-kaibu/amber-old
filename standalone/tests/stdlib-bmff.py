@@ -2964,6 +2964,118 @@ def local_warp_tests(command):
     expected = request(command, "predict_inter_pixels", b"", variant("Plane", {"bytes": source.hex()}, 64, 64), "Missing",
                        dest, region, motion, tools, variant("Order", 1, 0, 0, 0))
     assert actual == expected and actual["tag"] == "Samples"
+    local_warp_fixture(command)
+
+
+def local_warp_fixture(command):
+    # libaom encoded two 64x64 superblocks per frame at a fixed quantizer.
+    # Entropy updates and in-loop filters are disabled. Golden planes are from dav1d.
+    stem = "av1-video-inter-local-warp"
+    stream = (fixtures / (stem + ".obu")).read_bytes()
+    raw = zlib.decompress((fixtures / (stem + ".z")).read_bytes())
+    w, h = 128, 64
+    ysize = w * h
+    uvsize = ysize // 4
+    stride = ysize + 2 * uvsize
+    assert len(raw) == 5 * stride
+    frames = [(raw[n:n+ysize], raw[n+ysize:n+ysize+uvsize], raw[n+ysize+uvsize:n+stride])
+              for n in range(0, len(raw), stride)]
+    position = 0
+    slots = [0] * 8
+    warped = []
+    tx_heights = (1, 2, 4, 8, 16, 2, 1, 4, 2, 8, 4, 16, 8, 4, 1, 8, 2, 16, 4)
+    while position < len(stream):
+        obu = position
+        kind, _, _, start, position, _ = request(command, "obu", stream, position)["values"]
+        if kind == 1:
+            video, = request(command, "open_video", stream[start:position])["values"]
+            sequence = video["values"][0]["values"][0]
+        if kind not in (3, 6):
+            continue
+        picture, video, _ = ok(request(command, "video_picture", stream, video, obu), "Read")
+        header, coding, _, count, directory = picture["values"]
+        control, geom, prediction, _, layout, quant, indices, _, _ = header["values"]
+        display, frame_tools, frame_refs, _ = control["values"]
+        frame_type = display["values"][0]
+        order = frame_tools["values"][-1]
+        hints = bytes(slots[slot] for slot in binary(indices))
+        refresh = frame_refs["values"][int(frame_type not in (0, 2))]
+        for slot in range(8):
+            if refresh & (1 << slot):
+                slots[slot] = order
+        qindex = quant["values"][0]
+        if frame_type == 0:
+            initial_qindex = qindex
+        if frame_type != 1:
+            continue
+        _, filters, tx, tools, globals, _ = coding["values"]
+        assert qindex == initial_qindex and frame_tools["values"][0] and count == 1
+        assert geom["values"][:2] == [w, h] and filters["values"][0]["values"][:4] == [0, 0, 0, 0]
+        assert not any(binary(filters["values"][1]["values"][2])) and filters["values"][2] == "None"
+        assert not tools["values"][0] and tools["values"][3] and not prediction["values"][3]
+        config, = request(command, "inter_tools_config", hints, sequence, picture)["values"]
+        first, last = struct.unpack("<QQ", binary(directory))
+        bits, _ = av1_range_start(stream[first:last])
+        leaf = request(command, "first_video_tile", stream, directory, layout, 16, False)
+        assert leaf["tag"] == "Block" and leaf["values"][:4] == [0, 0, 16, 16]
+        cursor = leaf["values"][4]
+
+        def pull(cdf):
+            nonlocal cursor
+            value, state, _ = reference_symbol(bits, decoder_state(cursor), [*cdf, 32768, 0], False)
+            cursor = variant("State", cursor["values"][0], *state)
+            return value
+
+        skipped = False
+        grid = motion_scene(32, 16)
+        left_mode = "Missing"
+        left_tx = bytes([16] * 16)
+        contexts = variant("Planes", variant("Strips", "\0"*32, "\0"*16),
+                           variant("Strips", "\0"*16, "\0"*8), variant("Strips", "\0"*16, "\0"*8))
+        for col in (0, 16):
+            if col:
+                # The right superblock starts a new partition tree on the decoded left edge.
+                assert pull((20137, 21547, 23078, 29566, 29837, 30261, 30524, 30892, 31724)) == 0
+            skipped = bool(pull(((31671, 16515)[skipped],)))
+            assert pull((806,)) == 1
+            block = variant("Block", col, 0, 16, 16)
+            precision = "Integer" if frame_tools["values"][2] else "Eighth" if prediction["values"][0] else "Quarter"
+            decoded = request(command, "vector_block", b"", cursor, False, variant("Coded", False), grid, block,
+                              variant("Models", globals, "\0"*7, precision))
+            assert decoded["tag"] == "Decoded"
+            reference, second, _, _, _, _, _, grid = decoded["values"]
+            assert second == 0
+            parsed = request(command, "spatial_inter_tools", b"", decoded, False, config, block, False, False,
+                             variant("Around", "Missing", left_mode))
+            assert parsed["tag"] == "Block"
+            pred, cursor, _, fit = parsed["values"]
+            blend, motion, _, _, left_mode = pred["values"]
+            assert blend == "Single" and motion == ("Warp" if col else "Simple")
+            if col:
+                assert fit["tag"] == "Model"
+                warped.append(order)
+            planes = []
+            for index, ref in enumerate(frames[hints[reference-1]]):
+                chroma = index > 0
+                side = 64 >> chroma
+                result = request(command, "predict_spatial_inter", sample_bytes(ref), w, h, variant("Plane", w, h, 8, chroma, chroma),
+                                 variant("Block", 4*col >> chroma, 0, side, side), decoded, parsed, config)
+                assert result["tag"] == "Samples"
+                planes.append(binary(result["values"][0]))
+            mode_tx, reduced = tx["values"]
+            window = variant("Block", 16, 16, 16, 16, "\x10"*16, {"bytes": left_tx.hex()}, False)
+            result = request(command, "reconstruct_inter_block", planes[0], *({"bytes": p.hex()} for p in planes[1:]),
+                             cursor, contexts, col, 0, window, mode_tx, variant("Frame", 8, qindex, quant, reduced, False, skipped, False),
+                             variant("Color", True, True))
+            assert result["tag"] == "Pixels"
+            pixels, grid_tx, _, cursor, _, _, contexts = result["values"]
+            for index, (plane, ref) in enumerate(zip(pixels["values"], frames[order])):
+                chroma = index > 0
+                width, height, start, side = w >> chroma, h >> chroma, 4*col >> chroma, 64 >> chroma
+                expected = sample_bytes(ref[y*width+x] for y in range(height) for x in range(start, start+side))
+                assert binary(plane) == expected, (order, col, index)
+            left_tx = bytes(tx_heights[t] for t in binary(grid_tx)[15::16])
+    assert warped == [1, 2, 3, 4]
 
 
 def inter_prediction_tests(command):
