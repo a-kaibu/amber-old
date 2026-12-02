@@ -1894,7 +1894,7 @@ def motion_delta(bits, state, precision, update, bank):
     return variant("Coded", *axes), state
 
 
-def video_first_motion_tests(command, name, expected_count, expected_vectors, vectors=False, tails=None):
+def video_first_motion_tests(command, name, expected_count, expected_vectors, vectors=False, tails=None, rebuild=None):
     data = (fixtures / name).read_bytes()
     position = inter_blocks = coded_vectors = 0
     previous_hints = [0] * 8
@@ -1918,7 +1918,7 @@ def video_first_motion_tests(command, name, expected_count, expected_vectors, ve
         header, tail, _, count, directory = picture["values"]
         control, geometry, prediction, _, layout, _, slots, _, _ = header["values"]
         display, frame_tools, frame_refs, _ = control["values"]
-        if tails is not None:
+        if tails is not None or rebuild:
             kind = display["values"][0]
             hints = bytes(previous_hints[slot] for slot in binary(slots))
             refresh = frame_refs["values"][int(kind not in (0, 2))]
@@ -1987,7 +1987,7 @@ def video_first_motion_tests(command, name, expected_count, expected_vectors, ve
         assert motion["tag"] == "Motion", motion
         assert motion["values"][:6] == [first, second, mode, index, d0, d1]
         assert decoder_state(motion["values"][6]) == state and binary(motion["values"][7]["values"][0]) == refs
-        if vectors or tails is not None:
+        if vectors or tails is not None or rebuild:
             mi_cols, mi_rows = (2 * ((n + 7) // 8) for n in geometry["values"][:2])
             scene = motion_scene(mi_cols, mi_rows)
             point = (x, y, width, height)
@@ -2004,7 +2004,7 @@ def video_first_motion_tests(command, name, expected_count, expected_vectors, ve
             assert decoder_state(decoded["values"][5]) == state
             grid = binary(decoded["values"][7]["values"][0]["values"][-1])
             assert struct.unpack_from(">5B4h", grid) == (width, height, first, second, mode, *expected[0], *expected[1])
-            if tails is not None:
+            if tails is not None or rebuild:
                 switching = prediction["values"][1] == 4
                 flags = sequence["values"][-2]["values"]
                 config, = request(command, "inter_tools_config", hints, sequence, picture)["values"]
@@ -2015,7 +2015,10 @@ def video_first_motion_tests(command, name, expected_count, expected_vectors, ve
                 assert config == expected
                 result, after = verify_inter_tools(command, bits, state, decoded, update, config, variant("Block", *point),
                                                    (False, False, False, False), (None, None))
-                tails.append((switching, state, after, result))
+                if tails is not None:
+                    tails.append((switching, state, after, result))
+                if rebuild:
+                    rebuild(command, hints, decoded, result, after, picture, variant("Block", *point), bool(skip), update)
     assert (inter_blocks, coded_vectors) == (expected_count, expected_vectors), (inter_blocks, coded_vectors)
 
 
@@ -2625,6 +2628,80 @@ def inter_tools_tests(command):
     assert sum(switched and after != before for switched, before, after, prediction in observed) == 4
     assert all(prediction["values"][:4] == ["Single", "Simple", 0, 0]
                for switched, before, after, prediction in observed)
+
+
+def inter_luma_tests(command):
+    block = variant("Block", 8, 4, 5, 3, "\x10" * 8, "\x10" * 4, False)
+    grid = bytes((2, 2, 2, 2, 1, 1, 1, 1)) * 4
+    units, = request(command, "inter_tx_units", grid, block, False)["values"]
+    assert binary(units) == bytes((0, 0, 2, 4, 0, 1, 4, 2, 1))
+    large = variant("Block", 32, 32, 32, 32, "\x10" * 32, "\x10" * 32, False)
+    units, = request(command, "inter_tx_units", bytes((4,)) * 1024, large, False)["values"]
+    assert binary(units) == bytes((0, 0, 4, 16, 0, 4, 0, 16, 4, 16, 16, 4))
+    units, = request(command, "inter_tx_units", bytes(32), block, True)["values"]
+    assert binary(units) == bytes(n for y in range(3) for x in range(5) for n in (x, y, 0))
+    units, = request(command, "inter_tx_units", bytes(1024), large, True)["values"]
+    assert binary(units) == bytes(
+        n for cy in (0, 16) for cx in (0, 16)
+        for y in range(cy, cy + 16) for x in range(cx, cx + 16) for n in (x, y, 0)
+    )
+
+    left = sample_bytes(100 + n for n in range(64))
+    right = sample_bytes(200 + n for n in range(64))
+    left_ref = variant("Plane", {"bytes": left.hex()}, 8, 8)
+    right_ref = variant("Plane", {"bytes": right.hex()}, 8, 8)
+    pixels = request(command, "predict_inter_pixels", b"", left_ref, right_ref, variant("Plane", 8, 8, 10, False, False),
+                     variant("Block", 0, 0, 8, 8), motion_pair((0, 0)), variant("Tools", variant("Compound", "Average"),
+                     "Simple", 0, 0, variant("Inter", 1, 5, 0, 0, 0, 1)), variant("Order", 7, 0, 0, 0))
+    assert binary(pixels["values"][0]) == sample_bytes(150 + n for n in range(64))
+
+    # Independent dav1d output from a libaom clip with loop filtering, CDEF,
+    # and restoration disabled. Motion prediction starts from the decoded
+    # reference plane, so this checks prediction plus coefficients together.
+    source = zlib.decompress((fixtures / "av1-video-inter-pixels-y.z").read_bytes())
+    width, height = 128, 96
+    stride = width * height
+    assert len(source) == 5 * stride
+    frames = [source[first:first + stride] for first in range(0, len(source), stride)]
+    cases = []
+
+    def rebuild(command, hints, decoded, tools, after, picture, block, skip, update):
+        header, coding, _, _, _ = picture["values"]
+        control, geom, _, _, _, quant, _, _, _ = header["values"]
+        order = control["values"][1]["values"][-1]
+        _, filters, tx, *_ = coding["values"]
+        assert geom["values"][:2] == [width, height]
+        assert filters["values"][0]["values"][:4] == [0, 0, 0, 0]
+        assert not any(binary(filters["values"][1]["values"][2])) and filters["values"][2] == "None"
+        first, second, _, _, vectors, decoder, _, _ = decoded["values"]
+        assert second == 0 and tools["values"][:2] == ["Single", "Simple"]
+        previous = hints[first - 1]
+        ref = {"bytes": sample_bytes(frames[previous]).hex()}
+        col, row, w, h = block["values"]
+        start_x, start_y, bw, bh = 4 * col, 4 * row, 4 * w, 4 * h
+        region = variant("Block", start_x, start_y, bw, bh)
+        predicted = request(command, "predict_inter_pixels", b"", variant("Plane", ref, width, height), "Missing",
+                            variant("Plane", width, height, 8, False, False), region, vectors, tools, variant("Order", 7, order, previous, 0))
+        assert predicted["tag"] == "Samples"
+        plane = binary(predicted["values"][0])
+        qindex = quant["values"][0]
+        tx_mode, reduced = tx["values"]
+        window = variant("Block", w, h, w, h, "\x10" * w, "\x10" * h, update)
+        result = request(command, "reconstruct_inter_luma", plane, variant("State", decoder["values"][0], *after),
+                         variant("Strips", "\0" * (width // 4), "\0" * (height // 4)), col, row, window, tx_mode,
+                         variant("Frame", 8, qindex, quant, reduced, False, skip, update))
+        assert result["tag"] == "Pixels", result
+        pixels, transforms, kinds, next_decoder, _, _, _ = result["values"]
+        expected = sample_bytes(frames[order][y * width + x]
+                                for y in range(start_y, start_y + bh) for x in range(start_x, start_x + bw))
+        assert binary(pixels) == expected, (order, (bw, bh), skip, binary(transforms).hex(), binary(kinds).hex())
+        assert (binary(pixels) == plane) == skip
+        if skip:
+            assert decoder_state(next_decoder) == after
+        cases.append((order, skip))
+
+    video_first_motion_tests(command, "av1-video-inter-pixels.obu", 4, 4, rebuild=rebuild)
+    assert cases == [(1, False), (2, True), (3, True), (4, True)]
 
 
 def inter_prediction_tests(command):
@@ -3314,7 +3391,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_frame","av1_inter_prediction","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_frame","av1_inter_pixels","av1_inter_reconstruct","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -3703,6 +3780,31 @@ fn inter_tools(data: String, decoded: av1_inter_vectors.Block, update: Bool, fra
   return av1_inter_tail.read(decoded, av1_inter_tail.defaults(), update, frame, block, features, edges);
 }
 
+fn predict_inter_pixels(data: String, left: av1_inter_pixels.Reference, right: av1_inter_pixels.Reference, current: av1_inter_pixels.Destination,
+  region: av1_inter_pixels.Region, vectors: av1_mv_candidates.Pair, prediction: av1_inter_tail.Prediction,
+  distance: av1_inter_pixels.Distance) -> av1_inter_pixels.ResultPixels effects {}
+  decreases 34066;
+{
+  return av1_inter_pixels.predict(left, right, current, region, vectors, prediction, distance);
+}
+
+fn inter_tx_units(data: String, window: av1_inter_tx.Window, lossless: Bool) -> av1_inter_tx.Units effects {}
+  decreases 2751;
+{
+  return av1_inter_tx.units(data, window, lossless);
+}
+
+fn reconstruct_inter_luma(data: String, decoder: av1_entropy.Decoder, context: av1_coeff_context.Context, col: Int, row: Int,
+  window: av1_inter_tx.Window, mode: Int, frame: av1_inter_reconstruct.Settings) -> av1_inter_reconstruct.ResultLuma effects {}
+  decreases 16388;
+{
+  return match (frame) {
+    Frame(depth, qindex, quant, reduced, lossless, skip, update) =>
+    av1_inter_reconstruct.luma(decoder, av1_inter_tx.defaults(), av1_coeff_stream.video_defaults(qindex), context, data,
+      col, row, window, mode, frame),
+  };
+}
+
 fn inter_prediction(data: String, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int,
   dx: Int, dy: Int, hf: Int, vf: Int, depth: Int, compound: Bool) -> Option<String> effects {} {
   return av1_inter_prediction.predict(data, width, height, av1_inter_prediction.Block.At(x, y, w, h, dx, dy, hf, vf, depth, compound));
@@ -3804,6 +3906,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         spatial_motion_tests(command)
         temporal_motion_tests(command)
         inter_tools_tests(command)
+        inter_luma_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

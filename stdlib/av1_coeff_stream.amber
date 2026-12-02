@@ -1,7 +1,7 @@
 module av1_coeff_stream layer stdlib;
 
 enum Models { Tables(String, String, String, String) }
-enum Syntax { Luma(Int, Int, Bool), Chroma(Int) }
+enum Syntax { Luma(Int, Int, Bool), InterLuma(Bool), Chroma(Int) }
 enum Header { Read(Int, Int, av1_entropy.Decoder, String, String, String), Invalid }
 enum Step { Decoded(Int, Int, String, av1_entropy.Decoder, Models, av1_coeff_context.Context), Invalid }
 
@@ -11,11 +11,20 @@ fn defaults(base: Int) -> Models effects {}
   return Models.Tables(av1_coeff.defaults(base), av1_residual.transform_defaults(), av1_residual.end_defaults(base), av1_levels.defaults(base));
 }
 
+fn video_defaults(base: Int) -> Models effects {}
+  decreases 424;
+{
+  return match (defaults(base)) {
+    Tables(skip, intra, ends, levels) => Models.Tables(skip, intra + av1_inter_type.defaults(), ends, levels),
+  };
+}
+
 private fn is_chroma(syntax: Syntax) -> Bool effects {}
   decreases 0;
 {
   return match (syntax) {
     Luma(mode, filter, reduced) => false,
+    InterLuma(reduced) => false,
     Chroma(kind) => true,
   };
 }
@@ -30,22 +39,44 @@ private fn end_position(decoder: av1_entropy.Decoder, transform: Int, kind: Int,
   };
 }
 
+private fn intra_end(decoder: av1_entropy.Decoder, transform: Int, qindex: Int, mode: Int, filter: Int, reduced: Bool,
+  skip_model: String, types: String, end_model: String, update: Bool) -> Header effects {}
+  decreases 78;
+{
+  let combined = text.length(types) == 1002;
+  return match (av1_residual.intra_type(decoder, if (combined) { text.slice(types, 0, 884) } else { types },
+      transform, mode, filter, qindex, reduced, update)) {
+    Invalid => Header.Invalid,
+    Value(kind, next, changed) => end_position(next, transform, kind, skip_model,
+      if (combined) { changed + text.slice(types, 884, 1002) } else { changed }, end_model, false, update),
+  };
+}
+
+private fn inter_end(decoder: av1_entropy.Decoder, transform: Int, qindex: Int, reduced: Bool,
+  skip_model: String, types: String, end_model: String, update: Bool) -> Header effects {}
+  decreases 78;
+{
+  return if (text.length(types) != 1002) { Header.Invalid }
+  else { match (av1_inter_type.read(decoder, text.slice(types, 884, 1002), update, transform, qindex, reduced)) {
+      Invalid => Header.Invalid,
+      Read(kind, next, changed) => end_position(next, transform, kind, skip_model, text.slice(types, 0, 884) + changed, end_model, false, update),
+  } };
+}
+
 private fn nonzero(decoder: av1_entropy.Decoder, transform: Int, qindex: Int, syntax: Syntax,
   skip_model: String, type_model: String, end_model: String, update: Bool) -> Header effects {}
-  decreases 78;
+  decreases 79;
 {
   return match (syntax) {
     Chroma(kind) => end_position(decoder, transform, kind, skip_model, type_model, end_model, true, update),
-    Luma(mode, filter, reduced) => match (av1_residual.intra_type(decoder, type_model, transform, mode, filter, qindex, reduced, update)) {
-      Invalid => Header.Invalid,
-      Value(kind, next, types) => end_position(next, transform, kind, skip_model, types, end_model, false, update),
-    },
+    Luma(mode, filter, reduced) => intra_end(decoder, transform, qindex, mode, filter, reduced, skip_model, type_model, end_model, update),
+    InterLuma(reduced) => inter_end(decoder, transform, qindex, reduced, skip_model, type_model, end_model, update),
   };
 }
 
 private fn header(decoder: av1_entropy.Decoder, transform: Int, qindex: Int, syntax: Syntax, skip: Bool, skip_context: Int,
   skip_model: String, type_model: String, end_model: String, update: Bool) -> Header effects {}
-  decreases 79;
+  decreases 80;
 {
   return if (skip) { Header.Read(0, 0, decoder, skip_model, type_model, end_model) }
   else { match (av1_coeff.all_zero(decoder, skip_model, transform, skip_context, update)) {

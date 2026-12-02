@@ -1,0 +1,101 @@
+module av1_inter_pixels layer stdlib;
+
+enum Reference { Plane(String, Int, Int), Missing }
+enum Destination { Plane(Int, Int, Int, Bool, Bool) }
+enum Region { Block(Int, Int, Int, Int) }
+enum Distance { Order(Int, Int, Int, Int) }
+enum ResultPixels { Samples(String), Unsupported, Invalid }
+
+private fn convolve(data: String, width: Int, height: Int, w: Int, h: Int, columns: av1_inter_prediction.Sampling,
+  rows: av1_inter_prediction.Sampling, vertical: Int, horizontal: Int, depth: Int, compound: Bool) -> Option<String> effects {}
+  decreases 34062;
+{
+  return match (columns) {
+    Grid(x, dx) => match (rows) {
+      Grid(y, dy) => av1_inter_prediction.predict(data, width, height,
+        av1_inter_prediction.Block.At(x, y, w, h, dx, dy, horizontal, vertical, depth, compound)),
+    },
+  };
+}
+
+private fn source(reference: Reference, current: Destination, region: Region, mv: av1_mv_candidates.Vector,
+  vertical: Int, horizontal: Int, compound: Bool) -> Option<String> effects {}
+  decreases 34063;
+{
+  return match (reference) {
+    Missing => Option::<String>.None,
+    Plane(data, rw, rh) => match (current) {
+      Plane(cw, ch, depth, sx, sy) => match (region) {
+        Block(x, y, w, h) => match (mv) {
+          At(row, col) => match (av1_inter_prediction.scale(av1_inter_prediction.Axis.Motion(cw, rw, x, col, sx))) {
+            None => Option::<String>.None,
+            Some(columns) => match (av1_inter_prediction.scale(av1_inter_prediction.Axis.Motion(ch, rh, y, row, sy))) {
+              None => Option::<String>.None,
+              Some(rows) => convolve(data, if (sx) { (rw + 1) / 2 } else { rw }, if (sy) { (rh + 1) / 2 } else { rh },
+                w, h, columns, rows, vertical, horizontal, depth, compound),
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn clipped(first: String, blend: av1_inter_prediction.Blend, current: Destination) -> ResultPixels effects {}
+  decreases 16390;
+{
+  return match (current) {
+    Plane(cw, ch, depth, sx, sy) => match (av1_inter_prediction.pixels(first, depth, blend)) {
+      None => ResultPixels.Invalid,
+      Some(data) => ResultPixels.Samples(data),
+    },
+  };
+}
+
+private fn combined(first: String, second: Option<String>, mixture: av1_compound_prediction.Blend,
+  current: Destination, distance: Distance) -> ResultPixels effects {}
+  decreases 16391;
+{
+  return match (second) {
+    None => ResultPixels.Invalid,
+    Some(data) => match (mixture) {
+      Average => clipped(first, av1_inter_prediction.Blend.Average(data), current),
+      Distance => match (distance) {
+        Order(bits, order, forward, backward) =>
+        clipped(first, av1_inter_prediction.Blend.Distance(data, bits, order, forward, backward), current),
+      },
+      Wedge(index, sign) => ResultPixels.Unsupported,
+      Difference(inverted) => ResultPixels.Unsupported,
+    },
+  };
+}
+
+private fn compound(first: Option<String>, right: Reference, current: Destination, region: Region, mv: av1_mv_candidates.Vector,
+  vertical: Int, horizontal: Int, mixture: av1_compound_prediction.Blend, distance: Distance) -> ResultPixels effects {}
+  decreases 34064;
+{
+  return match (first) {
+    None => ResultPixels.Invalid,
+    Some(data) => combined(data, source(right, current, region, mv, vertical, horizontal, true), mixture, current, distance),
+  };
+}
+
+fn predict(left: Reference, right: Reference, current: Destination, region: Region, vectors: av1_mv_candidates.Pair,
+  prediction: av1_inter_tail.Prediction, distance: Distance) -> ResultPixels effects {}
+  decreases 34065;
+{
+  return match (prediction) {
+    Tools(blend, motion, vertical, horizontal, neighbor) => if (motion != av1_motion_mode.Mode.Simple) { ResultPixels.Unsupported }
+    else { match (vectors) {
+        Motion(a, b) => match (blend) {
+          Single => match (source(left, current, region, a, vertical, horizontal, false)) {
+            None => ResultPixels.Invalid,
+            Some(data) => clipped(data, av1_inter_prediction.Blend.Single, current),
+          },
+          Compound(mixture) => compound(source(left, current, region, a, vertical, horizontal, true),
+            right, current, region, b, vertical, horizontal, mixture, distance),
+          InterIntra(mode, mask) => ResultPixels.Unsupported,
+        },
+    } },
+  };
+}

@@ -505,8 +505,17 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_partition_context") {
         names.insert("av1_blocks");
     }
+    if names.contains("av1_inter_reconstruct") {
+        names.insert("av1_coeff_stream");
+        names.insert("av1_dequant");
+        names.insert("av1_inter_tx");
+        names.insert("av1_inverse");
+        names.insert("av1_pixel_plane");
+        names.insert("av1_reconstruct");
+    }
     if names.contains("av1_coeff_stream") {
         names.insert("av1_coeff_context");
+        names.insert("av1_inter_type");
         names.insert("av1_levels");
         names.insert("av1_residual");
         names.insert("av1_transform");
@@ -541,6 +550,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_tile_group");
         names.insert("av1_tiles");
         names.insert("byteorder");
+    }
+    if names.contains("av1_inter_pixels") {
+        names.insert("av1_inter_prediction");
+        names.insert("av1_inter_tail");
+    }
+    if names.contains("av1_inter_tx") || names.contains("av1_inter_type") {
+        names.insert("av1_transform");
+        names.insert("bytes");
     }
     if names.contains("av1_inter_frame") {
         names.insert("av1_inter_tail");
@@ -1263,7 +1280,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_inter_frame" => Ok(include_bytes!("../../stdlib/av1_inter_frame.amber").as_slice()),
             "av1_inter_mode" => Ok(include_bytes!("../../stdlib/av1_inter_mode.amber").as_slice()),
             "av1_inter_motion" => Ok(include_bytes!("../../stdlib/av1_inter_motion.amber").as_slice()),
+            "av1_inter_pixels" => Ok(include_bytes!("../../stdlib/av1_inter_pixels.amber").as_slice()),
+            "av1_inter_reconstruct" => Ok(include_bytes!("../../stdlib/av1_inter_reconstruct.amber").as_slice()),
             "av1_inter_tail" => Ok(include_bytes!("../../stdlib/av1_inter_tail.amber").as_slice()),
+            "av1_inter_tx" => Ok(include_bytes!("../../stdlib/av1_inter_tx.amber").as_slice()),
+            "av1_inter_type" => Ok(include_bytes!("../../stdlib/av1_inter_type.amber").as_slice()),
             "av1_inter_vectors" => Ok(include_bytes!("../../stdlib/av1_inter_vectors.amber").as_slice()),
             "av1_interintra" => Ok(include_bytes!("../../stdlib/av1_interintra.amber").as_slice()),
             "av1_interp_filter" => Ok(include_bytes!("../../stdlib/av1_interp_filter.amber").as_slice()),

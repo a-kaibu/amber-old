@@ -93,6 +93,15 @@ private fn marked(source: String, first: Int, count: Int, packed: String) -> Str
         + bytes.from_byte(text.byte(source, first)) + bytes.from_byte(text.byte(source, first + 1) + 128)) } };
 }
 
+fn load(width: Int, height: Int, pixels: String, limit: Int) -> Plane effects {}
+  decreases limit + 1;
+  requires limit >= 0;
+{
+  let count = area(width, height);
+  return if (width < 1 || height < 1 || count < 1 || count > limit || text.length(pixels) != 2 * count) { Plane.Invalid }
+  else { written(width, height, marked(pixels, 0, count, "")) };
+}
+
 private fn replace(data: String, first: Int, count: Int, packed: String) -> String effects {}
   decreases 0;
 {

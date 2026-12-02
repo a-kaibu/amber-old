@@ -553,6 +553,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `av1_inter_frame.configuration` は、シーケンスとフレームのヘッダーから、動きベクトル確定後に必要な予測設定を組み立てます。`av1_inter_tail.read` はブロックと周辺の情報を受け取り、イントラ予測との合成、動きモード、複合予測のマスク、垂直・水平の補間フィルターをビットストリーム順に読みます。返された復号器は変換サイズの構文を読む位置にあり、確率テーブルと周辺用の設定は後続ブロックで再利用できます。 [AV1 インターブロックのモード情報](https://aomediacodec.github.io/av1-spec/#inter-block-mode-info-syntax)
 
+`av1_inter_pixels.predict` は参照プレーン、動きベクトル、補間設定から、単一参照または平均・距離加重の複合予測画素を生成します。`av1_inter_reconstruct.luma` は予測画素と復号器を受け取り、変換サイズと変換種別を読み、係数の逆量子化と逆変換を経て輝度ブロックを再構成します。出力は符号なし16ビット LE の画素列と、後続ブロックが使う復号器、変換グリッド、確率テーブル、係数コンテキストです。 [AV1 の再構成と逆量子化](https://aomediacodec.github.io/av1-spec/#reconstruction-and-dequantization)
+
 `stdlib` に `avif_pixels` を指定すると、`decode_lossless(data, pixel_limit)` が可逆 AVIF のプライマリ画像を `Pixels(width, height, depth, mono, subx, suby, Samples(y, u, v))` として返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 に対応します。各プレーンは行優先の符号なし16ビットリトルエンディアンです。`subx`・`suby` が真の軸ではクロマの寸法を半分に切り上げます。モノクロ画像の `u`・`v` は空です。`pixel_limit` は画像の幅と高さの積に適用し、超過時は `OutputLimit` を返します。
 
 複数タイルのキーフレームを扱います。セグメンテーション、超解像、フィルムグレイン、パレット、イントラブロックコピーを含む入力や、非可逆画像は `Unsupported` を返します。`decode_lossless_mono` は従来どおりモノクロ画像を `Pixels(width, height, depth, samples)` で返します。AV1 の OBU 列は `av1_lossless.decode(data, pixel_limit)` または `av1_lossless_mono.decode(data, pixel_limit)` で直接扱えます。 [AVIF ファイル形式](https://aomediacodec.github.io/av1-avif/) [AV1 タイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)

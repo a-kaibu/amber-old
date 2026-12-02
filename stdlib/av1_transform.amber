@@ -53,6 +53,24 @@ fn size(id: Int) -> Size effects {}
   else { Size.Dimensions(id, text.byte(pairs, 2 * id), text.byte(pairs, 2 * id + 1)) };
 }
 
+private fn find_size(width: Int, height: Int, index: Int) -> Size effects {}
+  decreases 19 - index;
+  requires 0 <= index && index <= 19;
+{
+  return if (index == 19) { Size.Invalid }
+  else { match (size(index)) {
+      Invalid => Size.Invalid,
+      Dimensions(id, w, h) => if (w == width && h == height) { Size.Dimensions(id, w, h) }
+      else { find_size(width, height, index + 1) },
+  } };
+}
+
+fn find(width: Int, height: Int) -> Size effects {}
+  decreases 20;
+{
+  return find_size(width, height, 0);
+}
+
 fn maximum(index: Int) -> Size effects {}
   decreases 1;
 {
