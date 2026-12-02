@@ -1,0 +1,114 @@
+module av1_filter_intra layer stdlib;
+
+private fn area(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn above_value(image: String, w: Int, row: Int, col: Int, above: av1_intra_edges.Edge, left: av1_intra_edges.Edge) -> Int effects {}
+  decreases 3;
+{
+  return if (row == 0) { av1_intra_edges.get(above, col) }
+  else { if (col < 0) { av1_intra_edges.get(left, row - 1) }
+    else { av1_intra_edges.sample(image, area(row - 1, w) + col) } };
+}
+
+private fn left_value(image: String, w: Int, row: Int, col: Int, left: av1_intra_edges.Edge) -> Int effects {}
+  decreases 3;
+{
+  return if (col == 0) { av1_intra_edges.get(left, row) }
+  else { av1_intra_edges.sample(image, area(row, w) + col - 1) };
+}
+
+private fn tap(data: String, first: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (first < 0 || first >= text.length(data)) { 0 }
+  else { signed(text.byte(data, first)) };
+}
+
+private fn signed(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value >= 128) { value - 256 } else { value };
+}
+
+private fn kernel(data: String, offset: Int, neighbors: String, index: Int, remaining: Int) -> Int effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { 0 }
+  else { tap(data, offset + index) * av1_intra_edges.sample(neighbors, index)
+    + kernel(data, offset, neighbors, index + 1, remaining - 1) };
+}
+
+private fn output(value: Int, limit: Int) -> String effects {}
+  decreases 1;
+{
+  let rounded = (value + 8) / 16;
+  return av1_intra_edges.word(if (rounded < 0) { 0 } else { if (rounded > limit) { limit } else { rounded } });
+}
+
+private fn pixels(taps: String, offset: Int, neighbors: String, remaining: Int, limit: Int, packed: String) -> String effects {}
+  decreases remaining + 9;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { packed }
+  else { pixels(taps, offset + 7, neighbors, remaining - 1, limit, packed + output(kernel(taps, offset, neighbors, 0, 7), limit)) };
+}
+
+private fn write(image: String, first: Int, second: Int, top: String, bottom: String) -> String effects {}
+  decreases 0;
+{
+  return if (first < 0 || second < first + 8 || second + 8 > text.length(image)) { "" }
+  else { text.slice(image, 0, first) + top + text.slice(image, first + 8, second) + bottom
+    + text.slice(image, second + 8, text.length(image)) };
+}
+
+private fn stamp(image: String, offset: Int, w: Int, pattern: String, taps: String, first: Int, limit: Int) -> String effects {}
+  decreases 15;
+{
+  return write(image, offset, offset + 2 * w,
+    pixels(taps, first, pattern, 4, limit, ""), pixels(taps, first + 28, pattern, 4, limit, ""));
+}
+
+private fn group(image: String, w: Int, row: Int, col: Int, above: av1_intra_edges.Edge, left: av1_intra_edges.Edge,
+  taps: String, first: Int, limit: Int) -> String effects {}
+  decreases 16;
+{
+  let neighbors = av1_intra_edges.word(above_value(image, w, row, col - 1, above, left))
+  + av1_intra_edges.word(above_value(image, w, row, col, above, left))
+  + av1_intra_edges.word(above_value(image, w, row, col + 1, above, left))
+  + av1_intra_edges.word(above_value(image, w, row, col + 2, above, left))
+  + av1_intra_edges.word(above_value(image, w, row, col + 3, above, left))
+  + av1_intra_edges.word(left_value(image, w, row, col, left))
+  + av1_intra_edges.word(left_value(image, w, row + 1, col, left));
+  return stamp(image, 2 * (area(row, w) + col), w, neighbors, taps, first, limit);
+}
+
+private fn advance(image: String, w: Int, columns: Int, index: Int, remaining: Int, above: av1_intra_edges.Edge,
+  left: av1_intra_edges.Edge, taps: String, first: Int, limit: Int) -> String effects {}
+  decreases remaining + 17;
+  requires remaining >= 0 && columns > 0;
+{
+  return if (remaining == 0 || text.length(image) == 0) { image }
+  else { advance(group(image, w, 2 * (index / columns), 4 * (index % columns), above, left, taps, first, limit),
+      w, columns, index + 1, remaining - 1, above, left, taps, first, limit) };
+}
+
+private fn zeros(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { "\x00\x00" }
+    else { zeros(count / 2) + zeros(count - count / 2) } };
+}
+
+fn predict(w: Int, h: Int, above: av1_intra_edges.Edge, left: av1_intra_edges.Edge, mode: Int, limit: Int) -> String effects {}
+  decreases 1030;
+{
+  let count = area(w, h);
+  return if (mode < 0 || mode >= 5 || w < 4 || w > 32 || w % 4 != 0 || h < 4 || h > 32 || h % 2 != 0 || count < 8 || count > 1024) { "" }
+  else { advance(zeros(count), w, w / 4, 0, count / 8, above, left, av1_intra_predict_tables.taps(), 56 * mode, limit) };
+}

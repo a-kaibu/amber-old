@@ -442,9 +442,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_blocks");
         names.insert("av1_dequant");
         names.insert("av1_intra");
+        names.insert("av1_intra_predict");
         names.insert("av1_inverse");
         names.insert("av1_levels");
         names.insert("av1_picture");
+        names.insert("av1_reconstruct");
         names.insert("av1_residual");
     }
     if names.contains("av1_picture") {
@@ -477,6 +479,22 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_intra") {
         names.insert("av1_entropy");
         names.insert("av1_intra_tables");
+    }
+    if names.contains("av1_intra_predict") {
+        names.insert("av1_filter_intra");
+        names.insert("av1_intra_edges");
+        names.insert("av1_intra_predict_tables");
+        names.insert("byteorder");
+    }
+    if names.contains("av1_filter_intra") {
+        names.insert("av1_intra_edges");
+        names.insert("av1_intra_predict_tables");
+    }
+    if names.contains("av1_cfl") {
+        names.insert("av1_intra_edges");
+    }
+    if names.contains("av1_intra_edges") {
+        names.insert("bytes");
     }
     if names.contains("av1_partition") {
         names.insert("av1_entropy");
@@ -746,6 +764,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "avi_headers" => Ok(include_bytes!("../../stdlib/avi_headers.amber").as_slice()),
             "avi_writer" => Ok(include_bytes!("../../stdlib/avi_writer.amber").as_slice()),
             "av1_bits" => Ok(include_bytes!("../../stdlib/av1_bits.amber").as_slice()),
+            "av1_cfl" => Ok(include_bytes!("../../stdlib/av1_cfl.amber").as_slice()),
             "av1_blocks" => Ok(include_bytes!("../../stdlib/av1_blocks.amber").as_slice()),
             "av1_coeff" => Ok(include_bytes!("../../stdlib/av1_coeff.amber").as_slice()),
             "av1_coeff_tables" => Ok(include_bytes!("../../stdlib/av1_coeff_tables.amber").as_slice()),
@@ -753,10 +772,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_dequant" => Ok(include_bytes!("../../stdlib/av1_dequant.amber").as_slice()),
             "av1_dequant_tables" => Ok(include_bytes!("../../stdlib/av1_dequant_tables.amber").as_slice()),
             "av1_entropy" => Ok(include_bytes!("../../stdlib/av1_entropy.amber").as_slice()),
+            "av1_filter_intra" => Ok(include_bytes!("../../stdlib/av1_filter_intra.amber").as_slice()),
             "av1_filters" => Ok(include_bytes!("../../stdlib/av1_filters.amber").as_slice()),
             "av1_frame" => Ok(include_bytes!("../../stdlib/av1_frame.amber").as_slice()),
             "av1_grain" => Ok(include_bytes!("../../stdlib/av1_grain.amber").as_slice()),
             "av1_intra" => Ok(include_bytes!("../../stdlib/av1_intra.amber").as_slice()),
+            "av1_intra_edges" => Ok(include_bytes!("../../stdlib/av1_intra_edges.amber").as_slice()),
+            "av1_intra_predict" => Ok(include_bytes!("../../stdlib/av1_intra_predict.amber").as_slice()),
+            "av1_intra_predict_tables" => Ok(include_bytes!("../../stdlib/av1_intra_predict_tables.amber").as_slice()),
             "av1_intra_tables" => Ok(include_bytes!("../../stdlib/av1_intra_tables.amber").as_slice()),
             "av1_inverse" => Ok(include_bytes!("../../stdlib/av1_inverse.amber").as_slice()),
             "av1_inverse_axis" => Ok(include_bytes!("../../stdlib/av1_inverse_axis.amber").as_slice()),

@@ -1,0 +1,131 @@
+module av1_intra_edges layer stdlib;
+
+enum Edge { Line(String, Int) }
+
+fn word(value: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(value % 256) + bytes.from_byte(value / 256 % 256);
+}
+
+private fn clip(value: Int, low: Int, high: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < low) { low } else { if (value > high) { high } else { value } };
+}
+
+fn sample(raw: String, index: Int) -> Int effects {}
+  decreases 1;
+{
+  let first = 2 * clip(index, 0, text.length(raw) / 2 - 1);
+  return if (first < 0 || first + 2 > text.length(raw)) { 0 } else { text.byte(raw, first) + 256 * text.byte(raw, first + 1) };
+}
+
+fn get(edge: Edge, index: Int) -> Int effects {}
+  decreases 2;
+{
+  return match (edge) { Line(data, scale) => sample(data, index + scale), };
+}
+
+fn scale(edge: Edge) -> Int effects {}
+  decreases 0;
+{
+  return match (edge) { Line(data, step) => step, };
+}
+
+private fn fill(raw: String, start: Int, count: Int, fallback: Int, packed: String) -> String effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  return if (count == 0) { packed }
+  else { fill(raw, start + 1, count - 1, fallback,
+      packed + word(if (text.length(raw) == 0) { fallback } else { sample(raw, start) })) };
+}
+
+fn prepare(raw: String, count: Int, fallback: Int, corner: Int) -> Edge effects {}
+  decreases 132;
+{
+  return Edge.Line(if (count < 0 || count > 128) { "" } else { fill(raw, 0, count, fallback, word(corner)) }, 1);
+}
+
+fn strength(size: Int, smooth: Bool, delta: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (smooth) {
+    if (size <= 8) { if (delta >= 64) { 2 } else { if (delta >= 40) { 1 } else { 0 } } }
+    else { if (size <= 16) { if (delta >= 48) { 2 } else { if (delta >= 20) { 1 } else { 0 } } }
+      else { if (size <= 24 && delta < 4) { 0 } else { 3 } } }
+  } else {
+    if (size <= 8) { if (delta >= 56) { 1 } else { 0 } }
+    else { if (size <= 16) { if (delta >= 40) { 1 } else { 0 } }
+      else { if (size <= 24) { if (delta >= 32) { 3 } else { if (delta >= 16) { 2 } else { if (delta >= 8) { 1 } else { 0 } } } }
+        else { if (size <= 32) { if (delta >= 32) { 3 } else { if (delta >= 4) { 2 } else { 1 } } } else { 3 } } } }
+  };
+}
+
+private fn tap(data: String, index: Int, last: Int) -> Int effects {}
+  decreases 2;
+{
+  return sample(data, clip(index, 0, last));
+}
+
+private fn kernel(data: String, index: Int, last: Int, kind: Int) -> Int effects {}
+  decreases 3;
+{
+  let left = tap(data, index - 1, last);
+  let middle = tap(data, index, last);
+  let right = tap(data, index + 1, last);
+  return (8 + (if (kind == 1) { 4 * (left + right) + 8 * middle }
+      else { if (kind == 2) { 5 * (left + right) + 6 * middle }
+        else { 2 * (tap(data, index - 2, last) + tap(data, index + 2, last)) + 4 * (left + middle + right) } })) / 16;
+}
+
+private fn filtered(data: String, index: Int, count: Int, last: Int, kind: Int, packed: String) -> String effects {}
+  decreases count + 4;
+  requires count >= 0;
+{
+  return if (count == 0) { packed }
+  else { filtered(data, index + 1, count - 1, last, kind, packed + word(kernel(data, index, last, kind))) };
+}
+
+fn filter(edge: Edge, count: Int, kind: Int) -> Edge effects {}
+  decreases 134;
+{
+  return match (edge) {
+    Line(data, scale) => if (kind < 1 || kind > 3 || scale != 1 || count < 1 || count > 128 || 2 * count + 2 > text.length(data)) { edge }
+    else { Edge.Line(filtered(data, 1, count, count, kind, text.slice(data, 0, 2))
+        + text.slice(data, 2 * count + 2, text.length(data)), 1) },
+  };
+}
+
+private fn halfway(data: String, index: Int, last: Int, limit: Int) -> Int effects {}
+  decreases 3;
+{
+  let value = -tap(data, index - 2, last) + 9 * tap(data, index - 1, last)
+  + 9 * tap(data, index, last) - tap(data, index + 1, last);
+  return clip((value + 8) / 16, 0, limit);
+}
+
+private fn upscale(data: String, index: Int, remaining: Int, last: Int, limit: Int, packed: String) -> String effects {}
+  decreases remaining + 4;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { packed }
+  else { upscale(data, index + 1, remaining - 1, last, limit,
+      packed + word(halfway(data, index, last, limit)) + word(tap(data, index, last))) };
+}
+
+fn upsample(edge: Edge, count: Int, limit: Int) -> Edge effects {}
+  decreases 134;
+{
+  return match (edge) {
+    Line(data, scale) => if (scale != 1 || count < 1 || count > 128 || 2 * count + 2 > text.length(data)) { edge }
+    else { Edge.Line(upscale(data, 1, count, count, limit, text.slice(data, 0, 2)), 2) },
+  };
+}
+
+fn use_upsample(size: Int, smooth: Bool, delta: Int) -> Bool effects {}
+  decreases 0;
+{
+  return delta > 0 && delta < 40 && size <= (if (smooth) { 8 } else { 16 });
+}

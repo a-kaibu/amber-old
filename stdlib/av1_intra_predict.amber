@@ -1,0 +1,243 @@
+module av1_intra_predict layer stdlib;
+
+enum Block { Prediction(Int, Int, String), Invalid }
+enum Plan { Constant(Int), Direction(Int, Int, Int, av1_intra_edges.Edge, av1_intra_edges.Edge),
+  Smooth(Int, Int, Int, String, av1_intra_edges.Edge, av1_intra_edges.Edge), Paeth(av1_intra_edges.Edge, av1_intra_edges.Edge) }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn absolute(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { -value } else { value };
+}
+
+private fn min(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn valid_size(value: Int) -> Bool effects {}
+  decreases 0;
+{
+  return value == 4 || value == 8 || value == 16 || value == 32 || value == 64;
+}
+
+private fn validate(data: String, index: Int, remaining: Int, limit: Int) -> Bool effects {}
+  decreases remaining + 1;
+  requires index >= 0 && remaining >= 0;
+{
+  return if (remaining == 0) { true }
+  else { if (2 * index + 2 > text.length(data)) { false }
+    else { text.byte(data, 2 * index) + 256 * text.byte(data, 2 * index + 1) <= limit
+      && validate(data, index + 1, remaining - 1, limit) } };
+}
+
+private fn sum(edge: av1_intra_edges.Edge, index: Int, remaining: Int) -> Int effects {}
+  decreases remaining + 2;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { 0 }
+  else { av1_intra_edges.get(edge, index) + sum(edge, index + 1, remaining - 1) };
+}
+
+private fn dc_mean(above: av1_intra_edges.Edge, left: av1_intra_edges.Edge, na: Int, nl: Int, middle: Int) -> Int effects {}
+  decreases 68;
+{
+  let count = na + nl;
+  return if (na < 0 || na > 64 || nl < 0 || nl > 64 || count < 1) { middle }
+  else { (sum(above, 0, na) + sum(left, 0, nl) + count / 2) / count };
+}
+
+private fn smooth_weight(table: String, size: Int, index: Int) -> Int effects {}
+  decreases 0;
+{
+  let offset = size - 4 + index;
+  return if (offset < 0 || offset >= text.length(table)) { 0 } else { text.byte(table, offset) };
+}
+
+private fn smooth_sample(mode: Int, top: Int, left: Int, bottom: Int, right: Int, wx: Int, wy: Int) -> Int effects {}
+  decreases 0;
+{
+  let vertical = wy * top + (256 - wy) * bottom;
+  let horizontal = wx * left + (256 - wx) * right;
+  return if (mode == 10) { (vertical + 128) / 256 }
+  else { if (mode == 11) { (horizontal + 128) / 256 } else { (vertical + horizontal + 256) / 512 } };
+}
+
+private fn paeth_sample(top: Int, left: Int, corner: Int) -> Int effects {}
+  decreases 1;
+{
+  let base = top + left - corner;
+  let l = absolute(base - left);
+  let t = absolute(base - top);
+  let c = absolute(base - corner);
+  return if (l <= t && l <= c) { left } else { if (t <= c) { top } else { corner } };
+}
+
+private fn interp(edge: av1_intra_edges.Edge, phase: Int) -> Int effects {}
+  decreases 3;
+{
+  let pos = product(phase, av1_intra_edges.scale(edge));
+  let first = pos / 64;
+  let fraction = pos / 2 % 32;
+  return (16 + (32 - fraction) * av1_intra_edges.get(edge, first) + fraction * av1_intra_edges.get(edge, first + 1)) / 32;
+}
+
+private fn directional(angle: Int, dx: Int, dy: Int, above: av1_intra_edges.Edge, left: av1_intra_edges.Edge, row: Int, col: Int) -> Int effects {}
+  decreases 4;
+{
+  let phase = 64 * col - product(row + 1, dx);
+  return if (angle == 90) { av1_intra_edges.get(above, col) }
+  else { if (angle == 180) { av1_intra_edges.get(left, row) }
+    else { if (angle < 90) { interp(above, 64 * col + product(row + 1, dx)) }
+      else { if (angle > 180) { interp(left, 64 * row + product(col + 1, dy)) }
+        else { if (phase >= -64) { interp(above, phase) } else { interp(left, 64 * row - product(col + 1, dy)) } } } } };
+}
+
+private fn predict_sample(plan: Plan, row: Int, col: Int) -> Int effects {}
+  decreases 5;
+{
+  return match (plan) {
+    Constant(value) => value,
+    Direction(angle, dx, dy, above, left) => directional(angle, dx, dy, above, left, row, col),
+    Smooth(mode, w, h, table, above, left) => smooth_sample(mode, av1_intra_edges.get(above, col), av1_intra_edges.get(left, row),
+      av1_intra_edges.get(left, h - 1), av1_intra_edges.get(above, w - 1), smooth_weight(table, w, col), smooth_weight(table, h, row)),
+    Paeth(above, left) => paeth_sample(av1_intra_edges.get(above, col), av1_intra_edges.get(left, row), av1_intra_edges.get(above, -1)),
+  };
+}
+
+private fn row(plan: Plan, y: Int, x: Int, count: Int) -> String effects {}
+  decreases count + 5;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { av1_intra_edges.word(predict_sample(plan, y, x)) }
+    else { row(plan, y, x, count / 2) + row(plan, y, x + count / 2, count - count / 2) } };
+}
+
+private fn rows(plan: Plan, y: Int, width: Int, count: Int) -> String effects {}
+  decreases count + 69;
+  requires count >= 0 && width >= 0 && width <= 64;
+{
+  return if (count == 0) { "" } else { if (count == 1) { row(plan, y, 0, width) }
+    else { rows(plan, y, width, count / 2) + rows(plan, y + count / 2, width, count - count / 2) } };
+}
+
+private fn derivative(table: String, angle: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (angle <= 0 || 2 * angle + 2 > text.length(table)) { 0 }
+  else { byteorder.decode_u16_be_at(table, 2 * angle) };
+}
+
+private fn gradients(angle: Int, above: av1_intra_edges.Edge, left: av1_intra_edges.Edge) -> Plan effects {}
+  decreases 2;
+{
+  let table = av1_intra_predict_tables.derivatives();
+  return Plan.Direction(angle,
+    derivative(table, if (angle < 90) { angle } else { if (angle < 180) { 180 - angle } else { 0 } }),
+    derivative(table, if (angle > 180) { 270 - angle } else { if (angle > 90) { angle - 90 } else { 0 } }), above, left);
+}
+
+private fn directional_edge(edge: av1_intra_edges.Edge, raw_count: Int, dimension: Int, extend: Int, span: Int, delta: Int,
+  smooth: Bool, limit: Int, filters: Bool) -> av1_intra_edges.Edge effects {}
+  decreases 135;
+{
+  let filtered = if (!filters || raw_count <= 0) { edge }
+  else { av1_intra_edges.filter(edge, min(dimension, raw_count) + extend, av1_intra_edges.strength(span, smooth, delta)) };
+  return if (filters && av1_intra_edges.use_upsample(span, smooth, delta)) { av1_intra_edges.upsample(filtered, dimension + extend, limit) }
+  else { filtered };
+}
+
+private fn plan(mode: Int, angle: Int, w: Int, h: Int, above: av1_intra_edges.Edge, left: av1_intra_edges.Edge,
+  na: Int, nl: Int, limit: Int, filters: Bool, smooth: Bool) -> Plan effects {}
+  decreases 136;
+{
+  let span = w + h;
+  let mid = (limit + 1) / 2;
+  return if (mode == 0) { Plan.Constant(dc_mean(above, left, if (na == 0) { 0 } else { w }, if (nl == 0) { 0 } else { h }, mid)) }
+  else { if (mode == 12) { Plan.Paeth(above, left) }
+    else { if (mode >= 9) { Plan.Smooth(mode, w, h, av1_intra_predict_tables.smooth(), above, left) }
+      else { gradients(angle,
+          directional_edge(above, na, w, if (angle < 90) { h } else { 0 }, span, absolute(angle - 90), smooth, limit,
+            filters && angle != 90 && angle != 180),
+          directional_edge(left, nl, h, if (angle > 180) { w } else { 0 }, span, absolute(angle - 180), smooth, limit,
+            filters && angle != 90 && angle != 180)) } } };
+}
+
+private fn top_left(above: String, left: String, input: Int, mid: Int) -> Int effects {}
+  decreases 2;
+{
+  return if (text.length(above) > 0 && text.length(left) > 0) { input }
+  else { if (text.length(above) > 0) { av1_intra_edges.sample(above, 0) }
+    else { if (text.length(left) > 0) { av1_intra_edges.sample(left, 0) } else { mid } } };
+}
+
+private fn filtered_result(data: String, w: Int, h: Int, size: Int) -> Block effects {}
+  decreases 0;
+{
+  return if (text.length(data) != 2 * size) { Block.Invalid }
+  else { Block.Prediction(w, h, data) };
+}
+
+private fn render(mode: Int, angle: Int, w: Int, h: Int, above: av1_intra_edges.Edge, left: av1_intra_edges.Edge,
+  na: Int, nl: Int, limit: Int, filters: Bool, smooth: Bool, filter_mode: Int) -> Block effects {}
+  decreases 1031;
+{
+  return if (w < 4 || w > 64 || h < 4 || h > 64) { Block.Invalid }
+  else { if (filter_mode >= 0) { filtered_result(av1_filter_intra.predict(w, h, above, left, filter_mode, limit), w, h, product(w, h)) }
+    else { Block.Prediction(w, h, rows(plan(mode, angle, w, h, above, left, na, nl, limit, filters, smooth), 0, w, h)) } };
+}
+
+private fn generate(mode: Int, angle: Int, w: Int, h: Int, above: String, left: String, corner: Int, limit: Int,
+  filters: Bool, smooth: Bool, filter_mode: Int) -> Block effects {}
+  decreases 1032;
+{
+  let na = text.length(above) / 2;
+  let nl = text.length(left) / 2;
+  let mid = (limit + 1) / 2;
+  let top = if (nl == 0) { mid - 1 } else { av1_intra_edges.sample(left, 0) };
+  let side = if (na == 0) { mid + 1 } else { av1_intra_edges.sample(above, 0) };
+  let base_corner = top_left(above, left, corner, mid);
+  let edge_corner = if (filters && angle > 90 && angle < 180 && w + h >= 24) {
+    (8 + 5 * (if (na == 0) { top } else { av1_intra_edges.sample(above, 0) })
+      + 6 * base_corner + 5 * (if (nl == 0) { side } else { av1_intra_edges.sample(left, 0) })) / 16
+  } else { base_corner };
+  return if (w < 4 || w > 64 || h < 4 || h > 64 || base_corner < 0 || base_corner > limit) { Block.Invalid }
+  else { render(mode, angle, w, h, av1_intra_edges.prepare(above, w + h, top, edge_corner), av1_intra_edges.prepare(left, w + h, side, edge_corner), na, nl, limit, filters, smooth, filter_mode) };
+}
+
+private fn start(mode: Int, delta: Int, w: Int, h: Int, above: String, left: String, corner: Int, limit: Int,
+  filters: Bool, smooth: Bool, filter_mode: Int) -> Block effects {}
+  decreases 1033;
+{
+  let angles = "\x00\x5a\xb4\x2d\x87\x71\x9d\xcb\x43\x00\x00\x00\x00";
+  let na = text.length(above) / 2;
+  let nl = text.length(left) / 2;
+  return if (mode < 0 || mode >= text.length(angles) || delta < -3 || delta > 3 || (delta != 0 && (mode == 0 || mode >= 9))
+    || na > 128 || nl > 128 || text.length(above) != 2 * na || text.length(left) != 2 * nl) { Block.Invalid }
+  else { if (!validate(above, 0, na, limit) || !validate(left, 0, nl, limit)) { Block.Invalid }
+    else { generate(mode, text.byte(angles, mode) + 3 * delta, w, h, above, left, corner, limit, filters, smooth, filter_mode) } };
+}
+
+fn predict(mode: Int, delta: Int, w: Int, h: Int, depth: Int, above: String, left: String, corner: Int,
+  filters: Bool, smooth: Bool) -> Block effects {}
+  decreases 1034;
+{
+  return if (!valid_size(w) || !valid_size(h) || (depth != 8 && depth != 10 && depth != 12)) { Block.Invalid }
+  else { start(mode, delta, w, h, above, left, corner, if (depth == 8) { 255 } else { if (depth == 10) { 1023 } else { 4095 } }, filters, smooth, -1) };
+}
+
+fn filtered(filter_mode: Int, w: Int, h: Int, depth: Int, above: String, left: String, corner: Int) -> Block effects {}
+  decreases 1034;
+{
+  return if (filter_mode < 0 || filter_mode >= 5 || !valid_size(w) || !valid_size(h) || w > 32 || h > 32
+    || (depth != 8 && depth != 10 && depth != 12)) { Block.Invalid }
+  else { start(0, 0, w, h, above, left, corner, if (depth == 8) { 255 } else { if (depth == 10) { 1023 } else { 4095 } },
+      false, false, filter_mode) };
+}

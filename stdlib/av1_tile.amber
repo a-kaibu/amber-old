@@ -345,3 +345,45 @@ fn inverse_first(picture: av1_picture.Picture, transform: av1_transform.Step, he
     },
   };
 }
+
+private fn blend_prediction(prediction: av1_intra_predict.Block, residual: av1_inverse.Block, depth: Int) -> av1_reconstruct.Block effects {}
+  decreases 4102;
+{
+  return match (prediction) {
+    Invalid => av1_reconstruct.Block.Invalid,
+    Prediction(w, h, data) => av1_reconstruct.compose(data, residual, depth),
+  };
+}
+
+private fn reconstruct_boundary(sequence: av1_sequence.Header, mode: av1_intra.ResultMode, residual: av1_inverse.Block) -> av1_reconstruct.Block effects {}
+  decreases 4103;
+{
+  return match (mode) {
+    Invalid => av1_reconstruct.Block.Invalid,
+    Unsupported => av1_reconstruct.Block.Invalid,
+    Mode(skip, cdef, prediction, decoder, model) => match (prediction) {
+      Planes(y, delta, u, chroma_delta, cfl_u, cfl_v, filter) => match (sequence) {
+        Sequence(profile, still, reduced, dims, points, clock, settings, color) => match (settings) {
+          Coding(ids, intra, inter, compound, screen, motion, order, flags, grain) => match (color) {
+            Channels(depth, mono, full, x, y_sub, chroma, p, t, m, separate) => match (residual) {
+              Invalid => av1_reconstruct.Block.Invalid,
+              Residual(w, h, data) => blend_prediction(
+                if (filter >= 0) { av1_intra_predict.filtered(filter, w, h, depth, "", "", 0) }
+                else { av1_intra_predict.predict(y, delta, w, h, depth, "", "", 0, intra % 2 == 1, false) },
+                residual, depth),
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+fn reconstruct_first(data: String, mode: av1_intra.ResultMode, residual: av1_inverse.Block) -> av1_reconstruct.Block effects {}
+  decreases 8 * text.length(data) + 4104;
+{
+  return match (av1_sequence.read(data)) {
+    Err(reason) => av1_reconstruct.Block.Invalid,
+    Ok(sequence) => reconstruct_boundary(sequence, mode, residual),
+  };
+}

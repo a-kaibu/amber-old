@@ -1,0 +1,120 @@
+module av1_cfl layer stdlib;
+
+enum Block { Prediction(Int, Int, String), Invalid }
+enum LumaGrid { Grid(String, Int, Int, Int, Int) }
+enum Analysis { Summed(String, Int) }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn size(value: Int) -> Bool effects {}
+  decreases 0;
+{
+  return value == 4 || value == 8 || value == 16 || value == 32;
+}
+
+private fn at_xy(packed: String, stride: Int, row: Int, col: Int) -> Int effects {}
+  decreases 2;
+{
+  return av1_intra_edges.sample(packed, product(row, stride) + col);
+}
+
+private fn subsampled(packed: String, stride: Int, row: Int, col: Int, sx: Int, sy: Int) -> Int effects {}
+  decreases 3;
+{
+  let a = at_xy(packed, stride, row, col);
+  return if (sx == 2) {
+    if (sy == 2) { 2 * (a + at_xy(packed, stride, row, col + 1) + at_xy(packed, stride, row + 1, col) + at_xy(packed, stride, row + 1, col + 1)) }
+    else { 4 * (a + at_xy(packed, stride, row, col + 1)) }
+  } else { if (sy == 2) { 4 * (a + at_xy(packed, stride, row + 1, col)) } else { 8 * a } };
+}
+
+private fn point(grid: LumaGrid, x: Int, y: Int) -> Int effects {}
+  decreases 4;
+{
+  return match (grid) {
+    Grid(packed, w, h, sx, sy) => subsampled(packed, w, minimum(product(y, sy), h - sy), minimum(product(x, sx), w - sx), sx, sy),
+  };
+}
+
+private fn store(value: Int, grid: LumaGrid, w: Int, cursor: Int, remaining: Int, total: Int, packed: String) -> Analysis effects {}
+  decreases 2 * remaining + 4;
+  requires w > 0 && remaining >= 1;
+{
+  return collect(grid, w, cursor + 1, remaining - 1, total + value, packed + av1_intra_edges.word(value));
+}
+
+private fn collect(grid: LumaGrid, w: Int, cursor: Int, remaining: Int, total: Int, packed: String) -> Analysis effects {}
+  decreases 2 * remaining + 5;
+  requires w > 0 && remaining >= 0;
+{
+  return if (remaining == 0) { Analysis.Summed(packed, total) }
+  else { store(point(grid, cursor % w, cursor / w), grid, w, cursor, remaining, total, packed) };
+}
+
+private fn adjust(y: Int, dc: Int, mean: Int, alpha: Int, maximum: Int) -> String effects {}
+  decreases 1;
+{
+  let scaled = product(alpha, y - mean);
+  let delta = if (scaled < 0) { -((-scaled + 32) / 64) } else { (scaled + 32) / 64 };
+  let sample = dc + delta;
+  return av1_intra_edges.word(if (sample < 0) { 0 } else { if (sample > maximum) { maximum } else { sample } });
+}
+
+private fn blend(chroma: String, packed: String, cursor: Int, count: Int, mean: Int, alpha: Int, maximum: Int) -> String effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  return if (count == 0) { "" }
+  else { if (count == 1) { adjust(av1_intra_edges.sample(packed, cursor), av1_intra_edges.sample(chroma, cursor), mean, alpha, maximum) }
+    else { blend(chroma, packed, cursor, count / 2, mean, alpha, maximum)
+      + blend(chroma, packed, cursor + count / 2, count - count / 2, mean, alpha, maximum) } };
+}
+
+private fn valid(data: String, cursor: Int, count: Int, max_sample: Int) -> Bool effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  return if (count == 0) { true }
+  else { if (count == 1) { av1_intra_edges.sample(data, cursor) <= max_sample }
+    else { valid(data, cursor, count / 2, max_sample)
+      && valid(data, cursor + count / 2, count - count / 2, max_sample) } };
+}
+
+private fn finish(chroma: String, analysis: Analysis, w: Int, h: Int, count: Int, alpha: Int, maximum: Int) -> Block effects {}
+  decreases 1030;
+  requires count > 0 && count <= 1024;
+{
+  return match (analysis) {
+    Summed(packed, sum) => Block.Prediction(w, h, blend(chroma, packed, 0, count, (sum + count / 2) / count, alpha, maximum)),
+  };
+}
+
+private fn check(luma: String, chroma: String, lw: Int, lh: Int, w: Int, h: Int, sx: Int, sy: Int,
+  alpha: Int, maximum: Int, lc: Int, cc: Int) -> Block effects {}
+  decreases 4100;
+{
+  return if (lc < 1 || lc > 4096 || cc < 1 || cc > 1024 || w < 1 || text.length(luma) != 2 * lc || text.length(chroma) != 2 * cc) { Block.Invalid }
+  else { if (!valid(luma, 0, lc, maximum) || !valid(chroma, 0, cc, maximum)) { Block.Invalid }
+    else { finish(chroma, collect(LumaGrid.Grid(luma, lw, lh, sx, sy), w, 0, cc, 0, ""), w, h, cc, alpha, maximum) } };
+}
+
+fn predict(luma: String, chroma: String, lw: Int, lh: Int, w: Int, h: Int, subx: Bool, suby: Bool, alpha: Int, depth: Int) -> Block effects {}
+  decreases 4101;
+{
+  let sx = if (subx) { 2 } else { 1 };
+  let sy = if (suby) { 2 } else { 1 };
+  return if (lw < sx || lh < sy || lw > 64 || lh > 64 || !size(w) || !size(h) || alpha < -16 || alpha > 16
+    || (depth != 8 && depth != 10 && depth != 12)) { Block.Invalid }
+  else { check(luma, chroma, lw, lh, w, h, sx, sy, alpha,
+      if (depth == 8) { 255 } else { if (depth == 10) { 1023 } else { 4095 } }, product(lw, lh), product(w, h)) };
+}

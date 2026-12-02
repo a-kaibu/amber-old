@@ -1241,19 +1241,79 @@ def lossless_reconstruction_tests(command):
     _, _, decoder, cursor = ok(request(command, "tile_start", raw, picture, 0, len(raw)), "Superblock")
     _, _, w, h, decoder, _ = request(command, "block_next", b"", cursor, decoder)["values"]
     mode = request(command, "intra_first", raw, picture, decoder, w, h)
-    assert mode["values"][2]["values"][0] == 12  # Paeth uses the midpoint without either edge.
+    assert mode["values"][2]["values"][0] == 12
     transform = request(command, "transform_first", b"", picture, mode, w, h)
     header = request(command, "residual_first", b"", picture, mode, transform, w, h)
     assert header["values"][:2] == [0, 10]
     levels = request(command, "levels_first", b"", picture, transform, header)
     dequant = request(command, "dequant_first", b"", picture, transform, header, levels, 8)
     residual = request(command, "inverse_first", b"", picture, transform, header, dequant, 8)
-    result = request(command, "compose", b"\x80\x00" * 16, residual, 8)
+    result = request(command, "reconstruct_first", raw, mode, residual)
     assert result["tag"] == "Samples" and result["values"][:2] == [4, 4]
     # Original PCM before encoding with libaom-av1 in lossless mode.
     source = bytes((37 + 11 * x + 17 * y) % 256 for y in range(16) for x in range(16))
     expected = b"".join(bytes((source[y * 16 + x], 0)) for y in range(4) for x in range(4))
     assert binary(result["values"][2]) == expected
+
+
+def sample_bytes(samples):
+    return b"".join(sample.to_bytes(2, "little") for sample in samples)
+
+
+def intra_prediction_tests(command):
+    above = {"bytes": sample_bytes(19 + 11 * i for i in range(13)).hex()}
+    left = {"bytes": sample_bytes(187 - 7 * i for i in range(10)).hex()}
+    cases = (
+        (8, 8, 1, 1, True, False, "964cdaf527c201cecc1b0a96ab8436856dd1d8e6389f6b4fff43b3b68b54d1db"),
+        (8, 16, 3, -1, True, True, "7c7a736877cfc3342940f549c3b7003b1814b8542f1e4966e2e8e8a7494974de"),
+        (16, 8, 4, -3, True, False, "d383859f9f811992f23849ba918819b1fb18abcfaf865301dc9bfd039d3d294b"),
+        (8, 16, 5, 3, True, True, "c7f0d1a687c23d85061282a7609fef89f8fc9478fa9770547792348648ad1895"),
+        (8, 8, 6, -1, False, False, "87daf3ae9733396a42f93542e3f2c8192f46cf547d81668fbb29298dcd35c525"),
+        (8, 8, 7, 2, True, False, "d451bf88fac8a24a39864cdb3b55d7f17fac523f39592b0ccfaad0b5bf39f91c"),
+        (8, 8, 8, 0, True, False, "dea1ebd4943338213b8c1dddbb3a720aa6dc28870f81ed73d217e513caf57d2c"),
+        (8, 16, 9, 0, False, False, "54136e79ce662f27ad9df0c94cfafe50b9a37d99ba668dc3246c576849fbd01c"),
+        (8, 16, 10, 0, False, False, "64e0582c65ee3173fb2efa4de325d1d51ae44b7c70c1ace9dccccab52001cfd7"),
+        (8, 16, 11, 0, False, False, "8a00ed15c85eff2072fadeb6fb2439724a6c220c4ed9f46b8a40d3cd32ff9c21"),
+        (4, 8, 12, 0, True, False, "6c5ce872d8ea71444b431387d5aa7a0c3406165bb1b964aaccb895a4d68f77f1"),
+    )
+    # Known answers from a reference implementation of AV1 section 7.11.2.
+    for w, h, mode, delta, filters, smooth, expected in cases:
+        prediction = request(command, "intra_pixels", b"", mode, delta, w, h, 8, above, left, 100, filters, smooth)
+        assert prediction["tag"] == "Prediction" and prediction["values"][:2] == [w, h]
+        assert hashlib.sha256(binary(prediction["values"][2])).hexdigest() == expected, (w, h, mode, delta)
+    empty = request(command, "intra_pixels", b"", 0, 0, 4, 4, 10, "", "", 0, True, False)
+    assert empty == variant("Prediction", 4, 4, "\0\x02" * 16)
+    assert request(command, "intra_pixels", b"", 3, 4, 8, 8, 8, above, left, 100, True, False) == "Invalid"
+    assert request(command, "intra_pixels", b"", 3, 0, 8, 8, 8, "\0\x01", left, 100, True, False) == "Invalid"
+
+    filtered = []
+    for mode in range(5):
+        result = request(command, "filtered_pixels", b"", mode, 8, 8, 8, above, left, 100)
+        assert result["tag"] == "Prediction" and result["values"][:2] == [8, 8]
+        filtered.append(binary(result["values"][2]))
+    assert hashlib.sha256(b"".join(filtered)).hexdigest() == "8e4218ebbaa5b4f6bfead6cfd25e5c9209e8b5aab7049232019dbff3c2256b8d"
+
+
+def cfl_tests(command):
+    # A 4:2:0 block with luma cropped on its right and bottom edges.
+    lw, lh = 7, 6
+    luma = [17 * x + 21 * y for y in range(lh) for x in range(lw)]
+    dc = [8 if i < 8 else 247 for i in range(16)]
+    base = {"bytes": sample_bytes(dc).hex()}
+    luma_q3 = []
+    for y in range(4):
+        for x in range(4):
+            u, v = min(2 * x, lw - 2), min(2 * y, lh - 2)
+            luma_q3.append(2 * sum(luma[(v + j) * lw + u + i] for i in range(2) for j in range(2)))
+    mean = (sum(luma_q3) + 8) // 16
+    for alpha in (-16, -1, 0, 1, 16):
+        scaled = [alpha * (sample - mean) for sample in luma_q3]
+        delta = [((abs(value) + 32) // 64) * (-1 if value < 0 else 1) for value in scaled]
+        expected = sample_bytes(min(255, max(0, d + c)) for d, c in zip(delta, dc))
+        result = request(command, "cfl_pixels", sample_bytes(luma), base, lw, lh, 4, 4, True, True, alpha, 8)
+        assert result["tag"] == "Prediction" and result["values"][:2] == [4, 4]
+        assert binary(result["values"][2]) == expected
+    assert request(command, "cfl_pixels", sample_bytes(luma), base, lw, lh, 4, 4, True, True, 17, 8) == "Invalid"
 
 
 def jxl_container(*contents, minor=0, brand=b"jxl "):
@@ -1462,7 +1522,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif","av1_tile","av1_coeff","av1_reconstruct","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif","av1_tile","av1_coeff","av1_cfl","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -1660,6 +1720,22 @@ fn compose(data: String, residual: av1_inverse.Block, depth: Int) -> av1_reconst
   return av1_reconstruct.compose(data, residual, depth);
 }
 
+fn reconstruct_first(data: String, mode: av1_intra.ResultMode, residual: av1_inverse.Block) -> av1_reconstruct.Block effects {} {
+  return av1_tile.reconstruct_first(data, mode, residual);
+}
+
+fn intra_pixels(data: String, mode: Int, delta: Int, w: Int, h: Int, depth: Int, above: String, left: String, corner: Int, filters: Bool, smooth: Bool) -> av1_intra_predict.Block effects {} {
+  return av1_intra_predict.predict(mode, delta, w, h, depth, above, left, corner, filters, smooth);
+}
+
+fn filtered_pixels(data: String, mode: Int, w: Int, h: Int, depth: Int, above: String, left: String, corner: Int) -> av1_intra_predict.Block effects {} {
+  return av1_intra_predict.filtered(mode, w, h, depth, above, left, corner);
+}
+
+fn cfl_pixels(data: String, chroma: String, lw: Int, lh: Int, w: Int, h: Int, sx: Bool, sy: Bool, alpha: Int, depth: Int) -> av1_cfl.Block effects {} {
+  return av1_cfl.predict(data, chroma, lw, lh, w, h, sx, sy, alpha, depth);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -1703,6 +1779,8 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         dequantization_tests(command)
         inverse_tests(command)
         lossless_reconstruction_tests(command)
+        intra_prediction_tests(command)
+        cfl_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)
