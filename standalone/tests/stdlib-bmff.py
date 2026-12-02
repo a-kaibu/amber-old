@@ -1678,7 +1678,7 @@ def jxl_pixel_tests(command):
     raw = bytearray((fixtures / "jxl-squeeze-wide-gray-explicit.jxl").read_bytes())
     raw[17] |= 28
     assert request(command, "jpeg_xl_decode", bytes(raw), len(raw), 33 * 13) == refused("Malformed")
-    # This VarDCT frame enables the edge-preserving filter.
+    # The frame-inspection fixture also uses features outside the pixel profile.
     vardct = (fixtures / "odd.jxl").read_bytes()
     assert request(command, "jpeg_xl_decode", vardct, len(vardct), 19 * 13) == refused("Unsupported")
 
@@ -1800,6 +1800,33 @@ def jxl_vardct_tests(command):
         assert request(command, "jpeg_xl_decode", data, len(data), area - 1) == refused("OutputLimit"), name
         raw = binary(frame[6])
         assert request(command, "jpeg_xl_decode", raw[:-1], len(raw), area) == refused("Malformed"), name
+
+
+def jxl_epf_tests(command):
+    # Exercise all three EPF strengths, the cropped image edge, and a reordered
+    # four-group image whose filtered pixels differ across iteration settings.
+    cases = (
+        ("epf-one", 64, 64, 3, 1),
+        ("epf-two", 64, 64, 3, 2),
+        ("epf-three", 64, 64, 3, 3),
+        ("epf-cropped", 64, 60, 3, 3),
+        ("epf-cross-grid", 267, 259, 1, 2),
+    )
+    for name, w, h, channels, iterations in cases:
+        base = fixtures / ("jxl-vardct-" + name)
+        data = base.with_suffix(".jxl").read_bytes()
+        frame = ok(request(command, "jpeg_xl_frame", data, len(data)), "Coded")
+        assert frame[:2] == [w, h], name
+        assert frame[4]["tag"] == "Loops" and frame[4]["values"][1] == iterations, name
+        if name == "epf-cross-grid":
+            assert frame[5]["tag"] == "Reordered", name
+        raster = ok(request(command, "jpeg_xl_decode", data, len(data), w * h), "Raster")
+        assert raster[:4] == [w, h, channels, 8], name
+        expected = zlib.decompress(base.with_suffix(".samples.zlib").read_bytes())
+        actual = binary(raster[4])
+        assert len(expected) == w * h * channels and len(actual) == 2 * len(expected), name
+        assert actual[1::2] == bytes(len(expected)), name
+        assert all(abs(a - b) <= 1 for a, b in zip(actual[::2], expected)), name
 
 
 def visual_entry(codec=b"avc1", reference=1):
@@ -2276,6 +2303,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         jxl_multigroup_tests(command)
         jxl_scheduled_tests(command)
         jxl_vardct_tests(command)
+        jxl_epf_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)
         fragment_field_tests(command)

@@ -71,14 +71,14 @@ private fn finish(data: String, filter: jxl_filter.Detailed, coding: Coding, sch
 {
   return match (filter) {
     Invalid => Detailed.Invalid,
-    Found(settings, standard_gaborish, cursor) => resolved(coding, settings, standard_gaborish, schedule, jxl_bits.extensions(data, cursor)),
+    Found(settings, standard_filters, cursor) => resolved(coding, settings, standard_filters, schedule, jxl_bits.extensions(data, cursor)),
   };
 }
 
-private fn resolved(coding: Coding, filter: jxl_filter.Settings, standard_gaborish: Bool, schedule: String, after: Int) -> Detailed effects {}
+private fn resolved(coding: Coding, filter: jxl_filter.Settings, standard_filters: Bool, schedule: String, after: Int) -> Detailed effects {}
   decreases 0;
 {
-  return if (after < 0) { Detailed.Invalid } else { Detailed.Found(coding, filter, standard_gaborish, schedule, after) };
+  return if (after < 0) { Detailed.Invalid } else { Detailed.Found(coding, filter, standard_filters, schedule, after) };
 }
 
 private fn suffix(data: String, cursor: Int, coding: Coding, modular: Bool, schedule: String) -> Detailed effects {}
@@ -206,7 +206,7 @@ fn read(data: String, cursor: Int, metadata: jxl_metadata.Header) -> Header effe
   return match (read_scheduled(data, cursor, metadata)) {
     Invalid => Header.Invalid,
     Unsupported => Header.Unsupported,
-    Found(coding, filter, standard_gaborish, schedule, after) => Header.Found(coding, filter, after),
+    Found(coding, filter, standard_filters, schedule, after) => Header.Found(coding, filter, after),
   };
 }
 

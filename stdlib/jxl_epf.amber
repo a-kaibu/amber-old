@@ -1,0 +1,157 @@
+module jxl_epf layer stdlib;
+
+enum Planes { Values(String, String, String), Invalid }
+enum Image { Frame(String, String, String, Int, Int) }
+enum Point { XYB(Int, Int, Int) }
+enum Sum { Weighted(Int, Int, Int, Int) }
+
+private fn mirror(v: Int, length: Int) -> Int effects {}
+  decreases 0;
+  requires length >= 1;
+{
+  let index = v % (2 * length);
+  return if (index < length) { index } else { 2 * length - 1 - index };
+}
+
+private fn pixel(image: Image, x: Int, y: Int) -> Point effects {}
+  decreases 4;
+{
+  return match (image) {
+    Frame(px, py, pb, w, h) => if (w < 1 || h < 1) { Point.XYB(0, 0, 0) }
+    else { at_index(px, py, pb, jxl_samples.mult(mirror(y, h), w) + mirror(x, w)) },
+  };
+}
+
+private fn at_index(px: String, py: String, pb: String, index: Int) -> Point effects {}
+  decreases 3;
+{
+  return Point.XYB(jxl_dct.value(px, index), jxl_dct.value(py, index), jxl_dct.value(pb, index));
+}
+
+private fn diff(first: Point, second: Point) -> Int effects {}
+  decreases 1;
+{
+  return match (first) {
+    XYB(x, y, b) => match (second) {
+      XYB(rx, ry, rb) => 80 * jxl_samples.absolute(x - rx) + 10 * jxl_samples.absolute(y - ry) + 7 * jxl_samples.absolute(b - rb),
+    },
+  };
+}
+
+private fn distance(image: Image, x: Int, y: Int, dx: Int, dy: Int) -> Int effects {}
+  decreases 5;
+{
+  return diff(pixel(image, x, y), pixel(image, x + dx, y + dy));
+}
+
+private fn sad(image: Image, x: Int, y: Int, dx: Int, dy: Int, pass: Int) -> Int effects {}
+  decreases 6;
+{
+  let center = distance(image, x, y, dx, dy);
+  return if (pass == 2) { center }
+  else { center + distance(image, x - 1, y, dx, dy) + distance(image, x + 1, y, dx, dy)
+    + distance(image, x, y - 1, dx, dy) + distance(image, x, y + 1, dx, dy) };
+}
+
+private fn included(sample: Point, value: Int, sum: Sum) -> Sum effects {}
+  decreases 1;
+{
+  return match (sample) {
+    XYB(x, y, b) => match (sum) {
+      Weighted(px, py, pb, weights) => Sum.Weighted(px + jxl_samples.mult(value, x),
+        py + jxl_samples.mult(value, y), pb + jxl_samples.mult(value, b), weights + value),
+    },
+  };
+}
+
+private fn neighbors(image: Image, x: Int, y: Int, slope: Int, pass: Int, offsets: String, i: Int, left: Int, sum: Sum) -> Sum effects {}
+  decreases 2 * left + 7;
+  requires left >= 0;
+{
+  return if (left == 0 || i < 0 || i + 2 > text.length(offsets)) { sum }
+  else { candidate(image, x, y, slope, pass, offsets, i, left, sum, text.byte(offsets, i) - 2, text.byte(offsets, i + 1) - 2) };
+}
+
+private fn candidate(image: Image, x: Int, y: Int, slope: Int, pass: Int, offsets: String, i: Int, left: Int,
+  sum: Sum, dx: Int, dy: Int) -> Sum effects {}
+  decreases 2 * left + 6;
+  requires left >= 1;
+{
+  let value = 4294967296 - jxl_samples.mult(sad(image, x, y, dx, dy, pass), slope) / 8589934592;
+  return neighbors(image, x, y, slope, pass, offsets, i + 2, left - 1,
+    if (value > 0) { included(pixel(image, x + dx, y + dy), value, sum) } else { sum });
+}
+
+private fn normalized(sum: Sum) -> Planes effects {}
+  decreases 3;
+{
+  return match (sum) {
+    Weighted(x, y, b, weight) => if (weight < 1) { Planes.Invalid }
+    else { Planes.Values(jxl_dct.word(x / weight), jxl_dct.word(y / weight), jxl_dct.word(b / weight)) },
+  };
+}
+
+private fn heat(image: Image, center: Point, x: Int, y: Int, sigma: Int, pass: Int) -> Planes effects {}
+  decreases 32;
+{
+  // The default per-pass sigma scales multiplied by the 1.65 kernel slope.
+  let rate = if (pass == 0) { 6378026435 } else { if (pass == 1) { 7086696038 } else { 46063524250 } };
+  let slope = jxl_samples.mult(sigma, rate) / 4294967296;
+  let border = x % 8 == 0 || x % 8 == 7 || y % 8 == 0 || y % 8 == 7;
+  let offsets = if (pass == 0) { "\x02\x00\x01\x01\x02\x01\x03\x01\x00\x02\x01\x02\x03\x02\x04\x02\x01\x03\x02\x03\x03\x03\x02\x04" }
+  else { "\x02\x01\x01\x02\x03\x02\x02\x03" };
+  return normalized(neighbors(image, x, y, if (border) { 2 * slope / 3 } else { slope },
+      pass, offsets, 0, if (pass == 0) { 12 } else { 4 }, included(center, 4294967296, Sum.Weighted(0, 0, 0, 0))));
+}
+
+private fn unchanged(center: Point) -> Planes effects {}
+  decreases 3;
+{
+  return match (center) {
+    XYB(x, y, b) => Planes.Values(jxl_dct.word(x), jxl_dct.word(y), jxl_dct.word(b)),
+  };
+}
+
+private fn configured(image: Image, sigma: String, pass: Int, index: Int, w: Int) -> Planes effects {}
+  decreases 33;
+  requires w >= 1;
+{
+  let x = index % w;
+  let y = index / w;
+  let coefficient = jxl_dct.value(sigma, jxl_samples.mult(y / 8, (w + 7) / 8) + x / 8);
+  let center = pixel(image, x, y);
+  return if (coefficient >= 16772890614 || coefficient < 0) { unchanged(center) }
+  else { heat(image, center, x, y, coefficient, pass) };
+}
+
+private fn combine(first: Planes, last: Planes) -> Planes effects {}
+  decreases 0;
+{
+  return match (first) {
+    Invalid => Planes.Invalid,
+    Values(x, y, b) => match (last) {
+      Invalid => Planes.Invalid,
+      Values(u, v, w) => Planes.Values(x + u, y + v, b + w),
+    },
+  };
+}
+
+private fn render(image: Image, sigma: String, pass: Int, width: Int, start: Int, count: Int) -> Planes effects {}
+  decreases count + 33;
+  requires width >= 1 && count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { configured(image, sigma, pass, start, width) }
+  else { combine(render(image, sigma, pass, width, start, half), render(image, sigma, pass, width, start + half, count - half)) };
+}
+
+fn filter(px: String, py: String, pb: String, sigma: String, pass: Int, width: Int, height: Int) -> Planes effects {}
+  decreases 1048610;
+{
+  let count = jxl_samples.mult(width, height);
+  let blocks = jxl_samples.mult((width + 7) / 8, (height + 7) / 8);
+  return if (width < 1 || height < 1 || count < 1 || count > 1048576 || pass < 0 || pass > 2
+    || text.length(px) != 8 * count || text.length(py) != 8 * count || text.length(pb) != 8 * count || text.length(sigma) != 8 * blocks) {
+    Planes.Invalid
+  } else { render(Image.Frame(px, py, pb, width, height), sigma, pass, width, 0, count) };
+}

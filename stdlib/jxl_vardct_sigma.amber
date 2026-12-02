@@ -1,0 +1,99 @@
+module jxl_vardct_sigma layer stdlib;
+
+enum Placement { Blocks(String, Int, Int) }
+
+private fn repeat(value: String, count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { value } else { repeat(value, half) + repeat(value, count - half) } };
+}
+
+private fn fill(map: String, first: Int, stride: Int, values: String, rows: Int) -> String effects {}
+  decreases rows;
+  requires rows >= 0;
+{
+  let begin = 4 * first;
+  let end = begin + text.length(values);
+  return if (rows == 0) { map }
+  else { if (begin < 0 || end > text.length(map)) { "" }
+    else { fill(text.slice(map, 0, begin) + values + text.slice(map, end, text.length(map)),
+        first + stride, stride, values, rows - 1) } };
+}
+
+private fn expansion(map: String, index: Int, stride: Int, height: Int, value: Int,
+  shape: jxl_vardct_order.Shape) -> String effects {}
+  decreases 33;
+  requires stride >= 1;
+{
+  return match (shape) {
+    Invalid => "",
+    Block(wide, tall, order) => if (wide < 1 || wide > 32 || tall < 1 || tall > 32
+      || index % stride + wide > stride || index / stride + tall > height) { "" }
+    else { if (wide == 1 && tall == 1) { map }
+      else { fill(map, index, stride, repeat(jxl_samples.word(value), wide), tall) } },
+  };
+}
+
+private fn anchor(placement: Placement, map: String, index: Int) -> String effects {}
+  decreases 35;
+{
+  return match (placement) {
+    Blocks(shapes, stride, height) => if (map == "" || index < 0 || index >= text.length(shapes) || stride < 1) { "" }
+    else { marked(map, index, stride, height, text.byte(shapes, index)) },
+  };
+}
+
+private fn marked(map: String, index: Int, stride: Int, height: Int, marker: Int) -> String effects {}
+  decreases 34;
+  requires stride >= 1;
+{
+  return if (marker % 2 == 0) { map }
+  else { expansion(map, index, stride, height, jxl_samples.sample(map, index), jxl_vardct_order.strategy_shape(marker / 2)) };
+}
+
+private fn assignments(placement: Placement, map: String, first: Int, count: Int) -> String effects {}
+  decreases count + 35;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (map == "") { "" }
+  else { if (count == 1) { anchor(placement, map, first) }
+    else { assignments(placement, assignments(placement, map, first, half), first + half, count - half) } };
+}
+
+private fn strength(quantization: Int, sharpness: Int, scale: Int) -> String effects {}
+  decreases 3;
+{
+  // Positive inverse sigma in Q32, using the standard 0.46 scale and sharpness LUT i/7.
+  return if (quantization < 1 || quantization > 256 || sharpness < 0 || sharpness > 7) { "" }
+  else { if (sharpness == 0) { jxl_dct.word(42949672960000) }
+    else { jxl_dct.word(jxl_samples.minimum(42949672960000,
+          jxl_samples.mult(jxl_samples.mult(76571891932, scale), quantization) / (65536 * sharpness))) } };
+}
+
+private fn strengths(map: String, sharp: String, scale: Int, first: Int, count: Int) -> String effects {}
+  decreases count + 3;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { strength(jxl_samples.sample(map, first), jxl_samples.sample(sharp, first), scale) }
+  else { strengths(map, sharp, scale, first, half) + strengths(map, sharp, scale, first + half, count - half) };
+}
+
+fn map(shapes: String, fields: String, sharpness: String, width: Int, height: Int, scale: Int) -> Option<String> effects {}
+  decreases 16420;
+{
+  let count = jxl_samples.mult(width, height);
+  return if (width < 1 || height < 1 || count < 1 || count > 16384 || scale < 1 || scale > 73728
+    || text.length(shapes) != count || text.length(fields) != 4 * count || text.length(sharpness) != 4 * count) { Option::<String>.None }
+  else { complete(strengths(assignments(Placement.Blocks(shapes, width, height), fields, 0, count), sharpness, scale, 0, count), count) };
+}
+
+private fn complete(values: String, count: Int) -> Option<String> effects {}
+  decreases 0;
+{
+  return if (text.length(values) == 8 * count) { Option::<String>.Some(values) } else { Option::<String>.None };
+}

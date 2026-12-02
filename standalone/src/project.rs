@@ -681,12 +681,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_vardct_lf");
         names.insert("jxl_vardct_layout");
         names.insert("jxl_vardct_order");
+        names.insert("jxl_vardct_sigma");
         names.insert("jxl_toc");
         names.insert("jxl_modular");
         names.insert("jxl_hybrid");
     }
     if names.contains("jxl_vardct_canvas") {
         names.insert("jxl_vardct_render");
+        names.insert("jxl_epf");
         names.insert("jxl_gaborish");
         names.insert("jxl_group_join");
         names.insert("jxl_opsin");
@@ -716,6 +718,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_vardct_order");
         names.insert("bytes");
     }
+    if names.contains("jxl_vardct_sigma") {
+        names.insert("jxl_vardct_order");
+        names.insert("jxl_dct");
+    }
     if names.contains("jxl_vardct_order") {
         names.insert("jxl_samples");
     }
@@ -740,6 +746,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_dct");
     }
     if names.contains("jxl_gaborish") {
+        names.insert("jxl_dct");
+    }
+    if names.contains("jxl_epf") {
         names.insert("jxl_dct");
     }
     if names.contains("jxl_opsin") {
@@ -1193,6 +1202,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_toc" => Ok(include_bytes!("../../stdlib/jxl_toc.amber").as_slice()),
             "jxl_transform" => Ok(include_bytes!("../../stdlib/jxl_transform.amber").as_slice()),
             "jxl_dct" => Ok(include_bytes!("../../stdlib/jxl_dct.amber").as_slice()),
+            "jxl_epf" => Ok(include_bytes!("../../stdlib/jxl_epf.amber").as_slice()),
             "jxl_fixed" => Ok(include_bytes!("../../stdlib/jxl_fixed.amber").as_slice()),
             "jxl_gaborish" => Ok(include_bytes!("../../stdlib/jxl_gaborish.amber").as_slice()),
             "jxl_opsin" => Ok(include_bytes!("../../stdlib/jxl_opsin.amber").as_slice()),
@@ -1205,6 +1215,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_vardct_matrix" => Ok(include_bytes!("../../stdlib/jxl_vardct_matrix.amber").as_slice()),
             "jxl_vardct_order" => Ok(include_bytes!("../../stdlib/jxl_vardct_order.amber").as_slice()),
             "jxl_vardct_render" => Ok(include_bytes!("../../stdlib/jxl_vardct_render.amber").as_slice()),
+            "jxl_vardct_sigma" => Ok(include_bytes!("../../stdlib/jxl_vardct_sigma.amber").as_slice()),
             "jxl_vardct_smooth" => Ok(include_bytes!("../../stdlib/jxl_vardct_smooth.amber").as_slice()),
             "jxl_vardct_special" => Ok(include_bytes!("../../stdlib/jxl_vardct_special.amber").as_slice()),
             "jxl_vardct_weight" => Ok(include_bytes!("../../stdlib/jxl_vardct_weight.amber").as_slice()),

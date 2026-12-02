@@ -202,6 +202,27 @@ fn clipped(planes: jxl_vardct_render.Planes, width: Int, height: Int, stride: In
   } };
 }
 
+private fn edge_pass(planes: jxl_vardct_render.Planes, sigma: String, width: Int, height: Int, pass: Int) -> jxl_vardct_render.Planes effects {}
+  decreases 1048611;
+{
+  return match (planes) {
+    Invalid => jxl_vardct_render.Planes.Invalid,
+    Unsupported => jxl_vardct_render.Planes.Unsupported,
+    Values(x, y, b) => match (jxl_epf.filter(x, y, b, sigma, pass, width, height)) {
+      Invalid => jxl_vardct_render.Planes.Invalid,
+      Values(px, py, pb) => jxl_vardct_render.Planes.Values(px, py, pb),
+    },
+  };
+}
+
+fn edge_preserved(planes: jxl_vardct_render.Planes, sigma: String, width: Int, height: Int, iterations: Int) -> jxl_vardct_render.Planes effects {}
+  decreases 1048612;
+{
+  let first = if (iterations == 3) { edge_pass(planes, sigma, width, height, 0) } else { planes };
+  let second = if (iterations >= 1 && iterations <= 3) { edge_pass(first, sigma, width, height, 1) } else { first };
+  return if (iterations == 2 || iterations == 3) { edge_pass(second, sigma, width, height, 2) } else { second };
+}
+
 private fn pixel(x: String, y: String, b: String, index: Int, gray: Bool) -> String effects {}
   decreases 260;
 {

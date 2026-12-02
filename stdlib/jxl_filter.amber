@@ -3,6 +3,7 @@ module jxl_filter layer stdlib;
 enum Settings { Loops(Bool, Int, Bool), Invalid }
 enum Header { Found(Settings, Int), Invalid }
 enum Detailed { Found(Settings, Bool, Int), Invalid }
+enum Parameters { End(Int, Bool) }
 
 private fn custom(data: String, cursor: Int, count: Int) -> Int effects {}
   decreases count + 46;
@@ -13,22 +14,24 @@ private fn custom(data: String, cursor: Int, count: Int) -> Int effects {}
   else { jxl_bits.next(flag) };
 }
 
-private fn weights(data: String, cursor: Int, modular: Bool) -> Int effects {}
+private fn weights(data: String, cursor: Int, modular: Bool) -> Parameters effects {}
   decreases 56;
 {
   let sharp = if (modular) { cursor } else { custom(data, cursor, 8) };
   let channel = custom(data, sharp, 5);
   let sigma = custom(data, channel, if (modular) { 3 } else { 4 });
   let modular_sigma = jxl_bits.finite16(data, sigma);
+  let standard = (modular || sharp == cursor + 1) && channel == sharp + 1 && sigma == channel + 1;
   return if (modular) {
-    if (modular_sigma < 1 || modular_sigma >= 32768) { -1 } else { sigma + 16 }
-  } else { sigma };
+    if (modular_sigma < 1 || modular_sigma >= 32768) { Parameters.End(-1, false) }
+    else { Parameters.End(sigma + 16, standard) }
+  } else { Parameters.End(sigma, standard) };
 }
 
-private fn finish(filter: Settings, standard_gaborish: Bool, cursor: Int) -> Detailed effects {}
+private fn finish(filter: Settings, standard_filters: Bool, cursor: Int) -> Detailed effects {}
   decreases 0;
 {
-  return if (cursor < 0) { Detailed.Invalid } else { Detailed.Found(filter, standard_gaborish, cursor) };
+  return if (cursor < 0) { Detailed.Invalid } else { Detailed.Found(filter, standard_filters, cursor) };
 }
 
 private fn epf(data: String, cursor: Int, modular: Bool, gab: Bool, standard_gaborish: Bool) -> Detailed effects {}
@@ -36,8 +39,11 @@ private fn epf(data: String, cursor: Int, modular: Bool, gab: Bool, standard_gab
 {
   let field = jxl_bits.read(data, cursor, 2);
   let iterations = jxl_bits.value(field);
-  let after = if (iterations > 0) { weights(data, jxl_bits.next(field), modular) } else { jxl_bits.next(field) };
-  return finish(Settings.Loops(gab, iterations, false), standard_gaborish, jxl_bits.extensions(data, after));
+  let parameters = if (iterations > 0) { weights(data, jxl_bits.next(field), modular) }
+  else { Parameters.End(jxl_bits.next(field), true) };
+  return match (parameters) {
+    End(after, standard_epf) => finish(Settings.Loops(gab, iterations, false), standard_gaborish && standard_epf, jxl_bits.extensions(data, after)),
+  };
 }
 
 private fn nondefault(data: String, cursor: Int, modular: Bool) -> Detailed effects {}
@@ -64,6 +70,6 @@ fn read(data: String, cursor: Int, modular: Bool) -> Header effects {}
 {
   return match (read_detailed(data, cursor, modular)) {
     Invalid => Header.Invalid,
-    Found(settings, standard_gaborish, after) => Header.Found(settings, after),
+    Found(settings, standard_filters, after) => Header.Found(settings, after),
   };
 }

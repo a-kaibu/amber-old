@@ -155,23 +155,23 @@ fn metadata(data: String, byte_limit: Int) -> Result<Metadata, Error> effects {}
 enum Parsed { Ready(Frame, String, Bool) }
 
 private fn packed_frame(data: String, width: Int, height: Int, metadata: jxl_metadata.Header,
-  coding: jxl_frame.Coding, filter: jxl_filter.Settings, directory: jxl_toc.Directory, schedule: String, standard_gaborish: Bool) -> Result<Parsed, Error> effects {}
+  coding: jxl_frame.Coding, filter: jxl_filter.Settings, directory: jxl_toc.Directory, schedule: String, standard_filters: Bool) -> Result<Parsed, Error> effects {}
   decreases 1;
 {
   return match (directory) {
     Unsupported => Result::<Parsed, Error>.Err(Error.Unsupported),
     Invalid => Result::<Parsed, Error>.Err(Error.Malformed),
-    Groups(sizes, start, end) => with_end(data, width, height, metadata, coding, filter, directory, schedule, standard_gaborish, end),
-    Reordered(order, positions, start, end) => with_end(data, width, height, metadata, coding, filter, directory, schedule, standard_gaborish, end),
+    Groups(sizes, start, end) => with_end(data, width, height, metadata, coding, filter, directory, schedule, standard_filters, end),
+    Reordered(order, positions, start, end) => with_end(data, width, height, metadata, coding, filter, directory, schedule, standard_filters, end),
   };
 }
 
 private fn with_end(data: String, width: Int, height: Int, metadata: jxl_metadata.Header,
-  coding: jxl_frame.Coding, filter: jxl_filter.Settings, directory: jxl_toc.Directory, schedule: String, standard_gaborish: Bool, end: Int) -> Result<Parsed, Error> effects {}
+  coding: jxl_frame.Coding, filter: jxl_filter.Settings, directory: jxl_toc.Directory, schedule: String, standard_filters: Bool, end: Int) -> Result<Parsed, Error> effects {}
   decreases 0;
 {
   return if (end != text.length(data)) { Result::<Parsed, Error>.Err(Error.Malformed) }
-  else { Result::<Parsed, Error>.Ok(Parsed.Ready(Frame.Coded(width, height, metadata, coding, filter, directory, data), schedule, standard_gaborish)) };
+  else { Result::<Parsed, Error>.Ok(Parsed.Ready(Frame.Coded(width, height, metadata, coding, filter, directory, data), schedule, standard_filters)) };
 }
 
 private fn sections(data: String, width: Int, height: Int, metadata: jxl_metadata.Header, frame: jxl_frame.Detailed) -> Result<Parsed, Error> effects {}
@@ -180,8 +180,8 @@ private fn sections(data: String, width: Int, height: Int, metadata: jxl_metadat
   return match (frame) {
     Invalid => Result::<Parsed, Error>.Err(Error.Malformed),
     Unsupported => Result::<Parsed, Error>.Err(Error.Unsupported),
-    Found(coding, filter, standard_gaborish, schedule, after) => packed_frame(data, width, height, metadata, coding, filter,
-      jxl_toc.read(data, after, jxl_frame.groups(coding, width, height)), schedule, standard_gaborish),
+    Found(coding, filter, standard_filters, schedule, after) => packed_frame(data, width, height, metadata, coding, filter,
+      jxl_toc.read(data, after, jxl_frame.groups(coding, width, height)), schedule, standard_filters),
   };
 }
 
@@ -217,7 +217,7 @@ fn first_frame(data: String, byte_limit: Int) -> Result<Frame, Error> effects {}
   return match (parsed_frame(data, byte_limit)) {
     Err(error) => Result::<Frame, Error>.Err(error),
     Ok(parsed) => match (parsed) {
-      Ready(frame, schedule, standard_gaborish) => Result::<Frame, Error>.Ok(frame),
+      Ready(frame, schedule, standard_filters) => Result::<Frame, Error>.Ok(frame),
     },
   };
 }
@@ -335,7 +335,7 @@ private fn color_channels(profile: jxl_color.Profile) -> Int effects {}
 }
 
 private fn transform_pixels(data: String, directory: jxl_toc.Directory, metadata: jxl_metadata.Header,
-  w: Int, h: Int, flags: Int, qm: Int, gab: Bool) -> Result<Pixels, Error> effects {}
+  w: Int, h: Int, flags: Int, qm: Int, gab: Bool, epf: Int) -> Result<Pixels, Error> effects {}
   decreases 5757494;
 {
   return match (metadata) {
@@ -345,22 +345,22 @@ private fn transform_pixels(data: String, directory: jxl_toc.Directory, metadata
         Result::<Pixels, Error>.Err(Error.Unsupported)
       } else { match (tone) {
           Levels(target, minimum, relative, lower) => Result::<Pixels, Error>.Err(Error.Unsupported),
-          Default => transform_color(data, directory, w, h, color_channels(profile), flags, qm, gab),
+          Default => transform_color(data, directory, w, h, color_channels(profile), flags, qm, gab, epf),
       } },
     },
   };
 }
 
 private fn transform_color(data: String, directory: jxl_toc.Directory, w: Int, h: Int, channels: Int,
-  flags: Int, qm: Int, gab: Bool) -> Result<Pixels, Error> effects {}
+  flags: Int, qm: Int, gab: Bool, epf: Int) -> Result<Pixels, Error> effects {}
   decreases 5757493;
 {
   return if (channels != 1 && channels != 3) { Result::<Pixels, Error>.Err(Error.Unsupported) }
   else { modular_pixels(jxl_vardct.decode(data, directory,
-        jxl_vardct.Frame.Picture(w, h, channels == 1, qm, flags != 128, gab)), w, h, channels, 8) };
+        jxl_vardct.Frame.Picture(w, h, channels == 1, qm, flags != 128, gab, epf)), w, h, channels, 8) };
 }
 
-private fn pixels(frame: Frame, limit: Int, schedule: String, standard_gaborish: Bool) -> Result<Pixels, Error> effects {}
+private fn pixels(frame: Frame, limit: Int, schedule: String, standard_filters: Bool) -> Result<Pixels, Error> effects {}
   decreases 6216248;
 {
   return match (frame) {
@@ -375,9 +375,9 @@ private fn pixels(frame: Frame, limit: Int, schedule: String, standard_gaborish:
             Loops(gaborish, epf, defaults) => if (modular) {
               if (transform != 1 || gaborish || epf != 0) { Result::<Pixels, Error>.Err(Error.Unsupported) }
               else { original(frame, data, metadata, w, h, schedule) }
-            } else { if (transform != 0 || shift != 1 || passes != 1 || epf != 0 || !standard_gaborish) {
+            } else { if (transform != 0 || shift != 1 || passes != 1 || !standard_filters) {
                 Result::<Pixels, Error>.Err(Error.Unsupported)
-              } else { transform_pixels(data, directory, metadata, w, h, flags, quantization, gaborish) } },
+              } else { transform_pixels(data, directory, metadata, w, h, flags, quantization, gaborish, epf) } },
         } },
     } },
   };
@@ -389,7 +389,7 @@ fn decode(data: String, byte_limit: Int, pixel_limit: Int) -> Result<Pixels, Err
   return match (parsed_frame(data, byte_limit)) {
     Err(error) => Result::<Pixels, Error>.Err(error),
     Ok(parsed) => match (parsed) {
-      Ready(frame, schedule, standard_gaborish) => pixels(frame, pixel_limit, schedule, standard_gaborish),
+      Ready(frame, schedule, standard_filters) => pixels(frame, pixel_limit, schedule, standard_filters),
     },
   };
 }
