@@ -1,0 +1,68 @@
+module av1_inter_tile_filter layer stdlib;
+
+enum State { Collect(Int, av1_filter_grid.Tile, av1_filter_grid.Modes), Off }
+enum Step { Read(av1_entropy.Decoder, State), Invalid }
+enum Region { Block(Int, Int, Int, Int) }
+enum Block { Intra(Int, Int), Inter(String, Int, Int) }
+enum Subsampling { Planes(Bool, Bool) }
+enum Metadata { Maps(av1_filter_grid.Cells, av1_filter_grid.ModeCells) }
+
+fn open(bits: Int, cols: Int, rows: Int, cw: Int, ch: Int, budget: Int) -> State effects {}
+  decreases budget + 3;
+  requires budget >= 0;
+{
+  return if (bits < -1) { State.Off }
+  else { State.Collect(bits, av1_filter_grid.bounded(cols, rows, cw, ch, budget), av1_filter_grid.modes(cols, rows, cw, ch, budget)) };
+}
+
+private fn index(decoder: av1_entropy.Decoder, grid: av1_filter_grid.Tile, modes: av1_filter_grid.Modes, region: Region, bits: Int,
+  count: Int) -> Step effects {}
+  decreases 73;
+{
+  return if (count < 0) { Step.Read(decoder, State.Collect(bits, grid, modes)) }
+  else { match (av1_entropy.literal(decoder, count)) {
+      Invalid => Step.Invalid,
+      Read(code, next) => match (region) {
+        Block(x, y, w, h) => Step.Read(next, State.Collect(bits, av1_filter_grid.cdef_index(grid, x, y, w, h, code), modes)),
+      },
+  } };
+}
+
+fn read(decoder: av1_entropy.Decoder, working: State, region: Region, skip: Bool) -> Step effects {}
+  decreases 74;
+{
+  return match (working) {
+    Off => Step.Read(decoder, working),
+    Collect(bits, grid, modes) => match (region) {
+      Block(x, y, w, h) => if (skip) { Step.Read(decoder, working) }
+      else { index(decoder, grid, modes, region, bits, av1_filter_grid.cdef_bits(grid, x, y, bits)) },
+    },
+  };
+}
+
+fn record(working: State, region: Region, kind: Block, skip: Bool, uv: av1_chroma_layout.Block, sub: Subsampling) -> State effects {}
+  decreases 67;
+{
+  return match (working) {
+    Off => working,
+    Collect(bits, grid, modes) => match (region) {
+      Block(x, y, w, h) => match (sub) {
+        Planes(sx, sy) => match (kind) {
+          Intra(tw, th) => State.Collect(bits, av1_filter_grid.transforms(grid, x, y, w, h, tw, th, skip, uv, sx, sy),
+            av1_filter_grid.mark(modes, x, y, w, h, 0, 0, skip, uv)),
+          Inter(sizes, first, mode) => State.Collect(bits, av1_filter_grid.variable(grid, x, y, w, h, sizes, skip, uv, sx, sy, false),
+            av1_filter_grid.mark(modes, x, y, w, h, first, mode, skip, uv)),
+        },
+      },
+    },
+  };
+}
+
+fn maps(working: State) -> Metadata effects {}
+  decreases 1;
+{
+  return match (working) {
+    Off => Metadata.Maps(av1_filter_grid.Cells.Empty, av1_filter_grid.ModeCells.Empty),
+    Collect(bits, grid, modes) => Metadata.Maps(av1_filter_grid.cells(grid), av1_filter_grid.mode_cells(modes)),
+  };
+}

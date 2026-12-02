@@ -2966,11 +2966,10 @@ def local_warp_tests(command):
     assert actual == expected and actual["tag"] == "Samples"
 
 
-def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=(), subsampling=(True, True)):
+def av1_video_fixture(stem, w, h, sx, sy):
     stream = (fixtures / (stem + ".obu")).read_bytes()
     raw = zlib.decompress((fixtures / (stem + ".z")).read_bytes())
     ysize = w * h
-    sx, sy = subsampling
     uvsize = ((w + sx) >> sx) * ((h + sy) >> sy)
     stride = ysize + 2 * uvsize
     assert len(raw) == 5 * stride
@@ -2981,10 +2980,13 @@ def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=(), subsamp
         frames.append(tuple(sample_bytes(p) for p in (
             raw[offset:next_u], raw[next_u:next_v], raw[next_v:offset+stride],
         )))
+    return stream, frames
+
+
+def inter_inputs(command, stream, frames, w, h, subsampling):
+    sx, sy = subsampling
     position = 0
     slots = [0] * 8
-    observed = []
-    mixed = []
     while position < len(stream):
         obu = position
         kind, _, _, start, position, _ = request(command, "obu", stream, position)["values"]
@@ -2995,8 +2997,8 @@ def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=(), subsamp
         if kind not in (3, 6):
             continue
         picture, video, _ = ok(request(command, "video_picture", stream, video, obu), "Read")
-        header, _, _, count, _ = picture["values"]
-        control, geom, _, _, layout, quant, indices, _, _ = header["values"]
+        header, _, _, _, _ = picture["values"]
+        control, geom, _, _, _, quant, indices, _, _ = header["values"]
         display, frame_tools, frame_refs, _ = control["values"]
         frame_type = display["values"][0]
         order = frame_tools["values"][-1]
@@ -3015,6 +3017,19 @@ def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=(), subsamp
         assert primary == 7 or frame_tools["values"][0]
         refs = variant("Slots", *(variant("Picture", w, h, variant("Planes", *({"bytes": p.hex()} for p in frames[i]))) for i in hints))
         model_qindex = qindex if primary == 7 else initial_qindex
+        yield order, sequence, picture, hints, refs, model_qindex, primary, frame_tools["values"][0]
+
+
+def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=(), subsampling=(True, True)):
+    sx, sy = subsampling
+    stream, frames = av1_video_fixture(stem, w, h, sx, sy)
+    ysize = w * h
+    observed = []
+    mixed = []
+    for order, sequence, picture, hints, refs, model_qindex, primary, cdf_disabled in inter_inputs(
+            command, stream, frames, w, h, subsampling):
+        header, _, _, count, _ = picture["values"]
+        layout = header["values"][4]
         cols, rows, _, _, xs, ys, *_ = layout["values"]
         assert count == cols * rows
         xs, ys = ([4 * n for n, in struct.iter_unpack(">H", binary(positions))] for positions in (xs, ys))
@@ -3030,7 +3045,7 @@ def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=(), subsamp
             pixels, _, models, blocks = result["values"]
             sizes.append(blocks)
             if mixed_orders:
-                assert primary == 7 and not frame_tools["values"][0]
+                assert primary == 7 and not cdf_disabled
                 # Four size-group intra luma CDFs end in observation counters.
                 # Reference-choice counters show ordinary inter leaves even if the
                 # intra counter hit its saturation limit.
@@ -3079,6 +3094,42 @@ def inter_tile_tests(command):
     # Frames 2 and 4 signal skip mode with the zero-based reference pair (0, 3).
     inter_tile_fixture(command, "av1-video-shared-chroma-skip", 128, 64, ((143,), (153,), (138,), (152,)),
                        mixed_orders=(1, 2, 3, 4))
+
+
+def inter_frame_fixture(command, stem, w, h, tiles, deblocks, cdef_indices):
+    stream, frames = av1_video_fixture(stem, w, h, True, True)
+    observed = []
+    observed_deblocks = []
+    observed_cdef = []
+    for order, sequence, picture, hints, refs, model_qindex, _, _ in inter_inputs(
+            command, stream, frames, w, h, (True, True)):
+        _, coding, _, count, _ = picture["values"]
+        assert count == tiles
+        loop, cdef, _, _ = coding["values"][1]["values"]
+        if any(loop["values"][:4]):
+            observed_deblocks.append(order)
+        if cdef["values"][1] > 0:
+            observed_cdef.append(order)
+        args = sequence, picture, {"bytes": hints.hex()}, refs, model_qindex
+        decoded = request(command, "inter_frame_pixels", stream, *args, w * h)
+        assert decoded["tag"] == "Pixels", (stem, order, decoded)
+        assert decoded["values"][:6] == [w, h, 8, False, True, True]
+        samples, _, blocks = decoded["values"][6:]
+        assert blocks > 0 and tuple(map(binary, samples["values"])) == frames[order], (stem, order)
+        if order == 1:
+            assert request(command, "inter_frame_pixels", stream, *args, w * h - 1) == variant("Failed", "OutputLimit")
+        observed.append(order)
+    assert observed == [1, 2, 3, 4]
+    assert observed_deblocks == list(deblocks)
+    assert observed_cdef == list(cdef_indices)
+
+
+def inter_frame_tests(command):
+    # Filtered output becomes the next reference. Compare with dav1d after both stages.
+    inter_frame_fixture(command, "av1-video-deblocked", 128, 64, 1, (1, 2, 3, 4), ())
+    inter_frame_fixture(command, "av1-video-cdef", 128, 64, 1, (), (4,))
+    inter_frame_fixture(command, "av1-video-loop-filter-grid", 128, 128, 4, (1, 2, 3, 4), (4,))
+    inter_frame_fixture(command, "av1-video-loop-filter-odd", 119, 61, 1, (1, 2, 3, 4), ())
 
 
 def inter_prediction_tests(command):
@@ -3768,7 +3819,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_frame","av1_inter_pixels","av1_inter_reconstruct","av1_inter_tile","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_frame","av1_inter_frame_pixels","av1_inter_pixels","av1_inter_reconstruct","av1_inter_tile","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -4209,9 +4260,17 @@ fn warp_samples(data: String, width: Int, height: Int, block: av1_warp.Block, mo
   return av1_warp.predict(data, width, height, block, av1_warp.prepare(model));
 }
 
+fn inter_frame_pixels(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, hints: String,
+  refs: av1_inter_tile.References, qindex: Int, limit: Int) -> av1_inter_frame_pixels.Frame effects {}
+  decreases 269012291 + 64 * limit + 8 * text.length(data);
+  requires limit >= 0;
+{
+  return av1_inter_frame_pixels.read(data, sequence, picture, hints, av1_mv_spatial.Temporal.Disabled, refs, av1_inter_tile.defaults(qindex), limit);
+}
+
 fn inter_tile(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, ordinal: Int, hints: String,
   refs: av1_inter_tile.References, qindex: Int, limit: Int) -> av1_inter_tile.ResultTile effects {}
-  decreases 64 * limit + 655374 + 8 * text.length(data);
+  decreases 64 * limit + 655375 + 8 * text.length(data);
   requires limit >= 0;
 {
   return av1_inter_tile.read(data, sequence, picture, ordinal, hints, av1_mv_spatial.Temporal.Disabled, refs, av1_inter_tile.defaults(qindex), limit);
@@ -4359,6 +4418,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         warp_tests(command)
         local_warp_tests(command)
         inter_tile_tests(command)
+        inter_frame_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

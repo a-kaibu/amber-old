@@ -182,3 +182,50 @@ fn prepare(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int,
     },
   };
 }
+
+private fn adaptive_chroma(data: String, map: String, modes: String, w: Int, h: Int, visible_w: Int, visible_h: Int,
+  plane: Int, depth: Int, base: Int, sharp: Int, enabled: Bool, deltas: String) -> av1_deblock_plane.Plane effects {}
+  decreases 268435501;
+{
+  return if (base == 0) { av1_deblock_plane.Plane.Pixels(data) }
+  else { av1_deblock_plane.filter_adaptive(data, map, modes, w, h, visible_w, visible_h, plane, base, base, sharp, depth, enabled, deltas) };
+}
+
+private fn deblock_inter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, visible_w: Int, visible_h: Int,
+  ymap: String, uvmap: String, ymodes: String, uvmodes: String, settings: av1_filters.Deblock) -> av1_cdef_plane.Planes effects {}
+  decreases 268435502;
+{
+  return match (settings) {
+    Levels(yv, yh, ul, vl, sharp, enabled, deltas) => if (yv == 0 && yh == 0 && ul == 0 && vl == 0) { planes }
+    else { match (planes) {
+        Invalid => av1_cdef_plane.Planes.Invalid,
+        Pixels(y, u, v) => match (format) {
+          Raster(w, h, depth, mono, sx, sy) => collect(
+            av1_deblock_plane.filter_adaptive(y, ymap, ymodes, w, h, visible_w, visible_h, 0, yv, yh, sharp, depth, enabled, deltas),
+            if (mono) { av1_deblock_plane.Plane.Pixels("") } else { adaptive_chroma(u, uvmap, uvmodes, chroma(w, sx), chroma(h, sy),
+                chroma(visible_w, sx), chroma(visible_h, sy), 1, depth, ul, sharp, enabled, deltas) },
+            if (mono) { av1_deblock_plane.Plane.Pixels("") } else { adaptive_chroma(v, uvmap, uvmodes, chroma(w, sx), chroma(h, sy),
+                chroma(visible_w, sx), chroma(visible_h, sy), 2, depth, vl, sharp, enabled, deltas) }),
+        },
+    } },
+  };
+}
+
+fn filter_inter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+  modes: av1_filter_grid.ModeCells, operation: Plan) -> av1_cdef_plane.Planes effects {}
+  decreases 268435504;
+{
+  return match (operation) {
+    Off => finish(planes, format, w, h),
+    Active(loop, directional) => match (grid) {
+      Invalid => av1_cdef_plane.Planes.Invalid,
+      Empty => av1_cdef_plane.Planes.Invalid,
+      Data(ymap, uvmap, indices) => match (modes) {
+        Invalid => av1_cdef_plane.Planes.Invalid,
+        Empty => av1_cdef_plane.Planes.Invalid,
+        Data(ymodes, uvmodes) => finish(cdef(deblock_inter(planes, format, w, h, ymap, uvmap, ymodes, uvmodes, loop), format,
+            ymap, indices, directional), format, w, h),
+      },
+    },
+  };
+}

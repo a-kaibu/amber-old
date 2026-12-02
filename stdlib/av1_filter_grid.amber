@@ -6,6 +6,9 @@ module av1_filter_grid layer stdlib;
 enum Tile { Grid(Int, Int, Int, Int, String, String, String), Off, Invalid }
 enum Cells { Data(String, String, String), Empty, Invalid }
 enum Bands { Rows(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band), Invalid }
+enum Modes { Grid(Int, Int, Int, Int, String, String), Off, Invalid }
+enum ModeCells { Data(String, String), Empty, Invalid }
+enum ModeBands { Rows(av1_tile_raster.Band, av1_tile_raster.Band) }
 
 private fn product(a: Int, b: Int) -> Int effects {}
   decreases 0;
@@ -41,6 +44,31 @@ fn open(cols: Int, rows: Int, cw: Int, ch: Int) -> Tile effects {}
   return if (cols < 1 || rows < 1 || cols > 16384 || rows > 16384 || cw < 0 || ch < 0 || cw > cols || ch > rows) { Tile.Invalid }
   else { Tile.Grid(cols, rows, cw, ch, fill(cols, rows, "\x00\x00"), fill(cw, ch, "\x00\x00"),
       fill((cols + 15) / 16, (rows + 15) / 16, "\xff\x00")) };
+}
+
+private fn bounded_fill(cols: Int, rows: Int, value: String, budget: Int) -> String effects {}
+  decreases budget + 1;
+  requires budget >= 0;
+{
+  let count = product(cols, rows);
+  return if (count < 1 || count > budget) { "" } else { repeat(count, value) };
+}
+
+fn bounded(cols: Int, rows: Int, cw: Int, ch: Int, budget: Int) -> Tile effects {}
+  decreases budget + 2;
+  requires budget >= 0;
+{
+  return if (cols < 1 || cols > 16384 || rows < 1 || rows > 16384 || cw < 0 || ch < 0 || cw > cols || ch > rows || product(cols, rows) > budget) { Tile.Invalid }
+  else { Tile.Grid(cols, rows, cw, ch, bounded_fill(cols, rows, "\x00\x00", budget), bounded_fill(cw, ch, "\x00\x00", budget),
+      bounded_fill((cols + 15) / 16, (rows + 15) / 16, "\xff\x00", budget)) };
+}
+
+fn modes(cols: Int, rows: Int, cw: Int, ch: Int, budget: Int) -> Modes effects {}
+  decreases budget + 2;
+  requires budget >= 0;
+{
+  return if (cols < 1 || cols > 16384 || rows < 1 || rows > 16384 || cw < 0 || ch < 0 || cw > cols || ch > rows || product(cols, rows) > budget) { Modes.Invalid }
+  else { Modes.Grid(cols, rows, cw, ch, bounded_fill(cols, rows, "\xff\xff", budget), bounded_fill(cw, ch, "\xff\xff", budget)) };
 }
 
 private fn row(data: String, stride: Int, x: Int, y: Int, value: String) -> String effects {}
@@ -125,6 +153,81 @@ fn transforms(tile: Tile, x: Int, y: Int, w: Int, h: Int, tw: Int, th: Int, skip
   };
 }
 
+private fn tx_row(ids: String, first: Int, left: Int, skip: Bool) -> String effects {}
+  decreases left;
+  requires left >= 0;
+{
+  return if (left == 0) { "" }
+  else { match (av1_transform.size(text.byte(ids, first))) {
+      Invalid => "",
+      Dimensions(id, w, h) => bytes.from_byte((w + (if (skip) { 32 } else { 0 })) % 256) + bytes.from_byte(h % 256)
+      + tx_row(ids, first + 1, left - 1, skip),
+  } };
+}
+
+private fn tx_rows(data: String, cols: Int, x: Int, y: Int, ids: String, width: Int, used: Int, left: Int, skip: Bool) -> String effects {}
+  decreases left + 33;
+  requires left >= 0 && 0 <= used && used <= 32;
+{
+  return if (left == 0) { data }
+  else { tx_rows(row(data, cols, x, y, tx_row(ids, 0, used, skip)), cols, x, y + 1,
+      if (width > 0 && width <= text.length(ids)) { text.slice(ids, width, text.length(ids)) } else { "" }, width, used, left - 1, skip) };
+}
+
+fn variable(tile: Tile, x: Int, y: Int, w: Int, h: Int, ids: String, skip: Bool, uv: av1_chroma_layout.Block,
+  subx: Bool, suby: Bool, lossless: Bool) -> Tile effects {}
+  decreases 66;
+{
+  return match (tile) {
+    Off => tile,
+    Invalid => tile,
+    Grid(cols, lines, cw, ch, luma, chroma, cdef) =>
+    if (x < 0 || x >= cols || y < 0 || y >= lines || w < 1 || w > 32 || h < 1 || h > 32 || text.length(ids) != product(w, h)) { Tile.Invalid }
+    else { Tile.Grid(cols, lines, cw, ch, tx_rows(luma, cols, x, y, ids, w, minimum(w, cols - x), minimum(h, lines - y), skip),
+        uv_grid(chroma, cw, ch, uv, av1_transform.chroma_size(av1_transform.block(w, h), subx, suby, lossless)), cdef) },
+  };
+}
+
+private fn prediction(code: Int, w: Int, h: Int) -> String effects {}
+  decreases 24;
+{
+  return bytes.from_byte(code % 256) + bytes.from_byte(av1_transform.block(w, h) % 256);
+}
+
+private fn chroma_modes(data: String, cols: Int, lines: Int, uv: av1_chroma_layout.Block, code: Int) -> String effects {}
+  decreases 35;
+{
+  return match (uv) {
+    None => data,
+    Invalid => "",
+    Region(x, y, w, h) => rect(data, cols, lines, x, y, w, h, prediction(code, w, h)),
+  };
+}
+
+// Each cell records reference, mode class and skip status, followed by block size.
+fn mark(grid: Modes, x: Int, y: Int, w: Int, h: Int, ref: Int, mode: Int, skip: Bool, uv: av1_chroma_layout.Block) -> Modes effects {}
+  decreases 36;
+{
+  let code = ref + (if (mode >= 14 && mode != 16 && mode != 24) { 8 } else { 0 }) + (if (skip) { 16 } else { 0 });
+  return match (grid) {
+    Off => grid,
+    Invalid => grid,
+    Grid(cols, lines, cw, ch, luma, chroma) => if (ref < 0 || ref > 7) { Modes.Invalid }
+    else { Modes.Grid(cols, lines, cw, ch, rect(luma, cols, lines, x, y, w, h, prediction(code, w, h)),
+        chroma_modes(chroma, cw, ch, uv, code)) },
+  };
+}
+
+fn mode_cells(grid: Modes) -> ModeCells effects {}
+  decreases 0;
+{
+  return match (grid) {
+    Off => ModeCells.Empty,
+    Invalid => ModeCells.Invalid,
+    Grid(cols, lines, cw, ch, luma, chroma) => ModeCells.Data(luma, chroma),
+  };
+}
+
 fn cells(tile: Tile) -> Cells effects {}
   decreases 0;
 {
@@ -197,6 +300,49 @@ fn join(left: Cells, right: Cells) -> Cells effects {}
       Invalid => Cells.Invalid,
       Empty => right,
       Data(ly, lu, lc) => Cells.Data(ly + ry, lu + ru, lc + rc),
+    },
+  };
+}
+
+fn empty_modes() -> ModeBands effects {}
+  decreases 0;
+{
+  return ModeBands.Rows(av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty);
+}
+
+fn append_modes(band: ModeBands, cells: ModeCells, w: Int, h: Int, cw: Int, ch: Int, mono: Bool) -> ModeBands effects {}
+  decreases 65539;
+{
+  return match (cells) {
+    Empty => band,
+    Invalid => ModeBands.Rows(av1_tile_raster.Band.Invalid, av1_tile_raster.Band.Invalid),
+    Data(luma, chroma) => match (band) {
+      Rows(y, uv) => ModeBands.Rows(av1_tile_raster.append(y, luma, w / 4, h / 4),
+        if (mono) { uv } else { av1_tile_raster.append(uv, chroma, cw / 4, ch / 4) }),
+    },
+  };
+}
+
+fn close_modes(band: ModeBands, w: Int, cw: Int, mono: Bool, active: Bool) -> ModeCells effects {}
+  decreases 1;
+{
+  return match (band) {
+    Rows(y, uv) => if (!active) { ModeCells.Empty }
+    else { if (!count_ok(y, w / 4) || !count_ok(uv, if (mono) { 0 } else { cw / 4 })) { ModeCells.Invalid }
+      else { ModeCells.Data(packed(y), packed(uv)) } },
+  };
+}
+
+fn join_modes(left: ModeCells, right: ModeCells) -> ModeCells effects {}
+  decreases 0;
+{
+  return match (right) {
+    Invalid => ModeCells.Invalid,
+    Empty => left,
+    Data(ry, ru) => match (left) {
+      Invalid => ModeCells.Invalid,
+      Empty => right,
+      Data(ly, lu) => ModeCells.Data(ly + ry, lu + ru),
     },
   };
 }

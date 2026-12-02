@@ -3,6 +3,7 @@ module av1_deblock_plane layer stdlib;
 enum Plane { Pixels(String), Invalid }
 enum Grid { Raster(Int, Int, String) }
 enum Filter { Edge(Int, Int, Int, Int, Int, Int, Int) }
+enum Levels { Uniform, Adaptive(String, Bool, String) }
 
 private fn product(a: Int, b: Int) -> Int effects {}
   decreases 0;
@@ -93,44 +94,100 @@ private fn strength(a: Int, b: Int, plane: Int) -> Int effects {}
   return 4 * clip(small, if (plane == 0) { 5 } else { 3 });
 }
 
-private fn edge(data: String, w: Int, h: Int, cells: String, x: Int, y: Int, horizontal: Bool,
-  plane: Int, level: Int, sharp: Int, depth: Int) -> String effects {}
-  decreases 38;
+private fn signed(data: String, index: Int) -> Int effects {}
+  decreases 0;
 {
-  let index = 2 * (product(y, w / 4) + x) + (if (horizontal) { 1 } else { 0 });
+  let raw = text.byte(data, index);
+  return if (raw < 128) { raw } else { raw - 256 };
+}
+
+private fn adaptive_level(base: Int, code: Int, enabled: Bool, deltas: String) -> Int effects {}
+  decreases 1;
+{
+  let reference = code % 8;
+  let change = if (!enabled) { 0 } else { signed(deltas, reference) + if (reference == 0) { 0 } else { signed(deltas, 8 + code / 8 % 2) } };
+  return clip(base + if (base >= 32) { 2 * change } else { change }, 64);
+}
+
+private fn effective(levels: Levels, base: Int, at_cell: Int, previous: Int, pos: Int, horizontal: Bool) -> Int effects {}
+  decreases 4;
+{
+  return match (levels) {
+    Uniform => base,
+    Adaptive(data, enabled, deltas) => match (av1_transform.block_shape(text.byte(data, at_cell + 1))) {
+      Invalid => -1,
+      Dimensions(id, w, h) => effective_edge(data, enabled, deltas, base, at_cell, previous, pos, if (horizontal) { h } else { w }),
+    },
+  };
+}
+
+private fn effective_edge(data: String, enabled: Bool, deltas: String, base: Int, at_cell: Int, previous: Int, pos: Int, block_size: Int)
+-> Int effects {}
+  decreases 3;
+{
+  let code = text.byte(data, at_cell);
+  let prior = text.byte(data, previous);
+  return if (block_size < 1 || code > 31 || prior > 31) { -1 }
+  else { if (code >= 16 && code % 8 != 0 && pos % block_size != 0) { 0 }
+    else { choose_level(adaptive_level(base, code, enabled, deltas), base, prior, enabled, deltas) } };
+}
+
+private fn choose_level(current: Int, base: Int, previous: Int, enabled: Bool, deltas: String) -> Int effects {}
+  decreases 2;
+{
+  return if (current == 0) { adaptive_level(base, previous, enabled, deltas) } else { current };
+}
+
+private fn edge(data: String, w: Int, h: Int, cells: String, x: Int, y: Int, horizontal: Bool,
+  plane: Int, level: Int, sharp: Int, depth: Int, levels: Levels) -> String effects {}
+  decreases 39;
+{
+  let offset = 2 * (product(y, w / 4) + x);
+  let previous = if (horizontal) { w / 2 } else { 2 };
+  let index = offset + (if (horizontal) { 1 } else { 0 });
   let pos = if (horizontal) { y } else { x };
   let here = tx(cells, index);
-  let prior = tx(cells, index - (if (horizontal) { w / 2 } else { 2 }));
+  let prior = tx(cells, index - previous);
   return if (pos == 0 || (here > 0 && pos % here != 0)) { data }
   else { if (here < 1 || prior < 1) { "" }
-    else { four(data, w, h, 4 * x, 4 * y, Filter.Edge(strength(here, prior, plane),
-          level, sharp, depth, plane, if (horizontal) { 0 } else { 1 }, if (horizontal) { 1 } else { 0 }), 4) } };
+    else { apply_level(data, w, h, x, y, horizontal, plane, sharp, depth, strength(here, prior, plane),
+        effective(levels, level, offset, offset - previous, pos, horizontal)) } };
+}
+
+private fn apply_level(data: String, w: Int, h: Int, x: Int, y: Int, horizontal: Bool, plane: Int, sharp: Int, depth: Int, size: Int,
+  level: Int) -> String effects {}
+  decreases 38;
+{
+  return if (level < 0) { "" } else { if (level == 0) { data }
+    else { four(data, w, h, 4 * x, 4 * y, Filter.Edge(size, level, sharp, depth, plane,
+          if (horizontal) { 0 } else { 1 }, if (horizontal) { 1 } else { 0 }), 4) } };
 }
 
 private fn scan(data: String, layout: Grid, across: Int, cursor: Int, remaining: Int, horizontal: Bool,
-  plane: Int, level: Int, sharp: Int, depth: Int) -> String effects {}
-  decreases remaining + 38;
+  plane: Int, level: Int, sharp: Int, depth: Int, levels: Levels) -> String effects {}
+  decreases remaining + 39;
   requires across >= 1 && remaining >= 0;
 {
-  return if (remaining == 0 || level == 0 || text.length(data) == 0) { data }
+  return if (remaining == 0 || (level == 0 && levels == Levels.Uniform) || text.length(data) == 0) { data }
   else { match (layout) {
-      Raster(w, h, cells) => scan(edge(data, w, h, cells, cursor % across, cursor / across, horizontal, plane, level, sharp, depth),
-        layout, across, cursor + 1, remaining - 1, horizontal, plane, level, sharp, depth),
+      Raster(w, h, cells) => scan(edge(data, w, h, cells, cursor % across, cursor / across, horizontal, plane, level, sharp, depth, levels),
+        layout, across, cursor + 1, remaining - 1, horizontal, plane, level, sharp, depth, levels),
   } };
 }
 
-private fn passes(data: String, layout: Grid, across: Int, count: Int, plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int) -> Plane effects {}
-  decreases count + 39;
+private fn passes(data: String, layout: Grid, across: Int, count: Int, plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int,
+  levels: Levels) -> Plane effects {}
+  decreases count + 40;
   requires count >= 0 && across >= 1;
 {
-  let filtered = scan(scan(data, layout, across, 0, count, false, plane, vert, sharp, depth),
-    layout, across, 0, count, true, plane, horiz, sharp, depth);
+  let filtered = scan(scan(data, layout, across, 0, count, false, plane, vert, sharp, depth, levels),
+    layout, across, 0, count, true, plane, horiz, sharp, depth, levels);
   return if (text.length(filtered) == text.length(data)) { Plane.Pixels(filtered) } else { Plane.Invalid };
 }
 
-fn filter(data: String, cells: String, w: Int, h: Int, visible_w: Int, visible_h: Int,
-  plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int) -> Plane effects {}
-  decreases 268435500;
+private fn filter_with(data: String, cells: String, w: Int, h: Int, visible_w: Int, visible_h: Int,
+  plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int, levels: Levels) -> Plane effects {}
+  decreases 268435499;
 {
   let across = (visible_w + 3) / 4;
   let down = (visible_h + 3) / 4;
@@ -138,5 +195,20 @@ fn filter(data: String, cells: String, w: Int, h: Int, visible_w: Int, visible_h
   return if (visible_w < 1 || visible_h < 1 || visible_w > w || visible_h > h || w % 4 != 0 || h % 4 != 0
     || across < 1 || down < 1 || count < 1 || count > 268435456 || text.length(data) != 2 * product(w, h)
     || text.length(cells) != 2 * product(w / 4, h / 4)) { Plane.Invalid }
-  else { passes(data, Grid.Raster(w, h, cells), across, count, plane, vert, horiz, sharp, depth) };
+  else { passes(data, Grid.Raster(w, h, cells), across, count, plane, vert, horiz, sharp, depth, levels) };
+}
+
+fn filter(data: String, cells: String, w: Int, h: Int, visible_w: Int, visible_h: Int,
+  plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int) -> Plane effects {}
+  decreases 268435500;
+{
+  return filter_with(data, cells, w, h, visible_w, visible_h, plane, vert, horiz, sharp, depth, Levels.Uniform);
+}
+
+fn filter_adaptive(data: String, cells: String, modes: String, w: Int, h: Int, visible_w: Int, visible_h: Int,
+  plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int, enabled: Bool, deltas: String) -> Plane effects {}
+  decreases 268435500;
+{
+  return if (text.length(modes) != text.length(cells) || (enabled && text.length(deltas) != 10)) { Plane.Invalid }
+  else { filter_with(data, cells, w, h, visible_w, visible_h, plane, vert, horiz, sharp, depth, Levels.Adaptive(modes, enabled, deltas)) };
 }
