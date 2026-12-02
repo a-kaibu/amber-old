@@ -1,0 +1,45 @@
+module av1_tile_raster layer stdlib;
+
+enum Band { Pixels(Int, Int, String), Empty, Invalid }
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn row(left: String, right: String, first_left: Int, first_right: Int, left_stride: Int, right_stride: Int) -> String effects {}
+  decreases 0;
+{
+  return if (first_left < 0 || first_right < 0 || left_stride < 1 || right_stride < 1
+    || first_left + left_stride > text.length(left) || first_right + right_stride > text.length(right)) { "" }
+  else { text.slice(left, first_left, first_left + left_stride) + text.slice(right, first_right, first_right + right_stride) };
+}
+
+private fn rows(left: String, right: String, first_left: Int, first_right: Int, left_stride: Int, right_stride: Int, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { row(left, right, first_left, first_right, left_stride, right_stride) }
+    else { rows(left, right, first_left, first_right, left_stride, right_stride, count / 2)
+      + rows(left, right, first_left + mult(left_stride, count / 2), first_right + mult(right_stride, count / 2), left_stride, right_stride, count - count / 2) } };
+}
+
+private fn verify(width: Int, height: Int, data: String) -> Band effects {}
+  decreases 1;
+{
+  return if (text.length(data) != 2 * mult(width, height)) { Band.Invalid }
+  else { Band.Pixels(width, height, data) };
+}
+
+fn append(band: Band, right: String, width: Int, height: Int) -> Band effects {}
+  decreases 65538;
+{
+  return if (width < 1 || width > 65536 || height < 1 || height > 65536 || text.length(right) != 2 * mult(width, height)) { Band.Invalid }
+  else { match (band) {
+      Invalid => Band.Invalid,
+      Empty => Band.Pixels(width, height, right),
+      Pixels(w, h, left) => if (w < 1 || w + width > 65536 || h != height || text.length(left) != 2 * mult(w, h)) { Band.Invalid }
+      else { verify(w + width, h, rows(left, right, 0, 0, 2 * w, 2 * width, h)) },
+  } };
+}

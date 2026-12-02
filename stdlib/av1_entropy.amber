@@ -154,10 +154,21 @@ fn literal(decoder: Decoder, width: Int) -> Literal effects {}
   };
 }
 
+fn finish_within(decoder: Decoder, limit: Int) -> Bool effects {}
+  decreases 8 * limit + 3;
+  requires limit >= 0;
+{
+  return match (decoder) {
+    Invalid => false,
+    State(data, range, code, position) => text.length(data) <= limit && valid(data, range, code, position)
+    && av1_bits.trailing(data, position - 15),
+  };
+}
+
 fn finish(decoder: Decoder) -> Bool effects {}
 {
   return match (decoder) {
     Invalid => false,
-    State(data, range, code, position) => valid(data, range, code, position) && av1_bits.trailing(data, position - 15),
+    State(data, range, code, position) => finish_within(decoder, text.length(data)),
   };
 }

@@ -1265,6 +1265,7 @@ def lossless_image_tests(command):
         ("mono-lossless.avif", 16, 16, 8, lambda x, y: (37 + 11 * x + 17 * y) % 256),
         ("mono-edge-lossless.avif", 19, 13, 8, lambda x, y: (37 + 11 * x + 17 * y + 3 * x * y % 17) % 256),
         ("mono-multisb-lossless.avif", 131, 135, 8, lambda x, y: (37 + 11 * x + 17 * y + 3 * x * y % 17) % 256),
+        ("mono-multitile-lossless.avif", 261, 263, 8, lambda x, y: (53 + 7 * x + 23 * y + 5 * x * y % 19) % 256),
         ("mono12-lossless.avif", 16, 16, 12, lambda x, y: (127 + 73 * x + 107 * y + 13 * x * y) % 4096),
     )
     for name, w, h, depth, sample in fixtures_and_samples:

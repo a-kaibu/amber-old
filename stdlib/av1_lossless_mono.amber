@@ -6,7 +6,8 @@ enum Tools { Settings(Int, Bool, Bool, Bool, Bool) }
 enum Pixels { Built(av1_entropy.Decoder, av1_coeff_stream.Models, av1_coeff_context.Context, av1_pixel_plane.Plane), Invalid }
 enum Modes { Strips(String, String, String) }
 enum Layout { Grid(Int, Int, Int) }
-enum Setup { Tile(String, Int, Int, Tools, Int), Invalid, Unsupported, OutputLimit }
+enum Setup { Tiles(av1_picture.Picture, Grid, Tools, Int), Invalid, Unsupported, OutputLimit }
+enum Grid { Bounds(Int, Int, Int, Int, String, String) }
 enum Neighbor { Block(Int, Bool, Bool, Int, Int) }
 
 private fn mult(a: Int, b: Int) -> Int effects {}
@@ -241,14 +242,16 @@ private fn advance(step: Walk, layout: Layout, partition: av1_partition_context.
   };
 }
 
-private fn finish_picture(step: Walk, tools: Tools, w: Int, h: Int) -> Frame effects {}
+private fn finish_picture(step: Walk, tools: Tools, w: Int, h: Int, limit: Int) -> Frame effects {}
+  decreases 8 * limit + 131080;
+  requires limit >= 0;
 {
   return match (step) {
     Invalid => Frame.Invalid,
     Unsupported => Frame.Unsupported,
     Advanced(decoded, modes, above, left, table) => match (decoded) {
       Invalid => Frame.Invalid,
-      Built(decoder, models, context, plane) => if (w < 0 || h < 0 || !av1_entropy.finish(decoder)) { Frame.Invalid }
+      Built(decoder, models, context, plane) => if (w < 1 || h < 1 || w > 65536 || h > 65536 || !av1_entropy.finish_within(decoder, limit)) { Frame.Invalid }
       else { match (av1_pixel_plane.crop(plane, w, h)) {
           Invalid => Frame.Invalid,
           Pixels(data) => match (tools) { Settings(depth, edges, filter, screen, update) => Frame.Pixels(w, h, depth, data), },
@@ -288,17 +291,105 @@ private fn start_grid(data: String, tools: Tools, size: Int, cols: Int, rows: In
     Modes.Strips(av1_intra.defaults(), repeat(cols, "\x00"), repeat(rows, "\x00")), tools, 0, count);
 }
 
-private fn tile(data: String, picture: av1_picture.Picture, w: Int, h: Int, tools: Tools, size: Int) -> Setup effects {}
-  decreases 8 * text.length(data) + 300;
+
+private fn tile_layout(picture: av1_picture.Picture, w: Int, h: Int, tools: Tools, size: Int, layout: av1_tiles.Layout) -> Setup effects {}
+  decreases 1;
 {
-  return match (av1_picture.tile(data, picture, 0, text.length(data))) {
-    Err(error) => match (error) {
-      Missing => Setup.Invalid,
-      Malformed => Setup.Invalid,
-      OutputLimit => Setup.OutputLimit,
-    },
-    Ok(section) => match (section) { Tile(bytes) => Setup.Tile(bytes, w, h, tools, size), },
+  return match (layout) {
+    Grid(cols, rows, cb, rb, xs, ys, context, width, uniform) => if (cols < 1 || rows < 1 || cols > 64 || rows > 64
+      || text.length(xs) != 2 * (cols + 1) || text.length(ys) != 2 * (rows + 1)) { Setup.Invalid }
+    else { Setup.Tiles(picture, Grid.Bounds(w, h, cols, rows, xs, ys), tools, size) },
   };
+}
+
+private fn assembled(grid: Grid, tools: Tools, band: av1_tile_raster.Band, packed: String) -> Frame effects {}
+  decreases 1;
+{
+  return match (grid) {
+    Bounds(w, h, cols, rows, xs, ys) => match (band) {
+      Invalid => Frame.Invalid,
+      Pixels(bw, bh, data) => Frame.Invalid,
+      Empty => if (text.length(packed) != 2 * mult(w, h)) { Frame.Invalid }
+      else { match (tools) { Settings(depth, edges, filter, screen, update) => Frame.Pixels(w, h, depth, packed), } },
+    },
+  };
+}
+
+private fn tiles(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int,
+  ordinal: Int, remaining: Int, band: av1_tile_raster.Band, packed: String) -> Frame effects {}
+  decreases 8 * text.length(data) + 5 * remaining + 4300200000;
+  requires ordinal >= 0 && remaining >= 0;
+{
+  return if (remaining == 0) { assembled(grid, tools, band, packed) }
+  else { match (grid) {
+      Bounds(w, h, cols, rows, xs, ys) => if (cols < 1 || rows < 1) { Frame.Invalid }
+      else { tile_cell(data, picture, grid, tools, size, ordinal, remaining, band, packed, ordinal % cols, ordinal / cols, cols, w, h, xs, ys) },
+  } };
+}
+
+private fn tile_cell(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, ordinal: Int, remaining: Int,
+  band: av1_tile_raster.Band, packed: String, col: Int, row: Int, cols: Int, w: Int, h: Int, xs: String, ys: String) -> Frame effects {}
+  decreases 8 * text.length(data) + 5 * remaining + 4300199999;
+  requires ordinal >= 0 && remaining >= 1;
+{
+  return if (col < 0 || row < 0 || 2 * col + 4 > text.length(xs) || 2 * row + 4 > text.length(ys)) { Frame.Invalid }
+  else { piece(data, picture, grid, tools, size, ordinal, remaining, band, packed, col == cols - 1, w,
+      minimum(w, 4 * byteorder.decode_u16_be_at(xs, 2 * col + 2)) - 4 * byteorder.decode_u16_be_at(xs, 2 * col),
+      minimum(h, 4 * byteorder.decode_u16_be_at(ys, 2 * row + 2)) - 4 * byteorder.decode_u16_be_at(ys, 2 * row)) };
+}
+
+private fn piece(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, ordinal: Int, remaining: Int,
+  band: av1_tile_raster.Band, packed: String, last: Bool, width: Int, w: Int, h: Int) -> Frame effects {}
+  decreases 8 * text.length(data) + 5 * remaining + 4300199998;
+  requires ordinal >= 0 && remaining >= 1;
+{
+  return if (w < 1 || h < 1 || w > 65536 || h > 65536) { Frame.Invalid }
+  else { match (av1_picture.tile(data, picture, ordinal, text.length(data))) {
+      Err(error) => match (error) {
+        Missing => Frame.Invalid,
+        Malformed => Frame.Invalid,
+        OutputLimit => Frame.OutputLimit,
+      },
+      Ok(section) => match (section) {
+        Tile(bytes) => tile_pixels(finish_picture(prepare_tile(bytes, w, h, tools, size), tools, w, h, text.length(data)),
+          data, picture, grid, tools, size, ordinal, remaining, band, packed, last, width, w, h),
+      },
+  } };
+}
+
+private fn tile_pixels(frame: Frame, data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, ordinal: Int,
+  remaining: Int, band: av1_tile_raster.Band, packed: String, last: Bool, width: Int, w: Int, h: Int) -> Frame effects {}
+  decreases 8 * text.length(data) + 5 * remaining + 4300199997;
+  requires ordinal >= 0 && remaining >= 1;
+{
+  return match (frame) {
+    Invalid => Frame.Invalid,
+    Unsupported => Frame.Unsupported,
+    OutputLimit => Frame.OutputLimit,
+    Pixels(tw, th, depth, bytes) => if (tw != w || th != h) { Frame.Invalid }
+    else { continue_row(data, picture, grid, tools, size, ordinal, remaining, av1_tile_raster.append(band, bytes, tw, th), packed, last, width) },
+  };
+}
+
+private fn continue_row(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, ordinal: Int, remaining: Int,
+  band: av1_tile_raster.Band, packed: String, last: Bool, width: Int) -> Frame effects {}
+  decreases 8 * text.length(data) + 5 * remaining + 4300199996;
+  requires ordinal >= 0 && remaining >= 1;
+{
+  return match (band) {
+    Empty => Frame.Invalid,
+    Invalid => Frame.Invalid,
+    Pixels(w, h, bytes) => if (!last) { tiles(data, picture, grid, tools, size, ordinal + 1, remaining - 1, band, packed) }
+    else { if (w != width) { Frame.Invalid }
+      else { tiles(data, picture, grid, tools, size, ordinal + 1, remaining - 1, av1_tile_raster.Band.Empty, packed + bytes) } },
+  };
+}
+
+private fn start(data: String, picture: av1_picture.Picture, grid: Grid, tools: Tools, size: Int, cols: Int, rows: Int, count: Int) -> Frame effects {}
+  decreases 8 * text.length(data) + 4300220481;
+{
+  return if (cols < 1 || rows < 1 || count < 1 || count > 4096) { Frame.Invalid }
+  else { tiles(data, picture, grid, tools, size, 0, count, av1_tile_raster.Band.Empty, "") };
 }
 
 private fn settings(data: String, picture: av1_picture.Picture, sequence: av1_sequence.Header, header: av1_frame.Header, limit: Int) -> Setup effects {}
@@ -313,7 +404,7 @@ private fn settings(data: String, picture: av1_picture.Picture, sequence: av1_se
               Tools(id, hint, disable, end_update, screen, intrabc) => if (!mono || intrabc || denom != 8 || upscaled != w) { Setup.Unsupported }
               else { if (w < 1 || h < 1) { Setup.Invalid }
                 else { if (mult(w, h) > limit) { Setup.OutputLimit }
-                  else { tile(data, picture, w, h, Tools.Settings(depth, intra % 2 == 1, intra / 2 % 2 == 1, screen, !disable), if (intra >= 4) { 32 } else { 16 }) } } },
+                  else { tile_layout(picture, w, h, Tools.Settings(depth, intra % 2 == 1, intra / 2 % 2 == 1, screen, !disable), if (intra >= 4) { 32 } else { 16 }, layout) } } },
             },
           },
         },
@@ -336,11 +427,11 @@ private fn lossless(data: String, picture: av1_picture.Picture, q: av1_frame.Qua
   };
 }
 
-private fn single_tile(data: String, picture: av1_picture.Picture, sequence: av1_sequence.Header, limit: Int) -> Setup effects {}
+private fn picture_settings(data: String, picture: av1_picture.Picture, sequence: av1_sequence.Header, limit: Int) -> Setup effects {}
   decreases 8 * text.length(data) + 303;
 {
   return match (picture) {
-    Key(complete, count, directory) => if (count != 1) { Setup.Unsupported }
+    Key(complete, count, directory) => if (count < 1 || count > 4096) { Setup.Unsupported }
     else { match (complete) {
         Key(q, deblock, cdef, restoration, transform, grain, position) => match (grain) {
           None => lossless(data, picture, q, sequence, limit),
@@ -362,7 +453,7 @@ private fn configure(data: String, pixel_limit: Int) -> Setup effects {}
       },
       Ok(picture) => match (av1_sequence.read(data)) {
         Err(reason) => Setup.Invalid,
-        Ok(sequence) => single_tile(data, picture, sequence, pixel_limit),
+        Ok(sequence) => picture_settings(data, picture, sequence, pixel_limit),
       },
   } };
 }
@@ -373,6 +464,6 @@ fn decode(data: String, pixel_limit: Int) -> Frame effects {}
     Invalid => Frame.Invalid,
     Unsupported => Frame.Unsupported,
     OutputLimit => Frame.OutputLimit,
-    Tile(bytes, w, h, tools, size) => finish_picture(prepare_tile(bytes, w, h, tools, size), tools, w, h),
+    Tiles(picture, grid, tools, size) => match (grid) { Bounds(w, h, cols, rows, xs, ys) => start(data, picture, grid, tools, size, cols, rows, mult(cols, rows)), },
   };
 }
