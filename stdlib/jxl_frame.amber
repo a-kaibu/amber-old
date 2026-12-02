@@ -3,6 +3,7 @@ module jxl_frame layer stdlib;
 enum Coding { Mode(Bool, Int, Int, Int, Int, Int, Int) }
 enum Header { Found(Coding, jxl_filter.Settings, Int), Unsupported, Invalid }
 enum Detailed { Found(Coding, jxl_filter.Settings, Bool, String, Int), Unsupported, Invalid }
+enum PassHeader { Found(Coding, jxl_filter.Settings, Bool, String, String, Int), Unsupported, Invalid }
 enum Start { At(Int), Unsupported, Invalid }
 
 private fn alignment(data: String, cursor: Int) -> Start effects {}
@@ -66,50 +67,50 @@ private fn blending(data: String, cursor: Int, count: Int) -> Int effects {}
     else { if (mode != 0) { -2 } else { blending(data, jxl_bits.next(field), count - 1) } } };
 }
 
-private fn finish(data: String, filter: jxl_filter.Detailed, coding: Coding, schedule: String) -> Detailed effects {}
+private fn finish(data: String, filter: jxl_filter.Detailed, coding: Coding, schedule: String, shifts: String) -> PassHeader effects {}
   decreases 190;
 {
   return match (filter) {
-    Invalid => Detailed.Invalid,
-    Found(settings, standard_filters, cursor) => resolved(coding, settings, standard_filters, schedule, jxl_bits.extensions(data, cursor)),
+    Invalid => PassHeader.Invalid,
+    Found(settings, standard_filters, cursor) => resolved(coding, settings, standard_filters, schedule, shifts, jxl_bits.extensions(data, cursor)),
   };
 }
 
-private fn resolved(coding: Coding, filter: jxl_filter.Settings, standard_filters: Bool, schedule: String, after: Int) -> Detailed effects {}
+private fn resolved(coding: Coding, filter: jxl_filter.Settings, standard_filters: Bool, schedule: String, shifts: String, after: Int) -> PassHeader effects {}
   decreases 0;
 {
-  return if (after < 0) { Detailed.Invalid } else { Detailed.Found(coding, filter, standard_filters, schedule, after) };
+  return if (after < 0) { PassHeader.Invalid } else { PassHeader.Found(coding, filter, standard_filters, schedule, shifts, after) };
 }
 
-private fn suffix(data: String, cursor: Int, coding: Coding, modular: Bool, schedule: String) -> Detailed effects {}
+private fn suffix(data: String, cursor: Int, coding: Coding, modular: Bool, schedule: String, shifts: String) -> PassHeader effects {}
   decreases 193;
 {
   let last = jxl_bits.read(data, cursor, 1);
-  return if (cursor == -2) { Detailed.Unsupported }
-  else { if (jxl_bits.next(last) < 0) { Detailed.Invalid }
-    else { if (jxl_bits.value(last) == 0) { Detailed.Unsupported }
-      else { finish(data, jxl_filter.read_detailed(data, jxl_bits.skip_name(data, jxl_bits.next(last)), modular), coding, schedule) } } };
+  return if (cursor == -2) { PassHeader.Unsupported }
+  else { if (jxl_bits.next(last) < 0) { PassHeader.Invalid }
+    else { if (jxl_bits.value(last) == 0) { PassHeader.Unsupported }
+      else { finish(data, jxl_filter.read_detailed(data, jxl_bits.skip_name(data, jxl_bits.next(last)), modular), coding, schedule, shifts) } } };
 }
 
-private fn full_frame(data: String, schedule: jxl_passes.Schedule, count: Int, modular: Bool, flags: Int, transform: Int,
-  sampled: Int, group_shift: Int, quant: Int) -> Detailed effects {}
+private fn full_frame(data: String, schedule: jxl_passes.Detailed, count: Int, modular: Bool, flags: Int, transform: Int,
+  sampled: Int, group_shift: Int, quant: Int) -> PassHeader effects {}
   decreases 4146;
   requires count >= 0 && count <= 4096;
 {
   return match (schedule) {
-    Invalid => Detailed.Invalid,
-    Found(passes, ranges, cursor) => crop(data, jxl_bits.read(data, cursor, 1), count,
-      Coding.Mode(modular, flags, transform, sampled, group_shift, passes, quant), modular, ranges),
+    Invalid => PassHeader.Invalid,
+    Found(passes, ranges, shifts, cursor) => crop(data, jxl_bits.read(data, cursor, 1), count,
+      Coding.Mode(modular, flags, transform, sampled, group_shift, passes, quant), modular, ranges, shifts),
   };
 }
 
-private fn crop(data: String, crop: jxl_bits.Field, count: Int, coding: Coding, modular: Bool, schedule: String) -> Detailed effects {}
+private fn crop(data: String, crop: jxl_bits.Field, count: Int, coding: Coding, modular: Bool, schedule: String, shifts: String) -> PassHeader effects {}
   decreases 4145;
   requires count >= 0 && count <= 4096;
 {
-  return if (jxl_bits.next(crop) < 0) { Detailed.Invalid }
-  else { if (jxl_bits.value(crop) == 1) { Detailed.Unsupported }
-    else { suffix(data, blending(data, jxl_bits.next(crop), count + 1), coding, modular, schedule) } };
+  return if (jxl_bits.next(crop) < 0) { PassHeader.Invalid }
+  else { if (jxl_bits.value(crop) == 1) { PassHeader.Unsupported }
+    else { suffix(data, blending(data, jxl_bits.next(crop), count + 1), coding, modular, schedule, shifts) } };
 }
 
 private fn factor(level: Int) -> Int effects {}
@@ -134,79 +135,90 @@ private fn scale_extra(data: String, cursor: Int, channels: String, count: Int, 
     else { scale_extra(data, jxl_bits.next(field), channels, count - 1, index + 1, main) } };
 }
 
-private fn limits(data: String, cursor: Int, count: Int, modular: Bool, flags: Int, transform: Int, sampled: Int) -> Detailed effects {}
+private fn limits(data: String, cursor: Int, count: Int, modular: Bool, flags: Int, transform: Int, sampled: Int) -> PassHeader effects {}
   decreases 4147;
   requires count >= 0 && count <= 4096;
 {
   let group = if (modular) { jxl_bits.read(data, cursor, 2) } else { jxl_bits.Field.Value(1, cursor) };
   let quant = if (!modular && transform == 0) { jxl_bits.read(data, jxl_bits.next(group), 6) }
   else { jxl_bits.Field.Value(18, jxl_bits.next(group)) };
-  return full_frame(data, jxl_passes.read(data, jxl_bits.next(quant)), count, modular, flags, transform, sampled, jxl_bits.value(group), jxl_bits.value(quant));
+  return full_frame(data, jxl_passes.read_detailed(data, jxl_bits.next(quant)), count, modular, flags, transform, sampled, jxl_bits.value(group), jxl_bits.value(quant));
 }
 
-private fn upsample(data: String, cursor: Int, channels: String, modular: Bool, flags: Int, transform: Int) -> Detailed effects {}
+private fn upsample(data: String, cursor: Int, channels: String, modular: Bool, flags: Int, transform: Int) -> PassHeader effects {}
   decreases 4148;
 {
   let count = jxl_metadata.channel_count(channels);
   let field = jxl_bits.read(data, cursor, 2);
   let sampled = factor(jxl_bits.value(field));
-  return if (count < 0 || count > 4096 || sampled < 1) { Detailed.Invalid }
-  else { if (transform == 2 || flags / 32 % 2 == 1) { Detailed.Unsupported }
+  return if (count < 0 || count > 4096 || sampled < 1) { PassHeader.Invalid }
+  else { if (transform == 2 || flags / 32 % 2 == 1) { PassHeader.Unsupported }
     else { limits(data, scale_extra(data, jxl_bits.next(field), channels, count, 0, sampled), count, modular, flags, transform, sampled) } };
 }
 
-private fn transform(data: String, field: jxl_bits.Field, modular: Bool, xyb: Bool, channels: String) -> Detailed effects {}
+private fn transform(data: String, field: jxl_bits.Field, modular: Bool, xyb: Bool, channels: String) -> PassHeader effects {}
   decreases 4149;
 {
   let cursor = jxl_bits.next(field);
   let alternate = if (xyb) { jxl_bits.Field.Value(0, cursor) } else { jxl_bits.read(data, cursor, 1) };
-  return if (jxl_bits.next(alternate) < 0) { Detailed.Invalid }
+  return if (jxl_bits.next(alternate) < 0) { PassHeader.Invalid }
   else { upsample(data, jxl_bits.next(alternate), channels, modular, jxl_bits.value(field), if (xyb) { 0 } else { 1 + jxl_bits.value(alternate) }) };
 }
 
-private fn layout(data: String, cursor: Int, xyb: Bool, channels: String) -> Detailed effects {}
+private fn layout(data: String, cursor: Int, xyb: Bool, channels: String) -> PassHeader effects {}
   decreases 4150;
 {
   let kind = jxl_bits.read(data, cursor, 2);
   let encoding = jxl_bits.read(data, jxl_bits.next(kind), 1);
-  return if (jxl_bits.next(encoding) < 0) { Detailed.Invalid }
-  else { if (jxl_bits.value(kind) == 1 || jxl_bits.value(kind) == 2) { Detailed.Unsupported }
+  return if (jxl_bits.next(encoding) < 0) { PassHeader.Invalid }
+  else { if (jxl_bits.value(kind) == 1 || jxl_bits.value(kind) == 2) { PassHeader.Unsupported }
     else { transform(data, jxl_bits.u64(data, jxl_bits.next(encoding)), jxl_bits.value(encoding) == 1, xyb, channels) } };
 }
 
-private fn regular(data: String, cursor: Int, xyb: Bool, channels: String) -> Detailed effects {}
+private fn regular(data: String, cursor: Int, xyb: Bool, channels: String) -> PassHeader effects {}
   decreases 4151;
 {
   let flag = jxl_bits.read(data, cursor, 1);
-  return if (jxl_bits.next(flag) < 0) { Detailed.Invalid }
+  return if (jxl_bits.next(flag) < 0) { PassHeader.Invalid }
   else { if (jxl_bits.value(flag) == 1) {
-      Detailed.Found(Coding.Mode(false, 0, if (xyb) { 0 } else { 1 }, 1, 1, 1, if (xyb) { 19 } else { 18 }),
-        jxl_filter.Settings.Loops(true, 2, true), true, "\x00\x03", jxl_bits.next(flag))
+      PassHeader.Found(Coding.Mode(false, 0, if (xyb) { 0 } else { 1 }, 1, 1, 1, if (xyb) { 19 } else { 18 }),
+        jxl_filter.Settings.Loops(true, 2, true), true, "\x00\x03", "\x00", jxl_bits.next(flag))
     } else { layout(data, jxl_bits.next(flag), xyb, channels) } };
 }
 
-fn read_scheduled(data: String, cursor: Int, metadata: jxl_metadata.Header) -> Detailed effects {}
+fn read_passes(data: String, cursor: Int, metadata: jxl_metadata.Header) -> PassHeader effects {}
   decreases 4152;
 {
   return match (metadata) {
-    Invalid => Detailed.Invalid,
+    Invalid => PassHeader.Invalid,
     Image(depth, narrow, xyb, color, display, tone, channels, end) => match (display) {
       Layout(orientation, intrinsic, preview, animation) => match (animation) {
         Still => regular(data, cursor, xyb, channels),
-        Timed(numerator, denominator, loops, timecodes) => Detailed.Unsupported,
+        Timed(numerator, denominator, loops, timecodes) => PassHeader.Unsupported,
       },
     },
   };
 }
 
 
+fn read_scheduled(data: String, cursor: Int, metadata: jxl_metadata.Header) -> Detailed effects {}
+  decreases 4153;
+{
+  return match (read_passes(data, cursor, metadata)) {
+    Invalid => Detailed.Invalid,
+    Unsupported => Detailed.Unsupported,
+    Found(coding, filter, standard_filters, ranges, shifts, after) =>
+    Detailed.Found(coding, filter, standard_filters, ranges, after),
+  };
+}
+
 fn read(data: String, cursor: Int, metadata: jxl_metadata.Header) -> Header effects {}
   decreases 4153;
 {
-  return match (read_scheduled(data, cursor, metadata)) {
+  return match (read_passes(data, cursor, metadata)) {
     Invalid => Header.Invalid,
     Unsupported => Header.Unsupported,
-    Found(coding, filter, standard_filters, schedule, after) => Header.Found(coding, filter, after),
+    Found(coding, filter, standard_filters, schedule, shifts, after) => Header.Found(coding, filter, after),
   };
 }
 

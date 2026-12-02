@@ -1,6 +1,7 @@
 module jxl_passes layer stdlib;
 
 enum Schedule { Found(Int, String, Int), Invalid }
+enum Detailed { Found(Int, String, String, Int), Invalid }
 enum Values { Found(String, Int), Invalid }
 
 private fn exponents(data: String, cursor: Int, left: Int, prior: Int, output: String) -> Values effects {}
@@ -54,45 +55,75 @@ private fn bracket(events: String, pass: Int, left: Int, lo: Int, hi: Int, outpu
   return ranges(events, pass + 1, left - 1, lo, lo - 1, output + bytes.from_byte(lo % 256) + bytes.from_byte((hi + 1) % 256));
 }
 
-private fn resolved(values: Values, count: Int) -> Schedule effects {}
+private fn resolved(values: Values, count: Int, shifts: String) -> Detailed effects {}
   decreases 29;
   requires count >= 1 && count <= 11;
 {
   return match (values) {
-    Invalid => Schedule.Invalid,
-    Found(events, after) => if (text.length(events) > 8) { Schedule.Invalid }
-    else { Schedule.Found(count, ranges(events, 0, count, 3, 2, ""), after) },
+    Invalid => Detailed.Invalid,
+    Found(events, after) => if (text.length(events) > 8) { Detailed.Invalid }
+    else { Detailed.Found(count, ranges(events, 0, count, 3, 2, ""), shifts, after) },
   };
 }
 
-private fn positions(data: String, exponents: Values, count: Int, levels: Int) -> Schedule effects {}
+private fn positions(data: String, exponents: Values, count: Int, levels: Int, shifts: String) -> Detailed effects {}
   decreases 51;
   requires count >= 1 && count <= 11 && levels >= 0 && levels <= 4;
 {
   return match (exponents) {
-    Invalid => Schedule.Invalid,
-    Found(shifts, next) => resolved(events(data, next, shifts, count, 0, levels, -1, ""), count),
+    Invalid => Detailed.Invalid,
+    Found(scales, next) => resolved(events(data, next, scales, count, 0, levels, -1, ""), count, shifts),
   };
 }
 
-private fn progressive(data: String, levels: jxl_bits.Field, count: Int) -> Schedule effects {}
+private fn shifts(data: String, cursor: Int, left: Int, output: String) -> Values effects {}
+  decreases left + 45;
+  requires left >= 0;
+{
+  return if (left == 0) { Values.Found(output + "\x00", cursor) }
+  else { match (jxl_bits.read(data, cursor, 2)) {
+      Invalid => Values.Invalid,
+      Value(shift, after) => shifts(data, after, left - 1, output + bytes.from_byte(shift % 256)),
+  } };
+}
+
+private fn progressive_exponents(data: String, parsed: Values, count: Int, levels: Int) -> Detailed effects {}
   decreases 52;
+  requires count >= 1 && count <= 11 && levels >= 0 && levels <= 4;
+{
+  return match (parsed) {
+    Invalid => Detailed.Invalid,
+    Found(shifts, cursor) => positions(data, exponents(data, cursor, levels, 4, ""), count, levels, shifts),
+  };
+}
+
+private fn progressive(data: String, levels: jxl_bits.Field, count: Int) -> Detailed effects {}
+  decreases 56;
   requires count >= 1 && count <= 11;
 {
   return match (levels) {
-    Invalid => Schedule.Invalid,
-    Value(n, after) => if (n < 0 || n > 4 || n > count) { Schedule.Invalid }
-    else { positions(data, exponents(data, jxl_bits.skip(data, after, 2 * (count - 1)), n, 4, ""), count, n) },
+    Invalid => Detailed.Invalid,
+    Value(n, after) => if (n < 0 || n > 4 || n > count) { Detailed.Invalid }
+    else { progressive_exponents(data, shifts(data, after, count - 1, ""), count, n) },
+  };
+}
+
+fn read_detailed(data: String, cursor: Int) -> Detailed effects {}
+  decreases 57;
+{
+  return match (jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 1, 0, 2, 0, 3, 3, 4))) {
+    Invalid => Detailed.Invalid,
+    Value(count, next) => if (count < 1 || count > 11) { Detailed.Invalid }
+    else { if (count == 1) { Detailed.Found(1, "\x00\x03", "\x00", next) }
+      else { progressive(data, jxl_bits.u32(data, next, jxl_bits.Choices.Four(0, 0, 0, 1, 0, 2, 1, 3)), count) } },
   };
 }
 
 fn read(data: String, cursor: Int) -> Schedule effects {}
-  decreases 53;
+  decreases 58;
 {
-  return match (jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 1, 0, 2, 0, 3, 3, 4))) {
+  return match (read_detailed(data, cursor)) {
     Invalid => Schedule.Invalid,
-    Value(count, next) => if (count < 1 || count > 11) { Schedule.Invalid }
-    else { if (count == 1) { Schedule.Found(1, "\x00\x03", next) }
-      else { progressive(data, jxl_bits.u32(data, next, jxl_bits.Choices.Four(0, 0, 0, 1, 0, 2, 1, 3)), count) } },
+    Found(count, ranges, shifts, after) => Schedule.Found(count, ranges, after),
   };
 }

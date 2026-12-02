@@ -1813,6 +1813,43 @@ def jxl_vardct_tests(command):
         assert request(command, "jpeg_xl_decode", raw[:-1], len(raw), area) == refused("Malformed"), name
 
 
+def jxl_vardct_progressive_tests(command):
+    # libjxl writes separate AC passes for spectral progression and for
+    # refinement of shifted coefficients. Each pass can use a different scan.
+    cases = (
+        ("small-spectral", 64, 60, 3, 3),
+        ("small-refined", 64, 60, 3, 2),
+        ("rgb-spectral", 270, 84, 3, 3),
+        ("rgb-refined", 270, 84, 3, 2),
+        ("reordered-spectral", 267, 259, 1, 3),
+        ("dct16-spectral", 128, 128, 1, 3),
+        ("dct16x32-refined", 128, 128, 1, 2),
+        # The final eight passes carry no coefficients.
+        ("eleven-passes", 48, 84, 3, 11),
+    )
+    for name, w, h, channels, passes in cases:
+        base = fixtures / ("jxl-vardct-prog-" + name)
+        data = base.with_suffix(".jxl").read_bytes()
+        frame = ok(request(command, "jpeg_xl_frame", data, len(data)), "Coded")
+        assert frame[:2] == [w, h], name
+        assert frame[3]["values"][0] is False and frame[3]["values"][5] == passes, name
+        if name == "reordered-spectral":
+            assert frame[5]["tag"] == "Reordered", name
+        raster = ok(request(command, "jpeg_xl_decode", data, len(data), w * h), "Raster")
+        assert raster[:4] == [w, h, channels, 8], name
+        actual = binary(raster[4])
+        expected = zlib.decompress(base.with_suffix(".samples.zlib").read_bytes())
+        assert len(expected) == w * h * channels and len(actual) == 2 * len(expected), name
+        assert actual[1::2] == bytes(len(expected)), name
+        assert all(abs(a - b) <= 1 for a, b in zip(actual[::2], expected)), name
+        assert request(command, "jpeg_xl_decode", data, len(data), w * h - 1) == refused("OutputLimit"), name
+
+    # The directory describes the shortened packet correctly. The error
+    # must be caught while decoding an AC pass.
+    short = (fixtures / "jxl-vardct-prog-truncated-packet.jxl").read_bytes()
+    ok(request(command, "jpeg_xl_frame", short, len(short)), "Coded")
+    assert request(command, "jpeg_xl_decode", short, len(short), 48 * 84) == refused("Malformed")
+
 def jxl_epf_tests(command):
     # Exercise all three EPF strengths, the cropped image edge, and a reordered
     # four-group image whose filtered pixels differ across iteration settings.
@@ -2314,6 +2351,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         jxl_multigroup_tests(command)
         jxl_scheduled_tests(command)
         jxl_vardct_tests(command)
+        jxl_vardct_progressive_tests(command)
         jxl_epf_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

@@ -45,6 +45,7 @@ private fn count_context(prediction: Int, context: Int) -> Int effects {}
 }
 
 enum Header { Found(jxl_entropy.Model, String, Int), Invalid, Unsupported }
+enum Configuration { At(Int), Invalid, Unsupported }
 
 private fn model_after(header: jxl_entropy.Header, orders: String) -> Header effects {}
   decreases 0;
@@ -156,14 +157,30 @@ private fn ac_models(data: String, scan: jxl_bits.Field) -> Header effects {}
   };
 }
 
-fn header(data: String, cursor: Int, ac_groups: Int) -> Header effects {}
-  decreases 131405;
+fn configuration(data: String, cursor: Int, ac_groups: Int) -> Configuration effects {}
+  decreases 45;
 {
   let defaults = jxl_bits.read(data, cursor, 1);
   let histograms = jxl_bits.read(data, jxl_bits.next(defaults), jxl_hybrid.width(ac_groups - 1));
-  return if (jxl_bits.value(defaults) < 0 || jxl_bits.value(histograms) < 0) { Header.Invalid }
-  else { if (jxl_bits.value(defaults) != 1 || jxl_bits.value(histograms) != 0) { Header.Unsupported }
-    else { ac_models(data, jxl_bits.u32(data, jxl_bits.next(histograms), jxl_bits.Choices.Four(0, 95, 0, 19, 0, 0, 13, 0))) } };
+  return if (jxl_bits.value(defaults) < 0 || jxl_bits.value(histograms) < 0) { Configuration.Invalid }
+  else { if (jxl_bits.value(defaults) != 1 || jxl_bits.value(histograms) != 0) { Configuration.Unsupported }
+    else { Configuration.At(jxl_bits.next(histograms)) } };
+}
+
+fn pass_header(data: String, cursor: Int) -> Header effects {}
+  decreases 131405;
+{
+  return ac_models(data, jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 95, 0, 19, 0, 0, 13, 0)));
+}
+
+fn header(data: String, cursor: Int, ac_groups: Int) -> Header effects {}
+  decreases 131406;
+{
+  return match (configuration(data, cursor, ac_groups)) {
+    Invalid => Header.Invalid,
+    Unsupported => Header.Unsupported,
+    At(after) => pass_header(data, after),
+  };
 }
 
 enum Range { Shape(Int, Int, Int) }

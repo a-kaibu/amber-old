@@ -1,0 +1,117 @@
+module jxl_vardct_pass layer stdlib;
+
+enum Records { Packed(String, Int), Invalid }
+
+private fn sample(prior: String, data: String, order: String, start: Int, scale: Int,
+  first: Int, area: Int, index: Int) -> String effects {}
+  decreases 4;
+  requires area >= 1;
+{
+  let channel = index / area;
+  let rank = index % area;
+  // Coefficients arrive in Y, X, B order. The scan tables use X, Y, B.
+  let scan_channel = if (channel < 2) { 1 - channel } else { channel };
+  let source = jxl_vardct_order.scan_index(order, start, scan_channel, rank, area);
+  let old = jxl_samples.sample(prior, first + index);
+  let delta = jxl_samples.sample(data, first + jxl_samples.mult(channel, area) + source);
+  let combined = old + jxl_samples.mult(delta, scale);
+  return if (combined < -2147483648 || combined > 2147483647) { "" }
+  else { jxl_samples.word(combined) };
+}
+
+private fn bands(prior: String, data: String, order: String, start: Int, scale: Int,
+  first: Int, area: Int, index: Int, left: Int) -> String effects {}
+  decreases left + 4;
+  requires left >= 1 && area >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { sample(prior, data, order, start, scale, first, area, index) }
+  else { bands(prior, data, order, start, scale, first, area, index, half)
+    + bands(prior, data, order, start, scale, first, area, index + half, left - half) };
+}
+
+private fn store(header: String, values: String, count: Int, end: Int) -> Records effects {}
+  decreases 0;
+{
+  return if (text.length(values) != 4 * count) { Records.Invalid }
+  else { Records.Packed(header + values, end) };
+}
+
+private fn content(prior: String, data: String, order: String, scale: Int, index: Int,
+  kind: Int, area: Int) -> Records effects {}
+  decreases 196613;
+  requires index >= 0 && index + 8 <= text.length(data);
+{
+  let end = index + 8 + 12 * area;
+  let header = text.slice(data, index, index + 8);
+  return if (area < 1 || area > 65536 || end > text.length(data)) { Records.Invalid }
+  else { if (prior != "" && (end > text.length(prior) || jxl_samples.sample(prior, index / 4) != jxl_samples.sample(data, index / 4)
+        || jxl_samples.sample(prior, index / 4 + 1) != kind)) { Records.Invalid }
+    else { store(header, bands(prior, data, order, jxl_vardct_order.scan_start(order, kind), scale,
+          index / 4 + 2, area, 0, 3 * area), 3 * area, end) } };
+}
+
+private fn block(prior: String, data: String, order: String, scale: Int, index: Int, kind: Int) -> Records effects {}
+  decreases 196614;
+  requires index >= 0 && index + 8 <= text.length(data);
+{
+  return match (jxl_vardct_order.strategy_shape(kind)) {
+    Invalid => Records.Invalid,
+    Block(w, h, family) => content(prior, data, order, scale, index, kind, jxl_samples.mult(64 * w, h)),
+  };
+}
+
+private fn unit(prior: String, data: String, order: String, scale: Int, index: Int) -> Records effects {}
+  decreases 196615;
+{
+  return if (index < 0 || index + 8 > text.length(data)) { Records.Invalid }
+  else { block(prior, data, order, scale, index, jxl_samples.sample(data, index / 4 + 1)) };
+}
+
+private fn records(prior: String, data: String, order: String, scale: Int, index: Int, left: Int) -> Records effects {}
+  decreases 2 * left + 196614;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (index == text.length(data)) { Records.Packed("", index) }
+  else { if (left == 1) { unit(prior, data, order, scale, index) }
+    else { later(prior, data, order, scale, left - half, records(prior, data, order, scale, index, half)) } };
+}
+
+private fn later(prior: String, data: String, order: String, scale: Int, left: Int, earlier: Records) -> Records effects {}
+  decreases 2 * left + 196615;
+  requires left >= 1;
+{
+  return match (earlier) {
+    Invalid => Records.Invalid,
+    Packed(prefix, index) => join(prefix, records(prior, data, order, scale, index, left)),
+  };
+}
+
+private fn join(prefix: String, following: Records) -> Records effects {}
+  decreases 0;
+{
+  return match (following) {
+    Invalid => Records.Invalid,
+    Packed(suffix, end) => Records.Packed(prefix + suffix, end),
+  };
+}
+
+private fn complete(merged: Records, limit: Int) -> Option<String> effects {}
+  decreases 0;
+{
+  return match (merged) {
+    Invalid => Option::<String>.None,
+    Packed(data, end) => if (end == limit) { Option::<String>.Some(data) } else { Option::<String>.None },
+  };
+}
+
+// Keep the tile ledger in natural rank order when adding another AC pass.
+fn merge(prior: String, data: String, order: String, shift: Int) -> Option<String> effects {}
+  decreases 198663;
+{
+  let size = text.length(data);
+  return if ((prior != "" && text.length(prior) != size) || size < 8 || size > 794624 || shift < 0 || shift > 3) {
+    Option::<String>.None
+  } else { complete(records(prior, data, order, jxl_hybrid.power(shift), 0, 1024), size) };
+}

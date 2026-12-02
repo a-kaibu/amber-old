@@ -676,6 +676,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_toc");
     }
     if names.contains("jxl_vardct") {
+        names.insert("jxl_vardct_pass");
         names.insert("jxl_vardct_canvas");
         names.insert("jxl_vardct_ac");
         names.insert("jxl_vardct_lf");
@@ -729,6 +730,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("jxl_vardct_order") {
         names.insert("jxl_samples");
+    }
+    if names.contains("jxl_vardct_pass") {
+        names.insert("jxl_vardct_order");
+        names.insert("jxl_samples");
+        names.insert("jxl_hybrid");
     }
     if names.contains("jxl_vardct_matrix") {
         names.insert("jxl_afv_weights");
@@ -1226,6 +1232,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_vardct_llf" => Ok(include_bytes!("../../stdlib/jxl_vardct_llf.amber").as_slice()),
             "jxl_vardct_matrix" => Ok(include_bytes!("../../stdlib/jxl_vardct_matrix.amber").as_slice()),
             "jxl_vardct_order" => Ok(include_bytes!("../../stdlib/jxl_vardct_order.amber").as_slice()),
+            "jxl_vardct_pass" => Ok(include_bytes!("../../stdlib/jxl_vardct_pass.amber").as_slice()),
             "jxl_vardct_render" => Ok(include_bytes!("../../stdlib/jxl_vardct_render.amber").as_slice()),
             "jxl_vardct_sigma" => Ok(include_bytes!("../../stdlib/jxl_vardct_sigma.amber").as_slice()),
             "jxl_vardct_smooth" => Ok(include_bytes!("../../stdlib/jxl_vardct_smooth.amber").as_slice()),
