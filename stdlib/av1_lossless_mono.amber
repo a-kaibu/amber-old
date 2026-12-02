@@ -113,6 +113,29 @@ private fn transforms(decoded: Pixels, x: Int, y: Int, w: Int, index: Int, remai
       x, y, w, index + 1, remaining - 1, whole, tools, neighbor) };
 }
 
+private fn transform_chunk(decoded: Pixels, x: Int, y: Int, w: Int, h: Int,
+  whole: Bool, tools: Tools, neighbor: Neighbor) -> Pixels effects {}
+  decreases 4473;
+{
+  let count = mult(w, h);
+  return if (w < 1 || h < 1 || w > 16 || h > 16 || count < 1 || count > 256) { Pixels.Invalid }
+  else { transforms(decoded, x, y, w, 0, count, whole, tools, neighbor) };
+}
+
+// The lossless transform size is 4x4, and blocks larger than 64x64
+// visit those transforms in raster order within each 64x64 chunk.
+private fn transform_chunks(decoded: Pixels, x: Int, y: Int, w: Int, h: Int, across: Int, index: Int, remaining: Int,
+  whole: Bool, tools: Tools, neighbor: Neighbor) -> Pixels effects {}
+  decreases remaining + 4473;
+  requires across > 0 && remaining >= 0;
+{
+  let dx = 16 * (index % across);
+  let dy = 16 * (index / across);
+  return if (remaining == 0) { decoded }
+  else { transform_chunks(transform_chunk(decoded, x + dx, y + dy, minimum(16, w - dx), minimum(16, h - dy), whole, tools, neighbor),
+      x, y, w, h, across, index + 1, remaining - 1, whole, tools, neighbor) };
+}
+
 private fn paint(data: String, first: Int, count: Int, value: String) -> String effects {}
   decreases 33;
 {
@@ -189,11 +212,12 @@ private fn run_region(tail: av1_blocks.Cursor, decoded: Pixels, modes: Modes, to
   decreases 5 * remaining + 5996;
   requires remaining >= 1 && origin_x >= 0 && origin_y >= 0;
 {
-  let count = mult(w, h);
-  return if (w < 1 || h < 1 || w > 32 || h > 32 || count < 1 || count > 1024) { Walk.Invalid }
+  let across = (w + 15) / 16;
+  let count = mult(across, (h + 15) / 16);
+  return if (w < 1 || h < 1 || w > 32 || h > 32 || across < 1 || count < 1 || count > 4) { Walk.Invalid }
   else { match (modes) {
       Strips(model, above, left) => match (neighbor) {
-        Block(mode, near_smooth, skip, delta, filter) => run(tail, transforms(decoded, x, y, w, 0, count, whole, tools, neighbor),
+        Block(mode, near_smooth, skip, delta, filter) => run(tail, transform_chunks(decoded, x, y, w, h, across, 0, count, whole, tools, neighbor),
           Modes.Strips(model, paint(above, x, w, bytes.from_byte((mode + (if (skip) { 16 } else { 0 })) % 256)),
             paint(left, y, h, bytes.from_byte((mode + (if (skip) { 16 } else { 0 })) % 256))), tools,
           origin_x, origin_y, remaining - 1),
