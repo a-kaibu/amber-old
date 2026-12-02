@@ -2866,6 +2866,106 @@ def warp_tests(command):
     inter_color_fixture(command, "av1-video-inter-global-warp", 128, 0, adapt=True, warp_orders=(1, 4))
 
 
+def local_warp_tests(command):
+    from random import Random
+
+    def scene(rectangles):
+        return motion_scene(16, 16, (
+            (x, y, (w, h, first, second, 17, vy, vx, 0, 0))
+            for col, row, w, h, first, second, vx, vy in rectangles
+            for y in range(row, row + h) for x in range(col, col + w)
+        ))
+
+    def evidence(grid, block):
+        answer = request(command, "local_motion_evidence", b"", grid, block, 1, variant("At", 11, -8))
+        assert answer["tag"] == "Neighbors"
+        overlap, samples = answer["values"]
+        return overlap, list(struct.iter_unpack("<4i", binary(samples)))
+
+    block = variant("Block", 8, 6, 4, 4)
+    vicinity = scene((
+        (8, 4, 2, 2, 1, 0, -7, 11),
+        (10, 4, 2, 2, 1, 0, -4, 16),
+        (4, 4, 4, 4, 1, 0, -10, 12),
+        (4, 8, 4, 2, 2, 0, -9, 11),
+        (12, 4, 2, 2, 1, 0, -4, 16),
+    ))
+    assert evidence(vicinity, block) == (True, [
+        (280, 152, 273, 163), (344, 152, 340, 168), (184, 184, 174, 196), (408, 152, 404, 168),
+    ])
+    # The wide block above covers both corners. The left-side reference is
+    # compound, so it supplies overlap without contributing a warp sample.
+    covered = scene(((0, 4, 16, 2, 1, 0, -8, 11), (0, 6, 4, 2, 1, 3, -8, 11), (0, 8, 4, 2, 2, 0, -8, 11)))
+    assert evidence(covered, variant("Block", 4, 6, 4, 4)) == (True, [(248, 152, 240, 163)])
+    far = scene(((8, 4, 2, 2, 1, 0, 512, -512), (10, 4, 2, 2, 1, 0, 513, -513)))
+    assert evidence(far, block) == (True, [(280, 152, 792, -360)])
+    none = scene(((8, 4, 4, 2, 2, 0, -8, 11),))
+    assert evidence(none, block) == (True, [])
+    assert evidence(motion_scene(16, 16), block) == (False, [])
+    bounded = variant("Frame", vicinity["values"][0], variant("Tile", 8, 6, 16, 16), 16, 16)
+    assert evidence(bounded, block) == (False, [])
+    many = scene(((x, 7, 1, 1, 1, 0, -8, 11) for x in range(16)))
+    assert evidence(many, variant("Block", 0, 8, 16, 8)) == (True, [
+        (32*x + 8, 232, 32*x, 243) for x in range(8)
+    ])
+
+    frame = variant("Tools", False, variant("Tools", True, False, True), variant("Tools", False, False),
+                    variant("Switchable", True), variant("References", "", "", 0, 0))
+    motion = motion_pair((11, -8))
+    edges = variant("Around", "Missing", "Missing")
+    affine = variant("Affine", -88509, 109785, 67280, -1453, 1133, 63476)
+    expected_fit = variant("Model", affine, 1728, -1472, 1088, -2048)
+
+    def coded(grid, features, wanted, update):
+        rng = Random(518)
+        for _ in range(100):
+            coded = rng.randbytes(32)
+            bits, start = av1_range_start(coded)
+            expected, after, banks = reference_inter_tools(bits, start, frame, 6, (1, 0, 17), features, (None, None), update)
+            if expected["values"][1] == wanted:
+                current = variant("Decoded", 1, 0, 17, 0, motion, variant("State", {"bytes": coded.hex()}, *start),
+                                  variant("Banks", "", "", ""), grid)
+                parsed = request(command, "spatial_inter_tools", b"", current, update, frame, block, features[0], features[3], edges)
+                assert parsed["tag"] == "Block", parsed
+                prediction, end, models, fit = parsed["values"]
+                assert prediction == expected and decoder_state(end) == after
+                assert list(map(binary, models["values"])) == banks
+                return current, parsed, fit
+        raise AssertionError((features, wanted))
+
+    for update in (False, True):
+        current, parsed, fit = coded(vicinity, (False, True, True, False), "Warp", update)
+        assert fit == expected_fit
+    for grid, features, wanted in (
+        (none, (False, True, False, False), "Obmc"),
+        (motion_scene(16, 16), (False, False, False, False), "Simple"),
+        (vicinity, (False, True, True, True), "Obmc"),
+    ):
+        assert coded(grid, features, wanted, True)[2] == "Invalid"
+
+    for depth, uv, digest in (
+        (8, False, "c2d9722ba97db6e14c3a74be3e7b5e27be5212087ad0f48dd611866b790bfc20"),
+        (8, True, "5d6933a06de1f7418e1f852208d0fb867848de34effa4ebd4642727870074180"),
+        (10, True, "f592e5251c2eba502a02a6e4df0fad1771e25fe063e7ad0188ca751ddb670ef9"),
+    ):
+        side = 32 if uv else 64
+        source = sample_bytes((13*x*x + 27*y*y + 11*x*y) % (1 << depth) for y in range(side) for x in range(side))
+        dest = variant("Plane", 64, 64, depth, uv, uv)
+        region = variant("Block", *((16, 12, 8, 8) if uv else (32, 24, 16, 16)))
+        result = request(command, "predict_spatial_inter", source, 64, 64, dest, region, current, parsed, frame)
+        assert result["tag"] == "Samples", result
+        assert hashlib.sha256(binary(result["values"][0])).hexdigest() == digest
+
+    current, parsed, fit = coded(far, (False, True, True, False), "Warp", True)
+    assert fit == "Invalid"
+    actual = request(command, "predict_spatial_inter", source, 64, 64, dest, region, current, parsed, frame)
+    tools = parsed["values"][0]["values"]
+    tools = variant("Tools", tools[0], "Simple", *tools[2:])
+    expected = request(command, "predict_inter_pixels", b"", variant("Plane", {"bytes": source.hex()}, 64, 64), "Missing",
+                       dest, region, motion, tools, variant("Order", 1, 0, 0, 0))
+    assert actual == expected and actual["tag"] == "Samples"
+
+
 def inter_prediction_tests(command):
     # AV1 block-inter equations evaluated independently for all four filters,
     # edge extension, scaled strides, small blocks and signed compound samples.
@@ -3942,6 +4042,35 @@ fn inter_tools(data: String, decoded: av1_inter_vectors.Block, update: Bool, fra
   return av1_inter_tail.read(decoded, av1_inter_tail.defaults(), update, frame, block, features, edges);
 }
 
+fn local_motion_evidence(data: String, scene: av1_mv_spatial.Scene, block: av1_mv_scan.Region, ref_id: Int,
+  motion: av1_mv_candidates.Vector) -> av1_local_motion.Evidence effects {}
+  decreases 75;
+{
+  return av1_local_motion.analyze(scene, block, ref_id, motion);
+}
+
+fn spatial_inter_tools(data: String, decoded: av1_inter_vectors.Block, update: Bool, frame: av1_inter_tail.Frame, block: av1_mv_scan.Region,
+  skip: Bool, scaled: Bool, edges: av1_inter_tail.Edges) -> av1_inter_tail.Spatial effects {}
+  decreases 84;
+{
+  return av1_inter_tail.read_spatial(decoded, av1_inter_tail.defaults(), update, frame, block, skip, scaled, edges);
+}
+
+fn predict_spatial_inter(data: String, width: Int, height: Int, current: av1_inter_pixels.Destination, region: av1_inter_pixels.Region,
+  decoded: av1_inter_vectors.Block, parsed: av1_inter_tail.Spatial, frame: av1_inter_tail.Frame) -> av1_inter_pixels.ResultPixels effects {}
+  decreases 34068;
+{
+  return match (parsed) {
+    Invalid => av1_inter_pixels.ResultPixels.Invalid,
+    Block(prediction, after, models, fit) => match (decoded) {
+      Invalid => av1_inter_pixels.ResultPixels.Invalid,
+      Decoded(first, second, mode, index, vectors, decoder, motion_models, scene) => av1_inter_pixels.predict_frame(
+        av1_inter_pixels.Reference.Plane(data, width, height), av1_inter_pixels.Reference.Missing, current, region, vectors,
+        prediction, av1_inter_pixels.Distance.Order(1, 0, 0, 0), av1_inter_pixels.spatial_frame(decoded, frame, fit)),
+    },
+  };
+}
+
 fn predict_inter_pixels(data: String, left: av1_inter_pixels.Reference, right: av1_inter_pixels.Reference, current: av1_inter_pixels.Destination,
   region: av1_inter_pixels.Region, vectors: av1_mv_candidates.Pair, prediction: av1_inter_tail.Prediction,
   distance: av1_inter_pixels.Distance) -> av1_inter_pixels.ResultPixels effects {}
@@ -4105,6 +4234,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         inter_luma_tests(command)
         inter_color_tests(command)
         warp_tests(command)
+        local_warp_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

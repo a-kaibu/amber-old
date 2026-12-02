@@ -1,0 +1,184 @@
+module av1_local_motion layer stdlib;
+
+// Samples are signed LE32 (x, y, destination x, destination y) in eighths of a luma sample.
+enum Evidence { Neighbors(Bool, String) }
+enum Search { Around(av1_mv_spatial.Scene, Int, av1_mv_candidates.Vector, Int) }
+enum Samples { Found(Int, String, String) }
+
+private fn min(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn abs(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { -value } else { value };
+}
+
+private fn dimension(neighbor: av1_mv_neighbor.Neighbor, across: Bool) -> Int effects {}
+  decreases 0;
+  ensures result >= 1 && result <= 32;
+{
+  let span = match (neighbor) {
+    Missing => 1,
+    Intra(w, h) => if (across) { w } else { h },
+    Inter(first, second, mode, w, h, vectors) => if (across) { w } else { h },
+  };
+  return if (span < 1 || span > 32) { 1 } else { span };
+}
+
+private fn packed(x: Int, y: Int, tx: Int, ty: Int) -> String effects {}
+  decreases 1;
+{
+  return byteorder.encode_u32_le(x % 4294967296) + byteorder.encode_u32_le(y % 4294967296)
+  + byteorder.encode_u32_le(tx % 4294967296) + byteorder.encode_u32_le(ty % 4294967296);
+}
+
+private fn saved(samples: Samples, x: Int, y: Int, vx: Int, vy: Int, accept: Bool) -> Samples effects {}
+  decreases 2;
+{
+  let sample = packed(x, y, x + vx, y + vy);
+  return match (samples) {
+    Found(count, accepted, fallback) => Samples.Found(count + 1, if (accept) { accepted + sample } else { accepted },
+      if (count == 0) { sample } else { fallback }),
+  };
+}
+
+private fn candidate(samples: Samples, x: Int, y: Int, w: Int, h: Int, motion: av1_mv_candidates.Vector,
+  neighbor: av1_mv_candidates.Vector, threshold: Int) -> Samples effects {}
+  decreases 3;
+{
+  return if (w < 1 || w > 32 || h < 1 || h > 32) { samples }
+  else { match (motion) {
+      At(row, col) => match (neighbor) {
+        At(vy, vx) => saved(samples, 8 * (4 * (x - x % w) + 2 * w - 1), 8 * (4 * (y - y % h) + 2 * h - 1),
+          vx, vy, abs(col - vx) + abs(row - vy) <= threshold),
+      },
+  } };
+}
+
+private fn consider(samples: Samples, neighbor: av1_mv_neighbor.Neighbor, ref_id: Int, motion: av1_mv_candidates.Vector,
+  threshold: Int, x: Int, y: Int) -> Samples effects {}
+  decreases 4;
+{
+  return match (samples) {
+    Found(count, accepted, fallback) => if (count >= 8) { samples }
+    else { match (neighbor) {
+        Missing => samples,
+        Intra(w, h) => samples,
+        Inter(first, second, mode, w, h, vectors) => if (first != ref_id || second != 0) { samples }
+        else { match (vectors) {
+            Motion(v, other) => candidate(samples, x, y, w, h, motion, v, threshold),
+        } },
+    } },
+  };
+}
+
+private fn add(search: Search, samples: Samples, x: Int, y: Int) -> Samples effects {}
+  decreases 7;
+{
+  return match (search) {
+    Around(scene, ref_id, motion, threshold) => consider(samples, av1_mv_spatial.neighbor_at(scene, x, y), ref_id, motion, threshold, x, y),
+  };
+}
+
+private fn edge(search: Search, samples: Samples, across: Bool, fixed: Int, cursor: Int, end: Int, span: Int, left: Int) -> Samples effects {}
+  decreases 2 * left + 8;
+  requires left >= 0;
+{
+  return if (cursor >= end || left == 0) { samples }
+  else { match (search) {
+      Around(scene, ref_id, motion, threshold) => edge_cell(search, samples, across, fixed, cursor, end, span,
+        av1_mv_spatial.neighbor_at(scene, if (across) { cursor } else { fixed }, if (across) { fixed } else { cursor }), left - 1),
+  } };
+}
+
+private fn edge_cell(search: Search, samples: Samples, across: Bool, fixed: Int, cursor: Int, end: Int, span: Int,
+  neighbor: av1_mv_neighbor.Neighbor, left: Int) -> Samples effects {}
+  decreases 2 * left + 9;
+  requires left >= 0;
+{
+  return match (search) {
+    Around(scene, ref_id, motion, threshold) => edge(search, consider(samples, neighbor, ref_id, motion, threshold,
+        if (across) { cursor } else { fixed }, if (across) { fixed } else { cursor }),
+      across, fixed, cursor + min(span, dimension(neighbor, across)), end, span, left),
+  };
+}
+
+private fn inter(neighbor: av1_mv_neighbor.Neighbor) -> Bool effects {}
+  decreases 0;
+{
+  return match (neighbor) {
+    Missing => false,
+    Intra(w, h) => false,
+    Inter(first, second, mode, w, h, vectors) => first > 0,
+  };
+}
+
+private fn overlap(scene: av1_mv_spatial.Scene, across: Bool, fixed: Int, cursor: Int, end: Int, left: Int) -> Bool effects {}
+  decreases left + 7;
+  requires left >= 0;
+{
+  let odd = cursor + 1 - cursor % 2;
+  return if (cursor >= end || left == 0) { false }
+  else { inter(av1_mv_spatial.neighbor_at(scene, if (across) { odd } else { fixed }, if (across) { fixed } else { odd }))
+    || overlap(scene, across, fixed, cursor + 2, end, left - 1) };
+}
+
+private fn corners(search: Search, current: Samples, col: Int, row: Int, w: Int, h: Int, above: Int, left: Int) -> String effects {}
+  decreases 8;
+  requires above >= 1 && left >= 1;
+{
+  let top_left = if ((above < w || col % above == 0) && (left < h || row % left == 0)) { add(search, current, col - 1, row - 1) }
+  else { current };
+  let complete = if (w <= 16 && h <= 16 && (above < w || above - col % above <= w)) { add(search, top_left, col + w, row - 1) }
+  else { top_left };
+  return match (complete) {
+    Found(count, accepted, fallback) => if (text.length(accepted) == 0) { fallback } else { accepted },
+  };
+}
+
+private fn measure(scene: av1_mv_spatial.Scene, search: Search, col: Int, row: Int, w: Int, h: Int, right: Int, bottom: Int,
+  up: Bool, beside: Bool) -> Evidence effects {}
+  decreases 73;
+{
+  let end_x = min(right, col + w);
+  let end_y = min(bottom, row + h);
+  let open = Samples.Found(0, "", "");
+  let above = if (up) { edge(search, open, true, row - 1, col, end_x, w, 32) } else { open };
+  let sides = if (beside) { edge(search, above, false, col - 1, row, end_y, h, 32) } else { above };
+  return Evidence.Neighbors((up && overlap(scene, true, row - 1, col, end_x, 16))
+    || (beside && overlap(scene, false, col - 1, row, end_y, 16)),
+    corners(search, sides, col, row, w, h, dimension(av1_mv_spatial.neighbor_at(scene, col, row - 1), true),
+      dimension(av1_mv_spatial.neighbor_at(scene, col - 1, row), false)));
+}
+
+fn analyze(scene: av1_mv_spatial.Scene, block: av1_mv_scan.Region, ref_id: Int, vector: av1_mv_candidates.Vector) -> Evidence effects {}
+  decreases 74;
+{
+  return match (scene) {
+    Frame(grid, bounds, cols, rows) => match (bounds) {
+      Tile(left, top, right, bottom) => match (block) {
+        Block(x, y, w, h) => if (ref_id < 1 || ref_id > 7 || x < 0 || y < 0 || w < 1 || w > 32 || h < 1 || h > 32
+          || x < left || x >= right || x >= cols || y < top || y >= bottom || y >= rows) { Evidence.Neighbors(false, "") }
+        else { measure(scene, Search.Around(scene, ref_id, vector, min(112, 4 * (if (w > h && w > 4) { w } else { if (h > 4) { h } else { 4 } }))),
+            x, y, w, h, min(right, cols), min(bottom, rows), y > top, x > left) },
+      },
+    },
+  };
+}
+
+fn prepare(block: av1_mv_scan.Region, vector: av1_mv_candidates.Vector, samples: String) -> av1_warp.Prepared effects {}
+  decreases 67;
+{
+  return match (block) {
+    Block(col, row, w, h) => match (vector) {
+      At(y, x) => match (av1_local_fit.fit(samples, av1_local_fit.Center.At(4 * col + 2 * w - 1, 4 * row + 2 * h - 1, x, y))) {
+        Invalid => av1_warp.Prepared.Invalid,
+        Affine(matrix) => av1_warp.prepare(matrix),
+      },
+    },
+  };
+}

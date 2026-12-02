@@ -559,6 +559,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `av1_inter_pixels.predict_frame` に復号したブロックのモード、フレームのグローバル動きモデル、整数動きベクトルの強制フラグを渡すと、参照ごとにアフィンワープか平行移動を選びます。ワープは8・10・12ビットの輝度・色差に対応し、複合予測では後段のブレンド用の精度を保持します。 [AV1 のブロックワープ](https://aomediacodec.github.io/av1-spec/#block-warp-process)
 
+`av1_inter_tail.read_spatial` は復号済みの隣接ブロックを調べ、重なり候補とローカルワープ候補から動きモードを読みます。ローカルワープが選ばれると、候補から推定した変換を返します。`av1_inter_pixels.spatial_frame` を通してその結果を画素予測に渡せます。有効な変換を推定できない場合は平行移動を使います。 [AV1 のワープ候補と推定](https://aomediacodec.github.io/av1-spec/#find-warp-samples-process)
+
 `stdlib` に `avif_pixels` を指定すると、`decode_lossless(data, pixel_limit)` が可逆 AVIF のプライマリ画像を `Pixels(width, height, depth, mono, subx, suby, Samples(y, u, v))` として返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 に対応します。各プレーンは行優先の符号なし16ビットリトルエンディアンです。`subx`・`suby` が真の軸ではクロマの寸法を半分に切り上げます。モノクロ画像の `u`・`v` は空です。`pixel_limit` は画像の幅と高さの積に適用し、超過時は `OutputLimit` を返します。
 
 複数タイルのキーフレームを扱います。セグメンテーション、超解像、フィルムグレイン、パレット、イントラブロックコピーを含む入力や、非可逆画像は `Unsupported` を返します。`decode_lossless_mono` は従来どおりモノクロ画像を `Pixels(width, height, depth, samples)` で返します。AV1 の OBU 列は `av1_lossless.decode(data, pixel_limit)` または `av1_lossless_mono.decode(data, pixel_limit)` で直接扱えます。 [AVIF ファイル形式](https://aomediacodec.github.io/av1-avif/) [AV1 タイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)

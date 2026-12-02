@@ -11,6 +11,7 @@ enum Edges { Around(Neighbor, Neighbor) }
 enum Blend { Single, InterIntra(Int, av1_interintra.Mask), Compound(av1_compound_prediction.Blend) }
 enum Prediction { Tools(Blend, av1_motion_mode.Mode, Int, Int, Neighbor) }
 enum Parsed { Block(Prediction, av1_entropy.Decoder, Models), Invalid }
+enum Spatial { Block(Prediction, av1_entropy.Decoder, Models, av1_warp.Prepared), Invalid }
 enum Working { Syntax(av1_entropy.Decoder, Models, Bool) }
 enum ModeInfo { Block(Int, Int, Int, Int, Features, Int, Int, Bool) }
 
@@ -193,5 +194,43 @@ fn read(decoded: av1_inter_vectors.Block, models: Models, update: Bool, frame: F
     Invalid => Parsed.Invalid,
     Decoded(first, second, mode, index, vectors, decoder, motion_models, scene) =>
     shape(Working.Syntax(decoder, models, update), frame, block, first, second, mode, features, edges),
+  };
+}
+
+private fn spatial_tools(parsed: Parsed, block: av1_mv_scan.Region, motion: av1_mv_candidates.Vector, samples: String) -> Spatial effects {}
+  decreases 68;
+{
+  return match (parsed) {
+    Invalid => Spatial.Invalid,
+    Block(prediction, decoder, models) => match (prediction) {
+      Tools(blend, kind, vertical, horizontal, neighbor) => Spatial.Block(prediction, decoder, models,
+        if (kind == av1_motion_mode.Mode.Warp) { av1_local_motion.prepare(block, motion, samples) } else { av1_warp.Prepared.Invalid }),
+    },
+  };
+}
+
+private fn spatial_block(decoded: av1_inter_vectors.Block, models: Models, update: Bool, frame: Frame, block: av1_mv_scan.Region,
+  skip: Bool, scaled: Bool, edges: Edges, motion: av1_mv_candidates.Vector, evidence: av1_local_motion.Evidence) -> Spatial effects {}
+  decreases 82;
+{
+  return match (evidence) {
+    Neighbors(overlap, samples) => spatial_tools(
+      read(decoded, models, update, frame, block, Features.Available(skip, overlap, text.length(samples) != 0, scaled), edges),
+      block, motion, samples),
+  };
+}
+
+// Determine overlaps and warp candidates from the already decoded tile grid.
+// If the bitstream selects local warp, return its fitted shear with the tail.
+fn read_spatial(decoded: av1_inter_vectors.Block, models: Models, update: Bool, frame: Frame, block: av1_mv_scan.Region,
+  skip: Bool, scaled: Bool, edges: Edges) -> Spatial effects {}
+  decreases 83;
+{
+  return match (decoded) {
+    Invalid => Spatial.Invalid,
+    Decoded(first, second, mode, index, vectors, decoder, motion_models, scene) => match (vectors) {
+      Motion(motion, other) => spatial_block(decoded, models, update, frame, block, skip, scaled, edges, motion,
+        if (skip || second != 0) { av1_local_motion.Evidence.Neighbors(false, "") } else { av1_local_motion.analyze(scene, block, first, motion) }),
+    },
   };
 }

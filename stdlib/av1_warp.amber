@@ -3,6 +3,7 @@ module av1_warp layer stdlib;
 // Offsets and linear coefficients in signed Q16, in AV1 model order.
 enum Matrix { Affine(Int, Int, Int, Int, Int, Int) }
 enum Prepared { Model(Matrix, Int, Int, Int, Int), Invalid }
+enum Reciprocal { Ratio(Int, Int), Invalid }
 enum Block { At(Int, Int, Int, Int, Int, Bool, Bool, Bool) }
 enum Plane { Source(String, Int, Int) }
 enum Horizontal { Filter(Plane, String, Int, Int, Int, Int, Int, Int) }
@@ -33,7 +34,7 @@ private fn magnitude(value: Int) -> Int effects {}
   return if (value < 0) { -value } else { value };
 }
 
-private fn symmetric(value: Int, divisor: Int) -> Int effects {}
+fn round_signed(value: Int, divisor: Int) -> Int effects {}
   decreases 0;
   requires divisor >= 1;
 {
@@ -43,7 +44,7 @@ private fn symmetric(value: Int, divisor: Int) -> Int effects {}
 private fn reduced(value: Int) -> Int effects {}
   decreases 1;
 {
-  return 64 * symmetric(clip(-32768, 32767, value), 64);
+  return 64 * round_signed(clip(-32768, 32767, value), 64);
 }
 
 private fn power_floor(value: Int, power: Int, left: Int) -> Int effects {}
@@ -54,14 +55,30 @@ private fn power_floor(value: Int, power: Int, left: Int) -> Int effects {}
   else { power_floor(value / 2, 2 * power, left - 1) };
 }
 
-private fn shear(model: Matrix, power: Int) -> Prepared effects {}
-  decreases 3;
-  requires power >= 1;
+private fn factor(value: Int, power: Int) -> Reciprocal effects {}
+  decreases 1;
 {
-  return match (model) {
-    Affine(tx, ty, a, b, c, d) =>
-    checked(model, reduced(a - 65536), reduced(b), c, b, d, 16384 * power,
-      word(av1_warp_tables.divisors(), 2 * ((256 * (a - power) + power / 2) / power))),
+  return if (power < 1) { Reciprocal.Invalid }
+  else { Reciprocal.Ratio((if (value < 0) { -1 } else { 1 })
+      * word(av1_warp_tables.divisors(), 2 * ((256 * (magnitude(value) - power) + power / 2) / power)), 16384 * power) };
+}
+
+// AV1's reciprocal lookup shared by shear setup and the local motion fit.
+fn reciprocal(value: Int) -> Reciprocal effects {}
+  decreases 64;
+{
+  return if (value == 0 || magnitude(value) >= 9223372036854775808) { Reciprocal.Invalid }
+  else { factor(value, power_floor(magnitude(value), 1, 63)) };
+}
+
+private fn shear(model: Matrix, ratio: Reciprocal) -> Prepared effects {}
+  decreases 3;
+{
+  return match (ratio) {
+    Invalid => Prepared.Invalid,
+    Ratio(factor, divisor) => match (model) {
+      Affine(tx, ty, a, b, c, d) => checked(model, reduced(a - 65536), reduced(b), c, b, d, divisor, factor),
+    },
   };
 }
 
@@ -69,8 +86,8 @@ private fn checked(model: Matrix, alpha: Int, beta: Int, c: Int, b: Int, d: Int,
   decreases 2;
 {
   return if (divisor < 1 || factor < 1) { Prepared.Invalid }
-  else { validate(model, alpha, beta, reduced(symmetric(product(65536 * c, factor), divisor)),
-      reduced(d - symmetric(product(product(b, c), factor), divisor) - 65536)) };
+  else { validate(model, alpha, beta, reduced(round_signed(product(65536 * c, factor), divisor)),
+      reduced(d - round_signed(product(product(b, c), factor), divisor) - 65536)) };
 }
 
 private fn validate(model: Matrix, alpha: Int, beta: Int, gamma: Int, delta: Int) -> Prepared effects {}
@@ -83,19 +100,11 @@ private fn validate(model: Matrix, alpha: Int, beta: Int, gamma: Int, delta: Int
 
 // Invalid shear models fall back to normal inter prediction at the caller.
 fn prepare(model: Matrix) -> Prepared effects {}
-  decreases 32;
+  decreases 65;
 {
   return match (model) {
-    Affine(tx, ty, a, b, c, d) => normalized(model, power_floor(a, 1, 31)),
-  };
-}
-
-private fn normalized(model: Matrix, power: Int) -> Prepared effects {}
-  decreases 4;
-{
-  return match (model) {
-    Affine(tx, ty, a, b, c, d) => if (power < 1 || a < 1 || a >= 2147483648) { Prepared.Invalid }
-    else { shear(model, power) },
+    Affine(tx, ty, a, b, c, d) => if (a < 1 || a >= 2147483648) { Prepared.Invalid }
+    else { shear(model, reciprocal(a)) },
   };
 }
 

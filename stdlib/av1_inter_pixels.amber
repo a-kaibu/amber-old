@@ -4,7 +4,7 @@ enum Reference { Plane(String, Int, Int), Missing }
 enum Destination { Plane(Int, Int, Int, Bool, Bool) }
 enum Region { Block(Int, Int, Int, Int) }
 enum Distance { Order(Int, Int, Int, Int) }
-enum Frame { Translation, Models(Int, String, Bool) }
+enum Frame { Translation, Models(Int, String, Bool), Spatial(Int, String, Bool, av1_warp.Prepared) }
 enum ResultPixels { Samples(String), Unsupported, Invalid }
 
 private fn convolve(data: String, width: Int, height: Int, w: Int, h: Int, columns: av1_inter_prediction.Sampling,
@@ -19,21 +19,29 @@ private fn convolve(data: String, width: Int, height: Int, w: Int, h: Int, colum
   };
 }
 
-private fn global_model(frame: Frame, slot: Int, unscaled: Bool, width: Int, height: Int) -> av1_warp.Prepared effects {}
-  decreases 33;
+private fn global_model(mode: Int, table: String, integer: Bool, slot: Int, unscaled: Bool, width: Int, height: Int) -> av1_warp.Prepared effects {}
+  decreases 66;
 {
   let pos = 25 * (slot - 1);
+  return if (integer || !unscaled || width < 8 || height < 8 || (mode != 16 && mode != 24)
+    || slot < 1 || slot > 7 || text.length(table) != 175 || text.byte(table, pos) < 2 || text.byte(table, pos) > 3) {
+    av1_warp.Prepared.Invalid
+  } else {
+    av1_warp.prepare(av1_warp.Matrix.Affine(byteorder.decode_i32_le_at(table, pos + 1), byteorder.decode_i32_le_at(table, pos + 5),
+        byteorder.decode_i32_le_at(table, pos + 9), byteorder.decode_i32_le_at(table, pos + 13),
+        byteorder.decode_i32_le_at(table, pos + 17), byteorder.decode_i32_le_at(table, pos + 21)))
+  };
+}
+
+private fn affine(frame: Frame, local: Bool, slot: Int, unscaled: Bool, width: Int, height: Int) -> av1_warp.Prepared effects {}
+  decreases 67;
+{
   return match (frame) {
     Translation => av1_warp.Prepared.Invalid,
-    Models(mode, table, integer) =>
-    if (integer || !unscaled || width < 8 || height < 8 || (mode != 16 && mode != 24)
-      || slot < 1 || slot > 7 || text.length(table) != 175 || text.byte(table, pos) < 2 || text.byte(table, pos) > 3) {
-      av1_warp.Prepared.Invalid
-    } else {
-      av1_warp.prepare(av1_warp.Matrix.Affine(byteorder.decode_i32_le_at(table, pos + 1), byteorder.decode_i32_le_at(table, pos + 5),
-          byteorder.decode_i32_le_at(table, pos + 9), byteorder.decode_i32_le_at(table, pos + 13),
-          byteorder.decode_i32_le_at(table, pos + 17), byteorder.decode_i32_le_at(table, pos + 21)))
-    },
+    Models(mode, table, integer) => global_model(mode, table, integer, slot, unscaled, width, height),
+    Spatial(mode, table, integer, fit) =>
+    if (local && fit != av1_warp.Prepared.Invalid && !integer && unscaled && width >= 8 && height >= 8) { fit }
+    else { global_model(mode, table, integer, slot, unscaled, width, height) },
   };
 }
 
@@ -56,14 +64,14 @@ private fn translated(data: String, rw: Int, rh: Int, cw: Int, ch: Int, box: Reg
 }
 
 private fn source(reference: Reference, current: Destination, region: Region, mv: av1_mv_candidates.Vector,
-  vertical: Int, horizontal: Int, compound: Bool, frame: Frame, slot: Int) -> Option<String> effects {}
+  vertical: Int, horizontal: Int, compound: Bool, frame: Frame, local: Bool, slot: Int) -> Option<String> effects {}
   decreases 34064;
 {
   return match (reference) {
     Missing => Option::<String>.None,
     Plane(data, rw, rh) => match (current) {
       Plane(cw, ch, depth, sx, sy) => match (region) {
-        Block(x, y, w, h) => match (global_model(frame, slot, cw == rw && ch == rh, w, h)) {
+        Block(x, y, w, h) => match (affine(frame, local, slot, av1_inter_prediction.unscaled(cw, ch, rw, rh), w, h)) {
           Invalid => translated(data, rw, rh, cw, ch, region, mv, vertical, horizontal, depth, sx, sy, compound),
           Model(matrix, alpha, beta, gamma, delta) => av1_warp.predict(data, if (sx) { (rw + 1) / 2 } else { rw },
             if (sy) { (rh + 1) / 2 } else { rh }, av1_warp.Block.At(x, y, w, h, depth, sx, sy, compound),
@@ -110,23 +118,49 @@ private fn compound(first: Option<String>, right: Reference, current: Destinatio
 {
   return match (first) {
     None => ResultPixels.Invalid,
-    Some(data) => combined(data, source(right, current, region, mv, vertical, horizontal, true, frame, ref_id), mixture, current, distance),
+    Some(data) => combined(data, source(right, current, region, mv, vertical, horizontal, true, frame, false, ref_id), mixture, current, distance),
   };
 }
 
 private fn planes(left: Reference, right: Reference, current: Destination, region: Region, vectors: av1_mv_candidates.Pair,
-  blend: av1_inter_tail.Blend, vertical: Int, horizontal: Int, distance: Distance, frame: Frame, first: Int, second: Int) -> ResultPixels effects {}
+  blend: av1_inter_tail.Blend, vertical: Int, horizontal: Int, distance: Distance, frame: Frame, local: Bool, first: Int, second: Int)
+-> ResultPixels effects {}
   decreases 34066;
 {
   return match (vectors) {
     Motion(a, b) => match (blend) {
-      Single => match (source(left, current, region, a, vertical, horizontal, false, frame, first)) {
+      Single => match (source(left, current, region, a, vertical, horizontal, false, frame, local, first)) {
         None => ResultPixels.Invalid,
         Some(data) => clipped(data, av1_inter_prediction.Blend.Single, current),
       },
-      Compound(mixture) => compound(source(left, current, region, a, vertical, horizontal, true, frame, first),
+      Compound(mixture) => compound(source(left, current, region, a, vertical, horizontal, true, frame, false, first),
         right, current, region, b, vertical, horizontal, mixture, distance, frame, second),
       InterIntra(mode, mask) => ResultPixels.Unsupported,
+    },
+  };
+}
+
+private fn has_local(frame: Frame) -> Bool effects {}
+  decreases 0;
+{
+  return match (frame) {
+    Translation => false,
+    Models(mode, table, integer) => false,
+    Spatial(mode, table, integer, fit) => true,
+  };
+}
+
+fn spatial_frame(decoded: av1_inter_vectors.Block, frame: av1_inter_tail.Frame, fit: av1_warp.Prepared) -> Frame effects {}
+  decreases 0;
+{
+  return match (decoded) {
+    Invalid => Frame.Translation,
+    Decoded(first, second, mode, index, vectors, decoder, motion_models, scene) => match (frame) {
+      Tools(intra, motion, mix, filters, header) => match (motion) {
+        Tools(switchable, integer, allow_warp) => match (header) {
+          References(globals, orders, order, period) => Frame.Spatial(mode, globals, integer, fit),
+        },
+      },
     },
   };
 }
@@ -138,11 +172,13 @@ fn predict_frame(left: Reference, right: Reference, current: Destination, region
   decreases 34067;
 {
   return match (prediction) {
-    Tools(blend, motion, vertical, horizontal, neighbor) => if (motion != av1_motion_mode.Mode.Simple) { ResultPixels.Unsupported }
+    Tools(blend, motion, vertical, horizontal, neighbor) => if (motion == av1_motion_mode.Mode.Obmc
+      || (motion == av1_motion_mode.Mode.Warp && (!has_local(frame) || blend != av1_inter_tail.Blend.Single))) { ResultPixels.Unsupported }
     else { match (neighbor) {
-        Missing => planes(left, right, current, region, vectors, blend, vertical, horizontal, distance, frame, 0, 0),
+        Missing => planes(left, right, current, region, vectors, blend, vertical, horizontal, distance, frame,
+          motion == av1_motion_mode.Mode.Warp, 0, 0),
         Inter(first, second, a, b, group, index) =>
-        planes(left, right, current, region, vectors, blend, vertical, horizontal, distance, frame, first, second),
+        planes(left, right, current, region, vectors, blend, vertical, horizontal, distance, frame, motion == av1_motion_mode.Mode.Warp, first, second),
     } },
   };
 }

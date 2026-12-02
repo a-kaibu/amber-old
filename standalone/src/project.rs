@@ -560,10 +560,6 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_inter_tail");
         names.insert("av1_warp");
     }
-    if names.contains("av1_warp") {
-        names.insert("av1_warp_tables");
-        names.insert("byteorder");
-    }
     if names.contains("av1_inter_tx") || names.contains("av1_inter_type") {
         names.insert("av1_transform");
         names.insert("bytes");
@@ -577,8 +573,20 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_inter_vectors");
         names.insert("av1_interintra");
         names.insert("av1_interp_filter");
+        names.insert("av1_local_motion");
         names.insert("av1_motion_mode");
         names.insert("av1_transform");
+    }
+    if names.contains("av1_local_motion") {
+        names.insert("av1_local_fit");
+        names.insert("av1_mv_spatial");
+    }
+    if names.contains("av1_local_fit") {
+        names.insert("av1_warp");
+    }
+    if names.contains("av1_warp") {
+        names.insert("av1_warp_tables");
+        names.insert("byteorder");
     }
     if names.contains("av1_compound_prediction") || names.contains("av1_interintra") {
         names.insert("av1_wedge_index");
@@ -1307,6 +1315,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_inverse_axis" => Ok(include_bytes!("../../stdlib/av1_inverse_axis.amber").as_slice()),
             "av1_inverse_tables" => Ok(include_bytes!("../../stdlib/av1_inverse_tables.amber").as_slice()),
             "av1_levels" => Ok(include_bytes!("../../stdlib/av1_levels.amber").as_slice()),
+            "av1_local_fit" => Ok(include_bytes!("../../stdlib/av1_local_fit.amber").as_slice()),
+            "av1_local_motion" => Ok(include_bytes!("../../stdlib/av1_local_motion.amber").as_slice()),
             "av1_levels_tables" => Ok(include_bytes!("../../stdlib/av1_levels_tables.amber").as_slice()),
             "av1_lossless" => Ok(include_bytes!("../../stdlib/av1_lossless.amber").as_slice()),
             "av1_lossless_mono" => Ok(include_bytes!("../../stdlib/av1_lossless_mono.amber").as_slice()),

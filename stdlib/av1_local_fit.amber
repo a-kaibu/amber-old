@@ -1,0 +1,113 @@
+module av1_local_fit layer stdlib;
+
+enum Center { At(Int, Int, Int, Int) }
+enum Equations { Terms(Int, Int, Int, Int, Int, Int, Int) }
+enum Fit { Affine(av1_warp.Matrix), Invalid }
+
+private fn mul(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn clip(low: Int, high: Int, value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < low) { low } else { if (value > high) { high } else { value } };
+}
+
+private fn ls(a: Int, b: Int) -> Int effects {}
+  decreases 1;
+{
+  return mul(a, b) / 4 + a + b;
+}
+
+private fn point(equations: Equations, sx: Int, sy: Int, dx: Int, dy: Int) -> Equations effects {}
+  decreases 2;
+{
+  return if (sx - dx <= -256 || sx - dx >= 256 || sy - dy <= -256 || sy - dy >= 256) { equations }
+  else { match (equations) {
+      Terms(a00, a01, a11, bx0, bx1, by0, by1) => Equations.Terms(a00 + ls(sx, sx) + 8, a01 + ls(sx, sy) + 4, a11 + ls(sy, sy) + 8,
+        bx0 + ls(sx, dx) + 8, bx1 + ls(sy, dx) + 4, by0 + ls(sx, dy) + 4, by1 + ls(sy, dy) + 8),
+  } };
+}
+
+private fn record(data: String, first: Int, center: Center, equations: Equations) -> Equations effects {}
+  decreases 3;
+  requires first >= 0 && first + 16 <= text.length(data);
+{
+  return match (center) {
+    At(x, y, vx, vy) => point(equations, byteorder.decode_i32_le_at(data, first) - 8 * x, byteorder.decode_i32_le_at(data, first + 4) - 8 * y,
+      byteorder.decode_i32_le_at(data, first + 8) - 8 * x - vx, byteorder.decode_i32_le_at(data, first + 12) - 8 * y - vy),
+  };
+}
+
+private fn scan(data: String, first: Int, center: Center, equations: Equations, left: Int) -> Equations effects {}
+  decreases left + 3;
+  requires first >= 0 && left >= 0;
+{
+  return if (left == 0 || first + 16 > text.length(data)) { equations }
+  else { scan(data, first + 16, center, record(data, first, center, equations), left - 1) };
+}
+
+private fn coefficient(value: Int, factor: Int, denominator: Int, center: Int) -> Int effects {}
+  decreases 1;
+  requires denominator >= 1;
+{
+  return clip(center - 8191, center + 8191, av1_warp.round_signed(mul(value, factor), denominator));
+}
+
+private fn matrix(center: Center, a: Int, b: Int, c: Int, d: Int) -> Fit effects {}
+  decreases 1;
+{
+  return match (center) {
+    At(x, y, mvx, mvy) => Fit.Affine(av1_warp.Matrix.Affine(
+        clip(-8388608, 8388607, 8192 * mvx - mul(x, a - 65536) - mul(y, b)),
+        clip(-8388608, 8388607, 8192 * mvy - mul(x, c) - mul(y, d - 65536)), a, b, c, d)),
+  };
+}
+
+private fn solve(equations: Equations, center: Center, factor: Int, denominator: Int) -> Fit effects {}
+  decreases 2;
+  requires denominator >= 1;
+{
+  return match (equations) {
+    Terms(a00, a01, a11, bx0, bx1, by0, by1) => matrix(center,
+      coefficient(mul(a11, bx0) - mul(a01, bx1), factor, denominator, 65536),
+      coefficient(mul(a00, bx1) - mul(a01, bx0), factor, denominator, 0),
+      coefficient(mul(a11, by0) - mul(a01, by1), factor, denominator, 0),
+      coefficient(mul(a00, by1) - mul(a01, by0), factor, denominator, 65536)),
+  };
+}
+
+private fn resolve(equations: Equations, center: Center, ratio: av1_warp.Reciprocal) -> Fit effects {}
+  decreases 3;
+{
+  return match (ratio) {
+    Invalid => Fit.Invalid,
+    Ratio(factor, denominator) => if (denominator < 1) { Fit.Invalid }
+    else { solve(equations, center, 65536 * factor, denominator) },
+  };
+}
+
+private fn determinant(equations: Equations) -> Int effects {}
+  decreases 1;
+{
+  return match (equations) {
+    Terms(a00, a01, a11, bx0, bx1, by0, by1) => mul(a00, a11) - mul(a01, a01),
+  };
+}
+
+private fn estimate(equations: Equations, center: Center) -> Fit effects {}
+  decreases 65;
+{
+  return resolve(equations, center, av1_warp.reciprocal(determinant(equations)));
+}
+
+fn fit(data: String, center: Center) -> Fit effects {}
+  decreases 66;
+{
+  let count = text.length(data) / 16;
+  return if (count < 1 || count > 8 || text.length(data) % 16 != 0) { Fit.Invalid }
+  else { estimate(scan(data, 0, center, Equations.Terms(0, 0, 0, 0, 0, 0, 0), count), center) };
+}

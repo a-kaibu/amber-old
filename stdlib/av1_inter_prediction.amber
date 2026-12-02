@@ -176,10 +176,23 @@ private fn scaled_axis(current: Int, reference: Int, origin: Int, motion: Int, s
   decreases 1;
   requires current >= 1;
 {
-  let ratio = (16384 * reference + current / 2) / current;
+  let ratio = reference_scale(current, reference);
   let center = 16 * origin + (if (subsampled) { motion } else { 2 * motion }) + 8;
   let source = round_signed(product(center, ratio) - 131072, 256) + 32;
   return Option::<Sampling>.Some(Sampling.Grid(source, round_signed(ratio, 16)));
+}
+
+private fn reference_scale(current: Int, reference: Int) -> Int effects {}
+  decreases 0;
+  requires current >= 1;
+{
+  return (16384 * reference + current / 2) / current;
+}
+
+fn unscaled(cw: Int, ch: Int, rw: Int, rh: Int) -> Bool effects {}
+  decreases 1;
+{
+  return cw >= 1 && ch >= 1 && rw >= 1 && rh >= 1 && reference_scale(cw, rw) == 16384 && reference_scale(ch, rh) == 16384;
 }
 
 private fn distance(hint: Int, ideal: Int, period: Int) -> Int effects {}
