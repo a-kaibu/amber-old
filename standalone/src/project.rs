@@ -445,7 +445,30 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_color_block");
         names.insert("av1_frame_filters");
         names.insert("av1_partition_context");
+        names.insert("av1_restoration_plane");
         names.insert("av1_tile_raster");
+    }
+    if names.contains("av1_restoration_plane") {
+        names.insert("av1_restoration_grid");
+        names.insert("av1_sgr");
+    }
+    if names.contains("av1_restoration_grid") {
+        names.insert("av1_filters");
+        names.insert("av1_restoration_unit");
+        names.insert("byteorder");
+    }
+    if names.contains("av1_restoration_unit") {
+        names.insert("av1_subexp");
+        names.insert("bytes");
+    }
+    if names.contains("av1_subexp") {
+        names.insert("av1_entropy");
+    }
+    if names.contains("av1_sgr") {
+        names.insert("av1_wiener");
+    }
+    if names.contains("av1_wiener") {
+        names.insert("av1_intra_edges");
     }
     if names.contains("av1_frame_filters") {
         names.insert("av1_cdef_plane");
@@ -871,14 +894,20 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_reconstruct" => Ok(include_bytes!("../../stdlib/av1_reconstruct.amber").as_slice()),
             "av1_residual" => Ok(include_bytes!("../../stdlib/av1_residual.amber").as_slice()),
             "av1_residual_tables" => Ok(include_bytes!("../../stdlib/av1_residual_tables.amber").as_slice()),
+            "av1_restoration_grid" => Ok(include_bytes!("../../stdlib/av1_restoration_grid.amber").as_slice()),
+            "av1_restoration_plane" => Ok(include_bytes!("../../stdlib/av1_restoration_plane.amber").as_slice()),
+            "av1_restoration_unit" => Ok(include_bytes!("../../stdlib/av1_restoration_unit.amber").as_slice()),
             "av1_scan" => Ok(include_bytes!("../../stdlib/av1_scan.amber").as_slice()),
             "av1_segments" => Ok(include_bytes!("../../stdlib/av1_segments.amber").as_slice()),
+            "av1_sgr" => Ok(include_bytes!("../../stdlib/av1_sgr.amber").as_slice()),
+            "av1_subexp" => Ok(include_bytes!("../../stdlib/av1_subexp.amber").as_slice()),
             "av1_sequence" => Ok(include_bytes!("../../stdlib/av1_sequence.amber").as_slice()),
             "av1_tile" => Ok(include_bytes!("../../stdlib/av1_tile.amber").as_slice()),
             "av1_tile_group" => Ok(include_bytes!("../../stdlib/av1_tile_group.amber").as_slice()),
             "av1_tile_raster" => Ok(include_bytes!("../../stdlib/av1_tile_raster.amber").as_slice()),
             "av1_tiles" => Ok(include_bytes!("../../stdlib/av1_tiles.amber").as_slice()),
             "av1_transform" => Ok(include_bytes!("../../stdlib/av1_transform.amber").as_slice()),
+            "av1_wiener" => Ok(include_bytes!("../../stdlib/av1_wiener.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),
             "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),
             "avif_pixels" => Ok(include_bytes!("../../stdlib/avif_pixels.amber").as_slice()),

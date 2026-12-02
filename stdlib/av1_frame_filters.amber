@@ -1,6 +1,7 @@
 module av1_frame_filters layer stdlib;
 
 enum Plan { Active(av1_filters.Deblock, av1_filters.Cdef), Off }
+enum Stages { Prepared(av1_cdef_plane.Planes, av1_cdef_plane.Planes), Invalid }
 
 private fn mult(a: Int, b: Int) -> Int effects {}
   decreases 0;
@@ -157,6 +158,27 @@ fn filter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, 
       Invalid => av1_cdef_plane.Planes.Invalid,
       Empty => av1_cdef_plane.Planes.Invalid,
       Data(ymap, uvmap, indices) => finish(cdef(deblock(planes, format, w, h, ymap, uvmap, loop), format, ymap, indices, directional), format, w, h),
+    },
+  };
+}
+
+private fn stages(deblocked: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int,
+  geometry: String, indices: String, directional: av1_filters.Cdef) -> Stages effects {}
+  decreases 268435503;
+{
+  return Stages.Prepared(finish(deblocked, format, w, h), finish(cdef(deblocked, format, geometry, indices, directional), format, w, h));
+}
+
+fn prepare(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+  operation: Plan) -> Stages effects {}
+  decreases 268435505;
+{
+  return match (operation) {
+    Off => Stages.Prepared(planes, planes),
+    Active(loop, directional) => match (grid) {
+      Invalid => Stages.Invalid,
+      Empty => Stages.Invalid,
+      Data(ymap, uvmap, indices) => stages(deblock(planes, format, w, h, ymap, uvmap, loop), format, w, h, ymap, indices, directional),
     },
   };
 }

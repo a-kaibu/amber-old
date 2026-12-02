@@ -1,0 +1,175 @@
+module av1_restoration_grid layer stdlib;
+
+enum Geometry { Plane(Int, Int, Int, Int, Int, Int, Int) }
+enum Context {
+  Off,
+  Tile(Int, Int, Geometry, Geometry, Geometry, av1_restoration_unit.Models,
+    av1_restoration_unit.Predictors, av1_restoration_unit.Predictors, av1_restoration_unit.Predictors, String),
+}
+enum Step { Read(av1_entropy.Decoder, Context), Invalid }
+enum Units { Plane(av1_entropy.Decoder, av1_restoration_unit.Models, av1_restoration_unit.Predictors, String), Invalid }
+enum Map { Packed(String), Invalid }
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+fn count(length: Int, size: Int) -> Int effects {}
+  decreases 0;
+{
+  let units = if (size >= 1) { (length + size / 2) / size } else { 0 };
+  return if (units < 1) { 1 } else { units };
+}
+
+fn plane_count(w: Int, h: Int, size: Int, mode: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (mode == 0) { 0 } else { mult(count(w, size), count(h, size)) };
+}
+
+private fn geometry(w: Int, h: Int, mode: Int, size: Int, xscale: Int, yscale: Int, offset: Int) -> Geometry effects {}
+  decreases 1;
+{
+  return Geometry.Plane(mode, size, xscale, yscale, count(w, size), count(h, size), offset);
+}
+
+fn open(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool) -> Context effects {}
+  decreases 2;
+{
+  let cw = if (sx) { (w + 1) / 2 } else { w };
+  let ch = if (sy) { (h + 1) / 2 } else { h };
+  let xscale = if (sx) { 2 } else { 4 };
+  let yscale = if (sy) { 2 } else { 4 };
+  let initial = av1_restoration_unit.predictors();
+  return match (restoration) {
+    None => Context.Off,
+    Units(ymode, umode, vmode, luma, chroma) => Context.Tile(x, y, geometry(w, h, ymode, luma, 4, 4, 0),
+      geometry(cw, ch, umode, chroma, xscale, yscale, plane_count(w, h, luma, ymode)),
+      geometry(cw, ch, vmode, chroma, xscale, yscale, plane_count(w, h, luma, ymode) + plane_count(cw, ch, chroma, umode)),
+      av1_restoration_unit.defaults(), initial, initial, initial, ""),
+  };
+}
+
+private fn encode(unit: av1_restoration_unit.Unit) -> String effects {}
+  decreases 0;
+{
+  return match (unit) {
+    Bypass => "\x00\x00\x00\x00\x00\x00\x00",
+    Wiener(taps) => "\x01" + taps,
+    SelfGuided(set, w0, w1) => "\x02" + bytes.from_byte(set % 256)
+    + bytes.from_byte((w0 + 128) % 256) + bytes.from_byte((w1 + 128) % 256) + "\x00\x00\x00",
+  };
+}
+
+// Each tile has adaptive models shared by its planes and separate coefficient
+// predictors per plane. Records carry frame-wide indices so a restoration
+// unit can cover several tiles even though its syntax is read only once.
+private fn scan(decoder: av1_entropy.Decoder, models: av1_restoration_unit.Models, predictor: av1_restoration_unit.Predictors,
+  records: String, mode: Int, chroma: Bool, update: Bool, index: Int, first: Int, cols: Int, span: Int, remaining: Int) -> Units effects {}
+  decreases remaining + 65614;
+  requires remaining >= 0 && span >= 1;
+{
+  return if (remaining == 0) { Units.Plane(decoder, models, predictor, records) }
+  else { match (av1_restoration_unit.read(decoder, models, predictor, mode, chroma, update)) {
+      Invalid => Units.Invalid,
+      Read(unit, next, adapted, predicted) => scan(next, adapted, predicted,
+        records + byteorder.encode_u32_le((first + mult(index / span, cols) + index % span) % 4294967296) + encode(unit),
+        mode, chroma, update, index + 1, first, cols, span, remaining - 1),
+  } };
+}
+
+private fn units(decoder: av1_entropy.Decoder, models: av1_restoration_unit.Models, predictor: av1_restoration_unit.Predictors,
+  records: String, plane: Geometry, chroma: Bool, update: Bool, x: Int, y: Int, sb: Int) -> Units effects {}
+  decreases 65632;
+{
+  return match (plane) {
+    Plane(mode, size, xscale, yscale, cols, rows, offset) =>
+    if (mode == 0) { Units.Plane(decoder, models, predictor, records) }
+    else { if (size < 1) { Units.Invalid }
+      else { region(decoder, models, predictor, records, mode, chroma, update, cols, offset,
+          (mult(x, xscale) + size - 1) / size, (mult(y, yscale) + size - 1) / size,
+          minimum(cols, (mult(x + sb, xscale) + size - 1) / size),
+          minimum(rows, (mult(y + sb, yscale) + size - 1) / size)) } },
+  };
+}
+
+private fn region(decoder: av1_entropy.Decoder, models: av1_restoration_unit.Models, predictor: av1_restoration_unit.Predictors,
+  records: String, mode: Int, chroma: Bool, update: Bool, cols: Int, offset: Int, left: Int, top: Int, right: Int, bottom: Int) -> Units effects {}
+  decreases 65631;
+{
+  let span = right - left;
+  let total = mult(span, bottom - top);
+  return if (span < 1 || bottom <= top) { Units.Plane(decoder, models, predictor, records) }
+  else { if (total < 1 || total > 16) { Units.Invalid }
+    else { scan(decoder, models, predictor, records, mode, chroma, update, 0, offset + mult(top, cols) + left, cols, span, total) } };
+}
+
+fn read(decoder: av1_entropy.Decoder, context: Context, x: Int, y: Int, sb: Int, update: Bool) -> Step effects {}
+  decreases 65633;
+{
+  return match (context) {
+    Off => Step.Read(decoder, context),
+    Tile(ox, oy, luma, u, v, models, py, pu, pv, records) =>
+    match (units(decoder, models, py, records, luma, false, update, ox + x, oy + y, sb)) {
+      Invalid => Step.Invalid,
+      Plane(dy, my, ny, ry) => match (units(dy, my, pu, ry, u, true, update, ox + x, oy + y, sb)) {
+        Invalid => Step.Invalid,
+        Plane(du, mu, nu, ru) => match (units(du, mu, pv, ru, v, true, update, ox + x, oy + y, sb)) {
+          Invalid => Step.Invalid,
+          Plane(dv, mv, nv, rv) => Step.Read(dv, Context.Tile(ox, oy, luma, u, v, mv, ny, nu, nv, rv)),
+        },
+      },
+    },
+  };
+}
+
+fn records(context: Context) -> String effects {}
+  decreases 0;
+{
+  return match (context) {
+    Off => "",
+    Tile(x, y, luma, u, v, models, py, pu, pv, packed) => packed,
+  };
+}
+
+private fn missing(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { "\xff\x00\x00\x00\x00\x00\x00" } else { missing(half) + missing(count - half) } };
+}
+
+private fn place(data: String, map: String, first: Int, left: Int) -> Map effects {}
+  decreases 2 * left;
+  requires left >= 0;
+{
+  return if (left == 0) { Map.Packed(map) }
+  else { if (first < 0 || first + 11 > text.length(data)) { Map.Invalid }
+    else { put(data, map, first, left, 7 * byteorder.decode_u32_le_at(data, first)) } };
+}
+
+private fn put(data: String, map: String, first: Int, left: Int, offset: Int) -> Map effects {}
+  decreases 2 * left - 1;
+  requires left >= 1 && first >= 0 && first + 11 <= text.length(data);
+{
+  return if (offset < 0 || offset + 7 > text.length(map) || text.byte(map, offset) != 255) { Map.Invalid }
+  else { place(data, text.slice(map, 0, offset) + text.slice(data, first + 4, first + 11)
+      + text.slice(map, offset + 7, text.length(map)), first + 11, left - 1) };
+}
+
+fn pack(data: String, count: Int) -> Map effects {}
+  decreases 6291457;
+{
+  return if (count < 0 || count > 3145728 || text.length(data) != 11 * count) { Map.Invalid }
+  else { place(data, missing(count), 0, count) };
+}

@@ -1,0 +1,113 @@
+module av1_wiener layer stdlib;
+
+// Before is the deblocked plane. After is the CDEF plane. The visible frame
+// bounds clip coordinates before the stripe selects which plane to use.
+enum Sources { Raster(String, String, Int, Int, Int, Int) }
+enum Pixel { Value(Int), Invalid }
+
+private fn clip(lo: Int, hi: Int, v: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (v < lo) { lo } else { if (v > hi) { hi } else { v } };
+}
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn at_sample(data: String, w: Int, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  let pos = 2 * (mult(y, w) + x);
+  return if (pos < 0 || pos + 2 > text.length(data)) { -1 }
+  else { text.byte(data, pos) + 256 * text.byte(data, pos + 1) };
+}
+
+private fn source(input: Sources, x: Int, y: Int) -> Int effects {}
+  decreases 2;
+{
+  return match (input) {
+    Raster(pre, post, w, h, top, bottom) => at_sample(if (y < top || y > bottom) { pre } else { post }, w,
+      clip(0, w - 1, x), clip(top - 2, bottom + 2, y)),
+  };
+}
+
+fn source_sample(input: Sources, x: Int, y: Int) -> Int effects {}
+  decreases 3;
+{
+  return match (input) {
+    Raster(pre, post, w, h, top, bottom) => source(input, x, clip(0, h - 1, y)),
+  };
+}
+
+private fn coeff(data: String, first: Int, index: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (first < 0 || first + 3 > text.length(data) || index < 0 || index > 6) { 0 }
+  else { if (index == 3) { 896 - 2 * (text.byte(data, first) + text.byte(data, first + 1) + text.byte(data, first + 2)) }
+    else { text.byte(data, first + (if (index < 3) { index } else { 6 - index })) - 128 } };
+}
+
+private fn valid_taps(taps: String, index: Int, count: Int) -> Bool effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return count == 0 || (index >= 0 && index < text.length(taps) && text.byte(taps, index) >= (if (index % 3 == 0) { 123 } else { if (index % 3 == 1) { 105 } else { 111 } })
+    && text.byte(taps, index) <= (if (index % 3 == 0) { 138 } else { if (index % 3 == 1) { 136 } else { 174 } })
+    && valid_taps(taps, index + 1, count - 1));
+}
+
+private fn round(value: Int, divisor: Int) -> Int effects {}
+  decreases 0;
+  requires divisor >= 1;
+{
+  let n = value + divisor / 2;
+  return if (n < 0) { -((-n + divisor - 1) / divisor) } else { n / divisor };
+}
+
+private fn horizontal(input: Sources, taps: String, x: Int, y: Int, index: Int, remaining: Int, sum: Int) -> Int effects {}
+  decreases remaining + 3;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { sum }
+  else { horizontal(input, taps, x, y, index + 1, remaining - 1, sum
+      + mult(coeff(taps, 3, index), source_sample(input, x + index - 3, y))) };
+}
+
+private fn intermediate(input: Sources, taps: String, x: Int, y: Int, scale: Int, offset: Int) -> Int effects {}
+  decreases 11;
+  requires scale >= 1 && offset >= 1;
+{
+  return clip(-offset, 3 * offset - 1, round(horizontal(input, taps, x, y, 0, 7, 0), scale));
+}
+
+private fn vertical(input: Sources, taps: String, x: Int, y: Int, scale: Int, offset: Int, index: Int, remaining: Int, sum: Int) -> Int effects {}
+  decreases remaining + 11;
+  requires scale >= 1 && offset >= 1 && remaining >= 0;
+{
+  return if (remaining == 0) { sum }
+  else { vertical(input, taps, x, y, scale, offset, index + 1, remaining - 1, sum
+      + mult(coeff(taps, 0, index), intermediate(input, taps, x, y + index - 3, scale, offset))) };
+}
+
+private fn filter(input: Sources, taps: String, x: Int, y: Int, depth: Int) -> Pixel effects {}
+  decreases 19;
+{
+  let offset = if (depth == 8) { 2048 } else { 8192 };
+  let combined = vertical(input, taps, x, y, if (depth == 12) { 32 } else { 8 }, offset, 0, 7, 0);
+  return Pixel.Value(clip(0, if (depth == 8) { 255 } else { if (depth == 10) { 1023 } else { 4095 } },
+      round(combined, if (depth == 12) { 512 } else { 2048 })));
+}
+
+fn pixel(input: Sources, taps: String, x: Int, y: Int, depth: Int) -> Pixel effects {}
+  decreases 20;
+{
+  return match (input) {
+    Raster(pre, post, w, h, top, bottom) => if (x < 0 || y < 0 || x >= w || y >= h || w < 1 || h < 1 || top > bottom
+      || y < top || y > bottom || text.length(pre) != 2 * mult(w, h) || text.length(pre) != text.length(post)
+      || text.length(taps) != 6 || (depth != 8 && depth != 10 && depth != 12) || !valid_taps(taps, 0, 6)) { Pixel.Invalid }
+    else { filter(input, taps, x, y, depth) },
+  };
+}

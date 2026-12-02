@@ -1,0 +1,124 @@
+module av1_restoration_unit layer stdlib;
+
+enum Models { Tables(String, String, String) }
+enum Predictors { Values(String, Int, Int) }
+enum Unit { Bypass, Wiener(String), SelfGuided(Int, Int, Int) }
+enum Step { Read(Unit, av1_entropy.Decoder, Models, Predictors), Invalid }
+enum Coefficients { Read(String, String, av1_entropy.Decoder), Invalid }
+
+fn defaults() -> Models effects {}
+  decreases 0;
+{
+  return Models.Tables("\x2d\x32\x80\x00\x00\x00", "\x41\xd7\x80\x00\x00\x00", "\x24\xc5\x58\x35\x80\x00\x00\x00");
+}
+
+fn predictors() -> Predictors effects {}
+  decreases 0;
+{
+  return Predictors.Values("\x83\x79\x8f\x83\x79\x8f", -32, 31);
+}
+
+private fn save(data: String, index: Int, value: String) -> String effects {}
+  decreases 0;
+{
+  return if (index < 0 || index >= text.length(data)) { "" }
+  else { text.slice(data, 0, index) + value + text.slice(data, index + 1, text.length(data)) };
+}
+
+private fn tap(decoder: av1_entropy.Decoder, references: String, index: Int, remaining: Int, packed: String, chroma: Bool) -> Coefficients effects {}
+  decreases 2 * remaining + 65600;
+  requires remaining >= 0;
+{
+  let offset = index % 3;
+  return if (remaining == 0) { Coefficients.Read(packed, references, decoder) }
+  else { if (index < 0 || index >= text.length(references)) { Coefficients.Invalid }
+    else { if (chroma && offset == 0) { tap(decoder, references, index + 1, remaining - 1, packed + "\x80", chroma) }
+      else { next_tap(references, index, remaining, packed, chroma, av1_subexp.signed(decoder,
+            if (offset == 0) { -5 } else { if (offset == 1) { -23 } else { -17 } },
+            if (offset == 0) { 11 } else { if (offset == 1) { 9 } else { 47 } },
+            offset + 1, text.byte(references, index) - 128)) } } };
+}
+
+private fn next_tap(references: String, index: Int, remaining: Int, packed: String, chroma: Bool, field: av1_entropy.Literal) -> Coefficients effects {}
+  decreases 2 * remaining + 65599;
+  requires remaining >= 1;
+{
+  return match (field) {
+    Invalid => Coefficients.Invalid,
+    Read(value, next) => tap(next, save(references, index, bytes.from_byte((value + 128) % 256)), index + 1, remaining - 1,
+      packed + bytes.from_byte((value + 128) % 256), chroma),
+  };
+}
+
+private fn finish_wiener(coefficients: Coefficients, models: Models, a: Int, b: Int) -> Step effects {}
+  decreases 0;
+{
+  return match (coefficients) {
+    Invalid => Step.Invalid,
+    Read(taps, updated, decoder) => Step.Read(Unit.Wiener(taps), decoder, models, Predictors.Values(updated, a, b)),
+  };
+}
+
+private fn first_sgr(decoder: av1_entropy.Decoder, set: Int, reference: Int) -> av1_entropy.Literal effects {}
+  decreases 65596;
+{
+  return if (set >= 10 && set < 14) { av1_entropy.Literal.Read(0, decoder) } else { av1_subexp.signed(decoder, -96, 32, 4, reference) };
+}
+
+private fn second_sgr(decoder: av1_entropy.Decoder, set: Int, previous: Int, reference: Int) -> av1_entropy.Literal effects {}
+  decreases 65596;
+{
+  let value = 128 - previous;
+  return if (set >= 14) { av1_entropy.Literal.Read(if (value < -32) { -32 } else { if (value > 95) { 95 } else { value } }, decoder) }
+  else { av1_subexp.signed(decoder, -32, 96, 4, reference) };
+}
+
+private fn finish_sgr(first: av1_entropy.Literal, set: Int, old_b: Int, taps: String, models: Models) -> Step effects {}
+  decreases 65597;
+{
+  return match (first) {
+    Invalid => Step.Invalid,
+    Read(a, next) => match (second_sgr(next, set, a, old_b)) {
+      Invalid => Step.Invalid,
+      Read(b, decoder) => Step.Read(Unit.SelfGuided(set, a, b), decoder, models, Predictors.Values(taps, a, b)),
+    },
+  };
+}
+
+private fn read_sgr(decoder: av1_entropy.Decoder, models: Models, taps: String, a: Int, b: Int) -> Step effects {}
+  decreases 65598;
+{
+  return match (av1_entropy.literal(decoder, 4)) {
+    Invalid => Step.Invalid,
+    Read(set, next) => finish_sgr(first_sgr(next, set, a), set, b, taps, models),
+  };
+}
+
+private fn unit(decoder: av1_entropy.Decoder, models: Models, previous: Predictors, kind: Int, chroma: Bool) -> Step effects {}
+  decreases 65613;
+{
+  return match (previous) {
+    Values(taps, a, b) => if (text.length(taps) != 6 || kind < 0 || kind > 2) { Step.Invalid }
+    else { if (kind == 0) { Step.Read(Unit.Bypass, decoder, models, previous) }
+      else { if (kind == 1) { finish_wiener(tap(decoder, taps, 0, 6, "", chroma), models, a, b) }
+        else { read_sgr(decoder, models, taps, a, b) } } },
+  };
+}
+
+fn read(decoder: av1_entropy.Decoder, models: Models, previous: Predictors, mode: Int, chroma: Bool, update: Bool) -> Step effects {}
+  decreases 65614;
+{
+  return match (models) {
+    Tables(wiener, sgr, mixed) => if (mode == 0) { unit(decoder, models, previous, 0, chroma) }
+    else { if (mode == 1) { match (av1_entropy.symbol(decoder, mixed, update)) {
+          Invalid => Step.Invalid,
+          Read(kind, next, cdf) => unit(next, Models.Tables(wiener, sgr, cdf), previous, kind, chroma),
+      } } else { if (mode == 2) { match (av1_entropy.symbol(decoder, wiener, update)) {
+            Invalid => Step.Invalid,
+            Read(enabled, next, cdf) => unit(next, Models.Tables(cdf, sgr, mixed), previous, enabled, chroma),
+        } } else { if (mode == 3) { match (av1_entropy.symbol(decoder, sgr, update)) {
+              Invalid => Step.Invalid,
+              Read(enabled, next, cdf) => unit(next, Models.Tables(wiener, cdf, mixed), previous, 2 * enabled, chroma),
+          } } else { Step.Invalid } } } },
+  };
+}

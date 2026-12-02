@@ -540,7 +540,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 複数タイルのキーフレームを扱います。セグメンテーション、超解像、フィルムグレイン、パレット、イントラブロックコピーを含む入力や、非可逆画像は `Unsupported` を返します。`decode_lossless_mono` は従来どおりモノクロ画像を `Pixels(width, height, depth, samples)` で返します。AV1 の OBU 列は `av1_lossless.decode(data, pixel_limit)` または `av1_lossless_mono.decode(data, pixel_limit)` で直接扱えます。 [AVIF ファイル形式](https://aomediacodec.github.io/av1-avif/) [AV1 タイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)
 
-`avif_pixels.decode(data, pixel_limit)` は上記の可逆画像に加え、非可逆のキーフレームを同じ `Pixels` 形式で返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 と複数タイルに対応します。非可逆入力ではタイルを結合した後にデブロッキングと CDEF を適用します。ループ復元やブロック単位の量子化差分を使う入力は `Unsupported` を返します。AV1 の OBU 列には `av1_lossless.decode_picture(data, pixel_limit)` を使用します。
+`avif_pixels.decode(data, pixel_limit)` は上記の可逆画像に加え、非可逆のキーフレームを同じ `Pixels` 形式で返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 と複数タイルに対応します。非可逆入力ではタイルを結合した後にデブロッキング、CDEF、ループ復元を順に適用します。ループ復元は Wiener と自己誘導フィルターに対応し、復元単位ごとの切り替えとタイルをまたぐ復元単位も扱います。ブロック単位の量子化差分を使う入力は `Unsupported` を返します。AV1 の OBU 列には `av1_lossless.decode_picture(data, pixel_limit)` を使用します。 [AV1 ループ復元仕様](https://aomediacodec.github.io/av1-spec/#loop-restoration-process)
 
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 

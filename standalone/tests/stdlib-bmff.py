@@ -1361,8 +1361,31 @@ def lossy_image_tests(command):
 
     lossless = (fixtures / "color422-lossless.avif").read_bytes()
     assert request(command, "decode_image", lossless, 285) == request(command, "lossless_color", lossless, 285)
-    filtered = (fixtures / "mono-lossy-filtered.avif").read_bytes()
-    assert request(command, "decode_image", filtered, 135 * 141) == "Unsupported"
+
+
+def restored_image_tests(command):
+    # dav1d reference samples cover Wiener, self-guided and switchable
+    # restoration, multiple units per plane, and units crossing tile edges.
+    cases = (
+        ("mono-lossy-filtered.avif", 135, 141, 8, True, True, True, "04acbc31bbeca615c0b3ddfe75b8ac40effb290999ddc7c542ee5fd8e83b13e3"),
+        ("mono-sgr.avif", 129, 107, 8, True, True, True, "5a04549195f48a4bf0afffdeaba9d28fa7ad62d490c07abac629ec852ed3c279"),
+        ("color420-restored-multitile.avif", 389, 131, 8, False, True, True, "c085134a6cc14b016a298fe45df28bae852109046bfe77ef02bf484aa4dce7f4"),
+        ("color422-10-restored.avif", 135, 141, 10, False, True, False, "30c0ff03f0996d2bd3108ba110cbd85517820da8d4bda0125a2ab23566f21a45"),
+        ("color444-12-restored-multitile.avif", 161, 393, 12, False, False, False, "8451dd15ead48babe32cab75b74c937297a86f21b363b5aa886d3a319ad4555c"),
+    )
+    for entry in cases:
+        assert_lossy_image(command, *entry)
+
+    profiles = (
+        ("color420-restored-multitile.avif", [3, 3, 3, 128, 128]),
+        ("color444-12-restored-multitile.avif", [2, 3, 1, 256, 256]),
+    )
+    for name, restoration in profiles:
+        coded = (fixtures / name).read_bytes()
+        _, _, _, _, payload = ok(request(command, "image", coded, len(coded)), "Coded")
+        complete, count, _ = request(command, "picture", binary(payload))["values"][0]["values"]
+        assert count == 4
+        assert complete["values"][3] == {"tag": "Units", "values": restoration}
 
 
 def filtered_image_tests(command):
@@ -1896,7 +1919,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
     native = work / ("media.exe" if windows else "media")
     guest = work / "media.wasm"
     cache = work / "proof-cache"
-    invoke([amber], "build", project, "--cache", cache, "--aot", "--target", target, "-o", native)
+    invoke([amber], "build", project, "--cache", cache, "--aot", "--target", target, "-o", native, timeout=1200)
     invoke([wasmtime, "run", "--dir", ".", component],
            "build", project.as_posix(), "--cache", cache.as_posix(),
            "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix(), timeout=1200)
@@ -1924,6 +1947,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         lossless_color_tests(command)
         lossy_image_tests(command)
         filtered_image_tests(command)
+        restored_image_tests(command)
         intra_prediction_tests(command)
         cfl_tests(command)
         jxl_tests(command)

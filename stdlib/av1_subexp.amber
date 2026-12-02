@@ -1,0 +1,104 @@
+module av1_subexp layer stdlib;
+
+// Uniform truncated binary and subexponential codes use the same range
+// decoder as the other equiprobable AV1 literals.
+private fn log2(value: Int) -> Int effects {}
+  decreases value;
+  requires value >= 1;
+{
+  return if (value < 2) { 0 } else { 1 + log2(value / 2) };
+}
+
+private fn power(bits: Int) -> Int effects {}
+  decreases bits;
+  requires bits >= 0;
+{
+  return if (bits == 0) { 1 } else { 2 * power(bits - 1) };
+}
+
+private fn tail(decoder: av1_entropy.Decoder, prefix: Int, excess: Int) -> av1_entropy.Literal effects {}
+  decreases 73;
+{
+  return match (av1_entropy.literal(decoder, 1)) {
+    Invalid => av1_entropy.Literal.Invalid,
+    Read(value, next) => av1_entropy.Literal.Read(2 * prefix - excess + value, next),
+  };
+}
+
+private fn truncate(decoder: av1_entropy.Decoder, symbols: Int, bits: Int) -> av1_entropy.Literal effects {}
+  decreases 75;
+{
+  return if (bits < 0 || bits > 16) { av1_entropy.Literal.Invalid }
+  else { match (av1_entropy.literal(decoder, bits)) {
+      Invalid => av1_entropy.Literal.Invalid,
+      Read(prefix, next) => finish_uniform(next, prefix, power(bits + 1) - symbols),
+  } };
+}
+
+private fn finish_uniform(decoder: av1_entropy.Decoder, prefix: Int, excess: Int) -> av1_entropy.Literal effects {}
+  decreases 74;
+{
+  return if (prefix < excess) { av1_entropy.Literal.Read(prefix, decoder) } else { tail(decoder, prefix, excess) };
+}
+
+private fn uniform(decoder: av1_entropy.Decoder, symbols: Int) -> av1_entropy.Literal effects {}
+  decreases 65537;
+{
+  return if (symbols < 1 || symbols > 65536) { av1_entropy.Literal.Invalid }
+  else { truncate(decoder, symbols, log2(symbols)) };
+}
+
+private fn adjust(field: av1_entropy.Literal, base: Int) -> av1_entropy.Literal effects {}
+  decreases 0;
+{
+  return match (field) {
+    Invalid => av1_entropy.Literal.Invalid,
+    Read(value, decoder) => av1_entropy.Literal.Read(value + base, decoder),
+  };
+}
+
+private fn read(decoder: av1_entropy.Decoder, symbols: Int, k: Int, i: Int, base: Int, fuel: Int) -> av1_entropy.Literal effects {}
+  decreases 3 * fuel + 65542;
+  requires fuel >= 0;
+{
+  let width = if (i == 0) { k } else { k + i - 1 };
+  return if (base < 0 || base >= symbols || width < 0 || width > 16 || fuel == 0) { av1_entropy.Literal.Invalid }
+  else { segment(decoder, symbols, k, i, base, width, power(width), fuel) };
+}
+
+private fn segment(decoder: av1_entropy.Decoder, symbols: Int, k: Int, i: Int, base: Int, width: Int, span: Int, fuel: Int) -> av1_entropy.Literal effects {}
+  decreases 3 * fuel + 65541;
+  requires fuel >= 1;
+{
+  return if (symbols <= base + 3 * span) { adjust(uniform(decoder, symbols - base), base) }
+  else { match (av1_entropy.literal(decoder, 1)) {
+      Invalid => av1_entropy.Literal.Invalid,
+      Read(more, next) => if (more == 0) { adjust(av1_entropy.literal(next, width), base) }
+      else { read(next, symbols, k, i + 1, base + span, fuel - 1) },
+  } };
+}
+
+private fn inverse_recenter(reference: Int, value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value > 2 * reference) { value }
+  else { if (value % 2 == 1) { reference - (value + 1) / 2 } else { reference + value / 2 } };
+}
+
+private fn recenter(raw: av1_entropy.Literal, low: Int, count: Int, reference: Int) -> av1_entropy.Literal effects {}
+  decreases 1;
+{
+  return match (raw) {
+    Invalid => av1_entropy.Literal.Invalid,
+    Read(value, next) => if (value < 0 || value >= count) { av1_entropy.Literal.Invalid }
+    else { av1_entropy.Literal.Read(low + (if (2 * reference <= count) { inverse_recenter(reference, value) }
+          else { count - 1 - inverse_recenter(count - 1 - reference, value) }), next) },
+  };
+}
+
+fn signed(decoder: av1_entropy.Decoder, low: Int, high: Int, k: Int, reference: Int) -> av1_entropy.Literal effects {}
+  decreases 65595;
+{
+  return if (low >= high || high - low > 65536 || k < 0 || k > 16 || reference < low || reference >= high) { av1_entropy.Literal.Invalid }
+  else { recenter(read(decoder, high - low, k, 0, 0, 17), low, high - low, reference - low) };
+}

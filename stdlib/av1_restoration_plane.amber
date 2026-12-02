@@ -1,0 +1,142 @@
+module av1_restoration_plane layer stdlib;
+
+enum Plane { Pixels(String), Invalid }
+enum Format { Raster(Int, Int, Int, Bool) }
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn word(value: av1_wiener.Pixel) -> String effects {}
+  decreases 1;
+{
+  return match (value) { Invalid => "", Value(n) => av1_intra_edges.word(n), };
+}
+
+private fn projected(value: av1_sgr.Pixel) -> String effects {}
+  decreases 1;
+{
+  return match (value) { Invalid => "", Value(n) => av1_intra_edges.word(n), };
+}
+
+private fn restored(input: av1_wiener.Sources, units: String, pos: Int, x: Int, y: Int, depth: Int) -> String effects {}
+  decreases 81;
+{
+  return if (pos < 0 || pos + 7 > text.length(units)) { "" }
+  else { if (text.byte(units, pos) == 1) { word(av1_wiener.pixel(input, text.slice(units, pos + 1, pos + 7), x, y, depth)) }
+    else { if (text.byte(units, pos) == 2) {
+        projected(av1_sgr.pixel(input, x, y, depth, text.byte(units, pos + 1), text.byte(units, pos + 2) - 128, text.byte(units, pos + 3) - 128))
+      } else { "" } } };
+}
+
+private fn line(input: av1_wiener.Sources, units: String, pos: Int, y: Int, depth: Int, from: Int, count: Int, packed: String) -> String effects {}
+  decreases count + 81;
+  requires count >= 0;
+{
+  return if (count == 0) { packed }
+  else { line(input, units, pos, y, depth, from + 1, count - 1, packed + restored(input, units, pos, from, y, depth)) };
+}
+
+private fn copy_span(data: String, first: Int, count: Int) -> String effects {}
+  decreases 0;
+{
+  return if (first < 0 || count < 0 || first + count > text.length(data)) { "" }
+  else { text.slice(data, first, first + count) };
+}
+
+private fn span(input: av1_wiener.Sources, units: String, pos: Int, y: Int, depth: Int, from: Int, count: Int) -> String effects {}
+  decreases count + 82;
+  requires count >= 0;
+{
+  return match (input) {
+    Raster(pre, post, w, h, top, bottom) =>
+    if (pos < 0 || pos + 7 > text.length(units)) { "" }
+    else { if (text.byte(units, pos) == 0) { copy_span(post, 2 * (mult(y, w) + from), 2 * count) }
+      else { line(input, units, pos, y, depth, from, count, "") } },
+  };
+}
+
+private fn segment(input: av1_wiener.Sources, units: String, base: Int, y: Int, depth: Int, size: Int, col: Int, cols: Int) -> String effects {}
+  decreases 467;
+{
+  let first = mult(col, size);
+  return match (input) {
+    Raster(pre, post, w, h, top, bottom) => finish_segment(input, units, 7 * (base + col), y, depth, first,
+      if (col + 1 == cols) { w - first } else { size }),
+  };
+}
+
+private fn finish_segment(input: av1_wiener.Sources, units: String, pos: Int, y: Int, depth: Int, first: Int, count: Int) -> String effects {}
+  decreases 466;
+{
+  return if (count < 1 || count > 383) { "" }
+  else { span(input, units, pos, y, depth, first, count) };
+}
+
+private fn spans(input: av1_wiener.Sources, units: String, base: Int, y: Int, depth: Int, size: Int, col: Int, cols: Int, count: Int) -> String effects {}
+  decreases count + 467;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { segment(input, units, base, y, depth, size, col, cols) }
+  else { spans(input, units, base, y, depth, size, col, cols, half)
+    + spans(input, units, base, y, depth, size, col + half, cols, count - half) };
+}
+
+// The first stripe is shortened by eight luma rows. The last unit in each
+// dimension also absorbs any remainder smaller than half a unit.
+private fn row(pre: String, post: String, units: String, format: Format, y: Int, size: Int, base: Int, cols: Int, height: Int) -> String effects {}
+  decreases 2520;
+{
+  return match (format) {
+    Raster(w, h, depth, sy) => stripe(pre, post, units, w, h, depth, sy, y, size, base, cols, height),
+  };
+}
+
+private fn rows(pre: String, post: String, units: String, format: Format, y: Int, size: Int, base: Int,
+  cols: Int, height: Int, count: Int) -> String effects {}
+  decreases count + 2520;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { row(pre, post, units, format, y, size, base, cols, height) }
+  else { rows(pre, post, units, format, y, size, base, cols, height, half)
+    + rows(pre, post, units, format, y + half, size, base, cols, height, count - half) };
+}
+
+private fn stripe(pre: String, post: String, units: String, w: Int, h: Int, depth: Int, suby: Bool, y: Int,
+  size: Int, base: Int, cols: Int, height: Int) -> String effects {}
+  decreases 2519;
+{
+  let sy = if (suby) { 2 } else { 1 };
+  let number = ((if (suby) { 2 * y } else { y }) + 8) / 64;
+  let top = (64 * number - 8) / sy;
+  let unit_row = if (size >= 1) { minimum(height - 1, (y + 8 / sy) / size) } else { -1 };
+  return if (cols < 1 || cols > 2048) { "" }
+  else { spans(av1_wiener.Sources.Raster(pre, post, w, h, top, top + 64 / sy - 1), units,
+      base + mult(unit_row, cols), y, depth, size, 0, cols, cols) };
+}
+
+private fn finish(data: String, expected: Int) -> Plane effects {}
+  decreases 0;
+{
+  return if (text.length(data) != expected) { Plane.Invalid } else { Plane.Pixels(data) };
+}
+
+fn filter(pre: String, post: String, units: String, w: Int, h: Int, suby: Bool, depth: Int, mode: Int, size: Int, base: Int) -> Plane effects {}
+  decreases 68057;
+{
+  return if (mode == 0) { Plane.Pixels(post) }
+  else { if (w < 1 || w > 65536 || h < 1 || h > 65536 || size < 32 || size > 256
+      || text.length(pre) != 2 * mult(w, h) || text.length(pre) != text.length(post)) { Plane.Invalid }
+    else { finish(rows(pre, post, units, Format.Raster(w, h, depth, suby), 0, size, base,
+          av1_restoration_grid.count(w, size), av1_restoration_grid.count(h, size), h), text.length(post)) } };
+}
