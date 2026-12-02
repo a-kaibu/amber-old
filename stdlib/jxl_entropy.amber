@@ -203,7 +203,7 @@ private fn push_map(data: String, rest: Stream, model: Model, left: Int, context
 
 private fn decoded_map(data: String, header: Header, contexts: Int, mtf: Bool) -> Header effects {}
   decreases 131374;
-  requires contexts >= 2 && contexts <= 4097;
+  requires contexts >= 2 && contexts <= 8193;
 {
   return match (header) {
     Invalid => Header.Invalid,
@@ -215,7 +215,7 @@ private fn decoded_map(data: String, header: Header, contexts: Int, mtf: Bool) -
 
 private fn coded_map(data: String, cursor: Int, contexts: Int, nesting: Int) -> Header effects {}
   decreases 4 * nesting + 131375;
-  requires contexts >= 2 && contexts <= 4097 && nesting >= 0;
+  requires contexts >= 2 && contexts <= 8193 && nesting >= 0;
 {
   let mtf = jxl_bits.read(data, cursor, 1);
   return if (nesting < 1 || jxl_bits.value(mtf) < 0) { Header.Invalid }
@@ -224,7 +224,7 @@ private fn coded_map(data: String, cursor: Int, contexts: Int, nesting: Int) -> 
 
 private fn mapping(data: String, cursor: Int, contexts: Int, nesting: Int) -> Header effects {}
   decreases 4 * nesting + 131376;
-  requires contexts >= 2 && contexts <= 4097 && nesting >= 0;
+  requires contexts >= 2 && contexts <= 8193 && nesting >= 0;
 {
   let simple = jxl_bits.read(data, cursor, 1);
   let width = jxl_bits.read(data, jxl_bits.next(simple), 2);
@@ -248,7 +248,7 @@ private fn with_parameters(header: Header, params: jxl_lz77.Parameters) -> Heade
 
 private fn parameters(data: String, header: jxl_lz77.Header, contexts: Int, allow_lz: Bool, nesting: Int) -> Header effects {}
   decreases 4 * nesting + 131377;
-  requires contexts >= 1 && contexts <= 4096 && nesting >= 0;
+  requires contexts >= 1 && contexts <= 8192 && nesting >= 0;
 {
   return match (header) {
     Invalid => Header.Invalid,
@@ -265,7 +265,7 @@ private fn parameters(data: String, header: jxl_lz77.Header, contexts: Int, allo
 // context creates a two-entry map, where another LZ77 layer is forbidden.
 private fn read_model(data: String, cursor: Int, contexts: Int, allow_lz: Bool, nesting: Int) -> Header effects {}
   decreases 4 * nesting + 131378;
-  requires contexts >= 1 && contexts <= 4096 && nesting >= 0;
+  requires contexts >= 1 && contexts <= 8192 && nesting >= 0;
 {
   return parameters(data, jxl_lz77.read(data, cursor), contexts, allow_lz, nesting);
 }
@@ -273,7 +273,7 @@ private fn read_model(data: String, cursor: Int, contexts: Int, allow_lz: Bool, 
 fn read(data: String, cursor: Int, contexts: Int) -> Header effects {}
   decreases 131387;
 {
-  return if (contexts < 1 || contexts > 4096) { Header.Invalid } else { read_model(data, cursor, contexts, true, 2) };
+  return if (contexts < 1 || contexts > 8192) { Header.Invalid } else { read_model(data, cursor, contexts, true, 2) };
 }
 
 private fn section(book: Book, id: Int) -> Section effects {}

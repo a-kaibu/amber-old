@@ -1,0 +1,80 @@
+module jxl_vardct_order layer stdlib;
+
+enum Shape { Block(Int, Int, Int), Invalid }
+
+fn strategy_shape(strategy: Int) -> Shape effects {}
+  decreases 0;
+{
+  let widths = "\x01\x01\x01\x01\x02\x04\x01\x02\x01\x04\x02\x04\x01\x01\x01\x01\x01\x01\x08\x04\x08\x10\x08\x10\x20\x10\x20";
+  let heights = "\x01\x01\x01\x01\x02\x04\x02\x01\x04\x01\x04\x02\x01\x01\x01\x01\x01\x01\x08\x08\x04\x10\x10\x08\x20\x20\x10";
+  let orders = "\x00\x01\x01\x01\x02\x03\x04\x04\x05\x05\x06\x06\x01\x01\x01\x01\x01\x01\x07\x08\x08\x09\x0a\x0a\x0b\x0c\x0c";
+  return if (strategy < 0 || strategy >= 27) { Shape.Invalid }
+  else { Shape.Block(text.byte(widths, strategy), text.byte(heights, strategy), text.byte(orders, strategy)) };
+}
+
+private fn triangle(n: Int) -> Int effects {}
+  decreases 1;
+{
+  return jxl_samples.mult(n, n - 1) / 2;
+}
+
+private fn before_diagonal(width: Int, height: Int, step: Int, diagonal: Int) -> Int effects {}
+  decreases 2;
+  requires step >= 1;
+{
+  let full = jxl_samples.clip((diagonal - width) / step + 1, 0, height);
+  let partial = jxl_samples.clip((diagonal - 1) / step + 1, 0, height);
+  return jxl_samples.mult(full, width) + jxl_samples.mult(partial - full, diagonal)
+  -jxl_samples.mult(step, triangle(partial) - triangle(full));
+}
+
+private fn diagonal_prefix(width: Int, height: Int, step: Int, diag: Int, y: Int) -> Int effects {}
+  decreases 1;
+  requires step >= 1;
+{
+  let first = jxl_samples.maximum(0, (diag - width + step) / step);
+  let last = jxl_samples.minimum(height - 1, diag / step);
+  return if (diag % 2 == 0) { jxl_samples.maximum(0, last - jxl_samples.maximum(y, first - 1)) }
+  else { jxl_samples.maximum(0, jxl_samples.minimum(y, last + 1) - first) };
+}
+
+// Ranks are taken in the square zigzag, with unused rows and the low
+// frequencies removed first. The low-frequency rectangle comes before it.
+fn rank(wide: Int, high: Int, x: Int, y: Int) -> Int effects {}
+  decreases 3;
+{
+  let step = if (high > 0) { wide / high } else { 0 };
+  let cw = wide / 8;
+  let ch = high / 8;
+  let diag = x + jxl_samples.mult(step, y);
+  return if (step < 1 || cw < 1 || ch < 1 || x < 0 || x >= wide || y < 0 || y >= high) { -1 }
+  else { if (x < cw && y < ch) { jxl_samples.mult(y, cw) + x }
+    else { jxl_samples.mult(cw, ch)
+      + before_diagonal(wide, high, step, diag) - before_diagonal(cw, ch, step, diag)
+      + diagonal_prefix(wide, high, step, diag, y) - diagonal_prefix(cw, ch, step, diag, y) } };
+}
+
+private fn find_order(data: String, base: Int, i: Int, count: Int, rank: Int) -> Int effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  return if (count == 0) { -1 }
+  else { if (jxl_samples.sample(data, base + i) == rank) { i }
+    else { find_order(data, base, i + 1, count - 1, rank) } };
+}
+
+private fn inverse_ranks(data: String, first: Int, count: Int) -> String effects {}
+  decreases count + 66;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) {
+    jxl_samples.word(find_order(data, first / 64 * 64, 0, 64, first % 64))
+  } else { inverse_ranks(data, first, half) + inverse_ranks(data, first + half, count - half) };
+}
+
+fn inverse_dct8(data: String) -> String effects {}
+  decreases 259;
+{
+  return if (text.length(data) != 768) { "" } else { inverse_ranks(data, 0, 192) };
+}

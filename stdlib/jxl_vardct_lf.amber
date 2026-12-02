@@ -1,0 +1,87 @@
+module jxl_vardct_lf layer stdlib;
+
+// Nondefault half-precision values are kept exactly in a common Q24 scale.
+enum Weights { Default, Custom(Int, Int, Int), Invalid }
+enum Correlation { Default, Custom(Int, Int, Int, Int, Int), Invalid }
+enum Config { Found(Int, Int, Weights, Correlation, Int), Invalid, Unsupported }
+
+private fn binary16(raw: Int) -> Int effects {}
+  decreases 34;
+{
+  let exponent = (raw / 1024) % 32;
+  let fraction = raw % 1024;
+  let absolute = if (exponent == 0) { fraction } else { jxl_samples.mult(1024 + fraction, jxl_hybrid.power(exponent - 1)) };
+  return if (raw >= 32768) { -absolute } else { absolute };
+}
+
+private fn channel_weights(data: String, cursor: Int) -> Weights effects {}
+  decreases 45;
+{
+  let a = jxl_bits.value(jxl_bits.read(data, cursor, 16));
+  let b = jxl_bits.value(jxl_bits.read(data, cursor + 16, 16));
+  let c = jxl_bits.value(jxl_bits.read(data, cursor + 32, 16));
+  return if (a < 22 || a >= 31744 || b < 22 || b >= 31744 || c < 22 || c >= 31744) { Weights.Invalid }
+  else { Weights.Custom(binary16(a), binary16(b), binary16(c)) };
+}
+
+private fn factors(data: String, factor: jxl_bits.Field, global_scale: Int, quant: Int, weights: Weights) -> Config effects {}
+  decreases 45;
+{
+  let last = jxl_bits.next(factor);
+  let a = jxl_bits.value(jxl_bits.read(data, last, 16));
+  let b = jxl_bits.value(jxl_bits.read(data, last + 16, 16));
+  let x = jxl_bits.value(jxl_bits.read(data, last + 32, 8));
+  let blue = jxl_bits.value(jxl_bits.read(data, last + 40, 8));
+  return if (last < 0 || jxl_bits.value(factor) <= 0 || blue < 0
+    || a < 0 || a % 32768 > 17408 || b < 0 || b % 32768 > 17408) { Config.Invalid }
+  else { Config.Found(global_scale, quant, weights, Correlation.Custom(jxl_bits.value(factor),
+        binary16(a), binary16(b), x - 128, blue - 128), last + 48) };
+}
+
+private fn correlation(data: String, flags: jxl_bits.Field, global_scale: Int, quant: Int, weights: Weights) -> Config effects {}
+  decreases 47;
+{
+  return match (flags) {
+    Invalid => Config.Invalid,
+    Value(default, after) => if (default == 1) { Config.Found(global_scale, quant, weights, Correlation.Default, after) }
+    else { factors(data, jxl_bits.u32(data, after, jxl_bits.Choices.Four(0, 84, 0, 256, 8, 2, 16, 258)), global_scale, quant, weights) },
+  };
+}
+
+private fn contexts(data: String, field: jxl_bits.Field, scale: Int, weights: Weights) -> Config effects {}
+  decreases 48;
+{
+  let default = jxl_bits.read(data, jxl_bits.next(field), 1);
+  return if (jxl_bits.value(default) < 0) { Config.Invalid }
+  else { if (jxl_bits.value(default) != 1) { Config.Unsupported }
+    else { correlation(data, jxl_bits.read(data, jxl_bits.next(default), 1), scale, jxl_bits.value(field), weights) } };
+}
+
+private fn quantization(data: String, field: jxl_bits.Field, weights: Weights) -> Config effects {}
+  decreases 49;
+{
+  return match (field) {
+    Invalid => Config.Invalid,
+    Value(scale, after) => contexts(data, jxl_bits.u32(data, after, jxl_bits.Choices.Four(0, 16, 5, 1, 8, 1, 16, 1)), scale, weights),
+  };
+}
+
+private fn read_scales(data: String, cursor: Int, weights: Weights) -> Config effects {}
+  decreases 50;
+{
+  return match (weights) {
+    Invalid => Config.Invalid,
+    Default => quantization(data, jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(11, 1, 11, 2049, 12, 4097, 16, 8193)), weights),
+    Custom(a, b, c) => quantization(data, jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(11, 1, 11, 2049, 12, 4097, 16, 8193)), weights),
+  };
+}
+
+fn read(data: String, cursor: Int) -> Config effects {}
+  decreases 51;
+{
+  return match (jxl_bits.read(data, cursor, 1)) {
+    Invalid => Config.Invalid,
+    Value(default, after) => if (default == 1) { read_scales(data, after, Weights.Default) }
+    else { read_scales(data, after + 48, channel_weights(data, after)) },
+  };
+}

@@ -1,0 +1,270 @@
+module jxl_vardct_render layer stdlib;
+
+enum Planes { Values(String, String, String), Invalid, Unsupported }
+enum Shape { Block(Int, Int, Int) }
+enum Quantization { Factors(Int, Int, Int, Int) }
+enum Spectrum { Block(String, String, Quantization, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights) }
+
+private fn join(left: Planes, right: Planes) -> Planes effects {}
+  decreases 0;
+{
+  return match (left) {
+    Invalid => Planes.Invalid,
+    Unsupported => Planes.Unsupported,
+    Values(x, y, b) => match (right) {
+      Invalid => Planes.Invalid,
+      Unsupported => Planes.Unsupported,
+      Values(rx, ry, rb) => Planes.Values(x + rx, y + ry, b + rb),
+    },
+  };
+}
+
+private fn bounded(x: Int, y: Int, b: Int) -> Planes effects {}
+  decreases 3;
+{
+  return if (jxl_samples.absolute(x) >= 70368744177664 || jxl_samples.absolute(y) >= 70368744177664
+    || jxl_samples.absolute(b) >= 70368744177664) { Planes.Invalid }
+  else { Planes.Values(jxl_dct.word(x), jxl_dct.word(y), jxl_dct.word(b)) };
+}
+
+private fn dc_level(data: String, area: Int, index: Int, norm: Int) -> Planes effects {}
+  decreases 4;
+  requires norm >= 1;
+{
+  let y = 549755813888 * jxl_samples.sample(data, index) / norm;
+  let x = 68719476736 * jxl_samples.sample(data, area + index) / norm;
+  let b = 1099511627776 * jxl_samples.sample(data, 2 * area + index) / norm + y;
+  return bounded(x, y, b);
+}
+
+private fn dc_levels(data: String, area: Int, first: Int, left: Int, norm: Int) -> Planes effects {}
+  decreases left + 4;
+  requires left >= 1 && norm >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { dc_level(data, area, first, norm) }
+  else { join(dc_levels(data, area, first, half, norm), dc_levels(data, area, first + half, left - half, norm)) };
+}
+
+private fn adaptive(dc: Planes, width: Int, height: Int, scale: Int, quant: Int, smooth: Bool) -> Planes effects {}
+  decreases 65544;
+{
+  return match (dc) {
+    Values(x, y, b) => if (!smooth) { dc }
+    else { match (jxl_vardct_smooth.adaptive(x, y, b, width, height, scale, quant)) {
+        Invalid => Planes.Invalid,
+        Values(px, py, pb) => Planes.Values(px, py, pb),
+    } },
+    Invalid => Planes.Invalid,
+    Unsupported => Planes.Unsupported,
+  };
+}
+
+fn low_frequencies(data: String, width: Int, height: Int, scale: Int, quant: Int, precision: Int, smooth: Bool) -> Planes effects {}
+  decreases 65545;
+{
+  let area = jxl_samples.mult(width, height);
+  let norm = jxl_samples.mult(jxl_samples.mult(scale, quant), jxl_hybrid.power(precision));
+  return if (width < 1 || height < 1 || area < 1 || area > 65536 || text.length(data) != 12 * area || norm < 1) { Planes.Invalid }
+  else { adaptive(dc_levels(data, area, 0, area, norm), width, height, scale, quant, smooth) };
+}
+
+private fn slice(plane: String, first: Int, bytes: Int) -> String effects {}
+  decreases 0;
+{
+  return if (first < 0 || bytes < 0 || first + bytes > text.length(plane)) { "" }
+  else { text.slice(plane, first, first + bytes) };
+}
+
+private fn window(plane: String, first: Int, stride: Int, width: Int, rows: Int) -> String effects {}
+  decreases rows + 1;
+  requires rows >= 1;
+{
+  let cut = rows / 2;
+  return if (rows == 1) { slice(plane, 8 * first, 8 * width) }
+  else { window(plane, first, stride, width, cut)
+    + window(plane, first + jxl_samples.mult(stride, cut), stride, width, rows - cut) };
+}
+
+private fn with_blue(x: String, y: String, b: Option<String>) -> Planes effects {}
+  decreases 0;
+{
+  return match (b) { None => Planes.Invalid, Some(plane) => Planes.Values(x, y, plane), };
+}
+
+private fn projected(x: Option<String>, y: Option<String>, b: Option<String>) -> Planes effects {}
+  decreases 1;
+{
+  return match (x) {
+    None => Planes.Invalid,
+    Some(px) => match (y) {
+      None => Planes.Invalid,
+      Some(py) => with_blue(px, py, b),
+    },
+  };
+}
+
+private fn low(dc: Planes, first: Int, stride: Int, cols: Int, rows: Int) -> Planes effects {}
+  decreases 1062;
+  requires 1 <= rows && rows <= 32;
+{
+  return match (dc) {
+    Invalid => Planes.Invalid,
+    Unsupported => Planes.Unsupported,
+    Values(x, y, b) => if (cols == 1 && rows == 1) { Planes.Values(slice(x, 8 * first, 8), slice(y, 8 * first, 8), slice(b, 8 * first, 8)) }
+    else { projected(jxl_vardct_llf.project(window(x, first, stride, cols, rows), cols, rows),
+        jxl_vardct_llf.project(window(y, first, stride, cols, rows), cols, rows),
+        jxl_vardct_llf.project(window(b, first, stride, cols, rows), cols, rows)) },
+  };
+}
+
+private fn bias(n: Int, channel: Int) -> Int effects {}
+  decreases 0;
+{
+  let first = if (channel == 0) { 4060247018 }
+  else { if (channel == 1) { 3994085514 } else { 4080497660 } };
+  return if (n == 0) { 0 }
+  else { if (n == 1) { first }
+    else { if (n == -1) { -first }
+      else { 4294967296 * n - (if (n > 0) { 622770258 / n } else { -(622770258 / -n) }) } } };
+}
+
+private fn multiplier(level: Int) -> Int effects {}
+  decreases 3;
+{
+  let table = "\x00\x00\x00\x90\x01\x00\x00\x00\x00\x00\x00\x40\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\xcd\xcc\xcc\xcc\x00\x00\x00\x00"
+  + "\x3d\x0a\xd7\xa3\x00\x00\x00\x00\x98\x6e\x12\x83\x00\x00\x00\x00\xac\x8b\xdb\x68\x00\x00\x00\x00\x24\xd6\xe2\x53\x00\x00\x00\x00";
+  return jxl_dct.value(table, level);
+}
+
+private fn scale(qm: Int, ch: Int) -> Int effects {}
+  decreases 4;
+{
+  return if (ch == 1) { 4294967296 } else { multiplier(if (ch == 0) { qm % 8 } else { qm / 8 }) };
+}
+
+private fn dequant(n: Int, matrix: jxl_vardct_matrix.Weights, x: Int, y: Int, norm: Int, qm: Int, ch: Int) -> Int effects {}
+  decreases 138;
+{
+  let weight = if (n == 0) { 0 } else { jxl_vardct_matrix.weight(matrix, x, y) };
+  let divisor = jxl_samples.mult(weight, norm);
+  return if (divisor <= 0) { 0 }
+  else { 65536 * jxl_samples.mult(bias(n, ch), scale(qm, ch)) / divisor };
+}
+
+private fn scan_index(inverse: String, kind: Int, channel: Int, rank: Int) -> Int effects {}
+  decreases 3;
+{
+  return if (kind == 0 && text.length(inverse) == 768 && rank >= 0 && rank < 64) {
+    jxl_samples.sample(inverse, 64 * channel + rank)
+  } else { rank };
+}
+
+private fn ac(spectrum: Spectrum, kind: Int, area: Int, x: Int, y: Int, rank: Int) -> Planes effects {}
+  decreases 139;
+{
+  return match (spectrum) {
+    Block(data, inverse, factors, mx, my, mb) => match (factors) {
+      Factors(norm, qm, cx, cb) =>
+      ac_values(cx, cb,
+        dequant(jxl_samples.sample(data, scan_index(inverse, kind, 1, rank)), my, x, y, norm, qm, 1),
+        dequant(jxl_samples.sample(data, area + scan_index(inverse, kind, 0, rank)), mx, x, y, norm, qm, 0),
+        dequant(jxl_samples.sample(data, 2 * area + scan_index(inverse, kind, 2, rank)), mb, x, y, norm, qm, 2)),
+    },
+  };
+}
+
+private fn ac_values(cx: Int, cb: Int, y: Int, x: Int, b: Int) -> Planes effects {}
+  decreases 4;
+{
+  return bounded(x + jxl_samples.mult(y, cx) / 84, y, b + jxl_samples.mult(y, cb + 84) / 84);
+}
+
+private fn frequency(dc: Planes, spectrum: Spectrum, shape: Shape, position: Int, area: Int) -> Planes effects {}
+  decreases 141;
+{
+  return match (shape) {
+    Block(kind, cols, rows) => if (cols < 1 || rows < 1) { Planes.Invalid }
+    else { coefficient(dc, spectrum, kind, cols, rows, area, position % (8 * cols), position / (8 * cols)) },
+  };
+}
+
+private fn coefficient(dc: Planes, spectrum: Spectrum, kind: Int, cols: Int, rows: Int, area: Int, x: Int, y: Int) -> Planes effects {}
+  decreases 140;
+{
+  let transposed = cols <= rows && kind != 1 && kind != 2 && kind != 3 && kind != 12 && kind != 13;
+  let wide = 8 * jxl_samples.maximum(cols, rows);
+  let high = 8 * jxl_samples.minimum(cols, rows);
+  let sx = if (transposed) { y } else { x };
+  let sy = if (transposed) { x } else { y };
+  return if (x < cols && y < rows) { plane_sample(dc, jxl_samples.mult(y, cols) + x) }
+  else { ac(spectrum, kind, area, sx, sy, jxl_vardct_order.rank(wide, high, sx, sy)) };
+}
+
+private fn plane_sample(dc: Planes, place: Int) -> Planes effects {}
+  decreases 1;
+{
+  return match (dc) {
+    Invalid => Planes.Invalid,
+    Unsupported => Planes.Unsupported,
+    Values(x, y, b) => Planes.Values(slice(x, 8 * place, 8), slice(y, 8 * place, 8), slice(b, 8 * place, 8)),
+  };
+}
+
+private fn frequencies(dc: Planes, spectrum: Spectrum, shape: Shape, area: Int, first: Int, count: Int) -> Planes effects {}
+  decreases count + 141;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { frequency(dc, spectrum, shape, first, area) }
+  else { join(frequencies(dc, spectrum, shape, area, first, half),
+      frequencies(dc, spectrum, shape, area, first + half, count - half)) };
+}
+
+private fn inverse(data: String, shape: Shape) -> Option<String> effects {}
+  decreases 784;
+{
+  return match (shape) {
+    Block(kind, width, height) => if (kind == 1) { jxl_vardct_special.identity(data) }
+    else { if (kind == 2) { jxl_vardct_special.dct2(data) }
+      else { if (kind == 3) { jxl_vardct_special.dct4(data) }
+        else { if (kind == 12 || kind == 13) { jxl_vardct_special.dct4x8(data, kind == 12) }
+          else { jxl_dct.inverse_block(data, 8 * width, 8 * height) } } } },
+  };
+}
+
+private fn spatial(freq: Planes, shape: Shape) -> Planes effects {}
+  decreases 785;
+{
+  return match (freq) {
+    Invalid => Planes.Invalid,
+    Unsupported => Planes.Unsupported,
+    Values(x, y, b) => projected(inverse(x, shape), inverse(y, shape), inverse(b, shape)),
+  };
+}
+
+fn transform(data: String, inverse_scan: String, dc: Planes, first: Int, stride: Int, shape: Shape,
+  quant: Quantization) -> Planes effects {}
+  decreases 65679;
+{
+  return match (shape) {
+    Block(kind, cols, rows) => if (cols < 1 || cols > 32 || rows < 1 || rows > 32) { Planes.Invalid }
+    else { if (kind >= 14 && kind <= 17) { Planes.Unsupported }
+      else { transform_area(data, inverse_scan, dc, first, stride, shape, quant, kind, cols, rows,
+          jxl_samples.mult(64 * cols, rows)) } },
+  };
+}
+
+private fn transform_area(data: String, inverse_scan: String, dc: Planes, first: Int, stride: Int, shape: Shape,
+  quant: Quantization, kind: Int, cols: Int, rows: Int, area: Int) -> Planes effects {}
+  decreases 65678;
+  requires 1 <= rows && rows <= 32;
+{
+  let wide = 8 * jxl_samples.maximum(cols, rows);
+  let high = 8 * jxl_samples.minimum(cols, rows);
+  return if (area < 1 || area > 65536 || text.length(data) != 12 * area) { Planes.Invalid }
+  else { spatial(frequencies(low(dc, first, stride, cols, rows),
+        Spectrum.Block(data, inverse_scan, quant, jxl_vardct_matrix.standard(kind, wide, high, 0),
+          jxl_vardct_matrix.standard(kind, wide, high, 1), jxl_vardct_matrix.standard(kind, wide, high, 2)),
+        shape, area, 0, area), shape) };
+}

@@ -2,7 +2,7 @@ module jxl_frame layer stdlib;
 
 enum Coding { Mode(Bool, Int, Int, Int, Int, Int, Int) }
 enum Header { Found(Coding, jxl_filter.Settings, Int), Unsupported, Invalid }
-enum Detailed { Found(Coding, jxl_filter.Settings, String, Int), Unsupported, Invalid }
+enum Detailed { Found(Coding, jxl_filter.Settings, Bool, String, Int), Unsupported, Invalid }
 enum Start { At(Int), Unsupported, Invalid }
 
 private fn alignment(data: String, cursor: Int) -> Start effects {}
@@ -66,19 +66,19 @@ private fn blending(data: String, cursor: Int, count: Int) -> Int effects {}
     else { if (mode != 0) { -2 } else { blending(data, jxl_bits.next(field), count - 1) } } };
 }
 
-private fn finish(data: String, filter: jxl_filter.Header, coding: Coding, schedule: String) -> Detailed effects {}
+private fn finish(data: String, filter: jxl_filter.Detailed, coding: Coding, schedule: String) -> Detailed effects {}
   decreases 190;
 {
   return match (filter) {
     Invalid => Detailed.Invalid,
-    Found(settings, cursor) => resolved(coding, settings, schedule, jxl_bits.extensions(data, cursor)),
+    Found(settings, standard_gaborish, cursor) => resolved(coding, settings, standard_gaborish, schedule, jxl_bits.extensions(data, cursor)),
   };
 }
 
-private fn resolved(coding: Coding, filter: jxl_filter.Settings, schedule: String, after: Int) -> Detailed effects {}
+private fn resolved(coding: Coding, filter: jxl_filter.Settings, standard_gaborish: Bool, schedule: String, after: Int) -> Detailed effects {}
   decreases 0;
 {
-  return if (after < 0) { Detailed.Invalid } else { Detailed.Found(coding, filter, schedule, after) };
+  return if (after < 0) { Detailed.Invalid } else { Detailed.Found(coding, filter, standard_gaborish, schedule, after) };
 }
 
 private fn suffix(data: String, cursor: Int, coding: Coding, modular: Bool, schedule: String) -> Detailed effects {}
@@ -88,7 +88,7 @@ private fn suffix(data: String, cursor: Int, coding: Coding, modular: Bool, sche
   return if (cursor == -2) { Detailed.Unsupported }
   else { if (jxl_bits.next(last) < 0) { Detailed.Invalid }
     else { if (jxl_bits.value(last) == 0) { Detailed.Unsupported }
-      else { finish(data, jxl_filter.read(data, jxl_bits.skip_name(data, jxl_bits.next(last)), modular), coding, schedule) } } };
+      else { finish(data, jxl_filter.read_detailed(data, jxl_bits.skip_name(data, jxl_bits.next(last)), modular), coding, schedule) } } };
 }
 
 private fn full_frame(data: String, schedule: jxl_passes.Schedule, count: Int, modular: Bool, flags: Int, transform: Int,
@@ -181,7 +181,7 @@ private fn regular(data: String, cursor: Int, xyb: Bool, channels: String) -> De
   return if (jxl_bits.next(flag) < 0) { Detailed.Invalid }
   else { if (jxl_bits.value(flag) == 1) {
       Detailed.Found(Coding.Mode(false, 0, if (xyb) { 0 } else { 1 }, 1, 1, 1, if (xyb) { 19 } else { 18 }),
-        jxl_filter.Settings.Loops(true, 2, true), "\x00\x03", jxl_bits.next(flag))
+        jxl_filter.Settings.Loops(true, 2, true), true, "\x00\x03", jxl_bits.next(flag))
     } else { layout(data, jxl_bits.next(flag), xyb, channels) } };
 }
 
@@ -206,7 +206,7 @@ fn read(data: String, cursor: Int, metadata: jxl_metadata.Header) -> Header effe
   return match (read_scheduled(data, cursor, metadata)) {
     Invalid => Header.Invalid,
     Unsupported => Header.Unsupported,
-    Found(coding, filter, schedule, after) => Header.Found(coding, filter, after),
+    Found(coding, filter, standard_gaborish, schedule, after) => Header.Found(coding, filter, after),
   };
 }
 

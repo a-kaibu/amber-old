@@ -1,0 +1,28 @@
+module jxl_vardct_weight layer stdlib;
+
+private fn resolve(data: String, count: Int, f: Int) -> Int effects {}
+  decreases 134;
+  requires count >= 2;
+{
+  let integer = jxl_samples.clip(f / 4294967296, 0, count - 2);
+  let frac = jxl_samples.clip(f - 4294967296 * integer, 0, 4294967296);
+  return jxl_fixed.between(jxl_dct.value(data, integer), jxl_dct.value(data, integer + 1), frac);
+}
+
+private fn radial(data: String, count: Int, column: Int, row: Int) -> Int effects {}
+  decreases 135;
+  requires count >= 2;
+{
+  let distance = jxl_fixed.coordinate_length(jxl_samples.mult(column, column) + jxl_samples.mult(row, row));
+  return if (distance < 0) { 0 }
+  else { resolve(data, count, jxl_samples.mult(4294967296 * (count - 1), distance) / 6074005295) };
+}
+
+fn radial_weight(bands: String, count: Int, width: Int, height: Int, x: Int, y: Int) -> Int effects {}
+  decreases 136;
+{
+  return if (count < 1 || count > 16 || text.length(bands) != 8 * count
+    || width < 2 || height < 2 || x < 0 || x >= width || y < 0 || y >= height) { 0 }
+  else { if (count == 1) { jxl_dct.value(bands, 0) }
+    else { radial(bands, count, 4294967296 * x / (width - 1), 4294967296 * y / (height - 1)) } };
+}

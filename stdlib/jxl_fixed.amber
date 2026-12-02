@@ -1,0 +1,102 @@
+module jxl_fixed layer stdlib;
+
+// The input is the sum of squares of two Q32 coordinates in [0, 1].
+private fn root(low: Int, high: Int, value: Int, steps: Int) -> Int effects {}
+  decreases steps;
+  requires 0 <= low && low <= high && steps >= 0;
+{
+  let mid = (low + high + 1) / 2;
+  return if (low == high || steps == 0) { low }
+  else { if (jxl_samples.mult(mid, mid) > value) { root(low, mid - 1, value, steps - 1) }
+    else { root(mid, high, value, steps - 1) } };
+}
+
+fn coordinate_length(value: Int) -> Int effects {}
+  decreases 35;
+{
+  return if (value < 0 || value > 36893488147419103232) { -1 }
+  else { root(0, 8589934592, value, 34) };
+}
+
+private fn mantissa(value: Int, bit: Int, count: Int) -> Int effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  let squared = jxl_samples.mult(value, value) / 4294967296;
+  return if (count == 0) { 0 }
+  else { if (squared >= 8589934592) { bit + mantissa(squared / 2, bit / 2, count - 1) }
+    else { mantissa(squared, bit / 2, count - 1) } };
+}
+
+private fn normalized(value: Int, index: Int, left: Int) -> Int effects {}
+  decreases left + 34;
+  requires left >= 0;
+{
+  return if (left == 0) { index }
+  else { if (value < 4294967296) { normalized(2 * value, index - 4294967296, left - 1) }
+    else { if (value >= 8589934592) { normalized(value / 2, index + 4294967296, left - 1) }
+      else { index + mantissa(value, 2147483648, 32) } } };
+}
+
+fn log2q32(value: Int) -> Int effects {}
+  decreases 132;
+{
+  return if (value < 1 || value >= 79228162514264337593543950336) { -274877906944 }
+  else { normalized(value, 0, 97) };
+}
+
+private fn scaled_factors(table: String, fraction: Int, count: Int, index: Int, accum: Int, bit: Int) -> Int effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  return if (count == 0) { accum }
+  else { if (fraction < bit) { scaled_factors(table, fraction, count - 1, index + 1, accum, bit / 2) }
+    else { scaled_factors(table, fraction - bit, count - 1, index + 1,
+        jxl_samples.mult(accum, jxl_dct.value(table, index)) / 4294967296, bit / 2) } };
+}
+
+private fn scale_up(value: Int, left: Int) -> Int effects {}
+  decreases left;
+  requires left >= 0;
+{
+  return if (left == 0) { value } else { scale_up(2 * value, left - 1) };
+}
+
+private fn scale_down(value: Int, left: Int) -> Int effects {}
+  decreases left;
+  requires left >= 0;
+{
+  return if (left == 0) { value } else { scale_down(value / 2, left - 1) };
+}
+
+private fn scale(value: Int, integer: Int) -> Int effects {}
+  decreases 65;
+  requires -64 <= integer && integer <= 64;
+{
+  return if (integer < 0) { scale_down(value, -integer) } else { scale_up(value, integer) };
+}
+
+fn exp2q32(exponent: Int) -> Int effects {}
+  decreases 66;
+{
+  let table = "\x68\xe6\x09\x6a\x01\x00\x00\x00\xa3\xe0\x6f\x30\x01\x00\x00\x00\xc8\x83\x2b\x17\x01\x00\x00\x00\xd0\x86\x55\x0b\x01\x00\x00\x00"
+  + "\x31\x0d\x9b\x05\x01\x00\x00\x00\xe7\xa3\xc9\x02\x01\x00\x00\x00\xa0\xda\x63\x01\x01\x00\x00\x00\xa6\xaf\xb1\x00\x01\x00\x00\x00"
+  + "\x6e\xc8\x58\x00\x01\x00\x00\x00\x5e\x60\x2c\x00\x01\x00\x00\x00\x39\x2f\x16\x00\x01\x00\x00\x00\x5f\x17\x0b\x00\x01\x00\x00\x00"
+  + "\xa0\x8b\x05\x00\x01\x00\x00\x00\xcc\xc5\x02\x00\x01\x00\x00\x00\xe5\x62\x01\x00\x01\x00\x00\x00\x72\xb1\x00\x00\x01\x00\x00\x00"
+  + "\xb9\x58\x00\x00\x01\x00\x00\x00\x5d\x2c\x00\x00\x01\x00\x00\x00\x2e\x16\x00\x00\x01\x00\x00\x00\x17\x0b\x00\x00\x01\x00\x00\x00"
+  + "\x8c\x05\x00\x00\x01\x00\x00\x00\xc6\x02\x00\x00\x01\x00\x00\x00\x63\x01\x00\x00\x01\x00\x00\x00\xb1\x00\x00\x00\x01\x00\x00\x00"
+  + "\x59\x00\x00\x00\x01\x00\x00\x00\x2c\x00\x00\x00\x01\x00\x00\x00\x16\x00\x00\x00\x01\x00\x00\x00\x0b\x00\x00\x00\x01\x00\x00\x00"
+  + "\x06\x00\x00\x00\x01\x00\x00\x00\x03\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00";
+  let whole = exponent / 4294967296;
+  return if (whole < -64 || whole > 64) { 0 }
+  else { scale(scaled_factors(table, exponent % 4294967296, 32, 0, 4294967296, 2147483648), whole) };
+}
+
+fn between(lower: Int, upper: Int, fraction: Int) -> Int effects {}
+  decreases 133;
+{
+  let lo = log2q32(lower);
+  let hi = log2q32(upper);
+  return if (lower < 1 || upper < 1 || fraction < 0 || fraction > 4294967296) { 0 }
+  else { exp2q32(lo + jxl_samples.mult(hi - lo, fraction) / 4294967296) };
+}

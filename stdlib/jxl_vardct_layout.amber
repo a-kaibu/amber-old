@@ -1,0 +1,119 @@
+module jxl_vardct_layout layer stdlib;
+
+enum Placements { Tiles(String, Int), Invalid }
+enum Rows { Bounded(String), Invalid }
+enum Data { Shape(String, Int, Int) }
+
+private fn repeat(byte: String, count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { byte } else { repeat(byte, half) + repeat(byte, count - half) } };
+}
+
+private fn location(map: String, index: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (index < 0 || index >= text.length(map)) { -1 } else { text.byte(map, index) };
+}
+
+private fn vacant(map: String, offset: Int, length: Int) -> Bool effects {}
+  decreases length;
+  requires length >= 0;
+{
+  return length == 0 || (location(map, offset) == 0 && vacant(map, offset + 1, length - 1));
+}
+
+private fn row(map: String, offset: Int, length: Int, output: String) -> Rows effects {}
+  decreases 33;
+{
+  return if (offset < 0 || length < 1 || length > 32 || offset + length > text.length(map)
+    || text.length(output) != length) { Rows.Invalid }
+  else { if (!vacant(map, offset, length)) { Rows.Invalid }
+    else { Rows.Bounded(text.slice(map, 0, offset) + output + text.slice(map, offset + length, text.length(map))) } };
+}
+
+private fn filled(map: String, offset: Int, stride: Int, height: Int, markers: String) -> Rows effects {}
+  decreases 2 * height + 34;
+  requires height >= 0;
+{
+  return if (height == 0) { Rows.Bounded(map) }
+  else { more(row(map, offset, text.length(markers), markers), offset + stride, stride, height, markers) };
+}
+
+private fn more(rows: Rows, offset: Int, stride: Int, height: Int, markers: String) -> Rows effects {}
+  decreases 2 * height + 33;
+  requires height >= 1;
+{
+  return match (rows) {
+    Invalid => Rows.Invalid,
+    Bounded(map) => filled(map, offset, stride, height - 1, markers),
+  };
+}
+
+private fn first(map: String, offset: Int, stride: Int, raw: Int, wide: Int, tall: Int, markers: String) -> Rows effects {}
+  decreases 99;
+  requires 1 <= wide && wide <= 32 && 1 <= tall && tall <= 32;
+{
+  let anchor = bytes.from_byte((2 * raw + 1) % 256);
+  let remaining = repeat(bytes.from_byte((2 * raw + 2) % 256), wide - 1);
+  return more(row(map, offset, wide, anchor + remaining), offset + stride, stride, tall, markers);
+}
+
+private fn place(map: String, position: Int, w: Int, h: Int, raw: Int, kind: jxl_vardct_order.Shape) -> Rows effects {}
+  decreases 100;
+  requires w >= 1;
+{
+  let x = position % w;
+  let y = position / w;
+  return match (kind) {
+    Invalid => Rows.Invalid,
+    Block(wide, tall, sort) => if (wide < 1 || wide > 32 || tall < 1 || tall > 32
+      || x + wide > w || y + tall > h || x % 32 + wide > 32 || y % 32 + tall > 32) { Rows.Invalid }
+    else { first(map, position, w, raw, wide, tall, repeat(bytes.from_byte((2 * raw + 2) % 256), wide)) },
+  };
+}
+
+private fn add(input: Data, old: Placements, position: Int) -> Placements effects {}
+  decreases 102;
+{
+  return match (old) {
+    Invalid => Placements.Invalid,
+    Tiles(map, next) => match (input) {
+      Shape(strategies, w, h) => if (w < 1 || location(map, position) < 0) { Placements.Invalid }
+      else { if (location(map, position) != 0) { old }
+        else { if (next < 0 || 4 * next + 4 > text.length(strategies)) { Placements.Invalid }
+          else { strategy(map, position, w, h, next, jxl_samples.sample(strategies, next)) } } },
+    },
+  };
+}
+
+private fn strategy(map: String, position: Int, w: Int, h: Int, next: Int, raw: Int) -> Placements effects {}
+  decreases 101;
+  requires w >= 1;
+{
+  return match (place(map, position, w, h, raw, jxl_vardct_order.strategy_shape(raw))) {
+    Invalid => Placements.Invalid,
+    Bounded(changed) => Placements.Tiles(changed, next + 1),
+  };
+}
+
+private fn visit(input: Data, old: Placements, position: Int, count: Int) -> Placements effects {}
+  decreases count + 102;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { add(input, old, position) }
+  else { visit(input, visit(input, old, position, half), position + half, count - half) };
+}
+
+fn map(strategies: String, w: Int, h: Int) -> Placements effects {}
+  decreases 65640;
+{
+  let count = jxl_samples.mult(w, h);
+  return if (count < 1 || count > 65536 || w < 1 || h < 1 || text.length(strategies) < 4
+    || text.length(strategies) > 4 * count || text.length(strategies) % 4 != 0) { Placements.Invalid }
+  else { visit(Data.Shape(strategies, w, h), Placements.Tiles(repeat("\x00", count), 0), 0, count) };
+}

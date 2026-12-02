@@ -1,0 +1,194 @@
+module jxl_vardct_special layer stdlib;
+
+private fn mixed(dc: Int, vertical: Int, horizontal: Int, cross: Int, x: Int, y: Int) -> Int effects {}
+  decreases 0;
+{
+  let top = if (y == 0) { vertical } else { -vertical };
+  let side = if (x == 0) { horizontal } else { -horizontal };
+  let corner = if (x == y) { cross } else { -cross };
+  return dc + top + side + corner;
+}
+
+private fn quadrant(coeffs: String, x: Int, y: Int) -> Int effects {}
+  decreases 3;
+{
+  return mixed(jxl_dct.value(coeffs, 0), jxl_dct.value(coeffs, 1), jxl_dct.value(coeffs, 8), jxl_dct.value(coeffs, 9), x, y);
+}
+
+private fn pair(coeffs: String, index: Int, half: Int, x: Int, y: Int) -> Int effects {}
+  decreases 3;
+{
+  return mixed(jxl_dct.value(coeffs, index), jxl_dct.value(coeffs, index + half),
+    jxl_dct.value(coeffs, index + 8 * half), jxl_dct.value(coeffs, index + 9 * half), x % 2, y % 2);
+}
+
+private fn expanded(coeffs: String, size: Int, index: Int) -> String effects {}
+  decreases 4;
+{
+  let x = index % 8;
+  let y = index / 8;
+  return jxl_dct.word(if (x >= size || y >= size) { jxl_dct.value(coeffs, index) }
+    else { pair(coeffs, x / 2 + 8 * (y / 2), size / 2, x, y) });
+}
+
+private fn expanding(coeffs: String, size: Int, index: Int, count: Int) -> String effects {}
+  decreases count + 4;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { expanded(coeffs, size, index) }
+  else { expanding(coeffs, size, index, half) + expanding(coeffs, size, index + half, count - half) };
+}
+
+fn dct2(coeffs: String) -> Option<String> effects {}
+  decreases 69;
+{
+  return if (text.length(coeffs) != 512) { Option::<String>.None }
+  else { Option::<String>.Some(expanding(expanding(expanding(coeffs, 2, 0, 64), 4, 0, 64), 8, 0, 64)) };
+}
+
+private fn residual(coeffs: String, x: Int, y: Int, offset: Int) -> Int effects {}
+  decreases 3;
+{
+  return jxl_dct.value(coeffs, x + 2 * (offset % 4) + 8 * y + 16 * (offset / 4));
+}
+
+private fn sum(coeffs: String, x: Int, y: Int, offset: Int, count: Int) -> Int effects {}
+  decreases count + 3;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { residual(coeffs, x, y, offset) }
+  else { sum(coeffs, x, y, offset, half) + sum(coeffs, x, y, offset + half, count - half) };
+}
+
+private fn local_position(data: String, base: Int, x: Int, y: Int, index: Int, left: Int) -> String effects {}
+  decreases left + 3;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) {
+    jxl_dct.word(base + (if (index == 5) { 0 } else { residual(data, x, y, if (index == 0) { 5 } else { index }) }))
+  } else { local_position(data, base, x, y, index, half) + local_position(data, base, x, y, index + half, left - half) };
+}
+
+private fn identity_square(data: String, x: Int, y: Int) -> String effects {}
+  decreases 20;
+{
+  let base = quadrant(data, x, y) - sum(data, x, y, 1, 15) / 16;
+  return local_position(data, base, x, y, 0, 16);
+}
+
+private fn row(plane: String, y: Int) -> String effects {}
+  decreases 0;
+{
+  let first = 32 * y;
+  return if (first < 0 || first + 32 > text.length(plane)) { "" } else { text.slice(plane, first, first + 32) };
+}
+
+private fn join_rows(left: String, right: String, i: Int, remaining: Int) -> String effects {}
+  decreases remaining;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { "" }
+  else { row(left, i) + row(right, i) + join_rows(left, right, i + 1, remaining - 1) };
+}
+
+fn identity(data: String) -> Option<String> effects {}
+  decreases 21;
+{
+  return if (text.length(data) != 512) { Option::<String>.None }
+  else { Option::<String>.Some(join_rows(identity_square(data, 0, 0), identity_square(data, 1, 0), 0, 4)
+      + join_rows(identity_square(data, 0, 1), identity_square(data, 1, 1), 0, 4)) };
+}
+
+private fn subblock(coeffs: String, x: Int, y: Int, first: Int, count: Int) -> String effects {}
+  decreases count + 3;
+  requires count >= 1;
+{
+  let half = count / 2;
+  let ix = first / 4;
+  let iy = first % 4;
+  return if (count == 1) {
+    jxl_dct.word(if (first == 0) { quadrant(coeffs, x, y) }
+      else { jxl_dct.value(coeffs, x + 2 * ix + 8 * y + 16 * iy) })
+  } else { subblock(coeffs, x, y, first, half) + subblock(coeffs, x, y, first + half, count - half) };
+}
+
+private fn combine(left: Option<String>, right: Option<String>) -> Option<String> effects {}
+  decreases 5;
+{
+  return match (left) {
+    None => Option::<String>.None,
+    Some(a) => match (right) {
+      None => Option::<String>.None,
+      Some(b) => Option::<String>.Some(join_rows(a, b, 0, 4)),
+    },
+  };
+}
+
+private fn halves(top: Option<String>, bottom: Option<String>) -> Option<String> effects {}
+  decreases 0;
+{
+  return match (top) {
+    None => Option::<String>.None,
+    Some(a) => match (bottom) {
+      None => Option::<String>.None,
+      Some(b) => Option::<String>.Some(a + b),
+    },
+  };
+}
+
+private fn square_row(coeffs: String, y: Int) -> Option<String> effects {}
+  decreases 782;
+{
+  return combine(jxl_dct.inverse_block(subblock(coeffs, 0, y, 0, 16), 4, 4),
+    jxl_dct.inverse_block(subblock(coeffs, 1, y, 0, 16), 4, 4));
+}
+
+fn dct4(coeffs: String) -> Option<String> effects {}
+  decreases 783;
+{
+  return if (text.length(coeffs) != 512) { Option::<String>.None }
+  else { halves(square_row(coeffs, 0), square_row(coeffs, 1)) };
+}
+
+private fn segment(coeffs: String, part: Int, vertical: Bool, first: Int, count: Int) -> String effects {}
+  decreases count + 3;
+  requires count >= 1;
+{
+  let half = count / 2;
+  let x = if (vertical) { first % 8 } else { first / 4 };
+  let y = if (vertical) { first / 8 } else { first % 4 };
+  return if (count == 1) {
+    jxl_dct.word(if (first == 0) { jxl_dct.value(coeffs, 0) + (if (part == 0) { jxl_dct.value(coeffs, 8) } else { -jxl_dct.value(coeffs, 8) }) }
+      else { jxl_dct.value(coeffs, 8 * part + 16 * y + x) })
+  } else { segment(coeffs, part, vertical, first, half) + segment(coeffs, part, vertical, first + half, count - half) };
+}
+
+private fn half_block(coeffs: String, part: Int, vertical: Bool) -> Option<String> effects {}
+  decreases 782;
+{
+  let block = segment(coeffs, part, vertical, 0, 32);
+  return if (vertical) { jxl_dct.inverse_block(block, 8, 4) } else { jxl_dct.inverse_block(block, 4, 8) };
+}
+
+private fn edge_rows(left: Option<String>, right: Option<String>) -> Option<String> effects {}
+  decreases 9;
+{
+  return match (left) {
+    None => Option::<String>.None,
+    Some(a) => match (right) {
+      None => Option::<String>.None,
+      Some(b) => Option::<String>.Some(join_rows(a, b, 0, 8)),
+    },
+  };
+}
+
+fn dct4x8(coeffs: String, vertical: Bool) -> Option<String> effects {}
+  decreases 783;
+{
+  return if (text.length(coeffs) != 512) { Option::<String>.None }
+  else { if (vertical) { halves(half_block(coeffs, 0, true), half_block(coeffs, 1, true)) }
+    else { edge_rows(half_block(coeffs, 0, false), half_block(coeffs, 1, false)) } };
+}

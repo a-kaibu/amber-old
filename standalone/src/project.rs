@@ -667,12 +667,89 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_frame");
         names.insert("jxl_modular");
         names.insert("jxl_multigroup");
+        names.insert("jxl_vardct");
         names.insert("jxl_toc");
     }
     if names.contains("jxl_multigroup") {
         names.insert("jxl_modular");
         names.insert("jxl_group_records");
         names.insert("jxl_toc");
+    }
+    if names.contains("jxl_vardct") {
+        names.insert("jxl_vardct_canvas");
+        names.insert("jxl_vardct_ac");
+        names.insert("jxl_vardct_lf");
+        names.insert("jxl_vardct_layout");
+        names.insert("jxl_vardct_order");
+        names.insert("jxl_toc");
+        names.insert("jxl_modular");
+        names.insert("jxl_hybrid");
+    }
+    if names.contains("jxl_vardct_canvas") {
+        names.insert("jxl_vardct_render");
+        names.insert("jxl_gaborish");
+        names.insert("jxl_group_join");
+        names.insert("jxl_opsin");
+        names.insert("jxl_modular");
+        names.insert("jxl_layout");
+    }
+    if names.contains("jxl_vardct_render") {
+        names.insert("jxl_vardct_order");
+        names.insert("jxl_vardct_llf");
+        names.insert("jxl_vardct_matrix");
+        names.insert("jxl_vardct_smooth");
+        names.insert("jxl_vardct_special");
+        names.insert("jxl_hybrid");
+    }
+    if names.contains("jxl_vardct_ac") {
+        names.insert("jxl_vardct_order");
+        names.insert("jxl_permutation");
+        names.insert("jxl_layout");
+        names.insert("bytes");
+    }
+    if names.contains("jxl_vardct_lf") {
+        names.insert("jxl_bits");
+        names.insert("jxl_hybrid");
+        names.insert("jxl_samples");
+    }
+    if names.contains("jxl_vardct_layout") {
+        names.insert("jxl_vardct_order");
+        names.insert("bytes");
+    }
+    if names.contains("jxl_vardct_order") {
+        names.insert("jxl_samples");
+    }
+    if names.contains("jxl_vardct_matrix") {
+        names.insert("jxl_vardct_weight");
+        names.insert("jxl_dct");
+    }
+    if names.contains("jxl_vardct_weight") {
+        names.insert("jxl_fixed");
+        names.insert("jxl_dct");
+    }
+    if names.contains("jxl_fixed") {
+        names.insert("jxl_dct");
+    }
+    if names.contains("jxl_vardct_llf") {
+        names.insert("jxl_dct");
+    }
+    if names.contains("jxl_vardct_smooth") {
+        names.insert("jxl_dct");
+    }
+    if names.contains("jxl_vardct_special") {
+        names.insert("jxl_dct");
+    }
+    if names.contains("jxl_gaborish") {
+        names.insert("jxl_dct");
+    }
+    if names.contains("jxl_opsin") {
+        names.insert("jxl_dct");
+        names.insert("bytes");
+    }
+    if names.contains("jxl_dct") {
+        names.insert("jxl_hybrid");
+        names.insert("jxl_samples");
+        names.insert("byteorder");
     }
     if names.contains("jxl_modular") {
         names.insert("jxl_group_layout");
@@ -1115,6 +1192,22 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_squeeze" => Ok(include_bytes!("../../stdlib/jxl_squeeze.amber").as_slice()),
             "jxl_toc" => Ok(include_bytes!("../../stdlib/jxl_toc.amber").as_slice()),
             "jxl_transform" => Ok(include_bytes!("../../stdlib/jxl_transform.amber").as_slice()),
+            "jxl_dct" => Ok(include_bytes!("../../stdlib/jxl_dct.amber").as_slice()),
+            "jxl_fixed" => Ok(include_bytes!("../../stdlib/jxl_fixed.amber").as_slice()),
+            "jxl_gaborish" => Ok(include_bytes!("../../stdlib/jxl_gaborish.amber").as_slice()),
+            "jxl_opsin" => Ok(include_bytes!("../../stdlib/jxl_opsin.amber").as_slice()),
+            "jxl_vardct" => Ok(include_bytes!("../../stdlib/jxl_vardct.amber").as_slice()),
+            "jxl_vardct_ac" => Ok(include_bytes!("../../stdlib/jxl_vardct_ac.amber").as_slice()),
+            "jxl_vardct_canvas" => Ok(include_bytes!("../../stdlib/jxl_vardct_canvas.amber").as_slice()),
+            "jxl_vardct_layout" => Ok(include_bytes!("../../stdlib/jxl_vardct_layout.amber").as_slice()),
+            "jxl_vardct_lf" => Ok(include_bytes!("../../stdlib/jxl_vardct_lf.amber").as_slice()),
+            "jxl_vardct_llf" => Ok(include_bytes!("../../stdlib/jxl_vardct_llf.amber").as_slice()),
+            "jxl_vardct_matrix" => Ok(include_bytes!("../../stdlib/jxl_vardct_matrix.amber").as_slice()),
+            "jxl_vardct_order" => Ok(include_bytes!("../../stdlib/jxl_vardct_order.amber").as_slice()),
+            "jxl_vardct_render" => Ok(include_bytes!("../../stdlib/jxl_vardct_render.amber").as_slice()),
+            "jxl_vardct_smooth" => Ok(include_bytes!("../../stdlib/jxl_vardct_smooth.amber").as_slice()),
+            "jxl_vardct_special" => Ok(include_bytes!("../../stdlib/jxl_vardct_special.amber").as_slice()),
+            "jxl_vardct_weight" => Ok(include_bytes!("../../stdlib/jxl_vardct_weight.amber").as_slice()),
             "jxl_weighted" => Ok(include_bytes!("../../stdlib/jxl_weighted.amber").as_slice()),
             "jxl_window" => Ok(include_bytes!("../../stdlib/jxl_window.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),

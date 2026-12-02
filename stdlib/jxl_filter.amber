@@ -2,6 +2,7 @@ module jxl_filter layer stdlib;
 
 enum Settings { Loops(Bool, Int, Bool), Invalid }
 enum Header { Found(Settings, Int), Invalid }
+enum Detailed { Found(Settings, Bool, Int), Invalid }
 
 private fn custom(data: String, cursor: Int, count: Int) -> Int effects {}
   decreases count + 46;
@@ -24,35 +25,45 @@ private fn weights(data: String, cursor: Int, modular: Bool) -> Int effects {}
   } else { sigma };
 }
 
-private fn finish(filter: Settings, cursor: Int) -> Header effects {}
+private fn finish(filter: Settings, standard_gaborish: Bool, cursor: Int) -> Detailed effects {}
   decreases 0;
 {
-  return if (cursor < 0) { Header.Invalid } else { Header.Found(filter, cursor) };
+  return if (cursor < 0) { Detailed.Invalid } else { Detailed.Found(filter, standard_gaborish, cursor) };
 }
 
-private fn epf(data: String, cursor: Int, modular: Bool, gab: Bool) -> Header effects {}
+private fn epf(data: String, cursor: Int, modular: Bool, gab: Bool, standard_gaborish: Bool) -> Detailed effects {}
   decreases 190;
 {
   let field = jxl_bits.read(data, cursor, 2);
   let iterations = jxl_bits.value(field);
   let after = if (iterations > 0) { weights(data, jxl_bits.next(field), modular) } else { jxl_bits.next(field) };
-  return finish(Settings.Loops(gab, iterations, false), jxl_bits.extensions(data, after));
+  return finish(Settings.Loops(gab, iterations, false), standard_gaborish, jxl_bits.extensions(data, after));
 }
 
-private fn nondefault(data: String, cursor: Int, modular: Bool) -> Header effects {}
+private fn nondefault(data: String, cursor: Int, modular: Bool) -> Detailed effects {}
   decreases 191;
 {
   let flag = jxl_bits.read(data, cursor, 1);
   let gab = jxl_bits.value(flag) == 1;
   let after = if (gab) { custom(data, jxl_bits.next(flag), 6) } else { jxl_bits.next(flag) };
-  return epf(data, after, modular, gab);
+  let standard_gaborish = !gab || jxl_bits.value(jxl_bits.read(data, jxl_bits.next(flag), 1)) == 0;
+  return epf(data, after, modular, gab, standard_gaborish);
 }
 
-fn read(data: String, cursor: Int, modular: Bool) -> Header effects {}
+fn read_detailed(data: String, cursor: Int, modular: Bool) -> Detailed effects {}
   decreases 192;
 {
   let flag = jxl_bits.read(data, cursor, 1);
-  return if (jxl_bits.next(flag) < 0) { Header.Invalid }
-  else { if (jxl_bits.value(flag) == 1) { Header.Found(Settings.Loops(true, 2, true), jxl_bits.next(flag)) }
+  return if (jxl_bits.next(flag) < 0) { Detailed.Invalid }
+  else { if (jxl_bits.value(flag) == 1) { Detailed.Found(Settings.Loops(true, 2, true), true, jxl_bits.next(flag)) }
     else { nondefault(data, jxl_bits.next(flag), modular) } };
+}
+
+fn read(data: String, cursor: Int, modular: Bool) -> Header effects {}
+  decreases 193;
+{
+  return match (read_detailed(data, cursor, modular)) {
+    Invalid => Header.Invalid,
+    Found(settings, standard_gaborish, after) => Header.Found(settings, after),
+  };
 }

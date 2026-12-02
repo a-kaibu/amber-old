@@ -1,0 +1,434 @@
+module jxl_vardct layer stdlib;
+
+enum Frame { Picture(Int, Int, Bool, Int, Bool, Bool) }
+enum Geometry { Grid(Int, Int, Int, Int) }
+enum Region { Bounds(Int, Int, Int, Int) }
+enum Section { Bytes(String), Invalid }
+enum Stream { Parts(String, jxl_toc.Directory) }
+enum Scene { Ready(jxl_vardct_render.Planes, String, String, String, Int, Int, Int, Geometry) }
+enum Quantization { Field(String, Int), Invalid }
+enum Models { Ac(jxl_entropy.Model, String) }
+
+private fn part(input: Stream, number: Int) -> Section effects {}
+  decreases 65538;
+{
+  return match (input) {
+    Parts(data, directory) => match (jxl_toc.section(directory, number)) {
+      Missing => Section.Invalid,
+      At(begin, size) => if (begin < 0 || size < 0 || begin + size > text.length(data)) { Section.Invalid }
+      else { Section.Bytes(text.slice(data, begin, begin + size)) },
+    },
+  };
+}
+
+private fn slice(data: String, begin: Int, count: Int) -> String effects {}
+  decreases 0;
+{
+  return if (begin < 0 || count < 0 || begin + count > text.length(data)) { "" }
+  else { text.slice(data, begin, begin + count) };
+}
+
+private fn quant(fields: String, shapes: String, first: Int, count: Int, index: Int) -> Quantization effects {}
+  decreases 2 * count + 3;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) {
+    if (first < 0 || first >= text.length(shapes)) { Quantization.Invalid }
+    else { if (text.byte(shapes, first) % 2 == 0) { Quantization.Field("\x00\x00\x00\x00", index) }
+      else { if (index < 0 || 4 * index + 4 > text.length(fields)) { Quantization.Invalid }
+        else { Quantization.Field(jxl_samples.word(1 + jxl_samples.clip(jxl_samples.sample(fields, index), 0, 255)), index + 1) } } }
+  } else { quant_rest(fields, shapes, first + half, count - half, quant(fields, shapes, first, half, index)) };
+}
+
+private fn quant_rest(fields: String, shapes: String, first: Int, count: Int, initial: Quantization) -> Quantization effects {}
+  decreases 2 * count + 4;
+  requires count >= 1;
+{
+  return match (initial) {
+    Invalid => Quantization.Invalid,
+    Field(prefix, index) => quant_join(prefix, quant(fields, shapes, first, count, index)),
+  };
+}
+
+private fn quant_join(prefix: String, rest: Quantization) -> Quantization effects {}
+  decreases 0;
+{
+  return match (rest) {
+    Invalid => Quantization.Invalid,
+    Field(suffix, index) => Quantization.Field(prefix + suffix, index),
+  };
+}
+
+private fn table(scene: Scene, region: Region, index: Int, data: String, inverse: String,
+  shape: jxl_vardct_order.Shape, kind: Int, canvas: jxl_vardct_canvas.Canvas) -> jxl_vardct_canvas.Canvas effects {}
+  decreases 65681;
+{
+  return match (region) {
+    Bounds(x, y, w, h) => if (w < 1 || index < 0) { jxl_vardct_canvas.Canvas.Invalid }
+    else { match (shape) {
+        Invalid => jxl_vardct_canvas.Canvas.Invalid,
+        Block(cols, rows, order) => match (scene) {
+          Ready(dc, shapes, fields, colors, scale, qm, cfl_count, grid) => match (grid) {
+            Grid(bw, bh, wide, high) => plan(canvas, dc, fields, colors, scale, qm, cfl_count,
+              x + index % w, y + index / w, bw, index, w, h, cols, rows, kind, data, inverse),
+          },
+        },
+    } },
+  };
+}
+
+private fn plan(canvas: jxl_vardct_canvas.Canvas, dc: jxl_vardct_render.Planes, fields: String, colors: String,
+  scale: Int, qm: Int, cfl_count: Int, x: Int, y: Int, stride: Int, index: Int, w: Int, h: Int,
+  cols: Int, rows: Int, kind: Int, data: String, inverse: String) -> jxl_vardct_canvas.Canvas effects {}
+  decreases 65680;
+{
+  let first = jxl_samples.mult(y, stride) + x;
+  let cfl = jxl_samples.mult(y / 8, (stride + 7) / 8) + x / 8;
+  let norm = jxl_samples.mult(scale, jxl_samples.sample(fields, first));
+  let cx = jxl_samples.clip(jxl_samples.sample(colors, cfl), -128, 127);
+  let cb = jxl_samples.clip(jxl_samples.sample(colors, cfl_count + cfl), -128, 127);
+  return if (norm < 1) { jxl_vardct_canvas.Canvas.Invalid }
+  else { jxl_vardct_canvas.place(canvas, jxl_vardct_render.transform(data, inverse, dc, first, stride,
+        jxl_vardct_render.Shape.Block(kind, cols, rows), jxl_vardct_render.Quantization.Factors(norm, qm, cx, cb)),
+      index, w, h, cols, rows) };
+}
+
+private fn records(data: String, cursor: Int, left: Int, scene: Scene, region: Region, inverse: String,
+  canvas: jxl_vardct_canvas.Canvas) -> jxl_vardct_canvas.Canvas effects {}
+  decreases 3 * left + 65683;
+  requires left >= 0;
+{
+  return match (canvas) {
+    Invalid => jxl_vardct_canvas.Canvas.Invalid,
+    Unsupported => jxl_vardct_canvas.Canvas.Unsupported,
+    Blocks(x, y, b, offsets) => if (cursor == text.length(data)) { canvas }
+    else { if (left == 0 || cursor < 0 || cursor + 8 > text.length(data)) { jxl_vardct_canvas.Canvas.Invalid }
+      else { record(data, cursor + 8, left, scene, region, inverse, canvas,
+          jxl_samples.sample(data, cursor / 4), jxl_samples.sample(data, cursor / 4 + 1)) } },
+  };
+}
+
+private fn record(data: String, cursor: Int, left: Int, scene: Scene, region: Region, inverse: String,
+  canvas: jxl_vardct_canvas.Canvas, index: Int, kind: Int) -> jxl_vardct_canvas.Canvas effects {}
+  decreases 3 * left + 65682;
+  requires left >= 1;
+{
+  let strategy = jxl_vardct_order.strategy_shape(kind);
+  return match (strategy) {
+    Invalid => jxl_vardct_canvas.Canvas.Invalid,
+    Block(cols, rows, order) => if (cols < 1 || cols > 32 || rows < 1 || rows > 32) { jxl_vardct_canvas.Canvas.Invalid }
+    else { with_length(data, cursor, left, scene, region, inverse, canvas, index, kind, strategy,
+        jxl_samples.mult(768 * cols, rows)) },
+  };
+}
+
+private fn with_length(data: String, cursor: Int, left: Int, scene: Scene, region: Region, inverse: String,
+  canvas: jxl_vardct_canvas.Canvas, index: Int, kind: Int, strategy: jxl_vardct_order.Shape, size: Int) -> jxl_vardct_canvas.Canvas effects {}
+  decreases 3 * left + 65681;
+  requires left >= 1;
+{
+  return if (size < 1 || cursor + size > text.length(data)) { jxl_vardct_canvas.Canvas.Invalid }
+  else { records(data, cursor + size, left - 1, scene, region, inverse,
+      table(scene, region, index, slice(data, cursor, size), inverse, strategy, kind, canvas)) };
+}
+
+private fn parsed_ac(data: String, coded: jxl_vardct_ac.Tile, x: Int, y: Int, w: Int, h: Int,
+  scene: Scene, inverse: String, ledger: jxl_vardct_canvas.Frame) -> jxl_vardct_canvas.Frame effects {}
+  decreases 68756;
+{
+  return match (coded) {
+    Invalid => jxl_vardct_canvas.Frame.Invalid,
+    Unsupported => jxl_vardct_canvas.Frame.Unsupported,
+    Quantized(coefficients, end) => if (jxl_bits.align(data, end) != 8 * text.length(data)) { jxl_vardct_canvas.Frame.Invalid }
+    else { jxl_vardct_canvas.append(ledger, jxl_vardct_canvas.tile(records(coefficients, 0, 1024, scene,
+            Region.Bounds(x, y, w, h), inverse, jxl_vardct_canvas.blank(w, h)), w, h), 8 * x, 8 * y, 8 * w, 8 * h) },
+  };
+}
+
+private fn shape_rows(shapes: String, first: Int, stride: Int, width: Int, rows: Int) -> String effects {}
+  decreases rows;
+  requires rows >= 1;
+{
+  let half = rows / 2;
+  return if (rows == 1) { slice(shapes, first, width) }
+  else { shape_rows(shapes, first, stride, width, half)
+    + shape_rows(shapes, first + jxl_samples.mult(stride, half), stride, width, rows - half) };
+}
+
+private fn group(data: String, cursor: Int, bounds: Region, scene: Scene, models: Models, ledger: jxl_vardct_canvas.Frame) -> jxl_vardct_canvas.Frame effects {}
+  decreases 133189;
+{
+  return match (bounds) {
+    Bounds(x, y, w, h) => if (w < 1 || w > 32 || h < 1 || h > 32) { jxl_vardct_canvas.Frame.Invalid }
+    else { match (scene) {
+        Ready(dc, shapes, fields, colors, scale, qm, cfl_count, grid) => match (grid) {
+          Grid(bw, bh, wide, high) => match (models) {
+            Ac(model, inverse) => parsed_ac(data, jxl_vardct_ac.variable_packet(data, cursor, model,
+                shape_rows(shapes, jxl_samples.mult(y, bw) + x, bw, w, h), w, h), x, y, w, h, scene, inverse, ledger),
+          },
+        },
+    } },
+  };
+}
+
+private fn tile(grid: Geometry, number: Int) -> Region effects {}
+  decreases 2;
+{
+  return match (grid) {
+    Grid(bw, bh, wide, high) => if (wide < 1) { Region.Bounds(0, 0, 0, 0) }
+    else { box(bw, bh, 32 * (number % wide), 32 * (number / wide)) },
+  };
+}
+
+private fn box(bw: Int, bh: Int, x: Int, y: Int) -> Region effects {}
+  decreases 1;
+{
+  return Region.Bounds(x, y, jxl_samples.minimum(bw - x, 32), jxl_samples.minimum(bh - y, 32));
+}
+
+private fn sections(input: Stream, scene: Scene, models: Models, n: Int, left: Int,
+  ledger: jxl_vardct_canvas.Frame, grid: Geometry) -> jxl_vardct_canvas.Frame effects {}
+  decreases 2 * left + 133190;
+  requires left >= 0;
+{
+  return if (left == 0) { ledger }
+  else { match (ledger) {
+      Invalid => ledger,
+      Unsupported => ledger,
+      Groups(x, y, b, records) => section(input, part(input, n + 3), scene, models, n, left, ledger, grid),
+  } };
+}
+
+private fn section(input: Stream, bytes: Section, scene: Scene, models: Models, n: Int, left: Int,
+  ledger: jxl_vardct_canvas.Frame, grid: Geometry) -> jxl_vardct_canvas.Frame effects {}
+  decreases 2 * left + 133189;
+  requires left >= 1;
+{
+  return match (bytes) {
+    Invalid => jxl_vardct_canvas.Frame.Invalid,
+    Bytes(data) => sections(input, scene, models, n + 1, left - 1,
+      group(data, 0, tile(grid, n), scene, models, ledger), grid),
+  };
+}
+
+private fn pixels(ledger: jxl_vardct_canvas.Frame, frame: Frame, bw: Int, bh: Int) -> jxl_modular.Image effects {}
+  decreases 1048838;
+{
+  return match (frame) {
+    Picture(w, h, gray, qm, smooth, gab) =>
+    jxl_vardct_canvas.rgb(jxl_vardct_canvas.clipped(jxl_vardct_canvas.assemble(ledger, 8 * bw, 8 * bh),
+        w, h, 8 * bw, gab), jxl_samples.mult(w, h), gray),
+  };
+}
+
+private fn ac(input: Stream, data: String, header: jxl_vardct_ac.Header, extent: Int, scene: Scene, frame: Frame, geom: Geometry) -> jxl_modular.Image effects {}
+  decreases 1048840;
+{
+  return match (header) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Found(model, scan, cursor) => match (geom) {
+      Grid(bw, bh, wide, high) => render_all(input, data, cursor, extent, scene, frame, geom, bw, bh,
+        Models.Ac(model, jxl_vardct_order.inverse_dct8(scan))),
+    },
+  };
+}
+
+private fn render_all(input: Stream, data: String, cursor: Int, extent: Int, scene: Scene, frame: Frame, geom: Geometry,
+  bw: Int, bh: Int, models: Models) -> jxl_modular.Image effects {}
+  decreases 1048839;
+{
+  let empty = jxl_vardct_canvas.Frame.Groups("", "", "", "");
+  return if (extent == 1) { pixels(group(data, cursor, Region.Bounds(0, 0, bw, bh), scene, models, empty), frame, bw, bh) }
+  else { if (extent < 2 || extent > 16 || jxl_bits.align(data, cursor) != 8 * text.length(data)) { jxl_modular.Image.Invalid }
+    else { pixels(sections(input, scene, models, 0, extent, empty, geom), frame, bw, bh) } };
+}
+
+private fn ac_global(input: Stream, data: Section, cursor: Int, extent: Int, scene: Scene, frame: Frame, grid: Geometry) -> jxl_modular.Image effects {}
+  decreases 1048841;
+{
+  return match (data) {
+    Invalid => jxl_modular.Image.Invalid,
+    Bytes(bytes) => ac(input, bytes, jxl_vardct_ac.header(bytes, cursor, extent), extent, scene, frame, grid),
+  };
+}
+
+private fn quantized(input: Stream, data: String, cursor: Int, count: Int, extent: Int, dc: jxl_vardct_render.Planes,
+  frame: Frame, grid: Geometry, scale: Int, colors: String, cfl: Int, shapes: String, fields: Quantization) -> jxl_modular.Image effects {}
+  decreases 1048843;
+{
+  return match (fields) {
+    Invalid => jxl_modular.Image.Invalid,
+    Field(values, index) => if (index != count) { jxl_modular.Image.Invalid }
+    else { match (frame) {
+        Picture(w, h, gray, qm, smooth, gab) => after_dc(input, data, cursor, extent,
+          Scene.Ready(dc, shapes, values, colors, scale, qm, cfl, grid), frame, grid),
+    } },
+  };
+}
+
+private fn after_dc(input: Stream, data: String, cursor: Int, extent: Int, scene: Scene, frame: Frame, grid: Geometry) -> jxl_modular.Image effects {}
+  decreases 1048842;
+{
+  return if (extent == 1) { ac_global(input, Section.Bytes(data), cursor, extent, scene, frame, grid) }
+  else { if (jxl_bits.align(data, cursor) != 8 * text.length(data)) { jxl_modular.Image.Invalid }
+    else { ac_global(input, part(input, 2), 0, extent, scene, frame, grid) } };
+}
+
+private fn placements(input: Stream, data: String, cursor: Int, count: Int, extent: Int, dc: jxl_vardct_render.Planes, settings: String,
+  frame: Frame, grid: Geometry, scale: Int, cfl: Int, layout: jxl_vardct_layout.Placements) -> jxl_modular.Image effects {}
+  decreases 1048844;
+{
+  return match (layout) {
+    Invalid => jxl_modular.Image.Invalid,
+    Tiles(shapes, used) => if (used != count || text.length(shapes) < 1 || text.length(shapes) > 65536) { jxl_modular.Image.Invalid }
+    else { quantized(input, data, cursor, count, extent, dc, frame, grid, scale, slice(settings, 0, 8 * cfl), cfl,
+        shapes, quant(slice(settings, 8 * cfl + 4 * count, 4 * count), shapes, 0, text.length(shapes), 0)) },
+  };
+}
+
+private fn ready(input: Stream, section: String, decoded: jxl_modular.StreamSamples, count: Int, extent: Int,
+  frame: Frame, grid: Geometry, dc: jxl_vardct_render.Planes, scale: Int) -> jxl_modular.Image effects {}
+  decreases 1048846;
+{
+  return match (decoded) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Decoded(data, cursor) => match (grid) {
+      Grid(bw, bh, wide, high) => metadata(input, section, data, cursor, count, extent,
+        frame, grid, dc, scale, bw, bh, jxl_samples.mult((bw + 7) / 8, (bh + 7) / 8)),
+    },
+  };
+}
+
+private fn metadata(input: Stream, section: String, data: String, cursor: Int, count: Int, extent: Int,
+  frame: Frame, grid: Geometry, dc: jxl_vardct_render.Planes, scale: Int, bw: Int, bh: Int, cfl: Int) -> jxl_modular.Image effects {}
+  decreases 1048845;
+{
+  return if (cfl < 1 || text.length(data) != 8 * cfl + 8 * count + 4 * jxl_samples.mult(bw, bh)) {
+    jxl_modular.Image.Invalid
+  } else { placements(input, section, cursor, count, extent, dc, data, frame, grid, scale, cfl,
+      jxl_vardct_layout.map(slice(data, 8 * cfl, 4 * count), bw, bh)) };
+}
+
+private fn tile_metadata(w: Int, h: Int, count: Int) -> String effects {}
+  decreases 3;
+{
+  let cfl = jxl_layout.record((w + 7) / 8, (h + 7) / 8, 3, 3);
+  return cfl + cfl + jxl_layout.record(count, 2, 0, 0) + jxl_layout.record(w, h, 0, 0);
+}
+
+private fn read_metadata(input: Stream, section: String, count: jxl_bits.Field, globals: jxl_modular.Models,
+  dc: jxl_vardct_render.Planes, extent: Int, frame: Frame, grid: Geometry, scale: Int, bw: Int, bh: Int) -> jxl_modular.Image effects {}
+  decreases 5757484;
+{
+  return match (count) {
+    Invalid => jxl_modular.Image.Invalid,
+    Value(n, cursor) => if (n < 0 || n >= jxl_samples.mult(bw, bh)) { jxl_modular.Image.Invalid }
+    else { ready(input, section, jxl_modular.stream(section, cursor, tile_metadata(bw, bh, n + 1), globals, 3, 8),
+        n + 1, extent, frame, grid, dc, scale) },
+  };
+}
+
+private fn dc_samples(input: Stream, bytes: String, samples: jxl_modular.StreamSamples, precision: Int, globals: jxl_modular.Models,
+  extent: Int, frame: Frame, grid: Geometry, scale: Int, dc_quant: Int, bw: Int, bh: Int) -> jxl_modular.Image effects {}
+  decreases 5757485;
+{
+  return match (samples) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Decoded(levels, cursor) => match (frame) {
+      Picture(w, h, gray, qm, smooth, gab) => read_metadata(input, bytes,
+        jxl_bits.read(bytes, cursor, jxl_hybrid.width(jxl_samples.mult(bw, bh) - 1)), globals,
+        jxl_vardct_render.low_frequencies(levels, bw, bh, scale, dc_quant, precision, smooth),
+        extent, frame, grid, scale, bw, bh),
+    },
+  };
+}
+
+private fn dc(input: Stream, section: Section, cursor: Int, globals: jxl_modular.Models, extent: Int, frame: Frame,
+  grid: Geometry, scale: Int, dc_quant: Int) -> jxl_modular.Image effects {}
+  decreases 5757487;
+{
+  return match (section) {
+    Invalid => jxl_modular.Image.Invalid,
+    Bytes(bytes) => match (grid) {
+      Grid(bw, bh, wide, high) => dc_stream(input, bytes, jxl_bits.read(bytes, cursor, 2), globals,
+        extent, frame, grid, scale, dc_quant, bw, bh),
+    },
+  };
+}
+
+private fn dc_stream(input: Stream, bytes: String, extra: jxl_bits.Field, globals: jxl_modular.Models,
+  extent: Int, frame: Frame, grid: Geometry, scale: Int, dc_quant: Int, bw: Int, bh: Int) -> jxl_modular.Image effects {}
+  decreases 5757486;
+{
+  return match (extra) {
+    Invalid => jxl_modular.Image.Invalid,
+    Value(precision, cursor) => dc_samples(input, bytes, jxl_modular.stream(bytes, cursor,
+        jxl_layout.repeat(jxl_layout.record(bw, bh, 0, 0), 3), globals, 1, 8),
+      precision, globals, extent, frame, grid, scale, dc_quant, bw, bh),
+  };
+}
+
+private fn globals(input: Stream, bytes: String, models: jxl_modular.ModelCursor, extent: Int,
+  frame: Frame, grid: Geometry, scale: Int, quant: Int) -> jxl_modular.Image effects {}
+  decreases 5757488;
+{
+  return match (models) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Found(globals, next) => if (extent == 1) { dc(input, Section.Bytes(bytes), next, globals, extent, frame, grid, scale, quant) }
+    else { if (jxl_bits.align(bytes, next) != 8 * text.length(bytes)) { jxl_modular.Image.Invalid }
+      else { dc(input, part(input, 1), 0, globals, extent, frame, grid, scale, quant) } },
+  };
+}
+
+private fn descriptor(input: Stream, bytes: String, header: jxl_vardct_lf.Config, extent: Int, frame: Frame, grid: Geometry) -> jxl_modular.Image effects {}
+  decreases 5757489;
+{
+  return match (header) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Found(scale, quant, weights, correlation, cursor) => match (weights) {
+      Invalid => jxl_modular.Image.Invalid,
+      Custom(x, y, b) => jxl_modular.Image.Unsupported,
+      Default => match (correlation) {
+        Invalid => jxl_modular.Image.Invalid,
+        Custom(factor, x, b, dx, db) => jxl_modular.Image.Unsupported,
+        Default => match (frame) {
+          Picture(w, h, gray, qm, smooth, gab) => globals(input, bytes, jxl_modular.open_models(bytes, cursor,
+              1024 + 3 * jxl_samples.mult(w, h) / 16), extent, frame, grid, scale, quant),
+        },
+      },
+    },
+  };
+}
+
+private fn begin(input: Stream, packet: Section, extent: Int, frame: Frame, grid: Geometry) -> jxl_modular.Image effects {}
+  decreases 5757490;
+{
+  return match (packet) {
+    Invalid => jxl_modular.Image.Invalid,
+    Bytes(data) => descriptor(input, data, jxl_vardct_lf.read(data, 0), extent, frame, grid),
+  };
+}
+
+private fn geometry(input: Stream, frame: Frame, bw: Int, bh: Int, nx: Int, ny: Int, count: Int) -> jxl_modular.Image effects {}
+  decreases 5757491;
+{
+  let extent = jxl_samples.mult(nx, ny);
+  return if (extent < 1 || extent > 16 || (extent == 1 && count != 1) || (extent > 1 && count != extent + 3)) { jxl_modular.Image.Invalid }
+  else { begin(input, part(input, 0), extent, frame, Geometry.Grid(bw, bh, nx, ny)) };
+}
+
+fn decode(data: String, directory: jxl_toc.Directory, frame: Frame) -> jxl_modular.Image effects {}
+  decreases 5757492;
+{
+  return match (frame) {
+    Picture(w, h, gray, qm, smooth, gab) => if (w < 1 || w > 1024 || h < 1 || h > 1024 || qm < 0 || qm > 63) { jxl_modular.Image.Unsupported }
+    else { geometry(Stream.Parts(data, directory), frame,
+        (w + 7) / 8, (h + 7) / 8, (w + 255) / 256, (h + 255) / 256, jxl_toc.count(directory)) },
+  };
+}

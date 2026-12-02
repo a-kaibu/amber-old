@@ -89,3 +89,33 @@ fn read(data: String, cursor: Int, count: Int) -> Header effects {}
   return if (count < 1 || count > 65536) { Header.Invalid }
   else { opened(data, jxl_entropy.read(data, cursor, 8), count) };
 }
+
+enum Scan { Found(String, jxl_entropy.Stream), Invalid }
+
+private fn scan_order(values: Digits) -> Scan effects {}
+  decreases 131143;
+{
+  return match (values) {
+    Invalid => Scan.Invalid,
+    Found(words, last, stream) => match (jxl_lehmer.decode("\x00\x00\x00\x00" + words, 64)) {
+      Invalid => Scan.Invalid,
+      Values(order, tree) => Scan.Found(order, stream),
+    },
+  };
+}
+
+private fn skip_dc(data: String, model: jxl_entropy.Model, token: jxl_entropy.Token) -> Scan effects {}
+  decreases 131144;
+{
+  return match (token) {
+    Invalid => Scan.Invalid,
+    Value(used, stream) => if (used < 0 || used > 63) { Scan.Invalid }
+    else { scan_order(digits(data, model, stream, 0, used, 63)) },
+  };
+}
+
+fn dct8_scan(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream) -> Scan effects {}
+  decreases 131145;
+{
+  return skip_dc(data, model, jxl_entropy.decode(data, stream, model, context(64)));
+}

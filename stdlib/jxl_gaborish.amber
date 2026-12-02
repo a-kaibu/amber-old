@@ -1,0 +1,36 @@
+module jxl_gaborish layer stdlib;
+
+private fn pixel(plane: String, width: Int, height: Int, index: Int) -> String effects {}
+  decreases 3;
+  requires width >= 1 && height >= 1;
+{
+  let column = index % width;
+  let row = index / width;
+  let left = if (column == 0) { 0 } else { -1 };
+  let right = if (column + 1 >= width) { 0 } else { 1 };
+  let top = if (row == 0) { 0 } else { -width };
+  let bottom = if (row + 1 >= height) { 0 } else { width };
+  let center = jxl_dct.value(plane, index);
+  let side = jxl_dct.value(plane, index + left) + jxl_dct.value(plane, index + right)
+  + jxl_dct.value(plane, index + top) + jxl_dct.value(plane, index + bottom);
+  let corner = jxl_dct.value(plane, index + top + left) + jxl_dct.value(plane, index + top + right)
+  + jxl_dct.value(plane, index + bottom + left) + jxl_dct.value(plane, index + bottom + right);
+  return jxl_dct.word((2518049262 * center + 290002537 * side + 154226971 * corner) / 4294967296);
+}
+
+private fn run(plane: String, width: Int, height: Int, index: Int, left: Int) -> String effects {}
+  decreases left + 3;
+  requires width >= 1 && height >= 1 && left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { pixel(plane, width, height, index) }
+  else { run(plane, width, height, index, half) + run(plane, width, height, index + half, left - half) };
+}
+
+fn filter(plane: String, width: Int, height: Int) -> Option<String> effects {}
+  decreases 1048580;
+{
+  let count = jxl_samples.mult(width, height);
+  return if (width < 1 || height < 1 || count < 1 || count > 1048576 || text.length(plane) != 8 * count) { Option::<String>.None }
+  else { Option::<String>.Some(run(plane, width, height, 0, count)) };
+}

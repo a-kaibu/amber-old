@@ -93,11 +93,14 @@ private fn fill(left: Int, byte: String) -> String effects {}
 private fn logarithm(data: String, cursor: Int) -> jxl_bits.Field effects {}
   decreases 45;
 {
-  let key = jxl_bits.value(jxl_bits.read(data, cursor, 7));
+  // The lookup uses up to seven bits, but a shorter code can end at
+  // the section boundary. Missing lookahead bits can be treated as zero.
+  let remaining = 8 * text.length(data) - cursor;
+  let key = jxl_bits.value(jxl_bits.read(data, cursor, jxl_samples.minimum(remaining, 7)));
   let pattern = "\x3a\x7c\x37\x43\x36\x38\x39\x45\x3a\x44\x37\x41\x36\x38\x39\x42";
   let escape = "\x7c\x50\x6b\x50\x7d\x50\x6b\x50";
   let entry = if (key % 16 == 1) { text.byte(escape, key / 16) } else { text.byte(pattern, key % 16) };
-  return if (key < 0) { jxl_bits.Field.Invalid }
+  return if (key < 0 || entry / 16 > remaining) { jxl_bits.Field.Invalid }
   else { jxl_bits.Field.Value(entry % 16, cursor + entry / 16) };
 }
 

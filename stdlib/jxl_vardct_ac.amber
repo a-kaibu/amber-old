@@ -1,0 +1,383 @@
+module jxl_vardct_ac layer stdlib;
+
+enum Tile { Quantized(String, Int), Invalid, Unsupported }
+
+private fn freq(position: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (position <= 15) { position - 1 }
+  else { if (position <= 31) { 15 + (position - 16) / 2 }
+    else { 23 + (position - 32) / 4 } };
+}
+
+private fn density(left: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (left <= 1) { 0 }
+  else { if (left <= 2) { 31 }
+    else { if (left <= 4) { 62 }
+      else { if (left <= 8) { 93 }
+        else { if (left <= 12) { 123 }
+          else { if (left <= 20) { 152 }
+            else { if (left <= 32) { 180 } else { 206 } } } } } } };
+}
+
+private fn previous_count(prior: String, pos: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (pos < 0 || pos >= text.length(prior)) { 0 } else { text.byte(prior, pos) };
+}
+
+private fn predict(prior: String, index: Int, width: Int, channel: Int) -> Int effects {}
+  decreases 1;
+  requires width >= 1;
+{
+  let left = previous_count(prior, 3 * (index - 1) + channel);
+  let top = previous_count(prior, 3 * (index - width) + channel);
+  return if (index % width == 0) { if (index < width) { 32 } else { top } }
+  else { if (index < width) { left } else { (left + top + 1) / 2 } };
+}
+
+private fn count_context(prediction: Int, context: Int) -> Int effects {}
+  decreases 0;
+{
+  return 15 * (if (prediction < 8) { prediction } else { 4 + prediction / 2 }) + context;
+}
+
+enum Header { Found(jxl_entropy.Model, String, Int), Invalid, Unsupported }
+
+private fn model_after(header: jxl_entropy.Header, orders: String) -> Header effects {}
+  decreases 0;
+{
+  return match (header) {
+    Invalid => Header.Invalid,
+    Unsupported => Header.Unsupported,
+    Found(model, after) => Header.Found(model, orders, after),
+  };
+}
+
+private fn after_scan(data: String, third: jxl_permutation.Scan, orders: String) -> Header effects {}
+  decreases 131388;
+{
+  return match (third) {
+    Invalid => Header.Invalid,
+    Found(b, stream) => if (jxl_entropy.finish(stream) < 0) { Header.Invalid }
+    else { model_after(jxl_entropy.read(data, jxl_entropy.finish(stream), 7425), orders + b) },
+  };
+}
+
+private fn scan_b(data: String, model: jxl_entropy.Model, second: jxl_permutation.Scan, order: String) -> Header effects {}
+  decreases 131389;
+{
+  return match (second) {
+    Invalid => Header.Invalid,
+    Found(x, stream) => after_scan(data, jxl_permutation.dct8_scan(data, model, stream), order + x),
+  };
+}
+
+private fn scan_x(data: String, model: jxl_entropy.Model, first: jxl_permutation.Scan) -> Header effects {}
+  decreases 131390;
+{
+  return match (first) {
+    Invalid => Header.Invalid,
+    Found(y, stream) => scan_b(data, model, jxl_permutation.dct8_scan(data, model, stream), y),
+  };
+}
+
+private fn scans(data: String, header: jxl_entropy.Header) -> Header effects {}
+  decreases 131391;
+{
+  return match (header) {
+    Invalid => Header.Invalid,
+    Unsupported => Header.Unsupported,
+    Found(model, cursor) => scan_x(data, model, jxl_permutation.dct8_scan(data, model, jxl_entropy.open(data, cursor, model, 0))),
+  };
+}
+
+private fn ac_models(data: String, scan: jxl_bits.Field) -> Header effects {}
+  decreases 131392;
+{
+  return match (scan) {
+    Invalid => Header.Invalid,
+    Value(mask, cursor) => if (mask == 0) { model_after(jxl_entropy.read(data, cursor, 7425), "") }
+    else { if (mask != 1) { Header.Unsupported }
+      else { scans(data, jxl_entropy.read(data, cursor, 8)) } },
+  };
+}
+
+fn header(data: String, cursor: Int, ac_groups: Int) -> Header effects {}
+  decreases 131393;
+{
+  let defaults = jxl_bits.read(data, cursor, 1);
+  let histograms = jxl_bits.read(data, jxl_bits.next(defaults), jxl_hybrid.width(ac_groups - 1));
+  return if (jxl_bits.value(defaults) < 0 || jxl_bits.value(histograms) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(defaults) != 1 || jxl_bits.value(histograms) != 0) { Header.Unsupported }
+    else { ac_models(data, jxl_bits.u32(data, jxl_bits.next(histograms), jxl_bits.Choices.Four(0, 95, 0, 19, 0, 0, 13, 0))) } };
+}
+
+enum Range { Shape(Int, Int, Int) }
+
+enum Bands { Found(String, jxl_entropy.Stream, Int, Int), Invalid }
+
+private fn emit_word(token: jxl_entropy.Token, todo: Int) -> Bands effects {}
+  decreases 2;
+{
+  return match (token) {
+    Invalid => Bands.Invalid,
+    Value(n, stream) => if (n < 0 || n > 4294967295) { Bands.Invalid }
+    else { Bands.Found(jxl_samples.word(if (n % 2 == 0) { n / 2 } else { -(n / 2) - 1 }),
+        stream, todo - (if (n == 0) { 0 } else { 1 }), if (n == 0) { 0 } else { 1 }) },
+  };
+}
+
+private fn frequency(data: String, model: jxl_entropy.Model, region: Range, k: Int, stream: jxl_entropy.Stream, todo: Int, previous: Int) -> Bands effects {}
+  decreases 59;
+{
+  return match (region) {
+    Shape(covered, size, ctx) => if (covered < 1 || k < covered || k >= size || todo < 0 || todo > size - k) { Bands.Invalid }
+    else { if (todo == 0) { Bands.Found("\x00\x00\x00\x00", stream, 0, 0) }
+      else { emit_word(jxl_entropy.decode(data, stream, model, 555 + 458 * ctx
+            + 2 * (density((todo + covered - 1) / covered) + freq(k / covered)) + previous), todo) } },
+  };
+}
+
+private fn band(data: String, model: jxl_entropy.Model, region: Range, k: Int, count: Int,
+  stream: jxl_entropy.Stream, todo: Int, previous: Int) -> Bands effects {}
+  decreases 2 * count + 59;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { frequency(data, model, region, k, stream, todo, previous) }
+  else { following(data, model, region, k + half, count - half, band(data, model, region, k, half, stream, todo, previous)) };
+}
+
+private fn following(data: String, model: jxl_entropy.Model, region: Range, k: Int, count: Int, prefix: Bands) -> Bands effects {}
+  decreases 2 * count + 60;
+  requires count >= 1;
+{
+  return match (prefix) {
+    Invalid => Bands.Invalid,
+    Found(bytes, stream, todo, previous) => concat_band(bytes, band(data, model, region, k, count, stream, todo, previous)),
+  };
+}
+
+private fn concat_band(bytes: String, rest: Bands) -> Bands effects {}
+  decreases 0;
+{
+  return match (rest) {
+    Invalid => Bands.Invalid,
+    Found(suffix, stream, todo, previous) => Bands.Found(bytes + suffix, stream, todo, previous),
+  };
+}
+
+private fn channel_context(ord: Int, ch: Int) -> Int effects {}
+  decreases 0;
+{
+  let luma = "\x00\x01\x02\x02\x03\x03\x04\x05\x06\x06\x06\x06\x06";
+  let uv = "\x07\x08\x09\x09\x0a\x0b\x0c\x0d\x0e\x0e\x0e\x0e\x0e";
+  return if (ord < 0 || ord >= 13) { -1 }
+  else { text.byte(if (ch == 0) { luma } else { uv }, ord) };
+}
+
+private fn coefficients_for(data: String, model: jxl_entropy.Model, shape: Range, token: jxl_entropy.Token) -> Bands effects {}
+  decreases 131132;
+{
+  return match (token) {
+    Invalid => Bands.Invalid,
+    Value(n, stream) => match (shape) {
+      Shape(covered, size, ctx) =>
+      if (covered < 1 || covered >= size || size > 65536 || n < 0 || n > size - covered) { Bands.Invalid }
+      else { concat_band(jxl_layout.repeat("\x00\x00\x00\x00", covered),
+          band(data, model, shape, covered, size - covered, stream, n, if (n > size / 16) { 0 } else { 1 })) },
+    },
+  };
+}
+
+enum PlaneBand { Read(String, String, jxl_entropy.Stream), Invalid }
+
+enum GridState { Read(String, String, jxl_entropy.Stream), Invalid }
+
+private fn counts(decoded: Bands, n: Int, coverage: Int) -> PlaneBand effects {}
+  decreases 0;
+  requires coverage >= 1;
+{
+  return match (decoded) {
+    Invalid => PlaneBand.Invalid,
+    Found(values, stream, remaining, previous) => if (remaining != 0) { PlaneBand.Invalid }
+    else { PlaneBand.Read(values, bytes.from_byte(((n + coverage - 1) / coverage) % 256), stream) },
+  };
+}
+
+private fn normalized(data: String, model: jxl_entropy.Model, token: jxl_entropy.Token,
+  coverage: Int, size: Int, ctx: Int) -> PlaneBand effects {}
+  decreases 131133;
+  requires coverage >= 1;
+{
+  return match (token) {
+    Invalid => PlaneBand.Invalid,
+    Value(n, stream) => counts(coefficients_for(data, model, Range.Shape(coverage, size, ctx), token), n, coverage),
+  };
+}
+
+private fn grid_channel(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream, prior: String,
+  index: Int, width: Int, ord: Int, ch: Int, coverage: Int) -> PlaneBand effects {}
+  decreases 131134;
+  requires width >= 1 && coverage >= 1;
+{
+  let ctx = channel_context(ord, ch);
+  return if (ctx < 0) { PlaneBand.Invalid }
+  else { normalized(data, model,
+      jxl_entropy.decode(data, stream, model, count_context(predict(prior, index, width, ch), ctx)),
+      coverage, 64 * coverage, ctx) };
+}
+
+private fn attach_band(a: String, an: String, next: PlaneBand) -> PlaneBand effects {}
+  decreases 0;
+{
+  return match (next) {
+    Invalid => PlaneBand.Invalid,
+    Read(b, bn, stream) => PlaneBand.Read(a + b, an + bn, stream),
+  };
+}
+
+private fn grid_x(data: String, model: jxl_entropy.Model, current: PlaneBand, prior: String,
+  index: Int, width: Int, ord: Int, coverage: Int) -> PlaneBand effects {}
+  decreases 131135;
+  requires width >= 1 && coverage >= 1;
+{
+  return match (current) {
+    Invalid => PlaneBand.Invalid,
+    Read(y, yn, stream) => attach_band(y, yn, grid_channel(data, model, stream, prior, index, width, ord, 1, coverage)),
+  };
+}
+
+private fn grid_b(data: String, model: jxl_entropy.Model, current: PlaneBand, prior: String,
+  index: Int, width: Int, ord: Int, coverage: Int) -> PlaneBand effects {}
+  decreases 131136;
+  requires width >= 1 && coverage >= 1;
+{
+  return match (current) {
+    Invalid => PlaneBand.Invalid,
+    Read(yx, yxn, stream) => attach_band(yx, yxn, grid_channel(data, model, stream, prior, index, width, ord, 2, coverage)),
+  };
+}
+
+private fn put(prior: String, index: Int, counts: String) -> String effects {}
+  decreases 0;
+{
+  let start = 3 * index;
+  let end = start + text.length(counts);
+  return if (start < 0 || end > text.length(prior)) { prior }
+  else { text.slice(prior, 0, start) + counts + text.slice(prior, end, text.length(prior)) };
+}
+
+private fn cover(prior: String, boundary: String, index: Int, width: Int, left: Int) -> String effects {}
+  decreases left;
+  requires left >= 0;
+{
+  return if (left == 0) { prior }
+  else { cover(put(prior, index, boundary), boundary, index + width, width, left - 1) };
+}
+
+private fn store_grid(decoded: PlaneBand, prior: String, index: Int, width: Int, columns: Int, rows: Int, kind: Int) -> GridState effects {}
+  decreases 34;
+  requires 1 <= columns && columns <= 32 && 1 <= rows && rows <= 32;
+{
+  return match (decoded) {
+    Invalid => GridState.Invalid,
+    Read(values, counts, stream) => GridState.Read(jxl_samples.word(index) + jxl_samples.word(kind) + values,
+      cover(prior, jxl_layout.repeat(counts, columns), index, width, rows), stream),
+  };
+}
+
+private fn variable_tile(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream, prior: String,
+  index: Int, width: Int, kind: Int, transform: jxl_vardct_order.Shape) -> GridState effects {}
+  decreases 131138;
+  requires width >= 1;
+{
+  return match (transform) {
+    Invalid => GridState.Invalid,
+    Block(columns, rows, ord) => if (columns < 1 || columns > 32 || rows < 1 || rows > 32) { GridState.Invalid }
+    else { variable_size(data, model, stream, prior, index, width, kind, ord, columns, rows, jxl_samples.mult(columns, rows)) },
+  };
+}
+
+private fn variable_size(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream, prior: String,
+  index: Int, width: Int, kind: Int, ord: Int, columns: Int, rows: Int, coverage: Int) -> GridState effects {}
+  decreases 131137;
+  requires width >= 1 && 1 <= columns && columns <= 32 && 1 <= rows && rows <= 32;
+{
+  return if (coverage < 1 || coverage > 1024) { GridState.Invalid }
+  else { store_grid(grid_b(data, model, grid_x(data, model,
+          grid_channel(data, model, stream, prior, index, width, ord, 0, coverage), prior, index, width, ord, coverage),
+        prior, index, width, ord, coverage), prior, index, width, columns, rows, kind) };
+}
+
+private fn active(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream, slots: String, prior: String,
+  index: Int, width: Int) -> GridState effects {}
+  decreases 131140;
+  requires width >= 1;
+{
+  return if (index < 0 || index >= text.length(slots)) { GridState.Invalid }
+  else { slot(data, model, stream, prior, index, width, text.byte(slots, index)) };
+}
+
+private fn slot(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream, prior: String,
+  index: Int, width: Int, n: Int) -> GridState effects {}
+  decreases 131139;
+  requires width >= 1;
+{
+  return if (n < 1) { GridState.Invalid }
+  else { if (n % 2 == 0) { GridState.Read("", prior, stream) }
+    else { variable_tile(data, model, stream, prior, index, width, n / 2, jxl_vardct_order.strategy_shape(n / 2)) } };
+}
+
+private fn grid_blocks(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream, slots: String, prior: String,
+  index: Int, width: Int, left: Int) -> GridState effects {}
+  decreases 2 * left + 131139;
+  requires width >= 1 && left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { active(data, model, stream, slots, prior, index, width) }
+  else { grid_later(data, model, slots, index + half, width, left - half,
+      grid_blocks(data, model, stream, slots, prior, index, width, half)) };
+}
+
+private fn grid_later(data: String, model: jxl_entropy.Model, slots: String, index: Int, width: Int, left: Int, before: GridState) -> GridState effects {}
+  decreases 2 * left + 131140;
+  requires width >= 1 && left >= 1;
+{
+  return match (before) {
+    Invalid => GridState.Invalid,
+    Read(values, prior, stream) => accumulate(values, grid_blocks(data, model, stream, slots, prior, index, width, left)),
+  };
+}
+
+private fn accumulate(a: String, rest: GridState) -> GridState effects {}
+  decreases 0;
+{
+  return match (rest) {
+    Invalid => GridState.Invalid,
+    Read(values, prior, stream) => GridState.Read(a + values, prior, stream),
+  };
+}
+
+private fn finalize_grid(parsed: GridState) -> Tile effects {}
+  decreases 1;
+{
+  return match (parsed) {
+    Invalid => Tile.Invalid,
+    Read(values, prior, stream) => if (jxl_entropy.finish(stream) < 0) { Tile.Invalid }
+    else { Tile.Quantized(values, jxl_entropy.finish(stream)) },
+  };
+}
+
+fn variable_packet(data: String, cursor: Int, model: jxl_entropy.Model, slots: String, width: Int, height: Int) -> Tile effects {}
+  decreases 133188;
+{
+  let count = jxl_samples.mult(width, height);
+  return if (width < 1 || width > 32 || height < 1 || height > 32 || count < 1 || count > 1024
+    || text.length(slots) != count) { Tile.Invalid }
+  else { finalize_grid(grid_blocks(data, model, jxl_entropy.open(data, cursor, model, 0), slots,
+        jxl_layout.repeat("\x00\x00\x00", count), 0, width, count)) };
+}

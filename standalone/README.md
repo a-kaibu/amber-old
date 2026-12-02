@@ -544,7 +544,11 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。`jxl.metadata(data, byte_limit)` は画像の向き、ビット深度、色設定、追加チャンネル、アニメーション情報を読み取ります。`jxl.first_frame(data, byte_limit)` は埋め込み ICC やプレビューを使わない単一の全画面静止フレームについて、Modular／VarDCT の符号化設定とグループのサイズを取得します。`jxl.group(frame, index, byte_limit)` は 0 から数えた論理順でグループの圧縮データを返します。目次でグループの格納順が変更されている場合も、同じ番号で取得できます。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 
-`jxl.decode(data, byte_limit, pixel_limit)` は、Huffman または ANS 符号を使う Modular 静止画像から、`Pixels.Raster(width, height, channels, depth, bytes)` を返します。1〜16 ビットの整数グレースケールと RGB、同じ深度の非乗算アルファに対応します。出力はコードストリームの画素順で、1 サンプルはリトルエンディアンの 2 バイトです。チャンネルは画素ごとに並びます。予測木、HybridUint、加重予測と可逆色変換を適用します。コンテキストマップは直接表現と、Move-to-Front を含むエントロピー符号化に対応します。Huffman と ANS の両方で LZ77 を展開し、行やチャンネルをまたぐ参照を処理します。明示パレット、暗黙の色と差分パレットを復元し、加重予測や可逆色変換と組み合わせられます。Squeeze は既定と明示の変換順に対応し、水平方向と垂直方向で、残差を対象チャンネルの直後または末尾に置く形式を処理します。復号する中間チャンネルは最大 4,096 本で、サンプル列は 18 MiB までです。各辺が 1,024 画素以下の単一グループと複数グループを復号します。グループごとの予測木や変換を適用し、フレーム共通の変換はチャンネルを合成してから戻します。複数パスと、並べ替えて格納されたグループにも対応します。VarDCT の画素復号は今後の対応です。
+`jxl.decode(data, byte_limit, pixel_limit)` は、JPEG XL 静止画像から `Pixels.Raster(width, height, channels, depth, bytes)` を返します。各辺が 1,024 画素以下の単一グループと複数グループを復号します。出力はコードストリームの画素順で、1 サンプルはリトルエンディアンの 2 バイトです。チャンネルは画素ごとに並びます。
+
+Modular は 1〜16 ビットの整数グレースケールと RGB、同じ深度の非乗算アルファに対応します。予測木、HybridUint、加重予測と可逆色変換を適用します。コンテキストマップは直接表現と、Move-to-Front を含むエントロピー符号化に対応します。Huffman と ANS の両方で LZ77 を展開し、行やチャンネルをまたぐ参照を処理します。明示パレット、暗黙の色と差分パレットを復元し、加重予測や可逆色変換と組み合わせられます。Squeeze は既定と明示の変換順に対応し、水平方向と垂直方向で、残差を対象チャンネルの直後または末尾に置く形式を処理します。復号する中間チャンネルは最大 4,096 本で、サンプル列は 18 MiB までです。グループごとの予測木や変換を適用し、フレーム共通の変換はチャンネルを合成してから戻します。複数パスと、並べ替えて格納されたグループにも対応します。
+
+VarDCT は既定の XYB 変換を使う単一パスの 8 ビット画像を、D65 の sRGB またはグレースケールで返します。追加チャンネルのない画像で、標準量子化行列、矩形 DCT、Identity、DCT2、DCT4、DCT4×8、DCT8×4、DCT8 のカスタム係数順序、DC 平滑化、既定の Gaborish と並べ替えグループに対応します。EPF、AFV、複数パス、カスタム色変換は実装対象に残っています。
 
 
 `stdlib` に `webm` を指定すると、`webm.video_track(data, ordinal)` は VP8・VP9・AV1 の映像トラックについて `Track.Video(number, codec, width, height, timestamp_scale, default_duration, codec_delay, codec_private)` を返します。映像トラックの番号 `ordinal` は 0 から始まり、`number` はコンテナ内のトラック番号です。`timestamp_scale` はタイムスタンプ単位あたりのナノ秒で、`default_duration` と `codec_delay` もナノ秒です。

@@ -1,0 +1,231 @@
+module jxl_vardct_canvas layer stdlib;
+
+// Every eight-pixel square stores its byte offset and row stride in a tile.
+enum Canvas { Blocks(String, String, String, String), Invalid, Unsupported }
+enum Frame { Groups(String, String, String, String), Invalid, Unsupported }
+
+fn blank(width: Int, height: Int) -> Canvas effects {}
+  decreases 1025;
+{
+  let count = jxl_samples.mult(width, height);
+  return if (count < 1 || count > 1024) { Canvas.Invalid }
+  else { Canvas.Blocks("", "", "", jxl_layout.repeat("\x00\x00\x00\x00\x00\x00\x00\x00", count)) };
+}
+
+private fn field(data: String, begin: Int, size: Int) -> String effects {}
+  decreases 0;
+{
+  return if (begin < 0 || size < 0 || begin + size > text.length(data)) { "" }
+  else { text.slice(data, begin, begin + size) };
+}
+
+private fn offsets(begin: Int, stride: Int, left: Int) -> String effects {}
+  decreases left + 1;
+  requires left >= 0;
+{
+  return if (left == 0) { "" }
+  else { jxl_samples.word(begin) + jxl_samples.word(stride) + offsets(begin + 64, stride, left - 1) };
+}
+
+private fn replace(packed: String, index: Int, columns: Int, record: String) -> String effects {}
+  decreases 0;
+{
+  let begin = index * 8;
+  let end = begin + 8 * columns;
+  return if (begin < 0 || columns < 0 || end > text.length(packed)) { packed }
+  else { text.slice(packed, 0, begin) + record + text.slice(packed, end, text.length(packed)) };
+}
+
+private fn assign(packed: String, begin: Int, stride: Int, index: Int, frame_width: Int, cols: Int, rows: Int) -> String effects {}
+  decreases rows + 33;
+  requires rows >= 0 && 1 <= cols && cols <= 32;
+{
+  return if (rows == 0) { packed }
+  else { assign(replace(packed, index, cols, offsets(begin, stride, cols)),
+      begin + 8 * stride, stride, index + frame_width, frame_width, cols, rows - 1) };
+}
+
+private fn block(canvas: Canvas, x: String, y: String, b: String, index: Int, w: Int, cols: Int, rows: Int, length: Int) -> Canvas effects {}
+  decreases 66;
+  requires 1 <= cols && cols <= 32 && 1 <= rows && rows <= 32;
+{
+  return if (text.length(x) != length || text.length(y) != length || text.length(b) != length) { Canvas.Invalid }
+  else { match (canvas) {
+      Invalid => Canvas.Invalid,
+      Unsupported => Canvas.Unsupported,
+      Blocks(px, py, pb, packed) => Canvas.Blocks(px + x, py + y, pb + b,
+        assign(packed, text.length(px), 64 * cols, index, w, cols, rows)),
+  } };
+}
+
+fn place(canvas: Canvas, image: jxl_vardct_render.Planes, index: Int, width: Int, height: Int, cols: Int, rows: Int) -> Canvas effects {}
+  decreases 67;
+{
+  return if (index < 0 || width < 1 || height < 1 || cols < 1 || cols > 32 || rows < 1 || rows > 32) { Canvas.Invalid }
+  else { if (index % width + cols > width || index / width + rows > height) { Canvas.Invalid }
+    else { match (image) {
+        Invalid => Canvas.Invalid,
+        Unsupported => Canvas.Unsupported,
+        Values(x, y, b) => block(canvas, x, y, b, index, width, cols, rows, 512 * jxl_samples.mult(cols, rows)),
+  } } };
+}
+
+private fn column(plane: String, offsets: String, row: Int, column: Int, width: Int) -> String effects {}
+  decreases 3;
+{
+  let record = 2 * (jxl_samples.mult(row / 8, width) + column);
+  let stride = jxl_samples.sample(offsets, record + 1);
+  return if (stride < 64) { "" } else {
+    field(plane, jxl_samples.sample(offsets, record) + jxl_samples.mult(row % 8, stride), 64)
+  };
+}
+
+private fn columns(plane: String, offsets: String, row: Int, first: Int, left: Int, width: Int) -> String effects {}
+  decreases left + 3;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { column(plane, offsets, row, first, width) }
+  else { columns(plane, offsets, row, first, half, width) + columns(plane, offsets, row, first + half, left - half, width) };
+}
+
+private fn rows(plane: String, offsets: String, first: Int, left: Int, width: Int) -> String effects {}
+  decreases left + width + 3;
+  requires left >= 1 && width >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { columns(plane, offsets, first, 0, width, width) }
+  else { rows(plane, offsets, first, half, width) + rows(plane, offsets, first + half, left - half, width) };
+}
+
+fn tile(canvas: Canvas, width: Int, height: Int) -> jxl_vardct_render.Planes effects {}
+  decreases 292;
+{
+  return if (width < 1 || width > 32 || height < 1 || height > 32) { jxl_vardct_render.Planes.Invalid }
+  else { match (canvas) {
+      Invalid => jxl_vardct_render.Planes.Invalid,
+      Unsupported => jxl_vardct_render.Planes.Unsupported,
+      Blocks(x, y, b, offsets) => jxl_vardct_render.Planes.Values(rows(x, offsets, 0, 8 * height, width),
+        rows(y, offsets, 0, 8 * height, width), rows(b, offsets, 0, 8 * height, width)),
+  } };
+}
+
+fn append(frame: Frame, panels: jxl_vardct_render.Planes, x: Int, y: Int, width: Int, height: Int) -> Frame effects {}
+  decreases 2;
+{
+  let count = jxl_samples.mult(8 * width, height);
+  return match (panels) {
+    Invalid => Frame.Invalid,
+    Unsupported => Frame.Unsupported,
+    Values(px, py, pb) => if (text.length(px) != count || text.length(py) != count || text.length(pb) != count) { Frame.Invalid }
+    else { match (frame) {
+        Invalid => Frame.Invalid,
+        Unsupported => Frame.Unsupported,
+        Groups(qx, qy, qb, pieces) => Frame.Groups(qx + px, qy + py, qb + pb,
+          pieces + jxl_samples.word(2 * x) + jxl_samples.word(y) + jxl_samples.word(2 * width)
+          + jxl_samples.word(height) + jxl_samples.word(text.length(qx))),
+    } },
+  };
+}
+
+private fn joined(x: jxl_group_join.Image, y: jxl_group_join.Image, b: jxl_group_join.Image) -> jxl_vardct_render.Planes effects {}
+  decreases 0;
+{
+  return match (x) {
+    Invalid => jxl_vardct_render.Planes.Invalid,
+    Pixels(rx) => match (y) {
+      Invalid => jxl_vardct_render.Planes.Invalid,
+      Pixels(ry) => match (b) {
+        Invalid => jxl_vardct_render.Planes.Invalid,
+        Pixels(rb) => jxl_vardct_render.Planes.Values(rx, ry, rb),
+      },
+    },
+  };
+}
+
+fn assemble(frame: Frame, width: Int, height: Int) -> jxl_vardct_render.Planes effects {}
+  decreases 1080;
+{
+  return match (frame) {
+    Invalid => jxl_vardct_render.Planes.Invalid,
+    Unsupported => jxl_vardct_render.Planes.Unsupported,
+    Groups(x, y, b, pieces) => if (text.length(pieces) > 320) { jxl_vardct_render.Planes.Invalid }
+    else { joined(jxl_group_join.plane(x, pieces, 2 * width, height),
+        jxl_group_join.plane(y, pieces, 2 * width, height), jxl_group_join.plane(b, pieces, 2 * width, height)) },
+  };
+}
+
+private fn crop(plane: String, stride: Int, width: Int, first: Int, left: Int) -> String effects {}
+  decreases left;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { field(plane, jxl_samples.mult(8 * first, stride), 8 * width) }
+  else { crop(plane, stride, width, first, half) + crop(plane, stride, width, first + half, left - half) };
+}
+
+private fn gaborish(planes: jxl_vardct_render.Planes, w: Int, h: Int, enabled: Bool) -> jxl_vardct_render.Planes effects {}
+  decreases 1048581;
+{
+  return if (!enabled) { planes }
+  else { match (planes) {
+      Invalid => jxl_vardct_render.Planes.Invalid,
+      Unsupported => jxl_vardct_render.Planes.Unsupported,
+      Values(x, y, b) => filtered(jxl_gaborish.filter(x, w, h), jxl_gaborish.filter(y, w, h), jxl_gaborish.filter(b, w, h)),
+  } };
+}
+
+private fn filtered(x: Option<String>, y: Option<String>, b: Option<String>) -> jxl_vardct_render.Planes effects {}
+  decreases 0;
+{
+  return match (x) {
+    None => jxl_vardct_render.Planes.Invalid,
+    Some(px) => match (y) {
+      None => jxl_vardct_render.Planes.Invalid,
+      Some(py) => match (b) {
+        None => jxl_vardct_render.Planes.Invalid,
+        Some(pb) => jxl_vardct_render.Planes.Values(px, py, pb),
+      },
+    },
+  };
+}
+
+fn clipped(planes: jxl_vardct_render.Planes, width: Int, height: Int, stride: Int, gab: Bool) -> jxl_vardct_render.Planes effects {}
+  decreases 1048582;
+{
+  return if (width < 1 || height < 1 || height > 1024 || width > stride) { jxl_vardct_render.Planes.Invalid }
+  else { match (planes) {
+      Invalid => jxl_vardct_render.Planes.Invalid,
+      Unsupported => jxl_vardct_render.Planes.Unsupported,
+      Values(x, y, b) => gaborish(jxl_vardct_render.Planes.Values(crop(x, stride, width, 0, height),
+          crop(y, stride, width, 0, height), crop(b, stride, width, 0, height)), width, height, gab),
+  } };
+}
+
+private fn pixel(x: String, y: String, b: String, index: Int, gray: Bool) -> String effects {}
+  decreases 260;
+{
+  return if (gray) { jxl_opsin.srgb_gray(jxl_dct.value(x, index), jxl_dct.value(y, index), jxl_dct.value(b, index)) }
+  else { jxl_opsin.srgb(jxl_dct.value(x, index), jxl_dct.value(y, index), jxl_dct.value(b, index)) };
+}
+
+private fn pixels(x: String, y: String, b: String, index: Int, left: Int, gray: Bool) -> String effects {}
+  decreases left + 260;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { pixel(x, y, b, index, gray) }
+  else { pixels(x, y, b, index, half, gray) + pixels(x, y, b, index + half, left - half, gray) };
+}
+
+fn rgb(planes: jxl_vardct_render.Planes, count: Int, gray: Bool) -> jxl_modular.Image effects {}
+  decreases 1048837;
+{
+  return match (planes) {
+    Invalid => jxl_modular.Image.Invalid,
+    Unsupported => jxl_modular.Image.Unsupported,
+    Values(x, y, b) => if (count < 1 || count > 1048576 || text.length(x) != 8 * count
+      || text.length(y) != 8 * count || text.length(b) != 8 * count) { jxl_modular.Image.Invalid }
+    else { jxl_modular.Image.Raster(pixels(x, y, b, 0, count, gray)) },
+  };
+}
