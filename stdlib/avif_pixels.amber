@@ -1,6 +1,17 @@
 module avif_pixels layer stdlib;
 
-private fn decode_image(data: String, pixel_limit: Int, mono_only: Bool) -> av1_lossless.Frame effects {}
+enum Mode { Picture, Lossless, LosslessMono }
+
+private fn decode_coded(data: String, pixel_limit: Int, mode: Mode) -> av1_lossless.Frame effects {}
+{
+  return match (mode) {
+    Picture => av1_lossless.decode_picture(data, pixel_limit),
+    Lossless => av1_lossless.decode(data, pixel_limit),
+    LosslessMono => av1_lossless.decode_mono(data, pixel_limit),
+  };
+}
+
+private fn decode_image(data: String, pixel_limit: Int, mode: Mode) -> av1_lossless.Frame effects {}
 {
   return if (pixel_limit < 0) { av1_lossless.Frame.Invalid }
   else { match (avif.primary(data, text.length(data))) {
@@ -10,8 +21,7 @@ private fn decode_image(data: String, pixel_limit: Int, mono_only: Bool) -> av1_
         OutputLimit => av1_lossless.Frame.OutputLimit,
       },
       Ok(image) => match (image) {
-        Coded(item, width, height, config, raw) => dimensions(
-          if (mono_only) { av1_lossless.decode_mono(raw, pixel_limit) } else { av1_lossless.decode(raw, pixel_limit) }, width, height),
+        Coded(item, width, height, config, raw) => dimensions(decode_coded(raw, pixel_limit, mode), width, height),
       },
   } };
 }
@@ -27,12 +37,17 @@ private fn dimensions(frame: av1_lossless.Frame, expected_width: Int, expected_h
   };
 }
 
+fn decode(data: String, pixel_limit: Int) -> av1_lossless.Frame effects {}
+{
+  return decode_image(data, pixel_limit, Mode.Picture);
+}
+
 fn decode_lossless(data: String, pixel_limit: Int) -> av1_lossless.Frame effects {}
 {
-  return decode_image(data, pixel_limit, false);
+  return decode_image(data, pixel_limit, Mode.Lossless);
 }
 
 fn decode_lossless_mono(data: String, pixel_limit: Int) -> av1_lossless_mono.Frame effects {}
 {
-  return av1_lossless_mono.from_frame(decode_image(data, pixel_limit, true));
+  return av1_lossless_mono.from_frame(decode_image(data, pixel_limit, Mode.LosslessMono));
 }

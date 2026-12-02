@@ -1322,6 +1322,34 @@ def lossless_color_tests(command):
     assert request(command, "lossless_color", lossy, 768) == "Unsupported"
 
 
+def lossy_image_tests(command):
+    # libaom still images with in-loop filters disabled. The hashes cover all
+    # luma samples decoded by dav1d, packed as unsigned 16-bit little-endian.
+    cases = (
+        ("mono-lossy-multitile.avif", 129, 131, 8, "16e65d8b9c80dfd565289f473a98bf3065cbeb0c92e5908f54490f24f7a74f39"),
+        ("mono-lossy-4x4.avif", 17, 19, 8, "4ac1eca70c41d8d6d6a32af2409b24fd52ec52a28280b87bb7751e16492a5ea1"),
+        ("mono10-lossy.avif", 23, 17, 10, "7740c50ba0d0f25f1fd49fbadd72555913486f32560d03a62e269de8eca01416"),
+        ("mono12-lossy.avif", 18, 21, 12, "8c8de50aa623548963b4dbdcf43d51ab59d063e888cfafc8fe7d26f6dd6e3929"),
+    )
+    for name, w, h, depth, expected in cases:
+        data = (fixtures / name).read_bytes()
+        result = request(command, "decode_image", data, w * h)
+        assert isinstance(result, dict) and result["tag"] == "Pixels", (name, result)
+        assert result["values"][:6] == [w, h, depth, True, True, True]
+        y, u, v = map(binary, result["values"][6]["values"])
+        assert (len(y), u, v) == (2 * w * h, b"", b"")
+        assert hashlib.sha256(y).hexdigest() == expected, name
+        assert request(command, "decode_image", data, w * h - 1) == "OutputLimit"
+        assert request(command, "decode_image", data[:-1], w * h) == "Invalid"
+        assert request(command, "lossless_color", data, w * h) == "Unsupported"
+        assert request(command, "lossless_image", data, w * h) == "Unsupported"
+
+    lossless = (fixtures / "color422-lossless.avif").read_bytes()
+    assert request(command, "decode_image", lossless, 285) == request(command, "lossless_color", lossless, 285)
+    filtered = (fixtures / "mono-lossy-filtered.avif").read_bytes()
+    assert request(command, "decode_image", filtered, 135 * 141) == "Unsupported"
+
+
 def intra_prediction_tests(command):
     above = {"bytes": sample_bytes(19 + 11 * i for i in range(13)).hex()}
     left = {"bytes": sample_bytes(187 - 7 * i for i in range(10)).hex()}
@@ -1794,6 +1822,10 @@ fn lossless_color(data: String, limit: Int) -> av1_lossless.Frame effects {} {
   return avif_pixels.decode_lossless(data, limit);
 }
 
+fn decode_image(data: String, limit: Int) -> av1_lossless.Frame effects {} {
+  return avif_pixels.decode(data, limit);
+}
+
 fn intra_pixels(data: String, mode: Int, delta: Int, w: Int, h: Int, depth: Int, above: String, left: String, corner: Int, filters: Bool, smooth: Bool) -> av1_intra_predict.Block effects {} {
   return av1_intra_predict.predict(mode, delta, w, h, depth, above, left, corner, filters, smooth);
 }
@@ -1851,6 +1883,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         lossless_reconstruction_tests(command)
         lossless_image_tests(command)
         lossless_color_tests(command)
+        lossy_image_tests(command)
         intra_prediction_tests(command)
         cfl_tests(command)
         jxl_tests(command)
