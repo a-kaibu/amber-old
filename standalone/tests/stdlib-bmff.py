@@ -767,6 +767,113 @@ def first_intra_tests(command):
     assert count == 3  # The other two tiles signal palette prediction.
 
 
+TRANSFORM_DIMENSIONS = [(1, 1), (2, 2), (4, 4), (8, 8), (16, 16), (1, 2), (2, 1), (2, 4), (4, 2),
+                        (4, 8), (8, 4), (8, 16), (16, 8), (1, 4), (4, 1), (2, 8), (8, 2), (4, 16), (16, 4)]
+BLOCK_DIMENSIONS = [(1, 1), (1, 2), (2, 1), (2, 2), (2, 4), (4, 2), (4, 4), (4, 8), (8, 4),
+                    (8, 8), (8, 16), (16, 8), (16, 16), (16, 32), (32, 16), (32, 32),
+                    (1, 4), (4, 1), (2, 8), (8, 2), (4, 16), (16, 4)]
+MAXIMUM_TRANSFORM = (0, 5, 6, 1, 7, 8, 2, 9, 10, 3, 11, 12, 4, 4, 4, 4, 13, 14, 15, 16, 17, 18)
+TRANSFORM_DEPTH = (0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 4, 4, 4, 2, 2, 3, 3, 4, 4)
+SUBTRANSFORM = (0, 0, 1, 2, 3, 0, 0, 1, 1, 2, 2, 3, 3, 5, 6, 7, 8, 9, 10)
+
+
+def reference_transform(tile, state, index, above, left, mode, lossless, update):
+    defaults = ((19968, 32768, 0), (19968, 32768, 0), (24320, 32768, 0),
+                (12272, 30172, 32768, 0), (12272, 30172, 32768, 0), (18677, 30848, 32768, 0),
+                (12986, 15180, 32768, 0), (12986, 15180, 32768, 0), (24302, 25602, 32768, 0),
+                (5782, 11475, 32768, 0), (5782, 11475, 32768, 0), (16803, 22759, 32768, 0))
+    model = list(defaults)
+    transform = MAXIMUM_TRANSFORM[index]
+    if lossless or mode == 0:
+        transform = 0
+    elif mode == 2 and index != 0:
+        w, h = TRANSFORM_DIMENSIONS[transform]
+        row = (TRANSFORM_DEPTH[index] - 1) * 3 + (above >= w) + (left >= h)
+        depth, state, model[row] = reference_symbol(entropy_bits(tile), state, model[row], update)
+        for _ in range(depth):
+            transform = SUBTRANSFORM[transform]
+    return variant("Dimensions", transform, *TRANSFORM_DIMENSIONS[transform]), state, b"".join(uint(*v, size=2) for v in model)
+
+
+def assert_transform(result, expected, tile):
+    dims, decoder, model = result["values"]
+    assert result["tag"] == "Selected" and dims == expected[0]
+    assert state_values(decoder, tile) == expected[1]
+    assert binary(model) == expected[2]
+    return decoder
+
+
+def transform_tests(command):
+    defaults = request(command, "transform_defaults", b"")
+    tile = hashlib.shake_128(b"av1 transform").digest(64)
+    initial = (32768, 32767 ^ int(entropy_bits(tile)[:15], 2), 15)
+    decoder = variant("State", {"bytes": tile.hex()}, *initial)
+    for index, tx in enumerate(MAXIMUM_TRANSFORM):
+        w, h = TRANSFORM_DIMENSIONS[tx]
+        for above, left in ((0, 0), (w, 0), (w, h)):
+            expected = reference_transform(tile, initial, index, above, left, 2, False, True)
+            result = request(command, "transform_read", b"", decoder, defaults, index, above, left, 2, False, True)
+            assert_transform(result, expected, tile)
+    for mode, lossless in ((0, False), (1, False), (2, True)):
+        expected = reference_transform(tile, initial, 14, 16, 16, mode, lossless, True)
+        result = request(command, "transform_read", b"", decoder, defaults, 14, 16, 16, mode, lossless, True)
+        assert_transform(result, expected, tile)
+    for index, x, y, lossless, transform in ((15, False, False, False, 3), (15, True, True, False, 3),
+                                             (20, False, False, False, 9), (21, False, False, False, 10),
+                                             (20, True, True, True, 0)):
+        result = request(command, "transform_chroma", b"", index, x, y, lossless)
+        assert result == variant("Dimensions", transform, *TRANSFORM_DIMENSIONS[transform])
+    assert request(command, "transform_chroma", b"", 2, False, True, False) == "Invalid"
+
+    # The quantizer bands clamp the initial coefficient model to four tables.
+    bands = ((0, 20, 31849), (21, 60, 30371), (61, 120, 29614), (121, 255, 26887))
+    for low, high, first in bands:
+        base = request(command, "coefficient_defaults", b"", low)
+        assert request(command, "coefficient_defaults", b"", high) == base
+        table = binary(base)
+        assert len(table) == 390 and table[:6] == uint(first, 32768, 0, size=2)
+        for tx, context in ((0, 0), (5, 1), (4, 12), (17, 8)):
+            w, h = TRANSFORM_DIMENSIONS[tx]
+            square = (w.bit_length() + h.bit_length() - 1) // 2
+            offset = 78 * square + 6 * context
+            cdf = [int.from_bytes(table[i:i + 2], "big") for i in range(offset, offset + 6, 2)]
+            zero, state, updated = reference_symbol(entropy_bits(tile), initial, cdf, True)
+            result = request(command, "coefficient_skip", b"", decoder, base, tx, context, True)
+            flag, next_decoder, next_model = result["values"]
+            assert flag is bool(zero) and state_values(next_decoder, tile) == state
+            assert binary(next_model) == table[:offset] + uint(*updated, size=2) + table[offset + 6:]
+    assert request(command, "coefficient_defaults", b"", 256) == ""
+
+
+def first_transform_tests(command):
+    raw = (fixtures / "testsrc.avif").read_bytes()[289:]
+    picture = request(command, "picture", raw)["values"][0]
+    _, _, decoder, cursor = ok(request(command, "tile_start", raw, picture, 0, len(raw)), "Superblock")
+    _, _, width, height, decoder, _ = request(command, "block_next", b"", cursor, decoder)["values"]
+    mode = request(command, "intra_first", raw, picture, decoder, width, height)
+    assert mode["tag"] == "Mode" and mode["values"][0] is False
+    tile = raw[20:]
+    initial = state_values(mode["values"][3], tile)
+    block = BLOCK_DIMENSIONS.index((width, height))
+    expected = reference_transform(tile, initial, block, 0, 0, 2, False, True)
+    result = request(command, "transform_first", b"", picture, mode, width, height)
+    decoder = assert_transform(result, expected, tile)
+    tx, w, h = result["values"][0]["values"]
+    assert (tx, w, h) == (0, 1, 1)
+    model = request(command, "coefficient_defaults", b"", 152)
+    packed = binary(model)
+    context = int((w, h) != (width, height))
+    square = (w.bit_length() + h.bit_length() - 1) // 2
+    offset = 78 * square + 6 * context
+    cdf = [int.from_bytes(packed[i:i + 2], "big") for i in range(offset, offset + 6, 2)]
+    flag, state, updated = reference_symbol(entropy_bits(tile), expected[1], cdf, True)
+    assert flag == 0
+    actual = request(command, "coefficient_skip", b"", decoder, model, tx, context, True)
+    assert actual["values"][0] is bool(flag)
+    assert state_values(actual["values"][1], tile) == state
+    assert binary(actual["values"][2]) == packed[:offset] + uint(*updated, size=2) + packed[offset + 6:]
+
+
 def jxl_container(*contents, minor=0, brand=b"jxl "):
     return box(b"JXL ", b"\x0d\x0a\x87\x0a") + box(b"ftyp", brand + uint(minor) + brand) + b"".join(contents)
 
@@ -973,7 +1080,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif","av1_tile","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif","av1_tile","av1_coeff","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -1092,6 +1199,26 @@ fn intra_first(data: String, picture: av1_picture.Picture, decoder: av1_entropy.
   return av1_tile.predict_first(data, picture, decoder, width, height);
 }
 
+fn transform_defaults(input: String) -> String effects {} { return av1_transform.defaults(); }
+
+fn transform_read(input: String, decoder: av1_entropy.Decoder, model: String, index: Int, above: Int, left: Int, mode: Int, lossless: Bool, update: Bool) -> av1_transform.Step effects {} {
+  return av1_transform.read(decoder, model, index, above, left, mode, lossless, update);
+}
+
+fn transform_chroma(input: String, index: Int, x: Bool, y: Bool, lossless: Bool) -> av1_transform.Size effects {} {
+  return av1_transform.chroma_size(index, x, y, lossless);
+}
+
+fn transform_first(input: String, picture: av1_picture.Picture, mode: av1_intra.ResultMode, width: Int, height: Int) -> av1_transform.Step effects {} {
+  return av1_tile.transform_first(picture, mode, width, height);
+}
+
+fn coefficient_defaults(input: String, base: Int) -> String effects {} { return av1_coeff.defaults(base); }
+
+fn coefficient_skip(input: String, decoder: av1_entropy.Decoder, model: String, transform: Int, context: Int, update: Bool) -> av1_coeff.Step effects {} {
+  return av1_coeff.all_zero(decoder, model, transform, context, update);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -1127,6 +1254,8 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         first_tile_block_tests(command)
         intra_tests(command)
         first_intra_tests(command)
+        transform_tests(command)
+        first_transform_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

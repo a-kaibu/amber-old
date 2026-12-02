@@ -442,6 +442,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_blocks");
         names.insert("av1_intra");
         names.insert("av1_picture");
+        names.insert("av1_transform");
     }
     if names.contains("av1_picture") {
         names.insert("av1_frame");
@@ -476,6 +477,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_partition") {
         names.insert("av1_entropy");
+    }
+    if names.contains("av1_transform") || names.contains("av1_coeff") {
+        names.insert("av1_entropy");
+    }
+    if names.contains("av1_coeff") {
+        names.insert("av1_coeff_tables");
     }
     if names.contains("av1_entropy") {
         names.insert("av1_bits");
@@ -703,6 +710,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "avi_writer" => Ok(include_bytes!("../../stdlib/avi_writer.amber").as_slice()),
             "av1_bits" => Ok(include_bytes!("../../stdlib/av1_bits.amber").as_slice()),
             "av1_blocks" => Ok(include_bytes!("../../stdlib/av1_blocks.amber").as_slice()),
+            "av1_coeff" => Ok(include_bytes!("../../stdlib/av1_coeff.amber").as_slice()),
+            "av1_coeff_tables" => Ok(include_bytes!("../../stdlib/av1_coeff_tables.amber").as_slice()),
             "av1_color" => Ok(include_bytes!("../../stdlib/av1_color.amber").as_slice()),
             "av1_entropy" => Ok(include_bytes!("../../stdlib/av1_entropy.amber").as_slice()),
             "av1_filters" => Ok(include_bytes!("../../stdlib/av1_filters.amber").as_slice()),
@@ -719,6 +728,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_tile" => Ok(include_bytes!("../../stdlib/av1_tile.amber").as_slice()),
             "av1_tile_group" => Ok(include_bytes!("../../stdlib/av1_tile_group.amber").as_slice()),
             "av1_tiles" => Ok(include_bytes!("../../stdlib/av1_tiles.amber").as_slice()),
+            "av1_transform" => Ok(include_bytes!("../../stdlib/av1_transform.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),
             "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),
             "avif_properties" => Ok(include_bytes!("../../stdlib/avif_properties.amber").as_slice()),

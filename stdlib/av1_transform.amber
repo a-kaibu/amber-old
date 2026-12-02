@@ -1,0 +1,122 @@
+module av1_transform layer stdlib;
+
+enum Size { Dimensions(Int, Int, Int), Invalid }
+enum Step { Selected(Size, av1_entropy.Decoder, String), Invalid }
+
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x4e\x00\x80\x00\x00\x00"
+  + "\x4e\x00\x80\x00\x00\x00"
+  + "\x5f\x00\x80\x00\x00\x00"
+  + "\x2f\xf0\x75\xdc\x80\x00\x00\x00"
+  + "\x2f\xf0\x75\xdc\x80\x00\x00\x00"
+  + "\x48\xf5\x78\x80\x80\x00\x00\x00"
+  + "\x32\xba\x3b\x4c\x80\x00\x00\x00"
+  + "\x32\xba\x3b\x4c\x80\x00\x00\x00"
+  + "\x5e\xee\x64\x02\x80\x00\x00\x00"
+  + "\x16\x96\x2c\xd3\x80\x00\x00\x00"
+  + "\x16\x96\x2c\xd3\x80\x00\x00\x00"
+  + "\x41\xa3\x58\xe7\x80\x00\x00\x00";
+}
+
+private fn block_id(width: Int, height: Int, index: Int) -> Int effects {}
+  decreases 22 - index;
+  requires 0 <= index && index <= 22;
+{
+  let pairs = "\x01\x01\x01\x02\x02\x01\x02\x02\x02\x04\x04\x02\x04\x04\x04\x08\x08\x04\x08\x08\x08\x10\x10\x08\x10\x10\x10\x20\x20\x10\x20\x20\x01\x04\x04\x01\x02\x08\x08\x02\x04\x10\x10\x04";
+  return if (index == 22) { -1 }
+  else { if (text.byte(pairs, 2 * index) == width && text.byte(pairs, 2 * index + 1) == height) { index }
+    else { block_id(width, height, index + 1) } };
+}
+
+fn block(width: Int, height: Int) -> Int effects {}
+  decreases 23;
+{
+  return block_id(width, height, 0);
+}
+
+fn size(id: Int) -> Size effects {}
+  decreases 0;
+{
+  let pairs = "\x01\x01\x02\x02\x04\x04\x08\x08\x10\x10\x01\x02\x02\x01\x02\x04\x04\x02\x04\x08\x08\x04\x08\x10\x10\x08\x01\x04\x04\x01\x02\x08\x08\x02\x04\x10\x10\x04";
+  return if (id < 0 || id >= 19) { Size.Invalid }
+  else { Size.Dimensions(id, text.byte(pairs, 2 * id), text.byte(pairs, 2 * id + 1)) };
+}
+
+fn maximum(index: Int) -> Size effects {}
+  decreases 1;
+{
+  let ids = "\x00\x05\x06\x01\x07\x08\x02\x09\x0a\x03\x0b\x0c\x04\x04\x04\x04\x0d\x0e\x0f\x10\x11\x12";
+  return if (index < 0 || index >= 22) { Size.Invalid } else { size(text.byte(ids, index)) };
+}
+
+private fn split(id: Int) -> Int effects {}
+  decreases 0;
+{
+  let smaller = "\x00\x00\x01\x02\x03\x00\x00\x01\x01\x02\x02\x03\x03\x05\x06\x07\x08\x09\x0a";
+  return if (id < 0 || id >= 19) { -1 } else { text.byte(smaller, id) };
+}
+
+private fn selected(id: Int, depth: Int, decoder: av1_entropy.Decoder, model: String) -> Step effects {}
+  decreases depth + 1;
+  requires depth >= 0;
+{
+  return if (depth == 0) { Step.Selected(size(id), decoder, model) }
+  else { selected(split(id), depth - 1, decoder, model) };
+}
+
+private fn decode(decoder: av1_entropy.Decoder, model: String, id: Int, first: Int, width: Int, update: Bool) -> Step effects {}
+  decreases 39;
+{
+  let end = first + width;
+  return if (first < 0 || width < 1 || end > text.length(model)) { Step.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(model, first, end), update)) {
+      Invalid => Step.Invalid,
+      Read(depth, next, tables) => if (depth < 0 || depth > 2) { Step.Invalid }
+      else { selected(id, depth, next, if (update) { text.slice(model, 0, first) + tables + text.slice(model, end, text.length(model)) } else { model }) },
+  } };
+}
+
+private fn choose(decoder: av1_entropy.Decoder, model: String, id: Int, depth: Int, context: Int, update: Bool) -> Step effects {}
+  decreases 40;
+{
+  return if (depth < 1 || depth > 4) { Step.Invalid }
+  else { if (depth == 1) { decode(decoder, model, id, 6 * context, 6, update) }
+    else { decode(decoder, model, id, 18 + 24 * (depth - 2) + 8 * context, 8, update) } };
+}
+
+fn read(decoder: av1_entropy.Decoder, model: String, index: Int, above: Int, left: Int, mode: Int, lossless: Bool, update: Bool) -> Step effects {}
+  decreases 41;
+{
+  let depths = "\x00\x01\x01\x01\x02\x02\x02\x03\x03\x03\x04\x04\x04\x04\x04\x04\x02\x02\x03\x03\x04\x04";
+  return if (index < 0 || index >= 22 || text.length(model) != 90 || above < 0 || left < 0 || mode < 0 || mode > 2) { Step.Invalid }
+  else { if (lossless || mode == 0 || index == 0) { selected(0, 0, decoder, model) }
+    else { match (maximum(index)) {
+        Invalid => Step.Invalid,
+        Dimensions(id, width, height) => if (mode == 1) { selected(id, 0, decoder, model) }
+        else { choose(decoder, model, id, text.byte(depths, index),
+            (if (above >= width) { 1 } else { 0 }) + (if (left >= height) { 1 } else { 0 }), update) },
+  } } };
+}
+
+fn chroma_block(index: Int, x: Bool, y: Bool) -> Int effects {}
+  decreases 0;
+{
+  let subsampled = "\x00\x00\x00\x00\x01\x00\x16\x00\x02\x16\x00\x00\x03\x02\x01\x00\x04\x03\x16\x01\x05\x16\x03\x02\x06\x05\x04\x03\x07\x06\x16\x04\x08\x16\x06\x05\x09\x08\x07\x06\x0a\x09\x16\x07\x0b\x16\x09\x08\x0c\x0b\x0a\x09\x0d\x0c\x16\x0a\x0e\x16\x0c\x0b\x0f\x0e\x0d\x0c\x10\x01\x16\x01\x11\x16\x02\x02\x12\x04\x16\x10\x13\x16\x05\x11\x14\x07\x16\x12\x15\x16\x08\x13";
+  return if (index < 0 || index >= 22) { -1 }
+  else { text.byte(subsampled, 4 * index + (if (x) { 2 } else { 0 }) + (if (y) { 1 } else { 0 })) };
+}
+
+fn chroma_size(index: Int, x: Bool, y: Bool, lossless: Bool) -> Size effects {}
+  decreases 2;
+{
+  let sub = chroma_block(index, x, y);
+  return if (sub < 0 || sub >= 22) { Size.Invalid }
+  else { if (lossless) { size(0) }
+    else { match (maximum(sub)) {
+        Invalid => Size.Invalid,
+        Dimensions(id, width, height) => if (width < 16 && height < 16) { Size.Dimensions(id, width, height) }
+        else { size(if (width == 4) { 9 } else { if (height == 4) { 10 } else { 3 } }) },
+  } } };
+}

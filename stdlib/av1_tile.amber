@@ -150,3 +150,36 @@ fn predict_first(data: String, picture: av1_picture.Picture, decoder: av1_entrop
     },
   };
 }
+
+private fn first_transform(mode: av1_intra.ResultMode, header: av1_frame.Complete, index: Int) -> av1_transform.Step effects {}
+  decreases 42;
+{
+  return match (mode) {
+    Invalid => av1_transform.Step.Invalid,
+    Unsupported => av1_transform.Step.Invalid,
+    Mode(skip, cdef_index, prediction, decoder, model) => match (header) {
+      Key(quantized, loop, cdef, restoration, tx, grain, position) => match (quantized) {
+        Key(prefix, quant, segments, all_lossless) => match (segments) {
+          Coding(map, block, flags, lossless, end) => match (map) {
+            Features(data, last, pre_skip) => av1_transform.Step.Invalid,
+            Disabled => match (prefix) {
+              Key(size, coding, layout, start) => match (coding) {
+                Tools(id, hint, disable, end_update, screen, intrabc) => match (tx) {
+                  Mode(tx_mode, reduced) => av1_transform.read(decoder, av1_transform.defaults(), index, 0, 0, tx_mode, lossless, !disable),
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+fn transform_first(picture: av1_picture.Picture, mode: av1_intra.ResultMode, width: Int, height: Int) -> av1_transform.Step effects {}
+  decreases 43;
+{
+  return match (picture) {
+    Key(header, count, directory) => first_transform(mode, header, av1_transform.block(width, height)),
+  };
+}
