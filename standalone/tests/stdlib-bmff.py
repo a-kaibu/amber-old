@@ -2966,7 +2966,7 @@ def local_warp_tests(command):
     assert actual == expected and actual["tag"] == "Samples"
 
 
-def inter_tile_fixture(command, stem, w, h, partitions):
+def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=()):
     stream = (fixtures / (stem + ".obu")).read_bytes()
     raw = zlib.decompress((fixtures / (stem + ".z")).read_bytes())
     ysize = w * h
@@ -2983,6 +2983,7 @@ def inter_tile_fixture(command, stem, w, h, partitions):
     position = 0
     slots = [0] * 8
     observed = []
+    mixed = []
     while position < len(stream):
         obu = position
         kind, _, _, start, position, _ = request(command, "obu", stream, position)["values"]
@@ -3024,8 +3025,18 @@ def inter_tile_fixture(command, stem, w, h, partitions):
             picture_args = (sequence, picture, ordinal, {"bytes": hints.hex()}, refs, model_qindex)
             result = request(command, "inter_tile", stream, *picture_args, limit)
             assert result["tag"] == "Pixels", (stem, order, ordinal, result)
-            pixels, _, _, blocks = result["values"]
+            pixels, _, models, blocks = result["values"]
             sizes.append(blocks)
+            if mixed_orders:
+                assert primary == 7 and not frame_tools["values"][0] and blocks <= 32
+                # Four size-group intra luma CDFs end in observation counters.
+                # Each intra leaf reads one of these symbols, including skipped leaves.
+                modes = binary(models["values"][-1]["values"][0])
+                assert len(modes) == 2216
+                intra = sum(int.from_bytes(modes[i:i + 2], "big") for i in range(2130, 2216, 28))
+                assert intra <= blocks
+                if 0 < intra < blocks:
+                    mixed.append(order)
             for channel, (got, expected) in enumerate(zip(pixels["values"], frames[order])):
                 sub = channel > 0
                 stride_bytes = 2 * ((w + sub) >> sub)
@@ -3038,6 +3049,7 @@ def inter_tile_fixture(command, stem, w, h, partitions):
             assert request(command, "inter_tile", stream, sequence, picture, count, {"bytes": hints.hex()}, refs, model_qindex, ysize) == variant("Failed", "Invalid")
         observed.append((order, tuple(sizes)))
     assert observed == list(enumerate(partitions, 1)), observed
+    assert mixed == list(mixed_orders), mixed
 
 
 def inter_tile_tests(command):
@@ -3048,6 +3060,12 @@ def inter_tile_tests(command):
     inter_tile_fixture(command, "av1-video-inter-adaptive-tile", 128, 64, ((48,), (47,), (85,), (60,)))
     inter_tile_fixture(command, "av1-video-inter-superblock-rows", 128, 128, ((4,),) * 4)
     inter_tile_fixture(command, "av1-video-inter-tile-grid", 128, 128, ((1, 1, 1, 1),) * 4)
+    # Mixed prediction with frozen CDFs, then with per-tile adaptation enabled.
+    inter_tile_fixture(command, "av1-video-mixed-intra", 128, 64, ((2,),) * 4)
+    inter_tile_fixture(command, "av1-video-mixed-intra-adaptive", 128, 64, ((18,), (13,), (18,), (15,)),
+                       mixed_orders=(1, 2, 3, 4))
+    # A padded tile must return only visible luma and chroma samples.
+    inter_tile_fixture(command, "av1-video-inter-odd", 119, 61, ((23,), (27,), (22,), (29,)))
 
 
 def inter_prediction_tests(command):
@@ -4180,7 +4198,7 @@ fn warp_samples(data: String, width: Int, height: Int, block: av1_warp.Block, mo
 
 fn inter_tile(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, ordinal: Int, hints: String,
   refs: av1_inter_tile.References, qindex: Int, limit: Int) -> av1_inter_tile.ResultTile effects {}
-  decreases 4 * limit + 655374 + 8 * text.length(data);
+  decreases 64 * limit + 655374 + 8 * text.length(data);
   requires limit >= 0;
 {
   return av1_inter_tile.read(data, sequence, picture, ordinal, hints, av1_mv_spatial.Temporal.Disabled, refs, av1_inter_tile.defaults(qindex), limit);

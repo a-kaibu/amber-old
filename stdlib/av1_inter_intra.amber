@@ -1,0 +1,99 @@
+module av1_inter_intra layer stdlib;
+
+enum Format { Picture(Int, Bool, Bool, Bool, Bool, Bool, Bool) }
+enum Parameters { Coding(av1_quant.Parameters, Int, Bool, Bool, Bool) }
+enum Block { Region(Int, Int, Int, Int, Bool) }
+enum Step { Rebuilt(av1_color_block.Cursor, String, String, Int, Int, Int, Int), Invalid, Unsupported }
+
+private fn render(input: av1_color_block.Cursor, block: Block, format: Format, config: Parameters, mode: av1_color_block.Coding,
+  tx: Int, selected: av1_entropy.Decoder) -> av1_color_block.Cursor effects {}
+  decreases 4483;
+{
+  return match (input) {
+    Invalid => av1_color_block.Cursor.Invalid,
+    Ready(decoder, coefficients, surfaces) => match (block) {
+      Region(x, y, w, h, skip) => match (format) {
+        Picture(depth, mono, sx, sy, edge_filter, filter_intra, screen) => match (config) {
+          Coding(quant, tx_mode, reduced, lossless, update) => match (quant) {
+            Values(qindex, deltas, matrix) => if (lossless) {
+              av1_color_block.read(av1_color_block.Cursor.Ready(selected, coefficients, surfaces), x, y, w, h, mode,
+                av1_color_block.Tools.Settings(depth, mono, sx, sy, edge_filter, update))
+            } else {
+              av1_color_block.read_quantized(av1_color_block.Cursor.Ready(selected, coefficients, surfaces), x, y, w, h, mode,
+                av1_color_block.Tools.Settings(depth, mono, sx, sy, edge_filter, update), tx, qindex, quant, reduced)
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn selected(step: av1_transform.Step, input: av1_color_block.Cursor, block: Block, format: Format, config: Parameters,
+  mode: av1_color_block.Coding, modes: String, y_mode: Int, uv_mode: Int) -> Step effects {}
+  decreases 4484;
+{
+  return match (step) {
+    Invalid => Step.Invalid,
+    Selected(size, decoder, depth_bank) => match (size) {
+      Invalid => Step.Invalid,
+      Dimensions(tx, tw, th) => Step.Rebuilt(render(input, block, format, config, mode, tx, decoder),
+        modes, depth_bank, tw, th, y_mode, uv_mode),
+    },
+  };
+}
+
+private fn coded(parsed: av1_intra.ResultMode, input: av1_color_block.Cursor, block: Block, format: Format, config: Parameters,
+  neighbors: av1_inter_tile_edges.Intra, depth_bank: String) -> Step effects {}
+  decreases 4485;
+{
+  return match (parsed) {
+    Invalid => Step.Invalid,
+    Unsupported => Step.Unsupported,
+    Mode(skip, cdef, prediction, decoder, modes) => match (prediction) {
+      Planes(y_mode, dy, uv_mode, du, alpha_u, alpha_v, filter) => match (neighbors) {
+        Invalid => Step.Invalid,
+        Context(above, left, smooth_y, smooth_uv) => match (block) {
+          Region(x, y, w, h, skipped) => match (config) {
+            Coding(quant, tx_mode, reduced, lossless, update) =>
+            selected(av1_transform.read(decoder, depth_bank, av1_transform.block(w, h), above, left, tx_mode, lossless, update),
+              input, block, format, config,
+              av1_color_block.Coding.Mode(y_mode, dy, uv_mode, du, alpha_u, alpha_v, filter, skip, smooth_y, smooth_uv),
+              modes, y_mode, uv_mode),
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn shape(uv: av1_chroma_layout.Block, w: Int, h: Int, lossless: Bool) -> av1_intra.Block effects {}
+  decreases 0;
+{
+  return match (uv) {
+    Invalid => av1_intra.Block.Shape(0, 0, false, false),
+    None => av1_intra.Block.Shape(w, h, false, false),
+    Region(x, y, cw, ch) => av1_intra.Block.Shape(w, h, true, if (lossless) { cw == 1 && ch == 1 } else { w <= 8 && h <= 8 }),
+  };
+}
+
+// Input is positioned after the inter/intra flag. Intra prediction reads
+// the same marked pixel planes that contain previously decoded inter blocks.
+fn decode(input: av1_color_block.Cursor, block: Block, format: Format, config: Parameters, neighbors: av1_inter_tile_edges.Intra,
+  mode_bank: String, depth_bank: String, uv: av1_chroma_layout.Block) -> Step effects {}
+  decreases 4486;
+{
+  return match (input) {
+    Invalid => Step.Invalid,
+    Ready(decoder, coefficients, surfaces) => match (block) {
+      Region(x, y, w, h, skip) => match (format) {
+        Picture(depth, mono, sx, sy, edge_filter, filter_intra, screen) => match (config) {
+          Coding(quant, tx_mode, reduced, lossless, update) =>
+          coded(av1_intra.read_inter(decoder, mode_bank, shape(uv, w, h, lossless), skip, 0,
+              av1_intra.Tools.Settings(screen, filter_intra, -1), update),
+            input, block, format, config, neighbors, depth_bank),
+        },
+      },
+    },
+  };
+}

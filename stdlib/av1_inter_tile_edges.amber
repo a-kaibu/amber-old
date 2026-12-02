@@ -1,9 +1,11 @@
 module av1_inter_tile_edges layer stdlib;
 
-enum State { Strips(String, String, String, String), Invalid }
+enum State { Strips(String, String, String, String, String, String), Invalid }
 enum Header { Context(Int, Int, Int, av1_inter_tail.Edges), Invalid }
+enum Intra { Context(Int, Int, Bool, Bool), Invalid }
 enum Block { Shape(Int, Int, Int, Int) }
 enum Entry { Seen(Bool, Bool, Bool, av1_inter_tail.Neighbor), Missing }
+enum Sizes { Grid(String), Uniform(Int, Int) }
 
 private fn product(w: Int, h: Int) -> Int effects {}
   decreases 0;
@@ -23,7 +25,8 @@ fn open(cols: Int, rows: Int) -> State effects {}
   decreases 16385;
 {
   return if (cols < 1 || cols > 16384 || rows < 1 || rows > 16384) { State.Invalid }
-  else { State.Strips(repeat(cols, "\x00\x00\x00\x00\x00\x00\x00"), repeat(rows, "\x00\x00\x00\x00\x00\x00\x00"), repeat(cols, "\x10"), repeat(rows, "\x10")) };
+  else { State.Strips(repeat(cols, "\x00\x00\x00\x00\x00\x00\x00"), repeat(rows, "\x00\x00\x00\x00\x00\x00\x00"),
+      repeat(cols, "\x10"), repeat(rows, "\x10"), repeat(cols, "\x00"), repeat(rows, "\x00")) };
 }
 
 private fn read(data: String, index: Int) -> Entry effects {}
@@ -67,7 +70,7 @@ fn header(working: State, col: Int, row: Int) -> Header effects {}
 {
   return match (working) {
     Invalid => Header.Invalid,
-    Strips(above, left, tx_above, tx_left) => combine(if (row > 0) { read(above, col) } else { Entry.Missing },
+    Strips(above, left, tx_above, tx_left, uv_above, uv_left) => combine(if (row > 0) { read(above, col) } else { Entry.Missing },
       if (col > 0) { read(left, row) } else { Entry.Missing }),
   };
 }
@@ -92,9 +95,43 @@ fn transforms(working: State, block: Block, update: Bool) -> av1_inter_tx.Window
 {
   return match (working) {
     Invalid => av1_inter_tx.Window.Block(0, 0, 0, 0, "", "", update),
-    Strips(above, left, tx_above, tx_left) => match (block) {
+    Strips(above, left, tx_above, tx_left, uv_above, uv_left) => match (block) {
       Shape(x, y, w, h) => av1_inter_tx.Window.Block(w, h, minimum(w, text.length(tx_above) - x), minimum(h, text.length(tx_left) - y),
         window_edge(tx_above, x, w, y > 0), window_edge(tx_left, y, h, x > 0), update),
+    },
+  };
+}
+
+private fn size_for_intra(neighbor: av1_mv_neighbor.Neighbor, across: Bool, edge: String, pos: Int, available: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (!available) { 0 } else { match (neighbor) {
+      Missing => 0,
+      Intra(w, h) => text.byte(edge, pos),
+      Inter(first, second, mode, w, h, vectors) => if (across) { w } else { h },
+  } };
+}
+
+private fn uv_smooth(uv: av1_chroma_layout.Block, above: String, left: String) -> Bool effects {}
+  decreases 0;
+{
+  return match (uv) {
+    None => false,
+    Invalid => false,
+    Region(col, row, w, h) => (row > 0 && text.byte(above, col) == 1) || (col > 0 && text.byte(left, row) == 1),
+  };
+}
+
+fn intra(working: State, block: Block, uv: av1_chroma_layout.Block, above: av1_mv_neighbor.Neighbor, left: av1_mv_neighbor.Neighbor)
+-> Intra effects {}
+  decreases 1;
+{
+  return match (working) {
+    Invalid => Intra.Invalid,
+    Strips(top, side, tx_above, tx_left, uv_above, uv_left) => match (block) {
+      Shape(x, y, w, h) => Intra.Context(size_for_intra(above, true, tx_above, x, y > 0), size_for_intra(left, false, tx_left, y, x > 0),
+        (y > 0 && text.byte(top, 7 * x) / 16 % 2 == 1) || (x > 0 && text.byte(side, 7 * y) / 16 % 2 == 1),
+        uv_smooth(uv, uv_above, uv_left)),
     },
   };
 }
@@ -107,10 +144,10 @@ private fn write(data: String, pos: Int, source: String) -> String effects {}
   else { text.slice(data, 0, pos) + source + text.slice(data, end, text.length(data)) };
 }
 
-private fn code(neighbor: av1_inter_tail.Neighbor, skip_mode: Bool, skip: Bool) -> String effects {}
+private fn code(neighbor: av1_inter_tail.Neighbor, skip_mode: Bool, skip: Bool, smooth: Bool) -> String effects {}
   decreases 0;
 {
-  let flags = 1 + (if (skip_mode) { 4 } else { 0 }) + (if (skip) { 8 } else { 0 });
+  let flags = 1 + (if (skip_mode) { 4 } else { 0 }) + (if (skip) { 8 } else { 0 }) + (if (smooth) { 16 } else { 0 });
   return match (neighbor) {
     Missing => bytes.from_byte((flags + 2) % 256) + "\x00\x00\x00\x00\x00\x00",
     Inter(first, second, vertical, horizontal, group, index) => bytes.from_byte(flags % 256) + bytes.from_byte(first % 256)
@@ -136,35 +173,81 @@ private fn sizes(grid: String, pos: Int, step: Int, left: Int, across: Bool) -> 
   else { tx_size(text.byte(grid, pos), across) + sizes(grid, pos + step, step, left - 1, across) };
 }
 
-private fn save(above: String, side: String, tx_above: String, tx_side: String) -> State effects {}
+private fn border(layout: Sizes, pos: Int, step: Int, count: Int, across: Bool) -> String effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  return match (layout) {
+    Grid(grid) => sizes(grid, pos, step, count, across),
+    Uniform(w, h) => repeat(count, bytes.from_byte((if (across) { w } else { h }) % 256)),
+  };
+}
+
+private fn save(above: String, side: String, tx_above: String, tx_side: String, uv_above: String, uv_left: String) -> State effects {}
   decreases 0;
 {
   return if (text.length(above) == 0 || text.length(side) == 0 || text.length(tx_above) == 0 || text.length(tx_side) == 0) { State.Invalid }
-  else { State.Strips(above, side, tx_above, tx_side) };
+  else { State.Strips(above, side, tx_above, tx_side, uv_above, uv_left) };
 }
 
-private fn update(working: State, block: Block, grid: String, entry: String, cw: Int, ch: Int) -> State effects {}
-  decreases 34;
+private fn update(working: State, block: Block, layout: Sizes, entry: String, cw: Int, ch: Int) -> State effects {}
+  decreases 35;
 {
   return if (cw < 1 || ch < 1 || cw > 32 || ch > 32) { State.Invalid }
   else { match (working) {
       Invalid => State.Invalid,
-      Strips(above, side, tx_above, tx_side) => match (block) {
+      Strips(above, side, tx_above, tx_side, uv_above, uv_left) => match (block) {
         Shape(x, y, w, h) => save(write(above, 7 * x, repeat(cw, entry)), write(side, 7 * y, repeat(ch, entry)),
-          write(tx_above, x, sizes(grid, product(w, ch - 1), 1, cw, true)), write(tx_side, y, sizes(grid, cw - 1, w, ch, false))),
+          write(tx_above, x, border(layout, product(w, ch - 1), 1, cw, true)), write(tx_side, y, border(layout, cw - 1, w, ch, false)),
+          uv_above, uv_left),
       },
   } };
 }
 
 fn record(working: State, block: Block, grid: String, neighbor: av1_inter_tail.Neighbor, skip_mode: Bool, skip: Bool) -> State effects {}
-  decreases 35;
+  decreases 36;
 {
   return match (working) {
     Invalid => State.Invalid,
-    Strips(above, side, tx_above, tx_side) => match (block) {
+    Strips(above, side, tx_above, tx_side, uv_above, uv_left) => match (block) {
       Shape(x, y, w, h) => if (x < 0 || y < 0 || w < 1 || w > 32 || h < 1 || h > 32 || text.length(grid) != product(w, h)) { State.Invalid }
-      else { update(working, block, grid, code(neighbor, skip_mode, skip), minimum(w, text.length(tx_above) - x),
+      else { update(working, block, Sizes.Grid(grid), code(neighbor, skip_mode, skip, false), minimum(w, text.length(tx_above) - x),
           minimum(h, text.length(tx_side) - y)) },
+    },
+  };
+}
+
+fn record_intra(working: State, block: Block, tw: Int, th: Int, y_mode: Int, skip: Bool) -> State effects {}
+  decreases 36;
+{
+  return match (working) {
+    Invalid => State.Invalid,
+    Strips(above, side, tx_above, tx_left, uv_above, uv_left) => match (block) {
+      Shape(x, y, w, h) => if (x < 0 || y < 0 || w < 1 || w > 32 || h < 1 || h > 32 || tw < 1 || tw > 16 || th < 1 || th > 16) { State.Invalid }
+      else { update(working, block, Sizes.Uniform(tw, th), code(av1_inter_tail.Neighbor.Missing, false, skip, 9 <= y_mode && y_mode <= 11),
+          minimum(w, text.length(tx_above) - x), minimum(h, text.length(tx_left) - y)) },
+    },
+  };
+}
+
+private fn write_uv(data: String, pos: Int, extent: Int, mode: Int) -> String effects {}
+  decreases 33;
+{
+  let count = minimum(extent, text.length(data) - pos);
+  return if (pos < 0 || count < 1 || count > 32) { "" }
+  else { write(data, pos, repeat(count, if (mode >= 9 && mode <= 11) { "\x01" } else { "\x00" })) };
+}
+
+fn record_uv(working: State, uv: av1_chroma_layout.Block, mode: Int) -> State effects {}
+  decreases 34;
+{
+  return match (uv) {
+    Invalid => State.Invalid,
+    None => working,
+    Region(x, y, w, h) => match (working) {
+      Invalid => State.Invalid,
+      Strips(above, left, tx_above, tx_left, uv_above, uv_left) => State.Strips(above, left, tx_above, tx_left,
+        write_uv(uv_above, x, w, mode), write_uv(uv_left, y, h, mode)),
     },
   };
 }

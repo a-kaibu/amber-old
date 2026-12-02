@@ -155,11 +155,11 @@ private fn chroma(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, l
   };
 }
 
-private fn luma(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, shape: Shape, context: Int, allow_cfl: Bool, update: Bool) -> ResultMode effects {}
+private fn luma(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, shape: Shape, row: Int, allow_cfl: Bool, update: Bool) -> ResultMode effects {}
   decreases 45;
 {
   return match (shape) {
-    Flags(large, palette, filter, chroma, index, pctx, area) => match (symbol(decoder, model, 18 + 28 * context, 28, update)) {
+    Flags(large, palette, filter, chroma, index, pctx, area) => match (symbol(decoder, model, row, 28, update)) {
       Invalid => ResultMode.Invalid,
       Value(y, next, tables) => match (angle(next, tables, y, large, update)) {
         Invalid => ResultMode.Invalid,
@@ -173,10 +173,10 @@ private fn cdef(decoder: av1_entropy.Decoder, model: String, skip: Int, bits: In
   allow_cfl: Bool, update: Bool) -> ResultMode effects {}
   decreases 73;
 {
-  return if (skip == 1 || bits < 0) { luma(decoder, model, Prefix.Fields(skip == 1, -1), shape, context, allow_cfl, update) }
+  return if (skip == 1 || bits < 0) { luma(decoder, model, Prefix.Fields(skip == 1, -1), shape, 18 + 28 * context, allow_cfl, update) }
   else { match (av1_entropy.literal(decoder, bits)) {
       Invalid => ResultMode.Invalid,
-      Read(index, next) => luma(next, model, Prefix.Fields(false, index), shape, context, allow_cfl, update),
+      Read(index, next) => luma(next, model, Prefix.Fields(false, index), shape, 18 + 28 * context, allow_cfl, update),
   } };
 }
 
@@ -233,4 +233,39 @@ private fn start(decoder: av1_entropy.Decoder, model: String, w: Int, h: Int, ch
       Settings(screen, filter, bits) => decode(decoder, model, Shape.Flags(large, large && w <= 16 && h <= 16 && screen,
           filter && w <= 8 && h <= 8, chroma, index, palette_context, log_size(w) + log_size(h) - 2), skip, y_context, bits, allow_cfl, update),
   } };
+}
+
+fn inter_defaults() -> String effects {}
+  decreases 2;
+{
+  return defaults()
+  + "\x59\x11\x5b\xc1\x5e\xe5\x60\xb4\x64\x01\x66\x0b\x67\xee\x6b\x1a\x6d\x29\x72\x2c\x73\xf5\x76\x8d\x80\x00\x00\x00"
+  + "\x48\xf1\x4d\x85\x58\x67\x5b\x16\x5d\x8e\x60\x49\x63\xb7\x6a\xe4\x6d\xf8\x74\x05\x75\x20\x78\x84\x80\x00\x00\x00"
+  + "\x4d\x3a\x51\xf3\x5b\x64\x5d\x83\x5e\xb1\x60\x4e\x62\x30\x69\xc1\x6c\xb6\x72\xb0\x74\x22\x77\xc3\x80\x00\x00\x00"
+  + "\x4e\xbb\x53\x35\x59\x36\x5a\x8a\x5a\xdd\x5b\xed\x5c\x97\x60\xe4\x63\x08\x67\xcf\x69\x88\x6d\x91\x80\x00\x00\x00";
+}
+
+private fn enter_inter(decoder: av1_entropy.Decoder, model: String, width: Int, height: Int, chroma: Bool, allow_cfl: Bool,
+  skip: Bool, palette_context: Int, tools: Tools, size_id: Int, update: Bool) -> ResultMode effects {}
+  decreases 46;
+{
+  let size_groups = "\x00\x00\x00\x01\x01\x01\x02\x02\x02\x03\x03\x03\x03\x03\x03\x03\x00\x00\x01\x01\x02\x02";
+  let large = size_id >= 3;
+  return if (size_id < 0 || size_id >= 22) { ResultMode.Invalid }
+  else { match (tools) {
+      Settings(screen, filter, bits) => luma(decoder, model, Prefix.Fields(skip, -1), Shape.Flags(large,
+          large && width <= 16 && height <= 16 && screen, filter && width <= 8 && height <= 8,
+          chroma, size_id, palette_context, log_size(width) + log_size(height) - 2),
+        2104 + 28 * text.byte(size_groups, size_id), allow_cfl, update),
+  } };
+}
+
+fn read_inter(decoder: av1_entropy.Decoder, model: String, block: Block, skip: Bool, palette_context: Int, tools: Tools, update: Bool)
+-> ResultMode effects {}
+  decreases 47;
+{
+  return match (block) {
+    Shape(w, h, chroma, allow_cfl) => if (palette_context < 0 || palette_context > 2 || text.length(model) != 2216) { ResultMode.Invalid }
+    else { enter_inter(decoder, model, w, h, chroma, allow_cfl, skip, palette_context, tools, geometry(w, h, 0), update) },
+  };
 }
