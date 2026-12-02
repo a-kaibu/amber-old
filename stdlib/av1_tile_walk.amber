@@ -1,0 +1,98 @@
+module av1_tile_walk layer stdlib;
+
+enum Bounds { Region(Int, Int, Int, Int), Invalid }
+enum Cursor { Pending(Int, Int, Int, Int, Int, Bool, av1_partition_context.Context, av1_blocks.Cursor), Invalid }
+enum Step { Leaf(Int, Int, Int, Int, av1_entropy.Decoder, Cursor), End(String), Invalid }
+
+private fn tile_count(cols: Int, rows: Int) -> Int effects {}
+  decreases 0;
+{
+  return cols * rows;
+}
+
+private fn region(xs: String, ys: String, x: Int, y: Int) -> Bounds effects {}
+  decreases 1;
+{
+  return if (x < 0 || y < 0 || 2 * x + 4 > text.length(xs) || 2 * y + 4 > text.length(ys)) { Bounds.Invalid }
+  else { Bounds.Region(byteorder.decode_u16_be_at(xs, 2 * x), byteorder.decode_u16_be_at(ys, 2 * y),
+      byteorder.decode_u16_be_at(xs, 2 * x + 2), byteorder.decode_u16_be_at(ys, 2 * y + 2)) };
+}
+
+fn bounds(layout: av1_tiles.Layout, ordinal: Int) -> Bounds effects {}
+  decreases 2;
+{
+  return match (layout) {
+    Grid(cols, rows, cb, rb, xs, ys, context, size, uniform) => if (cols < 1 || rows < 1 || ordinal < 0 || ordinal >= tile_count(cols, rows)) { Bounds.Invalid }
+    else { region(xs, ys, ordinal % cols, ordinal / cols) },
+  };
+}
+
+private fn begin(cols: Int, rows: Int, sb: Int, col: Int, row: Int, update: Bool, context: av1_partition_context.Context) -> Cursor effects {}
+  decreases 35;
+{
+  return Cursor.Pending(cols, rows, sb, col, row, update, context, av1_partition_context.cursor(context, sb, col, row, rows, update));
+}
+
+private fn initial(context: av1_partition_context.Context, cols: Int, rows: Int, sb: Int, model: String, update: Bool) -> Cursor effects {}
+  decreases 36;
+{
+  return match (context) {
+    Invalid => Cursor.Invalid,
+    Edges(above, left, old) => begin(cols, rows, sb, 0, 0, update, av1_partition_context.Context.Edges(above, left, model)),
+  };
+}
+
+fn open(cols: Int, rows: Int, sb: Int, model: String, update: Bool) -> Cursor effects {}
+  decreases 16386;
+{
+  return if ((sb != 16 && sb != 32) || rows < 1 || rows > 16384 || text.length(model) != 376) { Cursor.Invalid }
+  else { initial(av1_partition_context.defaults(cols), cols, rows, sb, model, update) };
+}
+
+private fn leaf(step: av1_blocks.Step, cols: Int, rows: Int, sb: Int, col: Int, row: Int, update: Bool,
+  context: av1_partition_context.Context) -> Step effects {}
+  decreases 0;
+{
+  return match (step) {
+    Invalid => Step.Invalid,
+    End(above, side, model) => Step.Invalid,
+    Block(x, y, w, h, decoder, next) => Step.Leaf(col + x, row + y, w, h, decoder,
+      Cursor.Pending(cols, rows, sb, col, row, update, context, next)),
+  };
+}
+
+private fn advance(decoder: av1_entropy.Decoder, cols: Int, rows: Int, sb: Int, col: Int, row: Int, update: Bool,
+  context: av1_partition_context.Context) -> Step effects {}
+  decreases 166;
+{
+  return match (begin(cols, rows, sb, col, row, update, context)) {
+    Invalid => Step.Invalid,
+    Pending(w, h, size, x, y, adapt, edges, queue) => leaf(av1_blocks.next(queue, decoder), w, h, size, x, y, adapt, edges),
+  };
+}
+
+private fn step(decoded: av1_blocks.Step, decoder: av1_entropy.Decoder, cols: Int, rows: Int, sb: Int, col: Int, row: Int,
+  update: Bool, context: av1_partition_context.Context) -> Step effects {}
+  decreases 167;
+{
+  let wrap = col + sb >= cols;
+  let next_row = if (wrap) { row + sb } else { row };
+  return match (decoded) {
+    Invalid => Step.Invalid,
+    Block(x, y, w, h, next, queue) => leaf(decoded, cols, rows, sb, col, row, update, context),
+    End(above, side, model) => if (next_row >= rows) { Step.End(model) }
+    else { advance(decoder, cols, rows, sb, if (wrap) { 0 } else { col + sb }, next_row, update,
+        av1_partition_context.update(context, sb, col, above, side, model)) },
+  };
+}
+
+// Feed each leaf's completed entropy decoder into the next call.
+fn next(cursor: Cursor, decoder: av1_entropy.Decoder) -> Step effects {}
+  decreases 168;
+{
+  return match (cursor) {
+    Invalid => Step.Invalid,
+    Pending(cols, rows, sb, col, row, update, context, queue) =>
+    step(av1_blocks.next(queue, decoder), decoder, cols, rows, sb, col, row, update, context),
+  };
+}

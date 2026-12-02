@@ -1,0 +1,170 @@
+module av1_inter_tile_edges layer stdlib;
+
+enum State { Strips(String, String, String, String), Invalid }
+enum Header { Context(Int, Int, Int, av1_inter_tail.Edges), Invalid }
+enum Block { Shape(Int, Int, Int, Int) }
+enum Entry { Seen(Bool, Bool, Bool, av1_inter_tail.Neighbor), Missing }
+
+private fn product(w: Int, h: Int) -> Int effects {}
+  decreases 0;
+{
+  return w * h;
+}
+
+private fn repeat(count: Int, value: String) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { value }
+    else { repeat(count / 2, value) + repeat(count - count / 2, value) } };
+}
+
+fn open(cols: Int, rows: Int) -> State effects {}
+  decreases 16385;
+{
+  return if (cols < 1 || cols > 16384 || rows < 1 || rows > 16384) { State.Invalid }
+  else { State.Strips(repeat(cols, "\x00\x00\x00\x00\x00\x00\x00"), repeat(rows, "\x00\x00\x00\x00\x00\x00\x00"), repeat(cols, "\x10"), repeat(rows, "\x10")) };
+}
+
+private fn read(data: String, index: Int) -> Entry effects {}
+  decreases 0;
+{
+  let pos = 7 * index;
+  let kind = text.byte(data, pos);
+  return if (pos < 0 || pos + 7 > text.length(data) || kind == 0) { Entry.Missing }
+  else { Entry.Seen(kind / 2 % 2 == 1, kind / 4 % 2 == 1, kind / 8 % 2 == 1,
+      if (kind / 2 % 2 == 1) { av1_inter_tail.Neighbor.Missing }
+      else { av1_inter_tail.Neighbor.Inter(text.byte(data, pos + 1), text.byte(data, pos + 2), text.byte(data, pos + 3),
+          text.byte(data, pos + 4), text.byte(data, pos + 5), text.byte(data, pos + 6)) }) };
+}
+
+private fn sum_flags(a: Bool, b: Bool) -> Int effects {}
+  decreases 0;
+{
+  return (if (a) { 1 } else { 0 }) + (if (b) { 1 } else { 0 });
+}
+
+private fn combine(above: Entry, left: Entry) -> Header effects {}
+  decreases 1;
+{
+  return match (above) {
+    Missing => match (left) {
+      Missing => Header.Context(0, 0, 0, av1_inter_tail.Edges.Around(av1_inter_tail.Neighbor.Missing, av1_inter_tail.Neighbor.Missing)),
+      Seen(intra, skip_mode, skip, side) => Header.Context(sum_flags(skip_mode, false), sum_flags(skip, false), if (intra) { 2 } else { 0 },
+        av1_inter_tail.Edges.Around(av1_inter_tail.Neighbor.Missing, side)),
+    },
+    Seen(intra, skip_mode, skip, top) => match (left) {
+      Missing => Header.Context(sum_flags(skip_mode, false), sum_flags(skip, false), if (intra) { 2 } else { 0 },
+        av1_inter_tail.Edges.Around(top, av1_inter_tail.Neighbor.Missing)),
+      Seen(other_intra, other_mode, other_skip, side) => Header.Context(sum_flags(skip_mode, other_mode), sum_flags(skip, other_skip),
+        if (intra && other_intra) { 3 } else { if (intra || other_intra) { 1 } else { 0 } }, av1_inter_tail.Edges.Around(top, side)),
+    },
+  };
+}
+
+fn header(working: State, col: Int, row: Int) -> Header effects {}
+  decreases 2;
+{
+  return match (working) {
+    Invalid => Header.Invalid,
+    Strips(above, left, tx_above, tx_left) => combine(if (row > 0) { read(above, col) } else { Entry.Missing },
+      if (col > 0) { read(left, row) } else { Entry.Missing }),
+  };
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+  ensures result == (if (a < b) { a } else { b });
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn window_edge(edge: String, start: Int, count: Int, neighbor: Bool) -> String effects {}
+  decreases 33;
+{
+  let copied = if (neighbor) { minimum(count, text.length(edge) - start) } else { 0 };
+  return if (start < 0 || copied < 0 || count < 1 || count > 32 || copied > count || start > text.length(edge)) { "" }
+  else { text.slice(edge, start, start + copied) + repeat(count - copied, "\x10") };
+}
+
+fn transforms(working: State, block: Block, update: Bool) -> av1_inter_tx.Window effects {}
+  decreases 34;
+{
+  return match (working) {
+    Invalid => av1_inter_tx.Window.Block(0, 0, 0, 0, "", "", update),
+    Strips(above, left, tx_above, tx_left) => match (block) {
+      Shape(x, y, w, h) => av1_inter_tx.Window.Block(w, h, minimum(w, text.length(tx_above) - x), minimum(h, text.length(tx_left) - y),
+        window_edge(tx_above, x, w, y > 0), window_edge(tx_left, y, h, x > 0), update),
+    },
+  };
+}
+
+private fn write(data: String, pos: Int, source: String) -> String effects {}
+  decreases 0;
+{
+  let end = pos + text.length(source);
+  return if (pos < 0 || pos > text.length(data) || end > text.length(data)) { "" }
+  else { text.slice(data, 0, pos) + source + text.slice(data, end, text.length(data)) };
+}
+
+private fn code(neighbor: av1_inter_tail.Neighbor, skip_mode: Bool, skip: Bool) -> String effects {}
+  decreases 0;
+{
+  let flags = 1 + (if (skip_mode) { 4 } else { 0 }) + (if (skip) { 8 } else { 0 });
+  return match (neighbor) {
+    Missing => bytes.from_byte((flags + 2) % 256) + "\x00\x00\x00\x00\x00\x00",
+    Inter(first, second, vertical, horizontal, group, index) => bytes.from_byte(flags % 256) + bytes.from_byte(first % 256)
+    + bytes.from_byte(second % 256) + bytes.from_byte(vertical % 256) + bytes.from_byte(horizontal % 256)
+    + bytes.from_byte(group % 256) + bytes.from_byte(index % 256),
+  };
+}
+
+private fn tx_size(id: Int, across: Bool) -> String effects {}
+  decreases 1;
+{
+  return match (av1_transform.size(id)) {
+    Invalid => "\x10",
+    Dimensions(tx, w, h) => bytes.from_byte((if (across) { w } else { h }) % 256),
+  };
+}
+
+private fn sizes(grid: String, pos: Int, step: Int, left: Int, across: Bool) -> String effects {}
+  decreases left + 1;
+  requires left >= 0;
+{
+  return if (left == 0) { "" }
+  else { tx_size(text.byte(grid, pos), across) + sizes(grid, pos + step, step, left - 1, across) };
+}
+
+private fn save(above: String, side: String, tx_above: String, tx_side: String) -> State effects {}
+  decreases 0;
+{
+  return if (text.length(above) == 0 || text.length(side) == 0 || text.length(tx_above) == 0 || text.length(tx_side) == 0) { State.Invalid }
+  else { State.Strips(above, side, tx_above, tx_side) };
+}
+
+private fn update(working: State, block: Block, grid: String, entry: String, cw: Int, ch: Int) -> State effects {}
+  decreases 34;
+{
+  return if (cw < 1 || ch < 1 || cw > 32 || ch > 32) { State.Invalid }
+  else { match (working) {
+      Invalid => State.Invalid,
+      Strips(above, side, tx_above, tx_side) => match (block) {
+        Shape(x, y, w, h) => save(write(above, 7 * x, repeat(cw, entry)), write(side, 7 * y, repeat(ch, entry)),
+          write(tx_above, x, sizes(grid, product(w, ch - 1), 1, cw, true)), write(tx_side, y, sizes(grid, cw - 1, w, ch, false))),
+      },
+  } };
+}
+
+fn record(working: State, block: Block, grid: String, neighbor: av1_inter_tail.Neighbor, skip_mode: Bool, skip: Bool) -> State effects {}
+  decreases 35;
+{
+  return match (working) {
+    Invalid => State.Invalid,
+    Strips(above, side, tx_above, tx_side) => match (block) {
+      Shape(x, y, w, h) => if (x < 0 || y < 0 || w < 1 || w > 32 || h < 1 || h > 32 || text.length(grid) != product(w, h)) { State.Invalid }
+      else { update(working, block, grid, code(neighbor, skip_mode, skip), minimum(w, text.length(tx_above) - x),
+          minimum(h, text.length(tx_side) - y)) },
+    },
+  };
+}

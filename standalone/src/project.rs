@@ -433,6 +433,24 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("webp") || names.contains("webp_entropy") || names.contains("webp_prefix") {
         names.insert("byteorder");
     }
+    if names.contains("av1_inter_tile") {
+        names.insert("av1_inter_block_header");
+        names.insert("av1_inter_frame");
+        names.insert("av1_inter_pixels");
+        names.insert("av1_inter_reconstruct");
+        names.insert("av1_inter_tile_edges");
+        names.insert("av1_tile_group");
+        names.insert("av1_tile_walk");
+    }
+    if names.contains("av1_inter_tile_edges") {
+        names.insert("av1_inter_tail");
+        names.insert("av1_inter_tx");
+    }
+    if names.contains("av1_tile_walk") {
+        names.insert("av1_partition_context");
+        names.insert("av1_tiles");
+        names.insert("byteorder");
+    }
     if names.contains("avif_pixels") {
         names.insert("avif");
         names.insert("av1_lossless_mono");
@@ -1301,6 +1319,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_inter_pixels" => Ok(include_bytes!("../../stdlib/av1_inter_pixels.amber").as_slice()),
             "av1_inter_reconstruct" => Ok(include_bytes!("../../stdlib/av1_inter_reconstruct.amber").as_slice()),
             "av1_inter_tail" => Ok(include_bytes!("../../stdlib/av1_inter_tail.amber").as_slice()),
+            "av1_inter_tile" => Ok(include_bytes!("../../stdlib/av1_inter_tile.amber").as_slice()),
+            "av1_inter_tile_edges" => Ok(include_bytes!("../../stdlib/av1_inter_tile_edges.amber").as_slice()),
             "av1_inter_tx" => Ok(include_bytes!("../../stdlib/av1_inter_tx.amber").as_slice()),
             "av1_inter_type" => Ok(include_bytes!("../../stdlib/av1_inter_type.amber").as_slice()),
             "av1_inter_vectors" => Ok(include_bytes!("../../stdlib/av1_inter_vectors.amber").as_slice()),
@@ -1362,6 +1382,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_tile" => Ok(include_bytes!("../../stdlib/av1_tile.amber").as_slice()),
             "av1_tile_begin" => Ok(include_bytes!("../../stdlib/av1_tile_begin.amber").as_slice()),
             "av1_tile_group" => Ok(include_bytes!("../../stdlib/av1_tile_group.amber").as_slice()),
+            "av1_tile_walk" => Ok(include_bytes!("../../stdlib/av1_tile_walk.amber").as_slice()),
             "av1_tile_raster" => Ok(include_bytes!("../../stdlib/av1_tile_raster.amber").as_slice()),
             "av1_tiles" => Ok(include_bytes!("../../stdlib/av1_tiles.amber").as_slice()),
             "av1_transform" => Ok(include_bytes!("../../stdlib/av1_transform.amber").as_slice()),

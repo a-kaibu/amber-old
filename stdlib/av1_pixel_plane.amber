@@ -144,6 +144,28 @@ fn record(plane: Plane, x: Int, y: Int, block: av1_reconstruct.Block) -> Plane e
   };
 }
 
+private fn place_rows(data: String, source: String, start: Int, stride: Int, width: Int, cols: Int, rows_count: Int) -> String effects {}
+  decreases 194;
+{
+  return if (width < 1 || width > 128 || cols < 1 || cols > 128 || rows_count < 1 || rows_count > 128) { "" }
+  else { if (cols <= 64) { rows(data, source, start, 0, stride, width, cols, rows_count) }
+    else { rows(rows(data, source, start, 0, stride, width, 64, rows_count),
+        source, start + 128, 128, stride, width, cols - 64, rows_count) } };
+}
+
+// Store a complete coding block, clipped to the visible plane at right/bottom edges.
+fn place(plane: Plane, x: Int, y: Int, width: Int, height: Int, source: String) -> Plane effects {}
+  decreases 195;
+{
+  return match (plane) {
+    Invalid => Plane.Invalid,
+    Stored(w, h, data) => if (x < 0 || y < 0 || width < 1 || height < 1 || width > 128 || height > 128
+      || text.length(source) != 2 * area(width, height)) { Plane.Invalid }
+    else { if (x >= w || y >= h) { plane }
+      else { written(w, h, place_rows(data, source, 2 * (area(y, w) + x), w, width, minimum(width, w - x), minimum(height, h - y))) } },
+  };
+}
+
 private fn unpack(data: String, first: Int, count: Int) -> String effects {}
   decreases count + 1;
   requires count >= 0;

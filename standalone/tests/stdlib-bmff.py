@@ -2964,26 +2964,25 @@ def local_warp_tests(command):
     expected = request(command, "predict_inter_pixels", b"", variant("Plane", {"bytes": source.hex()}, 64, 64), "Missing",
                        dest, region, motion, tools, variant("Order", 1, 0, 0, 0))
     assert actual == expected and actual["tag"] == "Samples"
-    local_warp_fixture(command)
 
 
-def local_warp_fixture(command):
-    # libaom encoded two 64x64 superblocks per frame at a fixed quantizer.
-    # Entropy updates and in-loop filters are disabled. Golden planes are from dav1d.
-    stem = "av1-video-inter-local-warp"
+def inter_tile_fixture(command, stem, w, h, partitions):
     stream = (fixtures / (stem + ".obu")).read_bytes()
     raw = zlib.decompress((fixtures / (stem + ".z")).read_bytes())
-    w, h = 128, 64
     ysize = w * h
-    uvsize = ysize // 4
+    uvsize = ((w + 1) // 2) * ((h + 1) // 2)
     stride = ysize + 2 * uvsize
     assert len(raw) == 5 * stride
-    frames = [(raw[n:n+ysize], raw[n+ysize:n+ysize+uvsize], raw[n+ysize+uvsize:n+stride])
-              for n in range(0, len(raw), stride)]
+    frames = []
+    for offset in range(0, len(raw), stride):
+        next_u = offset + ysize
+        next_v = next_u + uvsize
+        frames.append(tuple(sample_bytes(p) for p in (
+            raw[offset:next_u], raw[next_u:next_v], raw[next_v:offset+stride],
+        )))
     position = 0
     slots = [0] * 8
-    warped = []
-    tx_heights = (1, 2, 4, 8, 16, 2, 1, 4, 2, 8, 4, 16, 8, 4, 1, 8, 2, 16, 4)
+    observed = []
     while position < len(stream):
         obu = position
         kind, _, _, start, position, _ = request(command, "obu", stream, position)["values"]
@@ -2993,8 +2992,8 @@ def local_warp_fixture(command):
         if kind not in (3, 6):
             continue
         picture, video, _ = ok(request(command, "video_picture", stream, video, obu), "Read")
-        header, coding, _, count, directory = picture["values"]
-        control, geom, prediction, _, layout, quant, indices, _, _ = header["values"]
+        header, _, _, count, _ = picture["values"]
+        control, geom, _, _, layout, quant, indices, _, _ = header["values"]
         display, frame_tools, frame_refs, _ = control["values"]
         frame_type = display["values"][0]
         order = frame_tools["values"][-1]
@@ -3008,74 +3007,47 @@ def local_warp_fixture(command):
             initial_qindex = qindex
         if frame_type != 1:
             continue
-        _, filters, tx, tools, globals, _ = coding["values"]
-        assert qindex == initial_qindex and frame_tools["values"][0] and count == 1
-        assert geom["values"][:2] == [w, h] and filters["values"][0]["values"][:4] == [0, 0, 0, 0]
-        assert not any(binary(filters["values"][1]["values"][2])) and filters["values"][2] == "None"
-        assert not tools["values"][0] and tools["values"][3] and not prediction["values"][3]
-        config, = request(command, "inter_tools_config", hints, sequence, picture)["values"]
-        first, last = struct.unpack("<QQ", binary(directory))
-        bits, _ = av1_range_start(stream[first:last])
-        leaf = request(command, "first_video_tile", stream, directory, layout, 16, False)
-        assert leaf["tag"] == "Block" and leaf["values"][:4] == [0, 0, 16, 16]
-        cursor = leaf["values"][4]
+        assert geom["values"][:2] == [w, h]
+        primary = frame_refs["values"][0]
+        assert primary == 7 or frame_tools["values"][0]
+        refs = variant("Slots", *(variant("Picture", w, h, variant("Planes", *({"bytes": p.hex()} for p in frames[i]))) for i in hints))
+        model_qindex = qindex if primary == 7 else initial_qindex
+        cols, rows, _, _, xs, ys, *_ = layout["values"]
+        assert count == cols * rows
+        xs, ys = ([4 * n for n, in struct.iter_unpack(">H", binary(positions))] for positions in (xs, ys))
+        sizes = []
+        for ordinal in range(count):
+            col, row = ordinal % cols, ordinal // cols
+            x, y = xs[col], ys[row]
+            right, bottom = min(w, xs[col + 1]), min(h, ys[row + 1])
+            limit = (right - x) * (bottom - y)
+            picture_args = (sequence, picture, ordinal, {"bytes": hints.hex()}, refs, model_qindex)
+            result = request(command, "inter_tile", stream, *picture_args, limit)
+            assert result["tag"] == "Pixels", (stem, order, ordinal, result)
+            pixels, _, _, blocks = result["values"]
+            sizes.append(blocks)
+            for channel, (got, expected) in enumerate(zip(pixels["values"], frames[order])):
+                sub = channel > 0
+                stride_bytes = 2 * ((w + sub) >> sub)
+                x1, x2 = 2 * (x >> sub), 2 * ((right + sub) >> sub)
+                y1, y2 = y >> sub, (bottom + sub) >> sub
+                region = b"".join(expected[at * stride_bytes + x1:at * stride_bytes + x2] for at in range(y1, y2))
+                assert binary(got) == region, (stem, order, ordinal, channel)
+        if order == 1:
+            assert request(command, "inter_tile", stream, *picture_args, limit - 1) == variant("Failed", "OutputLimit")
+            assert request(command, "inter_tile", stream, sequence, picture, count, {"bytes": hints.hex()}, refs, model_qindex, ysize) == variant("Failed", "Invalid")
+        observed.append((order, tuple(sizes)))
+    assert observed == list(enumerate(partitions, 1)), observed
 
-        def pull(cdf):
-            nonlocal cursor
-            value, state, _ = reference_symbol(bits, decoder_state(cursor), [*cdf, 32768, 0], False)
-            cursor = variant("State", cursor["values"][0], *state)
-            return value
 
-        skipped = False
-        grid = motion_scene(32, 16)
-        left_mode = "Missing"
-        left_tx = bytes([16] * 16)
-        contexts = variant("Planes", variant("Strips", "\0"*32, "\0"*16),
-                           variant("Strips", "\0"*16, "\0"*8), variant("Strips", "\0"*16, "\0"*8))
-        for col in (0, 16):
-            if col:
-                # The right superblock starts a new partition tree on the decoded left edge.
-                assert pull((20137, 21547, 23078, 29566, 29837, 30261, 30524, 30892, 31724)) == 0
-            skipped = bool(pull(((31671, 16515)[skipped],)))
-            assert pull((806,)) == 1
-            block = variant("Block", col, 0, 16, 16)
-            precision = "Integer" if frame_tools["values"][2] else "Eighth" if prediction["values"][0] else "Quarter"
-            decoded = request(command, "vector_block", b"", cursor, False, variant("Coded", False), grid, block,
-                              variant("Models", globals, "\0"*7, precision))
-            assert decoded["tag"] == "Decoded"
-            reference, second, _, _, _, _, _, grid = decoded["values"]
-            assert second == 0
-            parsed = request(command, "spatial_inter_tools", b"", decoded, False, config, block, False, False,
-                             variant("Around", "Missing", left_mode))
-            assert parsed["tag"] == "Block"
-            pred, cursor, _, fit = parsed["values"]
-            blend, motion, _, _, left_mode = pred["values"]
-            assert blend == "Single" and motion == ("Warp" if col else "Simple")
-            if col:
-                assert fit["tag"] == "Model"
-                warped.append(order)
-            planes = []
-            for index, ref in enumerate(frames[hints[reference-1]]):
-                chroma = index > 0
-                side = 64 >> chroma
-                result = request(command, "predict_spatial_inter", sample_bytes(ref), w, h, variant("Plane", w, h, 8, chroma, chroma),
-                                 variant("Block", 4*col >> chroma, 0, side, side), decoded, parsed, config)
-                assert result["tag"] == "Samples"
-                planes.append(binary(result["values"][0]))
-            mode_tx, reduced = tx["values"]
-            window = variant("Block", 16, 16, 16, 16, "\x10"*16, {"bytes": left_tx.hex()}, False)
-            result = request(command, "reconstruct_inter_block", planes[0], *({"bytes": p.hex()} for p in planes[1:]),
-                             cursor, contexts, col, 0, window, mode_tx, variant("Frame", 8, qindex, quant, reduced, False, skipped, False),
-                             variant("Color", True, True))
-            assert result["tag"] == "Pixels"
-            pixels, grid_tx, _, cursor, _, _, contexts = result["values"]
-            for index, (plane, ref) in enumerate(zip(pixels["values"], frames[order])):
-                chroma = index > 0
-                width, height, start, side = w >> chroma, h >> chroma, 4*col >> chroma, 64 >> chroma
-                expected = sample_bytes(ref[y*width+x] for y in range(height) for x in range(start, start+side))
-                assert binary(plane) == expected, (order, col, index)
-            left_tx = bytes(tx_heights[t] for t in binary(grid_tx)[15::16])
-    assert warped == [1, 2, 3, 4]
+def inter_tile_tests(command):
+    # Local warp uses the already decoded block in the neighboring superblock.
+    inter_tile_fixture(command, "av1-video-inter-local-warp", 128, 64, ((2,),) * 4)
+    inter_tile_fixture(command, "av1-video-inter-global-warp", 128, 128, ((1,),) * 4)
+    inter_tile_fixture(command, "av1-video-inter-partitions", 128, 64, ((14,), (14,), (15,), (16,)))
+    inter_tile_fixture(command, "av1-video-inter-adaptive-tile", 128, 64, ((48,), (47,), (85,), (60,)))
+    inter_tile_fixture(command, "av1-video-inter-superblock-rows", 128, 128, ((4,),) * 4)
+    inter_tile_fixture(command, "av1-video-inter-tile-grid", 128, 128, ((1, 1, 1, 1),) * 4)
 
 
 def inter_prediction_tests(command):
@@ -3765,7 +3737,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_frame","av1_inter_pixels","av1_inter_reconstruct","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_frame","av1_inter_pixels","av1_inter_reconstruct","av1_inter_tile","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -4206,6 +4178,14 @@ fn warp_samples(data: String, width: Int, height: Int, block: av1_warp.Block, mo
   return av1_warp.predict(data, width, height, block, av1_warp.prepare(model));
 }
 
+fn inter_tile(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, ordinal: Int, hints: String,
+  refs: av1_inter_tile.References, qindex: Int, limit: Int) -> av1_inter_tile.ResultTile effects {}
+  decreases 4 * limit + 655374 + 8 * text.length(data);
+  requires limit >= 0;
+{
+  return av1_inter_tile.read(data, sequence, picture, ordinal, hints, av1_mv_spatial.Temporal.Disabled, refs, av1_inter_tile.defaults(qindex), limit);
+}
+
 fn inter_tx_units(data: String, window: av1_inter_tx.Window, lossless: Bool) -> av1_inter_tx.Units effects {}
   decreases 2751;
 {
@@ -4347,6 +4327,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         inter_color_tests(command)
         warp_tests(command)
         local_warp_tests(command)
+        inter_tile_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)
