@@ -1,0 +1,217 @@
+module jxl_histogram layer stdlib;
+
+enum Header { Counts(String, Int), Invalid }
+enum Logarithms { Values(String, Int, Int), Invalid }
+
+private fn expand(data: String, width: jxl_bits.Field) -> jxl_bits.Field effects {}
+  decreases 45;
+{
+  let n = jxl_bits.value(width);
+  let suffix = jxl_bits.read(data, jxl_bits.next(width), n);
+  return if (jxl_bits.next(suffix) < 0) { jxl_bits.Field.Invalid }
+  else { jxl_bits.Field.Value(jxl_hybrid.power(n) + jxl_bits.value(suffix), jxl_bits.next(suffix)) };
+}
+
+private fn var8(data: String, cursor: Int) -> jxl_bits.Field effects {}
+  decreases 46;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.value(flag) < 0) { jxl_bits.Field.Invalid }
+  else { if (jxl_bits.value(flag) == 0) { jxl_bits.Field.Value(0, jxl_bits.next(flag)) }
+    else { expand(data, jxl_bits.read(data, jxl_bits.next(flag), 3)) } };
+}
+
+private fn balanced(i: Int, count: Int, small: Int, large: Int, amount: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { jxl_samples.word(if (i < amount) { large } else { small }) }
+    else { balanced(i, half, small, large, amount) + balanced(i + half, count - half, small, large, amount) } };
+}
+
+private fn sparse(i: Int, size: Int, a: Int, b: Int, freq: Int) -> String effects {}
+  decreases size + 1;
+  requires size >= 0;
+{
+  let half = size / 2;
+  return if (size == 0) { "" }
+  else { if (size == 1) { jxl_samples.word(if (i == a) { freq } else { if (i == b) { 4096 - freq } else { 0 } }) }
+    else { sparse(i, half, a, b, freq) + sparse(i + half, size - half, a, b, freq) } };
+}
+
+private fn pair(data: String, first: jxl_bits.Field, size: Int) -> Header effects {}
+  decreases 259;
+  requires size >= 1 && size <= 256;
+{
+  let second = var8(data, jxl_bits.next(first));
+  let weight = jxl_bits.read(data, jxl_bits.next(second), 12);
+  let a = jxl_bits.value(first);
+  let b = jxl_bits.value(second);
+  return if (jxl_bits.next(weight) < 0 || a < 0 || a >= size || b < 0 || b >= size || a == b) { Header.Invalid }
+  else { Header.Counts(sparse(0, size, a, b, jxl_bits.value(weight)), jxl_bits.next(weight)) };
+}
+
+private fn simple(data: String, cursor: Int, size: Int) -> Header effects {}
+  decreases 260;
+  requires size >= 1 && size <= 256;
+{
+  let mode = jxl_bits.read(data, cursor, 1);
+  let first = var8(data, jxl_bits.next(mode));
+  let a = jxl_bits.value(first);
+  return if (a < 0 || a >= size) { Header.Invalid }
+  else { if (jxl_bits.value(mode) == 0) { Header.Counts(sparse(0, size, a, -1, 4096), jxl_bits.next(first)) }
+    else { pair(data, first, size) } };
+}
+
+private fn log_grading(data: String, cursor: Int, levels: Int) -> jxl_bits.Field effects {}
+  decreases 48 - levels;
+  requires levels >= 0 && levels <= 3;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (levels == 3 || jxl_bits.value(flag) == 0) {
+    unroll(jxl_bits.read(data, cursor + (if (levels == 3) { 0 } else { 1 }), levels), levels)
+  } else { if (jxl_bits.next(flag) < 0) { jxl_bits.Field.Invalid } else { log_grading(data, jxl_bits.next(flag), levels + 1) } };
+}
+
+private fn unroll(field: jxl_bits.Field, levels: Int) -> jxl_bits.Field effects {}
+  decreases 34;
+{
+  return match (field) { Invalid => jxl_bits.Field.Invalid,
+    Value(n, cursor) => jxl_bits.Field.Value(jxl_hybrid.power(levels) + n - 1, cursor), };
+}
+
+private fn fill(left: Int, byte: String) -> String effects {}
+  decreases left;
+  requires left >= 0;
+{
+  let half = left / 2;
+  return if (left == 0) { "" } else { if (left == 1) { byte } else { fill(half, byte) + fill(left - half, byte) } };
+}
+
+private fn logarithm(data: String, cursor: Int) -> jxl_bits.Field effects {}
+  decreases 45;
+{
+  let key = jxl_bits.value(jxl_bits.read(data, cursor, 7));
+  let pattern = "\x3a\x7c\x37\x43\x36\x38\x39\x45\x3a\x44\x37\x41\x36\x38\x39\x42";
+  let escape = "\x7c\x50\x6b\x50\x7d\x50\x6b\x50";
+  let entry = if (key % 16 == 1) { text.byte(escape, key / 16) } else { text.byte(pattern, key % 16) };
+  return if (key < 0) { jxl_bits.Field.Invalid }
+  else { jxl_bits.Field.Value(entry % 16, cursor + entry / 16) };
+}
+
+private fn collect(data: String, cursor: Int, remaining: Int, recorded: String, strongest: Int, omit: Int) -> Logarithms effects {}
+  decreases 3 * remaining + 47;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) {
+    if (omit < 0 || strongest <= 0 || (omit + 1 < text.length(recorded) && text.byte(recorded, omit + 1) == 255)) { Logarithms.Invalid }
+    else { Logarithms.Values(recorded, omit, cursor) }
+  } else { append(data, logarithm(data, cursor), remaining, recorded, strongest, omit) };
+}
+
+private fn append(data: String, code: jxl_bits.Field, remaining: Int, recorded: String, strongest: Int, omit: Int) -> Logarithms effects {}
+  decreases 3 * remaining + 46;
+  requires remaining >= 1;
+{
+  return match (code) {
+    Invalid => Logarithms.Invalid,
+    Value(logarithm, cursor) => if (logarithm == 13) { run(data, var8(data, cursor), remaining, recorded, strongest, omit) }
+    else { collect(data, cursor, remaining - 1, recorded + bytes.from_byte(logarithm % 256),
+        if (logarithm > strongest) { logarithm } else { strongest },
+        if (logarithm > strongest) { text.length(recorded) } else { omit }) },
+  };
+}
+
+private fn run(data: String, length: jxl_bits.Field, remaining: Int, recorded: String, strongest: Int, omit: Int) -> Logarithms effects {}
+  decreases 3 * remaining + 45;
+  requires remaining >= 1;
+{
+  let amount = jxl_samples.minimum(remaining, jxl_bits.value(length) + 4);
+  return if (jxl_bits.next(length) < 0 || amount < 1 || amount > remaining) { Logarithms.Invalid }
+  else { collect(data, jxl_bits.next(length), remaining - amount, recorded + fill(amount, "\xff"), strongest, omit) };
+}
+
+private fn population(data: String, cursor: Int, code: Int, shift: Int) -> jxl_bits.Field effects {}
+  decreases 45;
+{
+  let log = code - 1;
+  let bits = if (shift == 0) { 0 } else { jxl_samples.clip(shift - (12 - log) / 2, 0, log) };
+  let additional = jxl_bits.read(data, cursor, bits);
+  return if (jxl_bits.next(additional) < 0 || code < 1 || code > 12) { jxl_bits.Field.Invalid }
+  else { jxl_bits.Field.Value(jxl_hybrid.power(log) + jxl_samples.mult(jxl_bits.value(additional), jxl_hybrid.power(log - bits)),
+      jxl_bits.next(additional)) };
+}
+
+private fn frequencies(data: String, cursor: Int, logs: String, index: Int, left: Int, omit: Int, shift: Int, prev: Int,
+  values: String, total: Int) -> Header effects {}
+  decreases 2 * left + 48;
+  requires left >= 0;
+{
+  return if (left == 0) { reconcile(values, omit, 4096 - total, cursor) }
+  else { if (index < 0 || index >= text.length(logs)) { Header.Invalid }
+    else { next_frequency(data, cursor, logs, index, left, omit, shift, prev, values, total, text.byte(logs, index)) } };
+}
+
+private fn reconcile(values: String, omit: Int, weight: Int, cursor: Int) -> Header effects {}
+  decreases 2;
+{
+  let first = 4 * omit;
+  return if (first < 0 || first + 4 > text.length(values) || weight <= 0 || weight > 4096) { Header.Invalid }
+  else { Header.Counts(text.slice(values, 0, first) + jxl_samples.word(weight) + text.slice(values, first + 4, text.length(values)), cursor) };
+}
+
+private fn next_frequency(data: String, cursor: Int, logs: String, index: Int, left: Int, omit: Int, shift: Int, prev: Int,
+  values: String, total: Int, tag: Int) -> Header effects {}
+  decreases 2 * left + 47;
+  requires left >= 1;
+{
+  let field = if (index == omit || tag == 0) { jxl_bits.Field.Value(0, cursor) }
+  else { if (tag == 255) { jxl_bits.Field.Value(prev, cursor) } else { population(data, cursor, tag, shift) } };
+  return match (field) {
+    Invalid => Header.Invalid,
+    Value(n, after) => if (total + n >= 4096) { Header.Invalid }
+    else { frequencies(data, after, logs, index + 1, left - 1, omit, shift, n, values + jxl_samples.word(n), total + n) },
+  };
+}
+
+private fn complete(data: String, logs: Logarithms, count: Int, shift: Int) -> Header effects {}
+  decreases 561;
+  requires count >= 1 && count <= 256;
+{
+  return match (logs) {
+    Invalid => Header.Invalid,
+    Values(bytes, omit, cursor) => frequencies(data, cursor, bytes, 0, count, omit, shift, 0, "", 0),
+  };
+}
+
+private fn complex(data: String, grading: jxl_bits.Field, size: Int) -> Header effects {}
+  decreases 816;
+{
+  let length = var8(data, jxl_bits.next(grading));
+  let count = jxl_bits.value(length) + 3;
+  let shift = jxl_bits.value(grading);
+  return if (jxl_bits.next(length) < 0 || count < 1 || count > size || count > 256 || shift < 0 || shift > 13) { Header.Invalid }
+  else { complete(data, collect(data, jxl_bits.next(length), count, "", 0, -1), count, shift) };
+}
+
+private fn flat(data: String, flag: jxl_bits.Field, size: Int) -> Header effects {}
+  decreases 817;
+{
+  let length = var8(data, jxl_bits.next(flag));
+  let count = jxl_bits.value(length) + 1;
+  return if (jxl_bits.next(flag) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(flag) == 0) { complex(data, log_grading(data, jxl_bits.next(flag), 0), size) }
+    else { if (count < 1 || count > size || count > 256) { Header.Invalid }
+      else { Header.Counts(balanced(0, count, 4096 / count, 4096 / count + 1, 4096 % count), jxl_bits.next(length)) } } };
+}
+
+fn read(data: String, cursor: Int, size: Int) -> Header effects {}
+  decreases 818;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (size < 1 || size > 256 || jxl_bits.next(flag) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(flag) == 1) { simple(data, jxl_bits.next(flag), size) }
+    else { flat(data, jxl_bits.read(data, jxl_bits.next(flag), 1), size) } };
+}

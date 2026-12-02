@@ -1,0 +1,155 @@
+module jxl_alias layer stdlib;
+
+enum Table { Singleton(Int), Buckets(Int, String) }
+enum Build { Found(Table), Invalid }
+enum Step { Read(Int, Int, Int), Invalid }
+enum Layout { Lists(String, String, String, Int, Int), Invalid }
+
+private fn record(cutoff: Int, right: Int, offset: Int) -> String effects {}
+  decreases 2;
+{
+  return jxl_samples.word(cutoff) + jxl_samples.word(right) + jxl_samples.word(offset);
+}
+
+private fn layout(counts: String, width: Int, index: Int, left: Int, lower: String, upper: String, rows: String, total: Int, lone: Int) -> Layout effects {}
+  decreases left + 3;
+  requires left >= 0;
+{
+  let n = jxl_samples.sample(counts, index);
+  let tag = bytes.from_byte(index % 256);
+  return if (left == 0) { Layout.Lists(lower, upper, rows, total, lone) }
+  else { if (n < 0 || n > 4096 || total + n > 4096) { Layout.Invalid }
+    else { layout(counts, width, index + 1, left - 1,
+        if (n < width) { lower + tag } else { lower }, if (n > width) { upper + tag } else { upper },
+        rows + record(n, index, 0), total + n, if (n == 4096) { index } else { lone }) } };
+}
+
+private fn overwrite(rows: String, index: Int, cutoff: Int, right: Int, offset: Int) -> String effects {}
+  decreases 3;
+{
+  let first = 12 * index;
+  return if (first < 0 || first + 12 > text.length(rows)) { "" }
+  else { text.slice(rows, 0, first) + record(cutoff, right, offset) + text.slice(rows, first + 12, text.length(rows)) };
+}
+
+private fn bucket(cutoff: Int, right: Int, offset: Int, left_freq: Int, right_freq: Int) -> String effects {}
+  decreases 3;
+{
+  return record(cutoff, right, offset) + jxl_samples.word(left_freq) + jxl_samples.word(right_freq);
+}
+
+private fn flatten(rows: String, counts: String, width: Int, index: Int, left: Int, packed: String) -> Build effects {}
+  decreases left + 4;
+  requires left >= 0;
+{
+  let cutoff = jxl_samples.sample(rows, 3 * index);
+  let full = cutoff == width;
+  let right = if (full) { index } else { jxl_samples.sample(rows, 3 * index + 1) };
+  let offset = if (full) { 0 } else { jxl_samples.sample(rows, 3 * index + 2) };
+  let entry = bucket(if (full) { 0 } else { cutoff }, right, offset, jxl_samples.sample(counts, index), jxl_samples.sample(counts, right));
+  return if (left == 0) { Build.Found(Table.Buckets(width, packed)) }
+  else { flatten(rows, counts, width, index + 1, left - 1, packed + entry) };
+}
+
+private fn balance(counts: String, width: Int, size: Int, lower: String, upper: String, rows: String, left: Int) -> Build effects {}
+  decreases 2 * left + 261;
+  requires size >= 1 && size <= 256 && left >= 0;
+{
+  let low = text.length(lower);
+  let high = text.length(upper);
+  return if (high == 0) {
+    if (low == 0) { flatten(rows, counts, width, 0, size, "") } else { Build.Invalid }
+  } else { if (low < 1 || left < 1) { Build.Invalid }
+    else { transfer(counts, width, size, rows, text.byte(lower, low - 1), text.byte(upper, high - 1),
+        text.slice(lower, 0, low - 1), text.slice(upper, 0, high - 1), left) } };
+}
+
+private fn transfer(counts: String, width: Int, size: Int, rows: String, to: Int, from: Int, lower: String, upper: String, left: Int) -> Build effects {}
+  decreases 2 * left + 260;
+  requires size >= 1 && size <= 256 && left >= 1;
+{
+  let under = jxl_samples.sample(rows, 3 * to);
+  let over = jxl_samples.sample(rows, 3 * from) - width + under;
+  let tag = bytes.from_byte(from % 256);
+  return balance(counts, width, size,
+    if (over < width) { lower + tag } else { lower }, if (over > width) { upper + tag } else { upper },
+    overwrite(overwrite(rows, to, under, from, over - under), from, over, from, 0), left - 1);
+}
+
+private fn allocated(found: Layout, counts: String, width: Int, size: Int) -> Build effects {}
+  decreases 774;
+  requires size >= 1 && size <= 256;
+{
+  return match (found) {
+    Invalid => Build.Invalid,
+    Lists(lower, upper, rows, total, lone) => if (total != 4096) { Build.Invalid }
+    else { if (lone >= 0) { Build.Found(Table.Singleton(lone)) }
+      else { balance(counts, width, size, lower, upper, rows, size) } },
+  };
+}
+
+private fn prepare(counts: String, size: Int) -> Build effects {}
+  decreases 775;
+{
+  return if (size < 1 || size > 256 || text.length(counts) > 4 * size || text.length(counts) % 4 != 0) { Build.Invalid }
+  else { allocated(layout(counts, 4096 / size, 0, size, "", "", "", 0, -1), counts, 4096 / size, size) };
+}
+
+fn build(counts: String, exponent: Int) -> Build effects {}
+  decreases 776;
+{
+  return if (exponent < 5 || exponent > 8) { Build.Invalid }
+  else { prepare(counts, jxl_hybrid.power(exponent)) };
+}
+
+private fn normalize(data: String, cursor: Int, symbol: Int, stream: Int) -> Step effects {}
+  decreases 45;
+{
+  return if (stream < 0 || stream >= 4294967296) { Step.Invalid }
+  else { if (stream >= 65536) { Step.Read(symbol, cursor, stream) }
+    else { match (jxl_bits.read(data, cursor, 16)) {
+        Invalid => Step.Invalid,
+        Value(bits, next) => Step.Read(symbol, next, 65536 * stream + bits),
+  } } };
+}
+
+private fn slot(data: String, cursor: Int, packed: String, first: Int, index: Int, remainder: Int, coding: Int) -> Step effects {}
+  decreases 46;
+  requires first >= 0 && first + 20 <= text.length(packed);
+{
+  let cutoff = byteorder.decode_u32_le_at(packed, first);
+  let low = remainder < cutoff;
+  let selected = if (low) { index } else { byteorder.decode_u32_le_at(packed, first + 4) };
+  let count = if (low) { byteorder.decode_u32_le_at(packed, first + 12) } else { byteorder.decode_u32_le_at(packed, first + 16) };
+  let offset = remainder + (if (low) { 0 } else { byteorder.decode_u32_le_at(packed, first + 8) });
+  return if (count < 1 || count > 4096 || offset < 0 || offset >= count) { Step.Invalid }
+  else { normalize(data, cursor, selected, jxl_samples.mult(count, coding / 4096) + offset) };
+}
+
+private fn lookup(data: String, cursor: Int, packed: String, first: Int, end: Int, width: Int, coding: Int) -> Step effects {}
+  decreases 47;
+{
+  let index = if (width >= 1) { (coding % 4096) / width } else { -1 };
+  let remainder = if (width >= 1) { (coding % 4096) % width } else { -1 };
+  let offset = first + 20 * index;
+  return if (first < 0 || index < 0 || offset + 20 > end || end > text.length(packed)) { Step.Invalid }
+  else { slot(data, cursor, packed, offset, index, remainder, coding) };
+}
+
+fn pack(table: Table) -> String effects {}
+  decreases 0;
+{
+  return match (table) {
+    Singleton(symbol) => "\x00" + bytes.from_byte(symbol % 256),
+    Buckets(width, records) => bytes.from_byte(width % 256) + records,
+  };
+}
+
+fn encoded(data: String, cursor: Int, tables: String, first: Int, size: Int, coding: Int) -> Step effects {}
+  decreases 48;
+{
+  return if (size < 2 || first < 0 || first + size > text.length(tables)
+    || coding < 65536 || coding >= 4294967296 || jxl_bits.skip(data, cursor, 0) < 0) { Step.Invalid }
+  else { if (text.byte(tables, first) == 0) { Step.Read(text.byte(tables, first + 1), cursor, coding) }
+    else { lookup(data, cursor, tables, first + 1, first + size, text.byte(tables, first), coding) } };
+}

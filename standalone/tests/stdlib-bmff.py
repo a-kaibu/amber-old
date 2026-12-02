@@ -1596,6 +1596,18 @@ def jxl_pixel_tests(command):
         ("jxl-tree-weighted.jxl", 11, 8, 3, 8, "f7182cd47bfced6aaef4cb24f93a9684bbc6f71fbc7478f5e105f0291c28616c"),
         ("jxl-tree-channel.jxl", 9, 5, 3, 8, "6c117d840581d6c9dd321f258fa89f4bbc9c7b03dd2288b2968309dacfc5a621"),
         ("jxl-tree-vertical.jxl", 7, 9, 3, 8, "7bacb7e898c9e0218cf26ede3724571ef3a0e3d28c01762ca12cea10949cd3d1"),
+        ("jxl-gray-wire.jxl", 13, 8, 1, 8, "33bf7fb6483b686827e395a62fc9fefbaf7aaa6e914041ca0330c0c287d9ae9e"),
+        ("jxl-gray-checker.jxl", 13, 9, 1, 8, "1806535e0af6257de7a9acc2be61ef082725654ff2b14139b8457815e0a14108"),
+        ("jxl-rgb-ycocg.jxl", 8, 6, 3, 8, "926e6efaf770d58ca1b378706f8139c06becc1ad5512b6fd63ee860581835ca3"),
+        ("jxl-rgb-ycocg-edge.jxl", 9, 6, 3, 8, "64bc1a986618d63e481d47e40136a2aa8ad3237c917ae1749bc54a992b8160b6"),
+        ("jxl-rgb-permute.jxl", 8, 6, 3, 8, "8a19fa462395a1c1c65a199f8b32a5315e6f075a435ad244cefcf06af445ad4c"),
+        ("jxl-rgb-flat.jxl", 7, 6, 3, 8, "2c700dc1b731703d16de7fce865d663bfa7889ac7818b5dce294c51c56c4b02b"),
+        ("jxl-rgba-ramp.jxl", 7, 5, 4, 8, "ac9b45c43a7e93a0820f6f77ff1e6d704c582888dda097f7dec67d5249298598"),
+        ("jxl-ans-tree-16.jxl", 16, 5, 3, 8, "762a5b4f37fe4297da1f2c9dabf343146f6bd8db5a489a0f285117dc78478d77"),
+        ("jxl-ans-tree-48.jxl", 48, 5, 3, 8, "07c6227c1a94619ef367067b938133462fb0fb6a2c0172c5b32065646c00019f"),
+        ("jxl-ans-tree-96.jxl", 96, 5, 3, 8, "a2957f8274b67c59c4fee6f29ac1638979d264bc574545b6a2b1fe0fffbadff9"),
+        ("jxl-coded-map.jxl", 16, 5, 3, 8, "762a5b4f37fe4297da1f2c9dabf343146f6bd8db5a489a0f285117dc78478d77"),
+        ("jxl-coded-map-mtf.jxl", 16, 5, 3, 8, "762a5b4f37fe4297da1f2c9dabf343146f6bd8db5a489a0f285117dc78478d77"),
     )
     for name, width, height, channels, depth, digest in cases:
         data = (fixtures / name).read_bytes()
@@ -1614,6 +1626,13 @@ def jxl_pixel_tests(command):
     # The last three bits in this group's final byte are zero padding.
     raw = (fixtures / "jxl-modular-constant.jxl").read_bytes()
     assert request(command, "jpeg_xl_decode", raw[:-1] + bytes((raw[-1] | 128,)), len(raw), 12) == refused("Malformed")
+    # This changes the ANS seed while leaving a complete sequence of
+    # residuals and zero padding. The terminal state must match 0x130000.
+    raw = bytearray((fixtures / "jxl-gray-checker.jxl").read_bytes())
+    raw[32] ^= 32
+    assert request(command, "jpeg_xl_decode", bytes(raw), len(raw), 13 * 9) == refused("Malformed")
+    gap = (fixtures / "jxl-coded-map-gap.jxl").read_bytes()
+    assert request(command, "jpeg_xl_decode", gap, len(gap), 16 * 5) == refused("Malformed")
     # VarDCT pixel coefficients take a different reconstruction path.
     vardct = (fixtures / "odd.jxl").read_bytes()
     assert request(command, "jpeg_xl_decode", vardct, len(vardct), 19 * 13) == refused("Unsupported")

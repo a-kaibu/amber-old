@@ -681,6 +681,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_predict");
     }
     if names.contains("jxl_entropy") {
+        names.insert("jxl_alias");
+        names.insert("jxl_histogram");
         names.insert("jxl_huffman");
         names.insert("byteorder");
     }
@@ -701,6 +703,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("jxl_hybrid") || names.contains("jxl_rct") {
         names.insert("jxl_bits");
+    }
+    if names.contains("jxl_alias") || names.contains("jxl_histogram") {
+        names.insert("jxl_bits");
+        names.insert("jxl_hybrid");
+        names.insert("jxl_samples");
+        names.insert("bytes");
     }
     if names.contains("jxl_samples") {
         names.insert("byteorder");
@@ -1012,11 +1020,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             }
             "jpeg_read_bits" => Ok(include_bytes!("../../stdlib/jpeg_read_bits.amber").as_slice()),
             "jxl" => Ok(include_bytes!("../../stdlib/jxl.amber").as_slice()),
+            "jxl_alias" => Ok(include_bytes!("../../stdlib/jxl_alias.amber").as_slice()),
             "jxl_bits" => Ok(include_bytes!("../../stdlib/jxl_bits.amber").as_slice()),
             "jxl_color" => Ok(include_bytes!("../../stdlib/jxl_color.amber").as_slice()),
             "jxl_entropy" => Ok(include_bytes!("../../stdlib/jxl_entropy.amber").as_slice()),
             "jxl_filter" => Ok(include_bytes!("../../stdlib/jxl_filter.amber").as_slice()),
             "jxl_frame" => Ok(include_bytes!("../../stdlib/jxl_frame.amber").as_slice()),
+            "jxl_histogram" => Ok(include_bytes!("../../stdlib/jxl_histogram.amber").as_slice()),
             "jxl_huffman" => Ok(include_bytes!("../../stdlib/jxl_huffman.amber").as_slice()),
             "jxl_hybrid" => Ok(include_bytes!("../../stdlib/jxl_hybrid.amber").as_slice()),
             "jxl_ma" => Ok(include_bytes!("../../stdlib/jxl_ma.amber").as_slice()),
