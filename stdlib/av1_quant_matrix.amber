@@ -1,0 +1,77 @@
+module av1_quant_matrix layer stdlib;
+
+enum Matrix { Weights(String), Invalid }
+
+private fn cells(width: Int, height: Int) -> Int effects {}
+  decreases 0;
+{
+  return (if (width < 8) { 4 * width } else { 32 }) * (if (height < 8) { 4 * height } else { 32 });
+}
+
+private fn nibble(data: String, cursor: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= cursor && cursor < 2 * text.length(data);
+{
+  let word = text.byte(data, cursor / 2);
+  return if (cursor % 2 == 0) { word / 16 } else { word % 16 };
+}
+
+private fn unpack(data: String, cursor: Int, remaining: Int, previous: Int, packed: String) -> Matrix effects {}
+  decreases 3 * remaining + 2;
+  requires remaining >= 0 && cursor >= 0;
+{
+  return if (remaining == 0) { Matrix.Weights(packed) }
+  else { if (cursor >= 2 * text.length(data)) { Matrix.Invalid }
+    else { next(data, cursor + 1, remaining, previous, packed, nibble(data, cursor)) } };
+}
+
+private fn next(data: String, cursor: Int, remaining: Int, previous: Int, packed: String, code: Int) -> Matrix effects {}
+  decreases 3 * remaining + 1;
+  requires remaining >= 1 && cursor >= 0;
+{
+  return if (code != 15) { append(data, cursor, remaining, previous + code - 4, packed) }
+  else { if (cursor + 1 >= 2 * text.length(data)) { Matrix.Invalid }
+    else { append(data, cursor + 2, remaining, 16 * nibble(data, cursor) + nibble(data, cursor + 1), packed) } };
+}
+
+private fn append(data: String, cursor: Int, remaining: Int, weight: Int, packed: String) -> Matrix effects {}
+  decreases 3 * remaining;
+  requires remaining >= 1 && cursor >= 0;
+{
+  return if (weight < 0 || weight > 255) { Matrix.Invalid }
+  else { unpack(data, cursor, remaining - 1, weight, packed + bytes.from_byte(weight % 256)) };
+}
+
+private fn matrix(data: String, first: Int, end: Int, count: Int) -> Matrix effects {}
+  decreases 3076;
+{
+  return if (first < 28 || end <= first || end > text.length(data) || count < 1 || count > 1024) { Matrix.Invalid }
+  else { unpack(text.slice(data, first, end), 0, count, 32, "") };
+}
+
+private fn bank(data: String, index: Int, count: Int) -> Matrix effects {}
+  decreases 3077;
+{
+  return if (index < 0 || index >= 14 || text.length(data) < 28) { Matrix.Invalid }
+  else { matrix(data, byteorder.decode_u16_be_at(data, 2 * index),
+      if (index == 13) { text.length(data) } else { byteorder.decode_u16_be_at(data, 2 * index + 2) }, count) };
+}
+
+private fn selected(level: Int, chroma: Bool, transform: Int, count: Int) -> Matrix effects {}
+  decreases 3078;
+{
+  let indices = "\x00\x01\x02\x03\x03\x04\x05\x06\x07\x08\x09\x03\x03\x0a\x0b\x0c\x0d\x08\x09";
+  return if (transform < 0 || transform >= text.length(indices)) { Matrix.Invalid }
+  else { bank(av1_quant_matrix_tables.bank(2 * level + (if (chroma) { 1 } else { 0 })), text.byte(indices, transform), count) };
+}
+
+fn weights(level: Int, chroma: Bool, transform: Int) -> Matrix effects {}
+  decreases 3079;
+{
+  return if (level < 0 || level > 15) { Matrix.Invalid }
+  else { match (av1_transform.size(transform)) {
+      Invalid => Matrix.Invalid,
+      Dimensions(id, width, height) => if (level == 15) { Matrix.Weights("") }
+      else { selected(level, chroma, id, cells(width, height)) },
+  } };
+}

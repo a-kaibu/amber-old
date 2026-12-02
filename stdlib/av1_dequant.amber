@@ -1,0 +1,141 @@
+module av1_dequant layer stdlib;
+
+enum Steps { Quantizer(Int, Int), Invalid }
+enum Block { Raster(Int, Int, String), Invalid }
+
+private fn clip(value: Int, low: Int, high: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < low) { low } else { if (value > high) { high } else { value } };
+}
+
+fn multipliers(depth: Int, qindex: Int, dc_delta: Int, ac_delta: Int) -> Steps effects {}
+  decreases 1;
+{
+  let table = av1_dequant_tables.steps();
+  let start = (depth - 8) * 256;
+  let dc = start + 2 * clip(qindex + dc_delta, 0, 255);
+  let ac = start + 1536 + 2 * clip(qindex + ac_delta, 0, 255);
+  return if ((depth != 8 && depth != 10 && depth != 12) || qindex < 0 || qindex > 255
+    || dc < 0 || ac < 0 || dc + 2 > text.length(table) || ac + 2 > text.length(table)) { Steps.Invalid }
+  else { Steps.Quantizer(byteorder.decode_u16_be_at(table, dc), byteorder.decode_u16_be_at(table, ac)) };
+}
+
+private fn denominator(transform: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (transform == 4 || transform == 11 || transform == 12) { 4 }
+  else { if (transform == 3 || transform == 9 || transform == 10 || transform == 17 || transform == 18) { 2 }
+    else { 1 } };
+}
+
+private fn zeros(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { "\x00\x00\x00\x00" }
+    else { zeros(count / 2) + zeros(count - count / 2) } };
+}
+
+private fn coefficient(packed: String, offset: Int) -> Int effects {}
+  decreases 1;
+  requires offset >= 0 && offset + 4 <= text.length(packed);
+{
+  let n = byteorder.decode_u32_le_at(packed, offset);
+  return if (n >= 2147483648) { n - 4294967296 } else { n };
+}
+
+private fn rescale(value: Int, step: Int, weight: Int, divisor: Int, limit: Int) -> String effects {}
+  decreases 1;
+  requires divisor > 0;
+{
+  let quant = (step * weight + 16) / 32;
+  let scaled = value * quant;
+  let abs_scaled = if (scaled < 0) { -scaled } else { scaled };
+  let magnitude = abs_scaled % 16777216 / divisor;
+  let scaled_level = clip(if (scaled < 0) { -magnitude } else { magnitude }, -limit, limit - 1);
+  return byteorder.encode_u32_le(scaled_level % 4294967296);
+}
+
+private fn walk(input: String, scan: String, weights: String, raster: String, index: Int, count: Int, dc: Int, ac: Int,
+  divisor: Int, limit: Int, width: Int, height: Int) -> Block effects {}
+  decreases 2 * count + 3;
+  requires divisor > 0 && count >= 0 && index >= 0;
+{
+  return if (count == 0) { Block.Raster(width, height, raster) }
+  else { if (4 * index + 4 > text.length(input) || 2 * index + 2 > text.length(scan)) { Block.Invalid }
+    else { write_at(input, scan, weights, raster, index, count, dc, ac, divisor, limit, width, height,
+        byteorder.decode_u16_be_at(scan, 2 * index), coefficient(input, 4 * index)) } };
+}
+
+private fn write_at(input: String, scan: String, weights: String, raster: String, index: Int, count: Int, dc: Int, ac: Int,
+  divisor: Int, limit: Int, width: Int, height: Int, pos: Int, value: Int) -> Block effects {}
+  decreases 2 * count + 2;
+  requires divisor > 0 && count >= 1 && index >= 0;
+{
+  let first = 4 * pos;
+  let weight = if (pos >= 0 && pos < text.length(weights)) { text.byte(weights, pos) } else { 32 };
+  return if (first < 0 || first + 4 > text.length(raster) || value < -1048575 || value > 1048575) { Block.Invalid }
+  else { walk(input, scan, weights, text.slice(raster, 0, first)
+      + rescale(value, if (pos == 0) { dc } else { ac }, weight, divisor, limit)
+      + text.slice(raster, first + 4, text.length(raster)),
+      index + 1, count - 1, dc, ac, divisor, limit, width, height) };
+}
+
+private fn materialize(input: String, scan: String, weights: String, w: Int, h: Int, dc: Int, ac: Int,
+  divisor: Int, limit: Int) -> Block effects {}
+  decreases 2053;
+{
+  let samples = text.length(scan) / 2;
+  let count = text.length(input) / 4;
+  return if (divisor < 1 || samples < 1 || samples > 1024 || count > samples || count * 4 != text.length(input)
+    || (text.length(weights) != 0 && text.length(weights) != samples)) { Block.Invalid }
+  else { walk(input, scan, weights, zeros(samples), 0, count, dc, ac, divisor, limit, w, h) };
+}
+
+fn apply(input: String, transform: Int, kind: Int, depth: Int, qindex: Int, dc_delta: Int, ac_delta: Int, weights: String) -> Block effects {}
+  decreases 2054;
+{
+  return match (multipliers(depth, qindex, dc_delta, ac_delta)) {
+    Invalid => Block.Invalid,
+    Quantizer(dc, ac) => match (av1_scan.geometry(transform, kind)) {
+      Invalid => Block.Invalid,
+      Raster(w, h, class, scan) => materialize(input, scan, if (kind >= 9) { "" } else { weights }, w, h, dc, ac,
+        denominator(transform), if (depth == 8) { 32768 } else { if (depth == 10) { 131072 } else { 524288 } }),
+    },
+  };
+}
+
+private fn weighted(input: String, transform: Int, kind: Int, depth: Int, qindex: Int, dc_delta: Int, ac_delta: Int, level: Int, chroma: Bool) -> Block effects {}
+  decreases 3080;
+{
+  return match (av1_quant_matrix.weights(if (kind >= 9) { 15 } else { level }, chroma, transform)) {
+    Invalid => Block.Invalid,
+    Weights(weights) => apply(input, transform, kind, depth, qindex, dc_delta, ac_delta, weights),
+  };
+}
+
+private fn plane_matrix(input: String, transform: Int, kind: Int, depth: Int, qindex: Int, dc_delta: Int, ac_delta: Int,
+  plane: Int, matrix: av1_quant.Matrix, lossless: Bool) -> Block effects {}
+  decreases 3081;
+{
+  return if (lossless) { apply(input, transform, kind, depth, qindex, dc_delta, ac_delta, "") }
+  else { match (matrix) {
+      None => apply(input, transform, kind, depth, qindex, dc_delta, ac_delta, ""),
+      Levels(y, u, v) => weighted(input, transform, kind, depth, qindex, dc_delta, ac_delta,
+        if (plane == 0) { y } else { if (plane == 1) { u } else { v } }, plane != 0),
+  } };
+}
+
+fn for_plane(input: String, settings: av1_quant.Parameters, transform: Int, kind: Int, depth: Int, qindex: Int, plane: Int, lossless: Bool) -> Block effects {}
+  decreases 3082;
+{
+  return if (plane < 0 || plane > 2) { Block.Invalid }
+  else { match (settings) {
+      Values(base, deltas, matrix) => match (deltas) {
+        Delta(y, u_dc, u_ac, v_dc, v_ac) => plane_matrix(input, transform, kind, depth, qindex,
+          if (plane == 0) { y } else { if (plane == 1) { u_dc } else { v_dc } },
+          if (plane == 0) { 0 } else { if (plane == 1) { u_ac } else { v_ac } }, plane, matrix, lossless),
+      },
+  } };
+}

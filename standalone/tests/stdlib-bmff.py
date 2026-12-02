@@ -987,6 +987,10 @@ def first_residual_tests(command):
     assert_levels(residual, tile, expected)
     empty_levels = request(command, "levels_first", b"", picture, transform, empty)
     assert_levels(empty_levels, tile, ([], 0, state_values(decoder, tile), binary(initial_levels)))
+    raster = request(command, "dequant_first", b"", picture, transform, actual, residual, 8)
+    assert_raster(raster, 4, 4, [-1990, 265, 0, 0, 265, -265] + [0] * 10)
+    zero_raster = request(command, "dequant_first", b"", picture, transform, empty, empty_levels, 8)
+    assert_raster(zero_raster, 4, 4, [0] * 16)
 
 
 SCAN_4X4 = (0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15)
@@ -1064,7 +1068,7 @@ def assert_levels(actual, tile, expected):
     values, dc, state, model = expected
     assert isinstance(actual, dict) and actual["tag"] == "Quantized", actual
     packed, cul, category, decoder, next_model = actual["values"]
-    assert binary(packed) == b"".join(v.to_bytes(4, "little", signed=True) for v in values)
+    assert binary(packed) == signed32(values)
     assert (cul, category) == (min(63, sum(map(abs, values))), dc)
     assert state_values(decoder, tile) == state
     assert binary(next_model) == model
@@ -1121,6 +1125,63 @@ def levels_tests(command):
     packed, _, _, _, next_model = result["values"]
     assert len(binary(packed)) == 4096 and binary(packed)[-4:] != bytes(4)
     assert binary(next_model) == model
+
+
+def signed32(values):
+    return b"".join(value.to_bytes(4, "little", signed=True) for value in values)
+
+
+def assert_raster(result, width, height, expected):
+    assert isinstance(result, dict) and result["tag"] == "Raster", result
+    w, h, data = result["values"]
+    assert (w, h) == (width, height)
+    assert binary(data) == signed32(expected)
+
+
+def dequantization_tests(command):
+    for depth, last in ((8, (1336, 1828)), (10, (5347, 7312)), (12, (21387, 29247))):
+        assert request(command, "dequant_steps", b"", depth, 0, -8, -5) == variant("Quantizer", 4, 4)
+        assert request(command, "dequant_steps", b"", depth, 255, 6, 12) == variant("Quantizer", *last)
+    assert request(command, "dequant_steps", b"", 8, 152, 0, 0) == variant("Quantizer", 199, 265)
+    assert request(command, "dequant_steps", b"", 9, 0, 0, 0) == "Invalid"
+
+    def weights(level, chroma, tx):
+        result = request(command, "quant_weights", b"", level, chroma, tx)
+        assert result["tag"] == "Weights"
+        return binary(result["values"][0])
+
+    # Reference hashes are over the matrix entries in AV1 section 9.5.3.
+    square = b"".join(weights(level, chroma, 0) for level in range(15) for chroma in (False, True))
+    assert hashlib.sha256(square).hexdigest() == "71af1e7fded5d75a7e8edb05b658938610b802d1adea1ce94ba272e6cb08df88"
+    ids = (0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16)
+    shapes = b"".join(weights(7, chroma, tx) for tx in ids for chroma in (False, True))
+    assert hashlib.sha256(shapes).hexdigest() == "5d6f8b1275a5f5235ed03f6edf44c0aec2b332581c1d0328fc604db52e6618fc"
+    for tx, original in ((4, 3), (11, 3), (12, 3), (17, 9), (18, 10)):
+        assert weights(7, False, tx) == weights(7, False, original)
+    assert weights(15, False, 0) == b""
+    assert request(command, "quant_weights", b"", 16, True, 0) == "Invalid"
+
+    settings = variant("Values", 152, variant("Delta", 0, 0, 0, 0, 0), variant("Levels", 15, 2, 15))
+    data = signed32((-10, 8, -3))
+    weighted = request(command, "dequant_plane", data, settings, 0, 0, 8, 152, 1, False)
+    assert_raster(weighted, 4, 4, [-250, 264, 0, 0, -1317] + [0] * 11)
+    flat = [-1990, 2120, 0, 0, -795] + [0] * 11
+    for kind, plane, lossless in ((0, 0, False), (0, 2, False), (0, 1, True), (9, 1, False)):
+        result = request(command, "dequant_plane", data, settings, 0, kind, 8, 152, plane, lossless)
+        assert_raster(result, 4, 4, flat)
+
+    for tx, divisor in ((0, 1), (3, 2), (4, 4), (9, 2), (18, 2)):
+        w, h = (min(32, d * 4) for d in TRANSFORM_DIMENSIONS[tx])
+        amplitudes = (-7, 1048575, -1048575)
+        scan = (0, w, 1) if w > h else (0, 1, w)
+        expected = [0] * (w * h)
+        for pos, level, step in zip(scan, amplitudes, (21387, 29247, 29247)):
+            magnitude = (abs(level) * step) % (1 << 24) // divisor
+            expected[pos] = min((1 << 19) - 1, magnitude) if level > 0 else -min(1 << 19, magnitude)
+        result = request(command, "dequant", signed32(amplitudes), tx, 0, 12, 255, 0, 0, "")
+        assert_raster(result, w, h, expected)
+    assert request(command, "dequant", b"\x00", 0, 0, 8, 152, 0, 0, "") == "Invalid"
+    assert request(command, "dequant", data, 0, 0, 8, 152, 0, 0, {"bytes": "20"}) == "Invalid"
 
 
 def jxl_container(*contents, minor=0, brand=b"jxl "):
@@ -1495,6 +1556,26 @@ fn levels_read(data: String, decoder: av1_entropy.Decoder, model: String, tx: In
   return av1_levels.read(decoder, model, tx, kind, end, chroma, dc, update);
 }
 
+fn dequant_steps(data: String, depth: Int, qindex: Int, dc_delta: Int, ac_delta: Int) -> av1_dequant.Steps effects {} {
+  return av1_dequant.multipliers(depth, qindex, dc_delta, ac_delta);
+}
+
+fn quant_weights(data: String, level: Int, chroma: Bool, tx: Int) -> av1_quant_matrix.Matrix effects {} {
+  return av1_quant_matrix.weights(level, chroma, tx);
+}
+
+fn dequant(data: String, tx: Int, kind: Int, depth: Int, qindex: Int, dc_delta: Int, ac_delta: Int, weights: String) -> av1_dequant.Block effects {} {
+  return av1_dequant.apply(data, tx, kind, depth, qindex, dc_delta, ac_delta, weights);
+}
+
+fn dequant_plane(data: String, settings: av1_quant.Parameters, tx: Int, kind: Int, depth: Int, qindex: Int, plane: Int, lossless: Bool) -> av1_dequant.Block effects {} {
+  return av1_dequant.for_plane(data, settings, tx, kind, depth, qindex, plane, lossless);
+}
+
+fn dequant_first(data: String, picture: av1_picture.Picture, transform: av1_transform.Step, header: av1_residual.Header, levels: av1_levels.Block, depth: Int) -> av1_dequant.Block effects {} {
+  return av1_tile.dequant_first(picture, transform, header, levels, depth);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -1535,6 +1616,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         residual_tests(command)
         first_residual_tests(command)
         levels_tests(command)
+        dequantization_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

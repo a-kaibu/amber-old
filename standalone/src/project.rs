@@ -440,6 +440,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_tile") {
         names.insert("av1_blocks");
+        names.insert("av1_dequant");
         names.insert("av1_intra");
         names.insert("av1_levels");
         names.insert("av1_picture");
@@ -478,6 +479,16 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_partition") {
         names.insert("av1_entropy");
+    }
+    if names.contains("av1_dequant") {
+        names.insert("av1_dequant_tables");
+        names.insert("av1_quant");
+        names.insert("av1_quant_matrix");
+        names.insert("av1_scan");
+    }
+    if names.contains("av1_quant_matrix") {
+        names.insert("av1_quant_matrix_tables");
+        names.insert("av1_transform");
     }
     if names.contains("av1_levels") {
         names.insert("av1_coeff");
@@ -727,6 +738,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_coeff" => Ok(include_bytes!("../../stdlib/av1_coeff.amber").as_slice()),
             "av1_coeff_tables" => Ok(include_bytes!("../../stdlib/av1_coeff_tables.amber").as_slice()),
             "av1_color" => Ok(include_bytes!("../../stdlib/av1_color.amber").as_slice()),
+            "av1_dequant" => Ok(include_bytes!("../../stdlib/av1_dequant.amber").as_slice()),
+            "av1_dequant_tables" => Ok(include_bytes!("../../stdlib/av1_dequant_tables.amber").as_slice()),
             "av1_entropy" => Ok(include_bytes!("../../stdlib/av1_entropy.amber").as_slice()),
             "av1_filters" => Ok(include_bytes!("../../stdlib/av1_filters.amber").as_slice()),
             "av1_frame" => Ok(include_bytes!("../../stdlib/av1_frame.amber").as_slice()),
@@ -739,6 +752,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_partition" => Ok(include_bytes!("../../stdlib/av1_partition.amber").as_slice()),
             "av1_picture" => Ok(include_bytes!("../../stdlib/av1_picture.amber").as_slice()),
             "av1_quant" => Ok(include_bytes!("../../stdlib/av1_quant.amber").as_slice()),
+            "av1_quant_matrix" => Ok(include_bytes!("../../stdlib/av1_quant_matrix.amber").as_slice()),
+            "av1_quant_matrix_tables" => Ok(include_bytes!("../../stdlib/av1_quant_matrix_tables.amber").as_slice()),
             "av1_residual" => Ok(include_bytes!("../../stdlib/av1_residual.amber").as_slice()),
             "av1_residual_tables" => Ok(include_bytes!("../../stdlib/av1_residual_tables.amber").as_slice()),
             "av1_scan" => Ok(include_bytes!("../../stdlib/av1_scan.amber").as_slice()),
