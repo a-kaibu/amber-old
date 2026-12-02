@@ -1,0 +1,236 @@
+module jxl_transform layer stdlib;
+
+enum Plan { Found(String, String, Int), Invalid, Unsupported }
+enum Image { Planes(String), Invalid }
+enum Triple { Planes(String, String, String) }
+
+// Each reversed transform stores its kind, first channel and four parameters.
+private fn command(kind: Int, first: Int, n: Int, colors: Int, deltas: Int, mode: Int) -> String effects {}
+  decreases 2;
+{
+  return jxl_samples.word(kind) + jxl_samples.word(first) + jxl_samples.word(n)
+  + jxl_samples.word(colors) + jxl_samples.word(deltas) + jxl_samples.word(mode);
+}
+
+private fn steps(data: String, cursor: Int, layout: String, undo: String, left: Int) -> Plan effects {}
+  decreases 5 * left + 300;
+  requires left >= 0;
+{
+  return if (left == 0) { Plan.Found(layout, undo, cursor) }
+  else { match (jxl_bits.read(data, cursor, 2)) {
+      Invalid => Plan.Invalid,
+      Value(kind, next) => if (kind == 2) { Plan.Unsupported }
+      else { if (kind != 0 && kind != 1) { Plan.Invalid }
+        else { start(data, jxl_bits.u32(data, next, jxl_bits.Choices.Four(3, 0, 6, 8, 10, 72, 13, 1096)), layout, undo, left, kind) } },
+  } };
+}
+
+private fn start(data: String, field: jxl_bits.Field, layout: String, undo: String, left: Int, kind: Int) -> Plan effects {}
+  decreases 5 * left + 299;
+  requires left >= 1;
+{
+  return match (field) {
+    Invalid => Plan.Invalid,
+    Value(first, next) => if (kind == 0) { rct(data, jxl_bits.u32(data, next, jxl_bits.Choices.Four(0, 6, 2, 0, 4, 2, 6, 10)),
+        layout, undo, left, first) }
+    else { palette(data, jxl_palette.read(data, next, first), layout, undo, left) },
+  };
+}
+
+private fn rct(data: String, field: jxl_bits.Field, layout: String, undo: String, left: Int, first: Int) -> Plan effects {}
+  decreases 5 * left + 298;
+  requires left >= 1;
+{
+  return match (field) {
+    Invalid => Plan.Invalid,
+    Value(typ, cursor) => if (first < 0 || 16 * first + 48 > text.length(layout) || typ > 41) { Plan.Invalid }
+    else { if (jxl_layout.size(layout, first) != jxl_layout.size(layout, first + 1)
+        || jxl_layout.size(layout, first) != jxl_layout.size(layout, first + 2)) { Plan.Invalid }
+      else { steps(data, cursor, layout, command(0, first, typ, 0, 0, 0) + undo, left - 1) } },
+  };
+}
+
+private fn palette(data: String, header: jxl_palette.Header, layout: String, undo: String, left: Int) -> Plan effects {}
+  decreases 5 * left + 298;
+  requires left >= 1;
+{
+  return match (header) {
+    Invalid => Plan.Invalid,
+    Found(spec, cursor) => match (spec) {
+      Lookup(first, count, colors, deltas, mode) => if (count < 1 || count > 277) { Plan.Invalid }
+      else { change(data, cursor, jxl_layout.span(layout, 16 * first, 16 * (first + count)), undo, left, spec) },
+    },
+  };
+}
+
+private fn change(data: String, cursor: Int, range: jxl_layout.Range, undo: String, left: Int, spec: jxl_palette.Spec) -> Plan effects {}
+  decreases 5 * left + 297;
+  requires left >= 1;
+{
+  return match (range) {
+    Invalid => Plan.Invalid,
+    Span(before, selected, after) => match (spec) {
+      Lookup(first, count, colors, deltas, mode) => if (text.length(selected) < 16 || count < 1 || count > 277) { Plan.Invalid }
+      else { change_layout(data, cursor, before, selected, after, text.slice(selected, 0, 16), undo, left, spec) },
+    },
+  };
+}
+
+private fn change_layout(data: String, cursor: Int, before: String, selected: String, after: String,
+  original: String, undo: String, left: Int, spec: jxl_palette.Spec) -> Plan effects {}
+  decreases 5 * left + 296;
+  requires left >= 1;
+{
+  return match (spec) {
+    Lookup(first, count, colors, deltas, mode) => if (count < 1 || count > 277 || selected != jxl_layout.repeat(original, count)) { Plan.Invalid }
+    else { steps(data, cursor, jxl_layout.record(colors + deltas, count, -1, -1) + before + original + after,
+        command(1, first, count, colors, deltas, mode) + undo, left - 1) },
+  };
+}
+
+fn read(data: String, cursor: Int, w: Int, h: Int, channels: Int) -> Plan effects {}
+  decreases 1666;
+{
+  let count = jxl_bits.code(data, cursor);
+  let remaining = jxl_bits.value(count);
+  return if (remaining < 0 || remaining > 273 || channels < 1 || channels > 4) { Plan.Invalid }
+  else { steps(data, jxl_bits.next(count), jxl_layout.repeat(jxl_layout.record(w, h, 0, 0), channels), "", remaining) };
+}
+
+private fn color_words(data: String, area: Int, first: Int, count: Int, typ: Int) -> Triple effects {}
+  decreases count + 2;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { match (jxl_rct.convert(jxl_rct.Channels.Values(jxl_samples.sample(data, first),
+          jxl_samples.sample(data, area + first), jxl_samples.sample(data, 2 * area + first), 0), 0, typ)) {
+      Values(a, b, c, d) => Triple.Planes(jxl_samples.word(a), jxl_samples.word(b), jxl_samples.word(c)),
+  } } else { join(color_words(data, area, first, half, typ), color_words(data, area, first + half, count - half, typ)) };
+}
+
+private fn join(first: Triple, second: Triple) -> Triple effects {}
+  decreases 0;
+{
+  return match (first) {
+    Planes(a, b, c) => match (second) {
+      Planes(aa, bb, cc) => Triple.Planes(a + aa, b + bb, c + cc),
+    },
+  };
+}
+
+private fn colors(range: jxl_layout.Range, typ: Int) -> Image effects {}
+  decreases 4718596;
+{
+  return match (range) {
+    Invalid => Image.Invalid,
+    Span(prefix, selected, suffix) => colors_data(prefix, selected, suffix, typ),
+  };
+}
+
+private fn colors_data(prefix: String, selected: String, suffix: String, typ: Int) -> Image effects {}
+  decreases 4718595;
+{
+  let area = text.length(selected) / 12;
+  return if (text.length(selected) % 12 != 0 || area > 4718592) { Image.Invalid }
+  else { if (area == 0) { Image.Planes(prefix + suffix) }
+    else { match (color_words(selected, area, 0, area, typ)) {
+        Planes(a, b, c) => Image.Planes(prefix + a + b + c + suffix),
+  } } };
+}
+
+private fn palette_words(range: jxl_layout.Range, width: Int, depth: Int, geometry: jxl_layout.Plane, spec: jxl_palette.Spec, params: String) -> Image effects {}
+  decreases 5271874;
+{
+  return match (range) {
+    Invalid => Image.Invalid,
+    Span(before, indices, after) => match (jxl_layout.span(before, width, width)) {
+      Invalid => Image.Invalid,
+      Span(table, unused, prefix) => match (jxl_palette.expand(table, indices, geometry, spec, depth, params)) {
+        Invalid => Image.Invalid,
+        Planes(planes) => Image.Planes(prefix + planes + after),
+      },
+    },
+  };
+}
+
+private fn undo(data: String, layout: String, commands: String, depth: Int, params: String, index: Int, left: Int) -> Image effects {}
+  decreases 6 * left + 5271884;
+  requires left >= 0;
+{
+  return if (left == 0) { Image.Planes(data) }
+  else { apply_step(data, layout, commands, depth, params, index, left) };
+}
+
+private fn apply_step(data: String, layout: String, commands: String, depth: Int, params: String, index: Int, left: Int) -> Image effects {}
+  decreases 6 * left + 5271883;
+  requires left >= 1;
+{
+  let word = 6 * index;
+  let kind = jxl_samples.sample(commands, word);
+  let first = jxl_samples.sample(commands, word + 1);
+  let n = jxl_samples.sample(commands, word + 2);
+  return if (first < 0 || first >= 277) { Image.Invalid }
+  else { if (kind == 0) {
+      continue_undo(colors(jxl_layout.span(data, jxl_layout.offset(layout, first), jxl_layout.offset(layout, first + 3)), n),
+        layout, commands, depth, params, index, left)
+    } else { restore(data, layout, commands, depth, params, index, left,
+        jxl_palette.Spec.Lookup(first, n, jxl_samples.sample(commands, word + 3), jxl_samples.sample(commands, word + 4),
+          jxl_samples.sample(commands, word + 5))) } };
+}
+
+private fn restore(data: String, layout: String, commands: String, depth: Int, params: String, index: Int, left: Int,
+  spec: jxl_palette.Spec) -> Image effects {}
+  decreases 6 * left + 5271882;
+  requires left >= 1;
+{
+  return match (spec) {
+    Lookup(first, count, colors, deltas, mode) => if (count < 1 || count > 277 || first < 0 || first >= 277) { Image.Invalid }
+    else { match (jxl_layout.span(layout, 16, 16)) {
+        Invalid => Image.Invalid,
+        Span(meta, unused, rest) => match (jxl_layout.span(rest, 16 * first, 16 * (first + 1))) {
+          Invalid => Image.Invalid,
+          Span(before, index_plane, after) => replace(data, layout, commands, depth, params, index, left, spec,
+            before + jxl_layout.repeat(index_plane, count) + after),
+        },
+    } },
+  };
+}
+
+private fn replace(data: String, layout: String, commands: String, depth: Int, params: String, index: Int, left: Int,
+  spec: jxl_palette.Spec, previous: String) -> Image effects {}
+  decreases 6 * left + 5271881;
+  requires left >= 1;
+{
+  return match (spec) {
+    Lookup(first, count, colors, deltas, mode) => if (first < 0 || first >= 277) { Image.Invalid }
+    else { replace_plane(data, layout, commands, depth, params, index, left, spec, previous,
+        jxl_layout.offset(layout, first + 1), jxl_layout.size(layout, first + 1)) },
+  };
+}
+
+private fn replace_plane(data: String, layout: String, commands: String, depth: Int, params: String, index: Int, left: Int,
+  spec: jxl_palette.Spec, previous: String, start: Int, geometry: jxl_layout.Plane) -> Image effects {}
+  decreases 6 * left + 5271880;
+  requires left >= 1;
+{
+  return continue_undo(palette_words(jxl_layout.span(data, start, start + jxl_layout.bytes(geometry)),
+      jxl_layout.bytes(jxl_layout.size(layout, 0)), depth, geometry, spec, params), previous, commands, depth, params, index, left);
+}
+
+private fn continue_undo(image: Image, layout: String, commands: String, depth: Int, params: String, index: Int, left: Int) -> Image effects {}
+  decreases 6 * left + 5271879;
+  requires left >= 1;
+{
+  return match (image) {
+    Invalid => Image.Invalid,
+    Planes(new_data) => undo(new_data, layout, commands, depth, params, index + 1, left - 1),
+  };
+}
+
+fn apply(data: String, layout: String, commands: String, depth: Int, params: String) -> Image effects {}
+  decreases 5273523;
+{
+  let count = text.length(commands) / 24;
+  return if (count > 273 || text.length(commands) % 24 != 0) { Image.Invalid }
+  else { undo(data, layout, commands, depth, params, 0, count) };
+}

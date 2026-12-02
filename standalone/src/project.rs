@@ -669,9 +669,20 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_toc");
     }
     if names.contains("jxl_modular") {
+        names.insert("jxl_transform");
+        names.insert("jxl_raster");
+    }
+    if names.contains("jxl_transform") {
+        names.insert("jxl_bits");
+        names.insert("jxl_palette");
+        names.insert("jxl_rct");
+        names.insert("jxl_layout");
+    }
+    if names.contains("jxl_palette") {
         names.insert("jxl_raster");
     }
     if names.contains("jxl_raster") {
+        names.insert("jxl_layout");
         names.insert("jxl_ma");
         names.insert("jxl_rct");
         names.insert("jxl_weighted");
@@ -717,6 +728,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_hybrid");
     }
     if names.contains("jxl_window") || names.contains("jxl_lz77") {
+        names.insert("jxl_samples");
+    }
+    if names.contains("jxl_layout") {
         names.insert("jxl_samples");
     }
     if names.contains("jxl_samples") {
@@ -1038,10 +1052,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_histogram" => Ok(include_bytes!("../../stdlib/jxl_histogram.amber").as_slice()),
             "jxl_huffman" => Ok(include_bytes!("../../stdlib/jxl_huffman.amber").as_slice()),
             "jxl_hybrid" => Ok(include_bytes!("../../stdlib/jxl_hybrid.amber").as_slice()),
+            "jxl_layout" => Ok(include_bytes!("../../stdlib/jxl_layout.amber").as_slice()),
             "jxl_lz77" => Ok(include_bytes!("../../stdlib/jxl_lz77.amber").as_slice()),
             "jxl_ma" => Ok(include_bytes!("../../stdlib/jxl_ma.amber").as_slice()),
             "jxl_metadata" => Ok(include_bytes!("../../stdlib/jxl_metadata.amber").as_slice()),
             "jxl_modular" => Ok(include_bytes!("../../stdlib/jxl_modular.amber").as_slice()),
+            "jxl_palette" => Ok(include_bytes!("../../stdlib/jxl_palette.amber").as_slice()),
             "jxl_predict" => Ok(include_bytes!("../../stdlib/jxl_predict.amber").as_slice()),
             "jxl_prefix" => Ok(include_bytes!("../../stdlib/jxl_prefix.amber").as_slice()),
             "jxl_raster" => Ok(include_bytes!("../../stdlib/jxl_raster.amber").as_slice()),
@@ -1049,6 +1065,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_samples" => Ok(include_bytes!("../../stdlib/jxl_samples.amber").as_slice()),
             "jxl_size" => Ok(include_bytes!("../../stdlib/jxl_size.amber").as_slice()),
             "jxl_toc" => Ok(include_bytes!("../../stdlib/jxl_toc.amber").as_slice()),
+            "jxl_transform" => Ok(include_bytes!("../../stdlib/jxl_transform.amber").as_slice()),
             "jxl_weighted" => Ok(include_bytes!("../../stdlib/jxl_weighted.amber").as_slice()),
             "jxl_window" => Ok(include_bytes!("../../stdlib/jxl_window.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),

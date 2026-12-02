@@ -91,11 +91,12 @@ private fn forecasts(params: String, north: Int, west: Int, northeast: Int, nort
 // Each record stores the blended error followed by the four individual
 // errors. Additions to the preceding row are implied by the two most recent
 // current-row records, so the preceding row itself can remain immutable.
+// The current string may begin at a block boundary and include this tail.
 private fn lane(previous: String, current: String, x: Int, n: Int, component: Int) -> Int effects {}
   decreases 3;
 {
   return jxl_samples.unsigned(previous, 5 * n + component)
-  + (if (n > 0 && n <= x) { jxl_samples.unsigned(current, 5 * (n - 1) + component) } else { 0 });
+  + (if (n > 0 && n <= x) { jxl_samples.unsigned(current, text.length(current) / 4 + 5 * (n - x - 1) + component) } else { 0 });
 }
 
 private fn lane_sum(previous: String, current: String, x: Int, nw: Int, ne: Int, component: Int) -> Int effects {}
@@ -120,7 +121,7 @@ private fn combine(params: String, previous: String, current: String, x: Int, nw
   requires text.length(params) >= 11;
 {
   let err_n = jxl_samples.sample(previous, 5 * x);
-  let err_w = if (x > 0) { jxl_samples.sample(current, 5 * (x - 1)) } else { 0 };
+  let err_w = if (x > 0) { jxl_samples.sample(current, text.length(current) / 4 - 5) } else { 0 };
   let err_ne = jxl_samples.sample(previous, 5 * ne);
   let err_nw = jxl_samples.sample(previous, 5 * nw);
   let predictions = forecasts(params, north, west, northeast, northwest, far, err_n, err_w, err_ne, err_nw);

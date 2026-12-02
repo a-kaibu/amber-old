@@ -7,13 +7,14 @@ enum Context { Values(Location, Neighbors, Int, Int, String) }
 fn neighbors(above: String, high: String, current: String, w: Int, x: Int, y: Int) -> Neighbors effects {}
   decreases 3;
 {
-  let west = if (x > 0) { jxl_samples.sample(current, x - 1) } else { jxl_samples.sample(above, x) };
+  let last = text.length(current) / 4 - 1;
+  let west = if (x > 0) { jxl_samples.sample(current, last) } else { jxl_samples.sample(above, x) };
   let north = if (y > 0) { jxl_samples.sample(above, x) } else { west };
   let northwest = if (x > 0 && y > 0) { jxl_samples.sample(above, x - 1) } else { west };
   let northeast = if (x + 1 < w && y > 0) { jxl_samples.sample(above, x + 1) } else { north };
   return Neighbors.Edge(west, north, northwest, northeast,
     if (y > 1) { jxl_samples.sample(high, x) } else { north },
-    if (x > 1) { jxl_samples.sample(current, x - 2) } else { west },
+    if (x > 1) { jxl_samples.sample(current, last - 1) } else { west },
     if (x + 2 < w && y > 0) { jxl_samples.sample(above, x + 2) } else { northeast });
 }
 
@@ -82,13 +83,21 @@ private fn referenced(data: String, index: Int, x: Int, y: Int, width: Int, comp
 }
 
 private fn other(data: String, channel: Int, x: Int, y: Int, width: Int, height: Int, criterion: Int) -> Int effects {}
-  decreases 4;
+  decreases 5;
 {
   let relative = criterion - 16;
-  let preceding = channel - 1 - relative / 4;
-  return if (relative < 0 || preceding < 0) { 0 }
-  else { referenced(data, jxl_samples.mult(preceding, jxl_samples.mult(width, height)) + jxl_samples.mult(y, width) + x,
-      x, y, width, relative % 4) };
+  let area = jxl_samples.mult(width, height);
+  return if (relative < 0 || area <= 0) { 0 }
+  else { prior(data, x, y, width, area, relative) };
+}
+
+private fn prior(data: String, x: Int, y: Int, width: Int, area: Int, relative: Int) -> Int effects {}
+  decreases 4;
+  requires area >= 1;
+{
+  let preceding = text.length(data) / (4 * area) - 1 - relative / 4;
+  return if (preceding < 0) { 0 }
+  else { referenced(data, jxl_samples.mult(preceding, area) + jxl_samples.mult(y, width) + x, x, y, width, relative % 4) };
 }
 
 private fn nearby(neighbors: Neighbors, prev_gradient: Int, weighted: Int, criterion: Int) -> Int effects {}
@@ -111,7 +120,7 @@ private fn nearby(neighbors: Neighbors, prev_gradient: Int, weighted: Int, crite
 }
 
 fn criterion(input: Context, id: Int) -> Int effects {}
-  decreases 5;
+  decreases 6;
 {
   return match (input) {
     Values(location, neighbors, previous, weighted, references) => match (location) {

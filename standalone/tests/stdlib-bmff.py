@@ -1619,6 +1619,20 @@ def jxl_pixel_tests(command):
         # Nested coded maps start with an empty history. The second match extends past the map.
         ("jxl-lz-context.jxl", 4, 3, 1, 8, "4fbfdae7450398054538a8abb6b947b73341de1294bff8e15c263049158809fd"),
         ("jxl-lz-context-trailing.jxl", 4, 3, 1, 8, "4fbfdae7450398054538a8abb6b947b73341de1294bff8e15c263049158809fd"),
+        # libjxl 0.13 decodes the palette and wide-row fixtures.
+        # The wide weighted palette crosses a row block carrying the two preceding errors.
+        # The largest table has 70,911 colors and 66,816 deltas.
+        ("jxl-palette-mono-local.jxl", 73, 29, 1, 8, "38df6c2ac926aa3a1a845054d136b49245cf4d00daaa75e8b834d0b5c014a155"),
+        ("jxl-palette-rgb.jxl", 37, 29, 3, 8, "343e97dfec4ec22cd0efc6a0ec5613cf0f1606fee8d82b3739a48f8704cc2b77"),
+        ("jxl-palette-rgba.jxl", 61, 67, 4, 8, "3dbdb66a746b5e905c0918552d89dd4bfe45bbe3cabe8d755e9c6c854681d431"),
+        ("jxl-palette-rgb-rct-local.jxl", 61, 67, 3, 8, "c8a0d7a13c0f2935c668bea559b56de5a07c8c3f879d4217207de521a3df2c14"),
+        ("jxl-palette-rgb-native16.jxl", 39, 31, 3, 16, "adad300e3e14047d8352b1a27a047a61d23447ed648dbcbbf04014c818d7fcca"),
+        ("jxl-palette-rgb-deltas-flat.jxl", 45, 67, 3, 8, "cd6adeeb30a027d781ee54d32ec4b15f780e684fcfc53df83d1c532b16fccb15"),
+        ("jxl-palette-rgb-deltas-weighted.jxl", 45, 67, 3, 8, "7050fcacf3fbc6622aaae3163c7349deb4f84f3a00aa124bbd6ed59b8ce8af76"),
+        ("jxl-palette-rgb-deltas-wide-weighted.jxl", 353, 21, 3, 8, "1661144f5ef0e586ea82db3d2dc9e31cec53a7dce9d8e63852c9230ef6303f9c"),
+        ("jxl-palette-mono-empty.jxl", 4, 3, 1, 8, "9d908ecfb6b256def8b49a7c504e6c889c4b0e41fe6ce3e01863dd7b61a20aa0"),
+        ("jxl-palette-mono-maximum-table.jxl", 4, 3, 1, 8, "9d908ecfb6b256def8b49a7c504e6c889c4b0e41fe6ce3e01863dd7b61a20aa0"),
+        ("jxl-modular-wide-tree.jxl", 353, 19, 3, 8, "f2afc40d4a2c3343652630ec0c7354dbfc8cc70842b758a7ad608e021f5b4bd0"),
     )
     for name, width, height, channels, depth, digest in cases:
         data = (fixtures / name).read_bytes()

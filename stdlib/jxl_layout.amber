@@ -1,0 +1,98 @@
+module jxl_layout layer stdlib;
+
+// Width, height, horizontal shift and vertical shift are signed 32-bit words.
+enum Plane { Size(Int, Int, Int, Int) }
+enum Range { Span(String, String, String), Invalid }
+
+fn record(w: Int, h: Int, sx: Int, sy: Int) -> String effects {}
+  decreases 2;
+{
+  return jxl_samples.word(w) + jxl_samples.word(h) + jxl_samples.word(sx) + jxl_samples.word(sy);
+}
+
+fn size(layout: String, channel: Int) -> Plane effects {}
+  decreases 3;
+{
+  let i = 4 * channel;
+  return Plane.Size(jxl_samples.sample(layout, i), jxl_samples.sample(layout, i + 1),
+    jxl_samples.sample(layout, i + 2), jxl_samples.sample(layout, i + 3));
+}
+
+fn repeat(plane: String, count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { plane + repeat(plane, count - 1) };
+}
+
+fn span(data: String, first: Int, last: Int) -> Range effects {}
+  decreases 0;
+{
+  return if (first < 0 || last < first || last > text.length(data)) { Range.Invalid }
+  else { Range.Span(text.slice(data, 0, first), text.slice(data, first, last), text.slice(data, last, text.length(data))) };
+}
+
+fn bytes(plane: Plane) -> Int effects {}
+  decreases 1;
+{
+  return match (plane) {
+    Size(w, h, sx, sy) => jxl_samples.mult(4 * w, h),
+  };
+}
+
+fn offset(layout: String, channels: Int) -> Int effects {}
+  decreases channels + 3;
+  requires channels >= 0;
+{
+  return if (channels == 0) { 0 }
+  else { offset(layout, channels - 1) + bytes(size(layout, channels - 1)) };
+}
+
+fn maximum_width(layout: String, channels: Int) -> Int effects {}
+  decreases channels + 3;
+  requires channels >= 0;
+{
+  return if (channels == 0) { 0 }
+  else { match (size(layout, channels - 1)) {
+      Size(w, h, sx, sy) => jxl_samples.maximum(if (h > 0) { w } else { 0 }, maximum_width(layout, channels - 1)),
+  } };
+}
+
+private fn reference(samples: String, layout: String, from: Int, target: Plane, end: Int, selected: String) -> String effects {}
+  decreases 2 * from + 7;
+  requires from >= 0;
+{
+  return if (from == 0) { selected }
+  else { add_reference(samples, layout, from, target, size(layout, from - 1), end, selected) };
+}
+
+private fn add_reference(samples: String, layout: String, from: Int, target: Plane, plane: Plane, end: Int, selected: String) -> String effects {}
+  decreases 2 * from + 6;
+  requires from >= 1;
+{
+  let first = end - bytes(plane);
+  let kept = if (target == plane && first >= 0 && first <= end && end <= text.length(samples)) { text.slice(samples, first, end) + selected }
+  else { selected };
+  return reference(samples, layout, from - 1, target, first, kept);
+}
+
+fn references(samples: String, layout: String, channel: Int, target: Plane) -> String effects {}
+  decreases 2 * channel + 8;
+  requires channel >= 0;
+{
+  return reference(samples, layout, channel, target, text.length(samples), "");
+}
+
+fn tail(data: String, bytes: Int) -> String effects {}
+  decreases 0;
+{
+  let first = text.length(data) - bytes;
+  return if (bytes < 0) { "" }
+  else { if (first <= 0) { data } else { text.slice(data, first, text.length(data)) } };
+}
+
+fn suffix(data: String, skip: Int) -> String effects {}
+  decreases 0;
+{
+  return if (skip < 0 || skip > text.length(data)) { "" } else { text.slice(data, skip, text.length(data)) };
+}

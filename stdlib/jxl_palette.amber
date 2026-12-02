@@ -1,0 +1,282 @@
+module jxl_palette layer stdlib;
+
+enum Spec { Lookup(Int, Int, Int, Int, Int) }
+enum Header { Found(Spec, Int), Invalid }
+
+private fn predictor(data: String, first: Int, count: Int, colors: Int, deltas: jxl_bits.Field) -> Header effects {}
+  decreases 45;
+{
+  return match (deltas) {
+    Invalid => Header.Invalid,
+    Value(n, next) => match (jxl_bits.read(data, next, 4)) {
+      Invalid => Header.Invalid,
+      Value(mode, after) => if (mode > 13) { Header.Invalid }
+      else { Header.Found(Spec.Lookup(first, count, colors, n, mode), after) },
+    },
+  };
+}
+
+private fn delta(data: String, first: Int, count: Int, colors: jxl_bits.Field) -> Header effects {}
+  decreases 47;
+{
+  return match (colors) {
+    Invalid => Header.Invalid,
+    Value(n, next) => predictor(data, first, count, n,
+      jxl_bits.u32(data, next, jxl_bits.Choices.Four(0, 0, 8, 1, 10, 257, 16, 1281))),
+  };
+}
+
+private fn color(data: String, first: Int, size: jxl_bits.Field) -> Header effects {}
+  decreases 48;
+{
+  return match (size) {
+    Invalid => Header.Invalid,
+    Value(count, next) => delta(data, first, count,
+      jxl_bits.u32(data, next, jxl_bits.Choices.Four(8, 0, 10, 256, 12, 1280, 16, 5376))),
+  };
+}
+
+fn read(data: String, cursor: Int, first: Int) -> Header effects {}
+  decreases 49;
+{
+  return color(data, first, jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 1, 0, 3, 0, 4, 13, 1)));
+}
+
+enum Image { Planes(String), Invalid }
+enum Input { Samples(String, String, Int, Int, Int, Int, Int, Int, Int, String) }
+enum History { Rows(String, String, String) }
+enum Row { Pixels(String, String) }
+enum Region { Pixels(String, History) }
+
+// JPEG XL's implicit delta palette, stored as little-endian words biased by 256.
+private fn delta_sample(index: Int, channel: Int, depth: Int) -> Int effects {}
+  decreases 34;
+{
+  let palette = "\x00\x01\x00\x01\x00\x01\x04\x01\x04\x01\x04\x01\x0b\x01\x00\x01\x00\x01\x00\x01\x00\x01\xf3\x00\x00\x01\xf4\x00\x00\x01\xf6\x00"
+  + "\xf6\x00\xf6\x00\xee\x00\xee\x00\xee\x00\xe5\x00\xe5\x00\xe5\x00\xee\x00\xee\x00\x00\x01\x00\x01\x00\x01\xe0\x00\xe0\x00\x00\x01"
+  + "\x00\x01\xdb\x00\xdb\x00\xdb\x00\x00\x01\xe0\x00\xe0\x00\x18\x01\x18\x01\x2d\x01\x32\x01\x32\x01\x32\x01\xd3\x00\xe8\x00\xe8\x00"
+  + "\xe8\x00\xd3\x00\xd3\x00\x00\x01\xe8\x00\xe8\x00\xde\x00\xde\x00\x00\x01\xe8\x00\x00\x01\xe8\x00\xd3\x00\xd3\x00\xe8\x00\x40\x01"
+  + "\x40\x01\x40\x01\xe0\x00\x00\x01\xe0\x00\x00\x01\xe0\x00\x00\x01\xe0\x00\x00\x01\x20\x01\xe8\x00\xd3\x00\xe8\x00\x2d\x01\x18\x01"
+  + "\x2d\x01\x18\x01\xe8\x00\xd3\x00\xd3\x00\xe8\x00\x18\x01\x50\x01\x50\x01\x50\x01\x40\x01\x00\x01\x00\x01\x00\x01\x00\x01\xc0\x00"
+  + "\x00\x01\xc0\x00\xc0\x00\xe8\x00\xe8\x00\x2d\x01\x60\x01\x60\x01\x60\x01\x40\x01\x40\x01\x00\x01\x2d\x01\xe8\x00\xe8\x00\x22\x01"
+  + "\xde\x00\x00\x01\x70\x01\x70\x01\x70\x01\x18\x01\xd3\x00\xd3\x00\x2d\x01\x2d\x01\xe8\x00\x00\x01\xe0\x00\x20\x01\x18\x01\xe8\x00"
+  + "\x2d\x01\x00\x01\x60\x01\x60\x01\x2d\x01\xe8\x00\x18\x01\x18\x01\xd3\x00\xe8\x00\xe8\x00\xd3\x00\x18\x01\x00\x01\xc0\x00\x00\x01"
+  + "\x60\x01\x00\x01\x00\x01\x80\x01\x80\x01\x80\x01\x40\x01\x00\x01\x40\x01\x90\x01\x90\x01\x90\x01\x60\x01\x60\x01\x00\x01\xdc\x00"
+  + "\xdc\x00\x24\x01\x2d\x01\xe8\x00\xd3\x00\x2d\x01\xd3\x00\xe8\x00\x00\x01\x00\x01\xa0\x00\x00\x01\x80\x01\x80\x01\x00\x01\x60\x01"
+  + "\x00\x01\x2d\x01\x18\x01\xd3\x00\x80\x00\x00\x01\x00\x01\x18\x01\xd3\x00\x18\x01\xd3\x00\x18\x01\xd3\x00\x40\x01\x00\x01\xc0\x00"
+  + "\x40\x01\xc0\x00\xc0\x00\x60\x01\x00\x01\x60\x01\x2d\x01\xd3\x00\x18\x01\x18\x01\x2d\x01\xd3\x00\x40\x01\x40\x01\xc0\x00\x80\x01"
+  + "\x80\x01\x00\x01\x00\x01\x00\x01\x80\x00\xe8\x00\x2d\x01\xd3\x00";
+  let key = (-index - 1) % 143;
+  let offset = 6 * ((key + 1) / 2) + 2 * channel;
+  return if (channel < 0 || channel > 2 || offset < 0 || offset + 2 > text.length(palette)) { 0 }
+  else { jxl_samples.mult(jxl_samples.mult(text.byte(palette, offset) + 256 * text.byte(palette, offset + 1) - 256, 2 * (key % 2) - 1),
+      jxl_hybrid.power(jxl_samples.maximum(0, depth - 8))) };
+}
+
+private fn cube(index: Int, channel: Int, depth: Int) -> Int effects {}
+  decreases 34;
+{
+  let maximum = jxl_hybrid.power(depth) - 1;
+  let offset = jxl_hybrid.power(jxl_samples.maximum(0, depth - 3));
+  let fine = index / jxl_hybrid.power(2 * channel) % 4;
+  let coarse = if (channel == 0) { index - 64 } else { (index - 64) / (if (channel == 1) { 5 } else { 25 }) };
+  return if (channel > 2) { 0 }
+  else { if (index < 64) { jxl_samples.mult(fine, maximum) / 4 + offset }
+    else { jxl_samples.mult(coarse % 5, maximum) / 4 } };
+}
+
+private fn lookup(palette: String, entries: Int, index: Int, channel: Int, depth: Int) -> Int effects {}
+  decreases 35;
+{
+  return if (index < 0) { delta_sample(index, channel, depth) }
+  else { if (index >= entries) { cube(index - entries, channel, depth) }
+    else { jxl_samples.sample(palette, jxl_samples.mult(entries, channel) + index) } };
+}
+
+private fn plain(palette: String, indices: String, entries: Int, channel: Int, depth: Int, mono: Bool, first: Int, count: Int) -> String effects {}
+  decreases count + 36;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { plain_sample(palette, entries, jxl_samples.sample(indices, first), channel, depth, mono) }
+  else { plain(palette, indices, entries, channel, depth, mono, first, half)
+    + plain(palette, indices, entries, channel, depth, mono, first + half, count - half) };
+}
+
+private fn plain_sample(palette: String, entries: Int, index: Int, channel: Int, depth: Int, mono: Bool) -> String effects {}
+  decreases 36;
+{
+  let entry = if (mono) { jxl_samples.clip(index, 0, entries - 1) } else { index };
+  return jxl_samples.word(lookup(palette, entries, entry, channel, depth));
+}
+
+private fn predicted(palette: String, entries: Int, index: Int, channel: Int, depth: Int, deltas: Int,
+  mode: Int, neighbors: jxl_predict.Neighbors, estimate: jxl_weighted.Estimate) -> Int effects {}
+  decreases 36;
+{
+  let known = lookup(palette, entries, index, channel, depth);
+  return if (index >= deltas) { known }
+  else { match (estimate) {
+      Values(guess, strongest, candidates) => jxl_samples.normalize(known + jxl_predict.value(mode, neighbors, guess)),
+  } };
+}
+
+private fn line(input: Input, previous: History, x: Int, y: Int, channel: Int, remaining: Int, pixels: String, errors: String) -> Row effects {}
+  decreases 4 * remaining + 42;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { Row.Pixels(pixels, errors) }
+  else { match (input) {
+      Samples(palette, indices, w, h, entries, deltas, mode, depth, channels, params) => match (previous) {
+        Rows(above, high, upper_errors) => add(input, previous, x, y, channel, remaining, pixels, errors,
+          jxl_samples.sample(indices, jxl_samples.mult(y, w) + x), jxl_predict.neighbors(above, high, pixels, w, x, y), upper_errors),
+      },
+  } };
+}
+
+private fn add(input: Input, previous: History, x: Int, y: Int, channel: Int, remaining: Int,
+  pixels: String, errors: String, index: Int, neighbors: jxl_predict.Neighbors, upper_errors: String) -> Row effects {}
+  decreases 4 * remaining + 41;
+  requires remaining >= 1;
+{
+  return match (input) {
+    Samples(palette, indices, w, h, entries, deltas, mode, depth, channels, params) =>
+    estimate(input, previous, x, y, channel, remaining, pixels, errors, index, neighbors,
+      jxl_raster.prediction(params, upper_errors, errors, w, x, neighbors, mode == 6)),
+  };
+}
+
+private fn estimate(input: Input, previous: History, x: Int, y: Int, channel: Int, remaining: Int,
+  pixels: String, errors: String, index: Int, neighbors: jxl_predict.Neighbors, prediction: jxl_weighted.Estimate) -> Row effects {}
+  decreases 4 * remaining + 40;
+  requires remaining >= 1;
+{
+  return match (input) {
+    Samples(palette, indices, w, h, entries, deltas, mode, depth, channels, params) =>
+    emit(input, previous, x, y, channel, remaining, pixels, errors, mode,
+      predicted(palette, entries, index, channel, depth, deltas, mode, neighbors, prediction), prediction),
+  };
+}
+
+private fn emit(input: Input, previous: History, x: Int, y: Int, channel: Int, remaining: Int,
+  pixels: String, errors: String, mode: Int, sample: Int, prediction: jxl_weighted.Estimate) -> Row effects {}
+  decreases 4 * remaining + 39;
+  requires remaining >= 1;
+{
+  return line(input, previous, x + 1, y, channel, remaining - 1, pixels + jxl_samples.word(sample),
+    if (mode == 6) { errors + jxl_weighted.errors(prediction, sample) } else { errors });
+}
+
+private fn blocks(input: Input, previous: History, x: Int, y: Int, channel: Int,
+  count: Int, tail: String, errors: String) -> Row effects {}
+  decreases 2 * count + 1067;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count <= 256) { trim(line(input, previous, x, y, channel, count, tail, errors), text.length(tail), text.length(errors)) }
+  else { next_block(input, previous, x + half, y, channel, count - half, blocks(input, previous, x, y, channel, half, tail, errors)) };
+}
+
+private fn next_block(input: Input, previous: History, x: Int, y: Int, channel: Int, count: Int, prefix: Row) -> Row effects {}
+  decreases 2 * count + 1068;
+  requires count >= 1;
+{
+  return match (prefix) {
+    Pixels(samples, errors) => join(samples, errors,
+      blocks(input, previous, x, y, channel, count, jxl_layout.tail(samples, 8), jxl_layout.tail(errors, 40))),
+  };
+}
+
+private fn trim(decoded: Row, prefix: Int, errors: Int) -> Row effects {}
+  decreases 1;
+{
+  return match (decoded) {
+    Pixels(samples, history) => Row.Pixels(jxl_layout.suffix(samples, prefix), jxl_layout.suffix(history, errors)),
+  };
+}
+
+private fn join(samples: String, history: String, suffix: Row) -> Row effects {}
+  decreases 0;
+{
+  return match (suffix) {
+    Pixels(rest, errors) => Row.Pixels(samples + rest, history + errors),
+  };
+}
+
+private fn row_result(row: Row, previous: History) -> Region effects {}
+  decreases 0;
+{
+  return match (row) {
+    Pixels(pixels, errors) => match (previous) {
+      Rows(above, high, upper_errors) => Region.Pixels(pixels, History.Rows(pixels, above, errors)),
+    },
+  };
+}
+
+private fn rows(input: Input, previous: History, y: Int, channel: Int, count: Int) -> Region effects {}
+  decreases 2 * count + 550951;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { match (input) {
+      Samples(palette, indices, w, h, entries, deltas, mode, depth, channels, params) =>
+      if (w < 1 || w > 137727) { Region.Pixels("", previous) }
+      else { row_result(blocks(input, previous, 0, y, channel, w, "", ""), previous) },
+  } }
+  else { append(input, rows(input, previous, y, channel, half), y + half, channel, count - half) };
+}
+
+private fn append(input: Input, prefix: Region, y: Int, channel: Int, count: Int) -> Region effects {}
+  decreases 2 * count + 550952;
+  requires count >= 1;
+{
+  return match (prefix) {
+    Pixels(first, previous) => match (rows(input, previous, y, channel, count)) {
+      Pixels(second, next) => Region.Pixels(first + second, next),
+    },
+  };
+}
+
+private fn plane(input: Input, channel: Int, area: Int) -> String effects {}
+  decreases area + 553002;
+  requires area >= 1;
+{
+  return match (input) {
+    Samples(palette, indices, w, h, entries, deltas, mode, depth, channels, params) =>
+    if (deltas == 0 && mode == 0) { plain(palette, indices, entries, channel, depth, channels == 1, 0, area) }
+    else { if (h < 1 || h > 1024) { "" }
+      else { match (rows(input, History.Rows("", "", ""), 0, channel, h)) {
+          Pixels(samples, previous) => samples,
+    } } },
+  };
+}
+
+private fn planes(input: Input, area: Int, channel: Int, count: Int) -> String effects {}
+  decreases area + count + 553002;
+  requires area >= 1 && count >= 0;
+{
+  return if (count == 0) { "" }
+  else { plane(input, channel, area) + planes(input, area, channel + 1, count - 1) };
+}
+
+fn expand(palette: String, indices: String, geometry: jxl_layout.Plane, spec: Spec, depth: Int, params: String) -> Image effects {}
+  decreases 5271873;
+{
+  return match (spec) {
+    Lookup(first, channels, colors, deltas, mode) => match (geometry) {
+      Size(w, h, sx, sy) => checked(palette, indices, w, h, colors + deltas, deltas, mode, channels, depth, params),
+    },
+  };
+}
+
+private fn checked(palette: String, indices: String, w: Int, h: Int, entries: Int, deltas: Int, mode: Int, channels: Int,
+  depth: Int, params: String) -> Image effects {}
+  decreases 5271872;
+{
+  let area = jxl_samples.mult(w, h);
+  return if (w < 0 || w > 137727 || h < 1 || h > 1024 || area < 0 || area > 4718592 || channels < 1 || channels > 277
+    || jxl_samples.mult(4 * area, channels) > 18874368 || deltas < 0 || entries < deltas || mode < 0 || mode > 13 || depth < 1 || depth > 16
+    || text.length(palette) != jxl_samples.mult(4 * entries, channels) || text.length(indices) != 4 * area) { Image.Invalid }
+  else { if (area == 0) { Image.Planes("") }
+    else { Image.Planes(planes(Input.Samples(palette, indices, w, h, entries, deltas, mode, depth, channels, params), area, 0, channels)) } };
+}
