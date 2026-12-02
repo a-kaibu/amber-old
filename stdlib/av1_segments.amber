@@ -1,0 +1,112 @@
+module av1_segments layer stdlib;
+
+enum Map { Disabled, Features(String, Int, Bool) }
+enum BlockDeltas { Steps(Int, Int, Bool) }
+enum Parsed { Settings(Parameters), Invalid }
+enum Parameters { Coding(Map, BlockDeltas, String, Bool, Int) }
+enum Segments { Ready(Map, String, Int), Invalid }
+enum Feature { Value(Int, Int), Invalid }
+
+private fn clip_signed(raw: Int, sign: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (raw == sign) { 1 - sign } else { if (raw > sign) { raw - 2 * sign } else { raw } };
+}
+
+private fn feature(data: String, position: Int, kind: Int) -> Feature effects {}
+  decreases 35;
+{
+  let bits = if (kind == 0) { 9 } else { if (kind < 5) { 7 } else { if (kind == 5) { 3 } else { 0 } } };
+  let raw = av1_bits.value(data, position, bits);
+  return if (raw < 0) { Feature.Invalid }
+  else { Feature.Value(if (kind == 0) { clip_signed(raw, 256) } else { if (kind < 5) { clip_signed(raw, 64) } else { raw } },
+      position + bits) };
+}
+
+private fn encode(value: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(value / 256 % 256) + bytes.from_byte(value % 256);
+}
+
+private fn fields(data: String, position: Int, index: Int, base: Int, delta_zero: Bool,
+  features: String, lossless: String, last: Int, pre_skip: Bool) -> Segments effects {}
+  decreases 2 * (64 - index) + 37;
+  requires 0 <= index && index <= 64;
+{
+  let enabled = av1_bits.bit(data, position);
+  return if (index == 64) { Segments.Ready(Map.Features(features, last, pre_skip), lossless, position) }
+  else { if (enabled < 0) { Segments.Invalid }
+    else { if (enabled == 0) { store(data, position + 1, index, base, delta_zero, features, lossless, last, pre_skip, false, 0) }
+      else { match (feature(data, position + 1, index % 8)) {
+          Invalid => Segments.Invalid,
+          Value(value, end) => store(data, end, index, base, delta_zero, features, lossless, last, pre_skip, true, value),
+  } } } };
+}
+
+private fn store(data: String, position: Int, index: Int, base: Int, delta_zero: Bool,
+  features: String, lossless: String, last: Int, pre_skip: Bool, enabled: Bool, value: Int) -> Segments effects {}
+  decreases 2 * (64 - index) + 36;
+  requires 0 <= index && index < 64;
+{
+  let quantizer = index % 8 == 0;
+  let lossless_segment = if (delta_zero && base + value <= 0) { "\x01" } else { "\x00" };
+  return fields(data, position, index + 1, base, delta_zero, features + (if (enabled) { "\x01" } else { "\x00" }) + encode(value),
+    if (quantizer) { lossless + lossless_segment } else { lossless },
+    if (enabled) { index / 8 } else { last }, pre_skip || (enabled && index % 8 >= 5));
+}
+
+private fn segmentation(data: String, position: Int, base: Int, delta_zero: Bool) -> Segments effects {}
+  decreases 166;
+{
+  let enabled = av1_bits.bit(data, position);
+  return if (enabled < 0) { Segments.Invalid }
+  else { if (enabled == 1) { fields(data, position + 1, 0, base, delta_zero, "", "", 0, false) }
+    else { Segments.Ready(Map.Disabled, if (base == 0 && delta_zero) { "\x01\x01\x01\x01\x01\x01\x01\x01" }
+        else { "\x00\x00\x00\x00\x00\x00\x00\x00" }, position + 1) } };
+}
+
+private fn settings(seg: Map, lossless: String, position: Int, q: Int, lf: Int, multi: Bool) -> Parsed effects {}
+  decreases 0;
+{
+  return Parsed.Settings(Parameters.Coding(seg, BlockDeltas.Steps(q, lf, multi), lossless, lossless == "\x01\x01\x01\x01\x01\x01\x01\x01", position));
+}
+
+private fn step(encoded: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (encoded < 0 || encoded > 3) { 0 } else { text.byte("\x01\x02\x04\x08", encoded) };
+}
+
+private fn filter_delta(data: String, position: Int, seg: Map, lossless: String, quant_step: Int, intrabc: Bool) -> Parsed effects {}
+  decreases 35;
+{
+  let present = av1_bits.bit(data, position);
+  let lf = av1_bits.value(data, position + 1, 2);
+  let multi = av1_bits.bit(data, position + 3);
+  return if (quant_step < 1) { Parsed.Invalid }
+  else { if (intrabc) { settings(seg, lossless, position, quant_step, 0, false) }
+    else { if (present == 0) { settings(seg, lossless, position + 1, quant_step, 0, false) }
+      else { if (present < 0 || lf < 0 || multi < 0) { Parsed.Invalid }
+        else { settings(seg, lossless, position + 4, quant_step, step(lf), multi == 1) } } } };
+}
+
+private fn block_deltas(data: String, position: Int, seg: Map, lossless: String, base: Int, intrabc: Bool) -> Parsed effects {}
+  decreases 36;
+{
+  let present = av1_bits.bit(data, position);
+  return if (base == 0) { settings(seg, lossless, position, 0, 0, false) }
+  else { if (present < 0) { Parsed.Invalid }
+    else { if (present == 0) { settings(seg, lossless, position + 1, 0, 0, false) }
+      else { filter_delta(data, position + 3, seg, lossless, step(av1_bits.value(data, position + 1, 2)), intrabc) } } };
+}
+
+fn read(data: String, position: Int, base: Int, delta_zero: Bool, intrabc: Bool) -> Parsed effects {}
+  decreases 167;
+{
+  return if (base < 0 || base > 255) { Parsed.Invalid }
+  else { match (segmentation(data, position, base, delta_zero)) {
+      Invalid => Parsed.Invalid,
+      Ready(seg, flags, end) => block_deltas(data, end, seg, flags, base, intrabc),
+  } };
+}

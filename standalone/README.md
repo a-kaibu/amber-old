@@ -502,7 +502,9 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `av1_frame` を指定すると、`av1_frame.read(bytes)` はシーケンスに続く最初のフレーム OBU から、表示されるキーフレームのヘッダー前半を読み取ります。`av1_frame.key_payload(payload, sequence, temporal_id, spatial_id)` はフレームヘッダーのペイロードを直接受け取ります。`Header.Key(size, tools, tiles, next_bit)` の `next_bit` はペイロード先頭から量子化パラメーターまでのビット位置です。`Size.Raster(width, height, upscaled_width, render_width, render_height, superres_denominator)` で符号化寸法と表示寸法を取得できます。
 
-`Layout.Grid(columns, rows, column_bits, row_bits, column_starts, row_starts, context_update, size_bytes, uniform)` は均等配置と明示配置を扱います。行と列の境界は 4 画素単位の座標をビッグエンディアン 2 バイトずつ連結したもので、末尾の境界も含みます。単一タイルでは `size_bytes` が 0 です。画素復号と参照フレームを使うフレームの解析は今後の対応です。 [AV1 フレームヘッダーとタイル構文](https://aomediacodec.github.io/av1-spec/#uncompressed-header-syntax)
+`Layout.Grid(columns, rows, column_bits, row_bits, column_starts, row_starts, context_update, size_bytes, uniform)` は均等配置と明示配置を扱います。行と列の境界は 4 画素単位の座標をビッグエンディアン 2 バイトずつ連結したもので、末尾の境界も含みます。単一タイルでは `size_bytes` が 0 です。 [AV1 フレームヘッダーとタイル構文](https://aomediacodec.github.io/av1-spec/#uncompressed-header-syntax)
+
+`av1_frame.quantized(bytes)` は表示キーフレームの量子化、セグメント、ブロックごとの量子化とループフィルターの差分設定まで読みます。`open(bytes)` でヘッダーと OBU のペイロードを合わせて取得し、`quantize(frame)` に渡すこともできます。返り値の `Quantized.Key(header, quantization, segments, all_lossless)` に、セグメントごとの可逆フラグとループフィルターヘッダーの開始ビット位置が含まれます。`segments` の `Map.Features` はセグメント順に各8機能を格納し、各機能を有効フラグ1バイトと符号付きビッグエンディアン2バイトで表します。画素復号と参照フレームを使うフレームの解析は今後の対応です。 [AV1 量子化パラメーターの構文](https://aomediacodec.github.io/av1-spec/#quantization-params-syntax)
 
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 

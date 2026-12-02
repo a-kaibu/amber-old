@@ -2,6 +2,8 @@ module av1_frame layer stdlib;
 
 enum Error { Malformed, Missing, Unsupported }
 enum Header { Key(Size, Coding, av1_tiles.Layout, Int) }
+enum Frame { Payload(Header, av1_sequence.Header, String) }
+enum Quantized { Key(Header, av1_quant.Parameters, av1_segments.Parameters, Bool) }
 enum Size { Raster(Int, Int, Int, Int, Int, Int) }
 enum Coding { Tools(Int, Int, Bool, Bool, Bool, Bool) }
 enum Mode { Prefix(Bool, Bool, Int, Int, Bool, Bool) }
@@ -229,37 +231,116 @@ private fn shown_key(data: String, size: av1_sequence.Size, points: String, cloc
 }
 
 fn key_payload(data: String, sequence: av1_sequence.Header, temporal: Int, spatial: Int) -> Result<Header, Error> effects {}
+  decreases 315;
 {
   return match (sequence) {
-    Sequence(profile, still, reduced, size, points, clock, features, color) => if (temporal < 0 || temporal > 7 || spatial < 0 || spatial > 3) { invalid() }
+    Sequence(profile, still, reduced, size, points, clock, features, color) => if (temporal < 0 || temporal > 7 || spatial < 0 || spatial > 3
+      || text.length(points) > 192) { invalid() }
     else { shown_key(data, size, points, clock, features, Layer.Ids(temporal, spatial), reduced) },
   };
 }
 
-private fn first_frame(data: String, sequence: av1_sequence.Header, start: Int) -> Result<Header, Error> effects {}
+private fn located_key(payload: String, sequence: av1_sequence.Header, temporal: Int, spatial: Int) -> Result<Frame, Error> effects {}
+  decreases 316;
+{
+  return match (key_payload(payload, sequence, temporal, spatial)) {
+    Err(error) => Result::<Frame, Error>.Err(error),
+    Ok(header) => Result::<Frame, Error>.Ok(Frame.Payload(header, sequence, payload)),
+  };
+}
+
+private fn first_frame(data: String, sequence: av1_sequence.Header, start: Int) -> Result<Frame, Error> effects {}
+  decreases 8 * text.length(data) + 317;
   requires 0 <= start && start <= text.length(data);
 {
   return match (av1_obu.find_either(data, start, 3, 6)) {
-    End => Result::<Header, Error>.Err(Error.Missing),
-    Invalid => invalid(),
-    Payload(kind, temporal, spatial, first, end, sized) => if (first < start || first >= end || end > text.length(data)) { invalid() }
-    else { key_payload(text.slice(data, first, end), sequence, temporal, spatial) },
+    End => Result::<Frame, Error>.Err(Error.Missing),
+    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+    Payload(kind, temporal, spatial, first, end, sized) => if (first < start || first >= end || end > text.length(data)) { Result::<Frame, Error>.Err(Error.Malformed) }
+    else { located_key(text.slice(data, first, end), sequence, temporal, spatial) },
+  };
+}
+
+fn open(data: String) -> Result<Frame, Error> effects {}
+  decreases 8 * text.length(data) + 318;
+{
+  return match (av1_obu.find(data, 0, 1)) {
+    End => Result::<Frame, Error>.Err(Error.Missing),
+    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+    Payload(kind, t, s, first, end, sized) => if (first < 0 || first >= end || end > text.length(data) || t != 0 || s != 0) { Result::<Frame, Error>.Err(Error.Malformed) }
+    else { match (av1_sequence.payload(text.slice(data, first, end))) {
+        Ok(sequence) => first_frame(data, sequence, end),
+        Err(error) => match (error) {
+          Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
+          Malformed => Result::<Frame, Error>.Err(Error.Malformed),
+          Missing => Result::<Frame, Error>.Err(Error.Malformed),
+        },
+    } },
   };
 }
 
 fn read(data: String) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 319;
 {
-  return match (av1_obu.find(data, 0, 1)) {
-    End => Result::<Header, Error>.Err(Error.Missing),
-    Invalid => invalid(),
-    Payload(kind, t, s, first, end, sized) => if (first < 0 || first >= end || end > text.length(data) || t != 0 || s != 0) { invalid() }
-    else { match (av1_sequence.payload(text.slice(data, first, end))) {
-        Ok(sequence) => first_frame(data, sequence, end),
-        Err(error) => match (error) {
-          Unsupported => unsupported(),
-          Malformed => invalid(),
-          Missing => invalid(),
+  return match (open(data)) {
+    Err(error) => Result::<Header, Error>.Err(error),
+    Ok(frame) => match (frame) {
+      Payload(header, sequence, payload) => Result::<Header, Error>.Ok(header),
+    },
+  };
+}
+
+private fn segment_parameters(payload: String, header: Header, quantization: av1_quant.Parameters, position: Int) -> Result<Quantized, Error> effects {}
+  decreases 168;
+{
+  return match (header) {
+    Key(size, tools, tiles, start) => match (size) {
+      Raster(width, height, upscaled, rw, rh, denom) => match (tools) {
+        Tools(id, order, disable, end_update, screen, intrabc) => match (quantization) {
+          Values(base, deltas, matrix) => match (deltas) {
+            Delta(y, u_dc, u_ac, v_dc, v_ac) => quantized_key(header, quantization, width == upscaled,
+              av1_segments.read(payload, position, base, y == 0 && u_dc == 0 && u_ac == 0 && v_dc == 0 && v_ac == 0, intrabc)),
+          },
         },
-    } },
+      },
+    },
+  };
+}
+
+private fn quantized_key(header: Header, quantization: av1_quant.Parameters, unscaled: Bool, segments: av1_segments.Parsed) -> Result<Quantized, Error> effects {}
+  decreases 0;
+{
+  return match (segments) {
+    Invalid => Result::<Quantized, Error>.Err(Error.Malformed),
+    Settings(parameters) => match (parameters) {
+      Coding(map, block, flags, coded_lossless, end) => Result::<Quantized, Error>.Ok(
+        Quantized.Key(header, quantization, parameters, coded_lossless && unscaled)),
+    },
+  };
+}
+
+fn quantize(frame: Frame) -> Result<Quantized, Error> effects {}
+  decreases 169;
+{
+  return match (frame) {
+    Payload(header, sequence, payload) => match (header) {
+      Key(size, tools, tiles, position) => match (sequence) {
+        Sequence(profile, still, reduced, dims, points, clock, features, color) => match (color) {
+          Channels(depth, mono, full, x, y, chroma, p, t, m, separate) => match (av1_quant.read(payload, position, mono, separate)) {
+            Invalid => Result::<Quantized, Error>.Err(Error.Malformed),
+            Quantized(parameters, end) => segment_parameters(payload, header, parameters, end),
+          },
+        },
+      },
+    },
+  };
+}
+
+fn quantized(data: String) -> Result<Quantized, Error> effects {}
+  decreases 8 * text.length(data) + 319;
+{
+  return match (open(data)) {
+    Err(error) => Result::<Quantized, Error>.Err(error),
+    Ok(frame) => quantize(frame),
   };
 }
