@@ -1,0 +1,318 @@
+module vp8_inter_vectors layer stdlib;
+
+enum Block { Motion(Int, Int, Bool, String, vp8_bool.Reader), Invalid }
+enum Neighbor { Record(Int, Int, String) }
+enum Bias { Sign(Int, Bool, Bool) }
+enum Votes { Counts(String, Int, String, Int, Int, Int) }
+enum Bounds { Edges(Int, Int, Int, Int) }
+enum Predict { Values(String, String, String, String) }
+enum Split { Work(Int, Int, String, String, Neighbor, Neighbor, Bounds) }
+
+fn span(data: String, first: Int, count: Int) -> String effects {}
+  decreases 0;
+{
+  return if (first < 0 || count < 0 || first + count > text.length(data)) { "" }
+  else { text.slice(data, first, first + count) };
+}
+
+private fn zero() -> String effects {}
+  decreases 0;
+{
+  return "\x00\x00\x00\x00";
+}
+
+private fn word(data: String, first: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (first < 0 || first + 2 > text.length(data)) { 0 }
+  else { (text.byte(data, first) + 256 * text.byte(data, first + 1) + 32768) % 65536 - 32768 };
+}
+
+private fn vector(y: Int, x: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(y % 256) + bytes.from_byte(y / 256 % 256)
+  + bytes.from_byte(x % 256) + bytes.from_byte(x / 256 % 256);
+}
+
+private fn tile(motion: String, block: Int) -> String effects {}
+  decreases 1;
+{
+  let value = span(motion, 4 * block, 4);
+  return if (value == "") { zero() } else { value };
+}
+
+fn neighbor(record: String) -> Neighbor effects {}
+  decreases 1;
+{
+  return if (text.length(record) != 88) { Neighbor.Record(0, 0, "") }
+  else { Neighbor.Record(text.byte(record, 20), text.byte(record, 2), span(record, 24, 64)) };
+}
+
+private fn is_reversed(reference: Int, gold: Bool, alternate: Bool) -> Bool effects {}
+  decreases 0;
+{
+  return (reference == 2 && gold) || (reference == 3 && alternate);
+}
+
+private fn biased(motion: String, reference: Int, bias: Bias) -> String effects {}
+  decreases 1;
+{
+  return match (bias) {
+    Sign(target, gold, alternate) => if (is_reversed(reference, gold, alternate) == is_reversed(target, gold, alternate)) { motion }
+    else { vector(-word(motion, 0), -word(motion, 2)) },
+  };
+}
+
+private fn count(votes: Votes, candidate: String, weight: Int, split: Bool) -> Votes effects {}
+  decreases 1;
+{
+  let partitioned = if (split) { weight } else { 0 };
+  return match (votes) {
+    Counts(first, n, second, m, zeros, splits) => if (candidate == zero()) {
+      Votes.Counts(first, n, second, m, zeros + weight, splits + partitioned)
+    } else { if (n == 0 || candidate == first) { Votes.Counts(candidate, n + weight, second, m, zeros, splits + partitioned) }
+      else { if (m == 0 || candidate == second) { Votes.Counts(first, n, candidate, m + weight, zeros, splits + partitioned) }
+        else { Votes.Counts(first, n, second, m, zeros, splits + partitioned) } } },
+  };
+}
+
+private fn vote(votes: Votes, neighbor: Neighbor, bias: Bias, weight: Int) -> Votes effects {}
+  decreases 2;
+{
+  return match (neighbor) {
+    Record(reference, mode, motion) => if (reference == 0) { votes }
+    else { count(votes, biased(tile(motion, 15), reference, bias), weight, mode == 9) },
+  };
+}
+
+private fn probability(count: Int, offset: Int) -> Index<256> effects {}
+  decreases 0;
+{
+  let index = 4 * count + offset;
+  return if (index < 0 || index >= 24) { 128 }
+  else { text.byte("\x07\x01\x01\x8f\x0e\x12\x0e\x6b\x87\x40\x39\x44\x3c\x38\x80\x41\x9f\x86\x80\x22\xea\xbc\x80\x1c", index) };
+}
+
+private fn predictors(votes: Votes) -> Predict effects {}
+  decreases 1;
+{
+  return match (votes) {
+    Counts(first, n, second, m, zeros, splits) => if (m > n) {
+      Predict.Values(second, first, if (m >= zeros) { second } else { zero() },
+        bytes.from_byte(probability(zeros, 0)) + bytes.from_byte(probability(m, 1))
+        + bytes.from_byte(probability(n, 2)) + bytes.from_byte(probability(splits, 3)))
+    } else { Predict.Values(first, second, if (n >= zeros) { first } else { zero() },
+        bytes.from_byte(probability(zeros, 0)) + bytes.from_byte(probability(n, 1))
+        + bytes.from_byte(probability(m, 2)) + bytes.from_byte(probability(splits, 3))) },
+  };
+}
+
+fn predictors_for(above: Neighbor, left: Neighbor, corner: Neighbor, reference: Int, gold: Bool, alternate: Bool) -> Predict effects {}
+  decreases 3;
+{
+  let bias = Bias.Sign(reference, gold, alternate);
+  let votes = Votes.Counts(zero(), 0, zero(), 0, 0, 0);
+  return predictors(vote(vote(vote(votes, above, bias, 2), left, bias, 2), corner, bias, 1));
+}
+
+private fn clamp(value: Int, low: Int, high: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < low) { low } else { if (value > high) { high } else { value } };
+}
+
+private fn clipped(motion: String, bounds: Bounds) -> String effects {}
+  decreases 1;
+{
+  return match (bounds) {
+    Edges(top, left, bottom, right) => vector(clamp(word(motion, 0), top, bottom), clamp(word(motion, 2), left, right)),
+  };
+}
+
+private fn outside(motion: String, bounds: Bounds) -> Bool effects {}
+  decreases 1;
+{
+  let y = word(motion, 0);
+  let x = word(motion, 2);
+  return match (bounds) { Edges(top, left, bottom, right) => y < top || y > bottom || x < left || x > right };
+}
+
+private fn replicate(motion: String) -> String effects {}
+  decreases 0;
+{
+  let pair = motion + motion;
+  let four = pair + pair;
+  let eight = four + four;
+  return eight + eight;
+}
+
+private fn absolute(delta: vp8_motion.Motion, base: String) -> String effects {}
+  decreases 1;
+{
+  return match (delta) {
+    Invalid => "",
+    Delta(y, x, next) => vector(y + word(base, 0), x + word(base, 2)),
+  };
+}
+
+private fn filled(delta: vp8_motion.Motion, base: String, bounds: Bounds) -> Block effects {}
+  decreases 3;
+{
+  return match (delta) {
+    Invalid => Block.Invalid,
+    Delta(y, x, next) => whole(8, absolute(delta, base), bounds, next),
+  };
+}
+
+private fn whole(mode: Int, motion: String, bounds: Bounds, next: vp8_bool.Reader) -> Block effects {}
+  decreases 2;
+{
+  return Block.Motion(mode, 255, outside(motion, bounds), replicate(motion), next);
+}
+
+private fn group(layout: Int, block: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (layout == 0) { block / 8 }
+  else { if (layout == 1) { block % 4 / 2 }
+    else { if (layout == 2) { 2 * (block / 8) + block % 4 / 2 } else { block } } };
+}
+
+private fn first(layout: Int, subset: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (layout == 0) { 8 * subset }
+  else { if (layout == 1) { 2 * subset }
+    else { if (layout == 2) { 8 * (subset / 2) + 2 * (subset % 2) } else { subset } } };
+}
+
+private fn from_neighbor(neighbor: Neighbor, block: Int) -> String effects {}
+  decreases 2;
+{
+  return match (neighbor) {
+    Record(reference, mode, motion) => tile(motion, if (mode == 9) { block } else { 15 }),
+  };
+}
+
+private fn expand(prefix: String, layout: Int, position: Int) -> String effects {}
+  decreases 19 - position;
+  requires 0 <= position && position <= 16;
+{
+  return if (position == 16) { "" }
+  else { tile(prefix, group(layout, position)) + expand(prefix, layout, position + 1) };
+}
+
+private fn next_delta(data: String, end: Int, config: Split, subset: Int, previous: String, overflows: Bool,
+  delta: vp8_motion.Motion) -> Block effects {}
+  decreases 6 * (16 - subset) + 76;
+  requires 0 <= subset && subset <= 16;
+{
+  return match (config) {
+    Work(layout, size, probs, base, above, left, bounds) => match (delta) {
+      Invalid => Block.Invalid,
+      Delta(y, x, reader) => push(data, end, config, subset, previous, overflows, absolute(delta, base), reader, bounds),
+    },
+  };
+}
+
+private fn push(data: String, end: Int, config: Split, subset: Int, previous: String, overflows: Bool, mv: String,
+  reader: vp8_bool.Reader, bounds: Bounds) -> Block effects {}
+  decreases 6 * (16 - subset) + 75;
+  requires 0 <= subset && subset <= 16;
+{
+  return subsets(data, end, config, subset, previous + mv, overflows || outside(mv, bounds), reader);
+}
+
+private fn subvector(data: String, end: Int, config: Split, subset: Int, previous: String, overflows: Bool,
+  above_mv: String, left_mv: String, choice: vp8_bool.Read) -> Block effects {}
+  decreases 6 * (16 - subset) + 77;
+  requires 0 <= subset && subset <= 16;
+{
+  return match (config) {
+    Work(layout, size, probs, base, above, left, bounds) => match (choice) {
+      Invalid => Block.Invalid,
+      Value(value, reader) => if (value == 3) {
+        next_delta(data, end, config, subset, previous, overflows, vp8_motion.delta(data, end, probs, reader))
+      } else { push(data, end, config, subset, previous, overflows,
+          if (value == 0) { left_mv } else { if (value == 1) { above_mv } else { zero() } }, reader, bounds) },
+    },
+  };
+}
+
+private fn selected(data: String, end: Int, config: Split, next: Int, previous: String, overflows: Bool,
+  above: String, left: String, reader: vp8_bool.Reader) -> Block effects {}
+  decreases 6 * (16 - next) + 78;
+  requires 0 <= next && next <= 16;
+{
+  let context = (if (above == zero()) { 4 } else { 0 }) + (if (left == zero()) { 2 } else { 0 })
+  + (if (left == above) { 1 } else { 0 });
+  return subvector(data, end, config, next, previous, overflows, above, left,
+    vp8_tree.read(data, end, reader, "\x80\x02\x81\x04\x82\x83", "\x93\x88\x12\xdf\x01\x22\x6a\x91\x01\xd0\x01\x01\xb3\x79\x01\xdf\x01\x22\xb3\x79\x01\xd0\x01\x01", 3 * context, 0));
+}
+
+private fn subsets(data: String, end: Int, config: Split, subset: Int, previous: String, overflows: Bool,
+  reader: vp8_bool.Reader) -> Block effects {}
+  decreases 6 * (16 - subset) + 74;
+  requires 0 <= subset && subset <= 16;
+{
+  return match (config) {
+    Work(layout, size, probs, base, above, left, bounds) => if (subset == size) {
+      Block.Motion(9, layout, overflows, expand(previous, layout, 0), reader)
+    } else { if (subset == 16) { Block.Invalid }
+      else { examine(data, end, config, subset + 1, previous, overflows, first(layout, subset), reader) } },
+  };
+}
+
+private fn examine(data: String, end: Int, config: Split, next: Int, previous: String, overflows: Bool, position: Int,
+  reader: vp8_bool.Reader) -> Block effects {}
+  decreases 6 * (16 - next) + 79;
+  requires 0 <= next && next <= 16;
+{
+  return match (config) {
+    Work(layout, size, probs, base, above, left, bounds) => selected(data, end, config, next, previous, overflows,
+      if (position < 4) { from_neighbor(above, position + 12) } else { tile(previous, group(layout, position - 4)) },
+      if (position % 4 == 0) { from_neighbor(left, position + 3) } else { tile(previous, group(layout, position - 1)) }, reader),
+  };
+}
+
+private fn split_mode(data: String, end: Int, probs: String, base: String, above: Neighbor, left: Neighbor,
+  bounds: Bounds, choice: vp8_bool.Read) -> Block effects {}
+  decreases 171;
+{
+  return match (choice) {
+    Invalid => Block.Invalid,
+    Value(layout, next) => subsets(data, end, Split.Work(layout, if (layout == 3) { 16 } else { if (layout == 2) { 4 } else { 2 } },
+        probs, base, above, left, bounds), 0, "", false, next),
+  };
+}
+
+private fn split(data: String, end: Int, probs: String, base: String, above: Neighbor, left: Neighbor, bounds: Bounds,
+  reader: vp8_bool.Reader) -> Block effects {}
+  decreases 172;
+{
+  return split_mode(data, end, probs, base, above, left, bounds,
+    vp8_tree.read(data, end, reader, "\x83\x02\x82\x04\x80\x81", "\x6e\x6f\x96", 0, 0));
+}
+
+private fn mode(data: String, end: Int, probs: String, nearest: String, near: String, best: String,
+  above: Neighbor, left: Neighbor, bounds: Bounds, choice: vp8_bool.Read) -> Block effects {}
+  decreases 173;
+{
+  return match (choice) {
+    Invalid => Block.Invalid,
+    Value(value, next) => if (value == 9) { split(data, end, probs, clipped(best, bounds), above, left, bounds, next) }
+    else { if (value == 8) { filled(vp8_motion.delta(data, end, probs, next), clipped(best, bounds), bounds) }
+      else { whole(value, if (value == 7) { zero() } else { clipped(if (value == 5) { nearest } else { near }, bounds) }, bounds, next) } },
+  };
+}
+
+fn read(data: String, end: Int, probs: String, prediction: Predict, above: Neighbor, left: Neighbor, bounds: Bounds,
+  reader: vp8_bool.Reader) -> Block effects {}
+  decreases 174;
+{
+  return match (prediction) {
+    Values(nearest, near, best, weights) => mode(data, end, probs, nearest, near, best, above, left, bounds,
+      vp8_tree.read(data, end, reader, "\x87\x02\x85\x04\x86\x06\x88\x89", weights, 0, 0)),
+  };
+}

@@ -304,6 +304,15 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("vp8_filter");
         names.insert("vp8_tile");
     }
+    if names.contains("vp8_inter_blocks") {
+        names.insert("vp8_blocks");
+        names.insert("vp8_inter_modes");
+    }
+    if names.contains("vp8_inter_modes") {
+        names.insert("vp8_inter");
+        names.insert("vp8_modes");
+        names.insert("vp8_inter_vectors");
+    }
     if names.contains("vp8_inter") {
         names.insert("vp8");
         names.insert("vp8_motion");
@@ -724,6 +733,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "vp8_filter" => Ok(include_bytes!("../../stdlib/vp8_filter.amber").as_slice()),
             "vp8_filter_edge" => Ok(include_bytes!("../../stdlib/vp8_filter_edge.amber").as_slice()),
             "vp8_inter" => Ok(include_bytes!("../../stdlib/vp8_inter.amber").as_slice()),
+            "vp8_inter_blocks" => Ok(include_bytes!("../../stdlib/vp8_inter_blocks.amber").as_slice()),
+            "vp8_inter_modes" => Ok(include_bytes!("../../stdlib/vp8_inter_modes.amber").as_slice()),
+            "vp8_inter_vectors" => Ok(include_bytes!("../../stdlib/vp8_inter_vectors.amber").as_slice()),
             "vp8_inverse" => Ok(include_bytes!("../../stdlib/vp8_inverse.amber").as_slice()),
             "vp8_modes" => Ok(include_bytes!("../../stdlib/vp8_modes.amber").as_slice()),
             "vp8_motion" => Ok(include_bytes!("../../stdlib/vp8_motion.amber").as_slice()),

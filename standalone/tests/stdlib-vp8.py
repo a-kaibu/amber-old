@@ -252,12 +252,66 @@ def verify_inter(command):
                 assert result == {"tag": "Frames", "values": ["new" if update_last else "last", wanted_gold, wanted_alt]}, policy
 
 
+def verify_prediction(command):
+    manifest = json.loads((fixtures / "prediction.json").read_text())
+    seen = set()
+    layouts = set()
+    for name, expected_frames in manifest.items():
+        container = (fixtures / name).read_bytes()
+        offset = 32
+        for index, expected in enumerate(expected_frames):
+            size = struct.unpack_from("<I", container, offset)[0]
+            data = container[offset + 12:offset + 12 + size]
+            offset += 12 + size
+            if expected is None:
+                width, height = (word & 16383 for word in struct.unpack_from("<HH", data, 6))
+                count = ((width + 15) // 16) * ((height + 15) // 16)
+                context = ok(request(command, "key_context", data), "Saved")
+                block_data = ok(request(command, "blocks", data, width * height), "Coded")["values"]
+                modes = binary(block_data[4])
+                previous = binary(request(command, "key_map", modes))
+                assert previous == modes[::20] and len(previous) == count
+                continue
+            header = ok(request(command, "inter", data, context), "Frame")
+            previous_arg = {"bytes": previous.hex()}
+            grid = request(command, "grid", data, header, width, height, previous_arg)
+            assert grid["tag"] == "Decoded", (name, index)
+            cols, rows, records, ids, cursor = grid["values"]
+            records = binary(records)
+            ids = binary(ids)
+            assert cols * rows == count and len(records) == 88 * count, (name, index)
+            assert hashlib.sha256(records).hexdigest() == expected["modes"], (name, index)
+            assert ids.hex() == expected["segments"] and cursor == expected["reader"], (name, index)
+            seen.update(records[2::88])
+            layouts.update(layout for layout in records[21::88] if layout != 255)
+            picture = ok(request(command, "inter_blocks", data, header, width, height, previous_arg, width * height), "Prepared")
+            prepared, segments = picture["values"]
+            assert prepared["tag"] == "Data" and binary(segments) == ids
+            frame, flags = prepared["values"]
+            assert frame["tag"] == "Coded" and frame["values"][:4] == [width, height, cols, rows]
+            assert binary(frame["values"][4]) == records and len(binary(flags)) == count
+            coefficients = binary(frame["values"][5])
+            assert len(coefficients) == 800 * count
+            assert hashlib.sha256(coefficients).hexdigest() == expected["coefficients"], (name, index)
+            if index == 1:
+                assert request(command, "inter_blocks", data, header, width, height, previous_arg, width * height - 1) == refused("OutputLimit")
+                assert request(command, "grid", data, header, width, height, {"bytes": "00"}) == "Invalid"
+                assert header["values"][4]["values"][0] == "Disabled"
+                carried = bytes(i % 4 for i in range(count))
+                reused = request(command, "grid", data, header, width, height, {"bytes": carried.hex()})
+                assert binary(reused["values"][3]) == carried and binary(reused["values"][2])[::88] == carried
+            previous = ids
+            context = header["values"][7]
+        assert offset == len(container), name
+    assert {4, 5, 6, 7, 8, 9} <= seen and layouts == {0, 1, 2, 3}
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-vp8-", dir="build") as scratch:
     work = Path(scratch).resolve().relative_to(Path.cwd())
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["webp_vp8","vp8_pixels","vp8_inter"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["webp_vp8","vp8_pixels","vp8_inter_blocks"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "video.amber").write_text("""module video layer app;
 
@@ -310,6 +364,20 @@ fn update(current: String, buffers: vp8_inter.Buffers, policy: vp8_inter.Referen
   return vp8_inter.update(buffers, current, policy);
 }
 
+fn key_map(modes: String) -> String effects {} {
+  return vp8_inter_modes.key_segments(modes);
+}
+
+fn grid(data: String, header: vp8_inter.Header, width: Int, height: Int, previous: String) -> vp8_inter_modes.Grid effects {} {
+  return vp8_inter_modes.read(data, header, width, height, previous);
+}
+
+fn inter_blocks(data: String, header: vp8_inter.Header, width: Int, height: Int, previous: String, limit: Int) -> Result<vp8_inter_blocks.Picture, vp8_blocks.Error> effects {}
+  requires limit >= 0;
+{
+  return vp8_inter_blocks.decode(data, header, width, height, previous, limit);
+}
+
 fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
   return match (vp8.keyframe(data)) {
     Ok(header) => match (header) {
@@ -330,5 +398,6 @@ fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
         verify_blocks(command)
         verify_pixels(command)
         verify_inter(command)
+        verify_prediction(command)
 
-print("Amber VP8 keyframe pixels, interframe headers, entropy state and motion deltas match reference fixtures")
+print("Amber VP8 keyframe pixels and interframe headers, prediction modes, motion vectors and coefficients match reference fixtures")

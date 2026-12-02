@@ -1,0 +1,241 @@
+module vp8_inter_modes layer stdlib;
+
+enum Grid { Decoded(Int, Int, String, String, vp8_bool.Reader), Invalid }
+enum Config { Setup(Int, Int, Int, String, String, Bool, Bool, vp8_inter.Modes) }
+enum Neighbors { Edges(vp8_inter_vectors.Neighbor, vp8_inter_vectors.Neighbor, vp8_inter_vectors.Neighbor, vp8_inter_vectors.Bounds) }
+enum Blocks { Read(String, String, String, vp8_bool.Reader), Invalid }
+
+private fn product(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+private fn empty_modes() -> String effects {}
+  decreases 0;
+{
+  return "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+}
+
+private fn octet(data: String, position: Int) -> Index<256> effects {}
+  decreases 0;
+{
+  return if (position < 0 || position >= text.length(data)) { 0 } else { text.byte(data, position) };
+}
+
+private fn segment_bytes(data: String, position: Int, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { bytes.from_byte(octet(data, 20 * position)) }
+  else { segment_bytes(data, position, half) + segment_bytes(data, position + half, count - half) };
+}
+
+// Extract the previous segment IDs from the 20-byte keyframe mode records.
+fn key_segments(modes: String) -> String effects {}
+  decreases text.length(modes) + 2;
+{
+  return if (text.length(modes) < 20 || text.length(modes) % 20 != 0) { "" }
+  else { segment_bytes(modes, 0, text.length(modes) / 20) };
+}
+
+private fn single(record: String, segment: Int, reader: vp8_bool.Reader) -> Blocks effects {}
+  decreases 0;
+{
+  return if (text.length(record) != 88 || segment < 0 || segment > 3) { Blocks.Invalid }
+  else { Blocks.Read(record, bytes.from_byte(segment), record, reader) };
+}
+
+private fn intra(segment: Int, block: vp8_modes.Block) -> Blocks effects {}
+  decreases 1;
+{
+  let zeros = empty_modes();
+  return match (block) {
+    Invalid => Blocks.Invalid,
+    Decoded(modes, sub_modes, next) => single(modes + "\x00\xff\x00\x00" + zeros + zeros + zeros + zeros, segment, next),
+  };
+}
+
+private fn inter(reference: Int, segment: Int, skip: Int, block: vp8_inter_vectors.Block) -> Blocks effects {}
+  decreases 1;
+{
+  return match (block) {
+    Invalid => Blocks.Invalid,
+    Motion(mode, layout, clamp, motion, next) => single(bytes.from_byte(segment % 256) + bytes.from_byte(skip % 256)
+      + bytes.from_byte(mode % 256) + "\x00" + empty_modes() + bytes.from_byte(reference % 256) + bytes.from_byte(layout % 256)
+      + (if (clamp) { "\x01\x00" } else { "\x00\x00" }) + motion, segment, next),
+  };
+}
+
+private fn motion(data: String, end: Int, probs: String, gold: Bool, alternate: Bool, adjacent: Neighbors,
+  segment: Int, skip: Int, choice: vp8_bool.Read) -> Blocks effects {}
+  decreases 175;
+{
+  return match (choice) {
+    Invalid => Blocks.Invalid,
+    Value(reference, next) => match (adjacent) {
+      Edges(above, left, corner, bounds) => inter(reference, segment, skip,
+        vp8_inter_vectors.read(data, end, probs, vp8_inter_vectors.predictors_for(above, left, corner, reference, gold, alternate), above, left, bounds, next)),
+    },
+  };
+}
+
+private fn prediction(data: String, config: Config, adjacent: Neighbors, segment: Int, skip: Int, which: vp8_bool.Read) -> Blocks effects {}
+  decreases 176;
+{
+  return match (config) {
+    Setup(end, width, height, prior, tree, gold, alt, modes) => match (modes) {
+      Probabilities(prob_skip, prob_intra, last, golden, tables) => match (tables) {
+        Tables(coef, luma, chroma, probs) => match (which) {
+          Invalid => Blocks.Invalid,
+          Value(flag, reader) => if (flag == 0) { intra(segment, vp8_modes.inter_intra(data, end, luma, chroma, segment, skip, reader)) }
+          else { motion(data, end, probs, gold, alt, adjacent, segment, skip,
+              vp8_tree.read(data, end, reader, "\x81\x02\x82\x83", bytes.from_byte(last % 256) + bytes.from_byte(golden % 256), 0, 0)) },
+        },
+      },
+    },
+  };
+}
+
+private fn after_skip(data: String, config: Config, adjacent: Neighbors, segment: Int, flag: vp8_bool.Read) -> Blocks effects {}
+  decreases 177;
+{
+  return match (config) {
+    Setup(end, width, height, prior, tree, gold, alt, modes) => match (modes) {
+      Probabilities(prob_skip, prob_intra, last, golden, tables) => match (flag) {
+        Invalid => Blocks.Invalid,
+        Value(skip, reader) => prediction(data, config, adjacent, segment, skip, vp8_bool.read(data, end, reader, prob_intra)),
+      },
+    },
+  };
+}
+
+private fn after_segment(data: String, config: Config, adjacent: Neighbors, parsed: vp8_bool.Read) -> Blocks effects {}
+  decreases 178;
+{
+  return match (config) {
+    Setup(end, width, height, prior, tree, gold, alt, modes) => match (modes) {
+      Probabilities(prob_skip, prob_intra, last, golden, tables) => match (parsed) {
+        Invalid => Blocks.Invalid,
+        Value(segment, next) => after_skip(data, config, adjacent, segment,
+          if (prob_skip < 0) { vp8_bool.Read.Value(0, next) } else { vp8_bool.read(data, end, next, prob_skip) }),
+      },
+    },
+  };
+}
+
+private fn one(data: String, config: Config, row: Int, column: Int, above_row: String, previous: String, reader: vp8_bool.Reader) -> Blocks effects {}
+  decreases 179;
+{
+  return match (config) {
+    Setup(end, width, height, prior, tree, gold, alt, modes) => after_segment(data, config,
+      Neighbors.Edges(vp8_inter_vectors.neighbor(vp8_inter_vectors.span(above_row, 88 * column, 88)),
+        vp8_inter_vectors.neighbor(previous), vp8_inter_vectors.neighbor(vp8_inter_vectors.span(above_row, 88 * (column - 1), 88)),
+        vp8_inter_vectors.Bounds.Edges(-128 * (row + 1), -128 * (column + 1), 128 * (height - row), 128 * (width - column))),
+      if (tree == "") { vp8_bool.Read.Value(octet(prior, product(row, width) + column), reader) }
+      else { vp8_tree.read(data, end, reader, "\x02\x04\x80\x81\x82\x83", tree, 0, 0) }),
+  };
+}
+
+private fn join(records: String, segments: String, rest: Blocks) -> Blocks effects {}
+  decreases 0;
+{
+  return match (rest) {
+    Invalid => Blocks.Invalid,
+    Read(blocks, ids, edge, next) => Blocks.Read(records + blocks, segments + ids, edge, next),
+  };
+}
+
+private fn more_columns(data: String, config: Config, row: Int, column: Int, count: Int, above: String, first: Blocks) -> Blocks effects {}
+  decreases 2 * count + 181;
+  requires 1 <= count && count <= 1024;
+{
+  return match (first) {
+    Invalid => Blocks.Invalid,
+    Read(blocks, ids, left, next) => join(blocks, ids, columns(data, config, row, column, count, above, left, next)),
+  };
+}
+
+private fn columns(data: String, config: Config, row: Int, column: Int, count: Int, above: String, left: String,
+  reader: vp8_bool.Reader) -> Blocks effects {}
+  decreases 2 * count + 180;
+  requires 1 <= count && count <= 1024;
+{
+  let half = count / 2;
+  return if (count == 1) { one(data, config, row, column, above, left, reader) }
+  else { more_columns(data, config, row, column + half, count - half, above, columns(data, config, row, column, half, above, left, reader)) };
+}
+
+private fn completed_row(columns: Blocks) -> Blocks effects {}
+  decreases 0;
+{
+  return match (columns) {
+    Invalid => Blocks.Invalid,
+    Read(blocks, ids, last, next) => Blocks.Read(blocks, ids, blocks, next),
+  };
+}
+
+private fn more_rows(data: String, config: Config, row: Int, count: Int, first: Blocks) -> Blocks effects {}
+  decreases 2 * count + 2230;
+  requires 1 <= count && count <= 1024;
+{
+  return match (first) {
+    Invalid => Blocks.Invalid,
+    Read(blocks, ids, above, next) => join(blocks, ids, rows(data, config, row, count, above, next)),
+  };
+}
+
+private fn rows(data: String, config: Config, row: Int, count: Int, above: String, reader: vp8_bool.Reader) -> Blocks effects {}
+  decreases 2 * count + 2229;
+  requires 1 <= count && count <= 1024;
+{
+  let half = count / 2;
+  return if (count == 1) { match (config) {
+      Setup(end, width, height, map, tree, gold, alt, modes) => if (width < 1 || width > 1024) { Blocks.Invalid }
+      else { completed_row(columns(data, config, row, 0, width, above, "", reader)) },
+  } } else { more_rows(data, config, row + half, count - half, rows(data, config, row, half, above, reader)) };
+}
+
+private fn finish(width: Int, height: Int, blocks: Blocks) -> Grid effects {}
+  decreases 1;
+{
+  return match (blocks) {
+    Invalid => Grid.Invalid,
+    Read(records, ids, last, next) => if (text.length(ids) != product(width, height) || text.length(records) != 88 * text.length(ids)) {
+      Grid.Invalid
+    } else { Grid.Decoded(width, height, records, ids, next) },
+  };
+}
+
+private fn segment_tree(segment: vp8_control.Segment) -> String effects {}
+  decreases 0;
+{
+  return match (segment) {
+    Disabled => "",
+    Setup(update_map, absolute, offsets, probabilities) => if (update_map) { probabilities } else { "" },
+  };
+}
+
+private fn grid(data: String, end: Int, width: Int, height: Int, prior: String, segment: vp8_control.Segment, refs: vp8_inter.References,
+  modes: vp8_inter.Modes, reader: vp8_bool.Reader) -> Grid effects {}
+  decreases 4278;
+{
+  return if (width < 1 || width > 1024 || height < 1 || height > 1024 || end < 3 || end > text.length(data)
+    || (prior != "" && text.length(prior) != product(width, height))) { Grid.Invalid }
+  else { match (refs) {
+      Update(gold, alt, sign_gold, sign_alt, refresh_last, refresh_entropy) => finish(width, height,
+        rows(data, Config.Setup(end, width, height, prior, segment_tree(segment), sign_gold, sign_alt, modes), 0, height, "", reader)),
+  } };
+}
+
+fn read(data: String, header: vp8_inter.Header, width: Int, height: Int, prior_segments: String) -> Grid effects {}
+  decreases 4279;
+{
+  return if (width < 1 || width > 16383 || height < 1 || height > 16383) { Grid.Invalid }
+  else { match (header) {
+      Frame(version, show, end, parts, config, refs, modes, following, reader) => match (config) {
+        Settings(segment, filter, quantizer) => grid(data, end, (width + 15) / 16, (height + 15) / 16, prior_segments, segment, refs, modes, reader),
+      },
+  } };
+}

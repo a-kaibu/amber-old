@@ -88,7 +88,7 @@ private fn subblocks(data: String, end: Int, weights: String, above: String, lef
   return if (at_block == 16) { Subblocks.Decoded(current, reader) }
   else { continue_subblocks(data, end, weights, above, left, at_block + 1, current,
       vp8_tree.read(data, end, reader, "\x80\x02\x81\x04\x82\x06\x08\x0c\x83\x0a\x85\x86\x84\x0e\x87\x10\x88\x89",
-        weights, index(above, left, current, at_block), 0)) };
+        weights, if (text.length(weights) == 9) { 0 } else { index(above, left, current, at_block) }, 0)) };
 }
 
 private fn replicated(mode: Int) -> String effects {}
@@ -112,28 +112,28 @@ private fn block_values(segment: Int, skip: Int, y: Int, modes: String, value: v
   };
 }
 
-private fn chroma(data: String, end: Int, segment: Int, skip: Int, y: Int, modes: String, next: vp8_bool.Reader) -> Block effects {}
+private fn chroma(data: String, end: Int, segment: Int, skip: Int, y: Int, modes: String, probs: String, next: vp8_bool.Reader) -> Block effects {}
   decreases 62;
 {
-  return block_values(segment, skip, y, modes, vp8_tree.read(data, end, next, "\x80\x02\x81\x04\x82\x83", "\x8e\x72\xb7", 0, 0));
+  return block_values(segment, skip, y, modes, vp8_tree.read(data, end, next, "\x80\x02\x81\x04\x82\x83", probs, 0, 0));
 }
 
-private fn with_subblocks(data: String, end: Int, segment: Int, skip: Int, parts: Subblocks) -> Block effects {}
+private fn with_subblocks(data: String, end: Int, segment: Int, skip: Int, probs: String, parts: Subblocks) -> Block effects {}
   decreases 63;
 {
   return match (parts) {
-    Decoded(modes, next) => chroma(data, end, segment, skip, 4, modes, next),
+    Decoded(modes, next) => chroma(data, end, segment, skip, 4, modes, probs, next),
     Invalid => Block.Invalid,
   };
 }
 
-private fn luma(data: String, end: Int, weights: String, above: String, left: String, segment: Int, skip: Int,
+private fn luma(data: String, end: Int, weights: String, above: String, left: String, segment: Int, skip: Int, probs: String,
   value: vp8_bool.Read) -> Block effects {}
   decreases 98;
 {
   return match (value) {
-    Value(y, next) => if (y == 4) { with_subblocks(data, end, segment, skip, subblocks(data, end, weights, above, left, 0, "", next)) }
-    else { chroma(data, end, segment, skip, y, replicated(y), next) },
+    Value(y, next) => if (y == 4) { with_subblocks(data, end, segment, skip, probs, subblocks(data, end, weights, above, left, 0, "", next)) }
+    else { chroma(data, end, segment, skip, y, replicated(y), probs, next) },
     Invalid => Block.Invalid,
   };
 }
@@ -142,10 +142,17 @@ private fn modes(data: String, end: Int, weights: String, above: String, left: S
   decreases 99;
 {
   return match (skip) {
-    Value(flag, next) => luma(data, end, weights, above, left, segment, flag,
+    Value(flag, next) => luma(data, end, weights, above, left, segment, flag, "\x8e\x72\xb7",
       vp8_tree.read(data, end, next, "\x84\x02\x04\x06\x80\x81\x82\x83", "\x91\x9c\xa3\x80", 0, 0)),
     Invalid => Block.Invalid,
   };
+}
+
+fn inter_intra(data: String, end: Int, y: String, uv: String, segment: Int, skip: Int, reader: vp8_bool.Reader) -> Block effects {}
+  decreases 99;
+{
+  return luma(data, end, "\x78\x5a\x4f\x85\x57\x55\x50\x6f\x97", "", "", segment, skip, uv,
+    vp8_tree.read(data, end, reader, "\x80\x02\x04\x06\x81\x82\x83\x84", y, 0, 0));
 }
 
 private fn after_segment(data: String, end: Int, weights: String, above: String, left: String, skip: Int, read: vp8_bool.Read) -> Block effects {}

@@ -1,0 +1,349 @@
+{
+  "inter-video.ivf": [
+    null,
+    {
+      "modes": "a17f931e468e2df064cb00cd4c4521dd639eba8f72c24bca50ae0ebf981be986",
+      "coefficients": "5532ab62a9919c041a3a3939dcdb76330bec5fd6e9e936bdac5e2bafef31381a",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          195,
+          132,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "fe9c10c4f051b4a43f53cbb0eb18d42175da11a6609aceaa03cc638a799a44a8",
+      "coefficients": "c31c223b181d06f7c2e3583e04cab86ec99d59d2a951382afc4051642300e7d5",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          177,
+          182,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "65f11bd7918dcb503912ec3937d78afe1ad62db05225089f35c7eb496497fbc4",
+      "coefficients": "61e84113c268e309db62ec742637e0236e90bfbb6a087b46c2604cabcda0aceb",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          147,
+          193,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "d0aff2bbf3865db87bf249b322123718f4e87d40ba3ad86137bbdef6759475e1",
+      "coefficients": "ef2d3235003479d6e8b00ca654c8c9b3a22f13d5a862a5437e80f4d2cb7fc356",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          188,
+          133,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "4981e0c86e2b40fd890dcf3546c48c1992377d516c735195fe8a7bda9cfa3601",
+      "coefficients": "7a57ae18ffe548d37d747512f97a787b2c8db0afcce6a864a3ade052b5ebd905",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          182,
+          179,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "5dacac22e36b26364bf83fd640cd1e72933da42ef2d2a164efcca3be06716d6f",
+      "coefficients": "50a03bd5faf4dec083465ad95a27850d94146791bd53f1add2345fcd201a64bd",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          159,
+          193,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "4cc53a7f040a4e3c10d0b5f3666c22cab873dd270749fa04fe34021100f72bc7",
+      "coefficients": "f39aaf070d44cf7779bdb5542f19a431cc543fdc9af3a4364c322f8557796c0e",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          151,
+          128,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "3438dfec43e61a0cef415b0345f733c267d1cfef9fc38d95d1b2f49818093901",
+      "coefficients": "a0c071157e2eb945a0bd7bcea3b89d88ebd8cd6a7c8240f7aaef5b9af616826f",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          181,
+          195,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "175c95ee6c40846c794f223bd0848b389335a04aa00870fd8337c9a188f65f87",
+      "coefficients": "62fe537468b4921d99efbc441357890bbbfc9e1c43dec635fa91a28e049f8219",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          184,
+          128,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "23380b97e43775fcb7b1ca749d78a6ecab83e18dbc6da4a73c156dd0f06aa6f8",
+      "coefficients": "3c46e131f6b0c07b180d8233c342078c968fd3077388bbec3ffad94bbb02b3d4",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          177,
+          193,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "a4b93ae41394b676c58fbe1f50240a50dbc8b8a31751c15f22e4acaec95cf0a0",
+      "coefficients": "d9ce632240936db8e6dec9bd4dee4e0850871018789e77a5aecc47a25950b7ee",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          158,
+          215,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "b8efb3a54d11327c21d8ef15f097f5b3ce8767324ce3e608e042a94d0da32943",
+      "coefficients": "120013cf8b46935e4207fa39129de5caaa0599e69ca58cfa253cd5f44b2ab879",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          230,
+          160,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "8be96edb7ce2286222530ed02ff8efe0317517375d404345f4dca3fbaa6e2643",
+      "coefficients": "e088fa20e654ca9e783af0d2ea17a3f47d137c95e63006b542555313d071b77f",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          154,
+          179,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "b5386bed860dae9e182c3342869943d0e2e6b47f243b058c943abb0de136fa98",
+      "coefficients": "851410a184591807843fd46e7ee3aa384f4676228df541a3c5e42d8af7a98353",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          267,
+          213,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "21b37235e82ddbed57fa8d51af6b2c0c6d1f49ce98ff79c3aaa43269a5e8214c",
+      "coefficients": "23d1cfbfe1a501d58605463fa1e5314b4fcd0195aaf8a3a7708a45d0a19c3fa2",
+      "segments": "000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          203,
+          185,
+          0
+        ]
+      }
+    }
+  ],
+  "motion-offsets.ivf": [
+    null,
+    {
+      "modes": "c2c01b06f2d7a35b59a367d574eac15c7af0fade0f5043ef43cf6edf5a21c450",
+      "coefficients": "df22f6a05dd24d75c55e9358e54c921d117af3f9b87a9daea0f8890677f702ba",
+      "segments": "00000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          323,
+          194,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "f4c3cca3fb41f96eade39f8d564098a8139bfff45d095bc7e7ad8b63dae76ae1",
+      "coefficients": "96bb8f4c84b1e01d9c312168577d0bebe0fb07bbd1a9a720c22e32178717f62b",
+      "segments": "00000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          375,
+          168,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "767be444cdd039175c5f0e5c5fdb46f2b1bfddcfb1958e9224b8a87eb36321e4",
+      "coefficients": "ff80b38e6c3942d0ef2d2962c83954cfbd2bd9bb33648c8f48a3ce04fd877b52",
+      "segments": "00000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          375,
+          184,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "5af3ceb11e003a225cc17c3a6769bbed2627f576038245c5cb69587da09d1d71",
+      "coefficients": "5a933960594b29af2364ecd696d919e97806b2d9ae7a63882d9ed0f295b4b883",
+      "segments": "00000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          381,
+          222,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "d1e89cb10ef816c68eda146e294791a4f0504359a744c85a1a54874d27e76da0",
+      "coefficients": "5e32fc67461abf0b72e6e43c31cbd8ad7f118600948d8d9872fba928da86c0fd",
+      "segments": "00000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          402,
+          143,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "ac49ec4b3ffee3a882d056b77f9d5c50cb5c7b5e6c75a265ecf04c78f39296c5",
+      "coefficients": "7bdef311eadaad08204bfd476974c06e9131000d388d3d2f0f7a2db2ad1fa043",
+      "segments": "00000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          416,
+          154,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "3d8ef34408ea74d8cf9d1dd07aa00018a2f1a23f462d937a602505b6edce13d2",
+      "coefficients": "617256bf24ab3920953683215da24142b3f19c0c78cdacf4e154d447510c04f1",
+      "segments": "00000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          853,
+          182,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "50ae237e1bbb954d43f9bb060f40c15ee1fe85254b6ea71a23172af2ecc6708d",
+      "coefficients": "79736254de75faa6862c76203127f8dcee9a1e82990f33138ce2ac6a1b8d35e1",
+      "segments": "00000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          456,
+          180,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "c2fd2d5ecdeebf971d1a2a3c8820c7dc3f6a9e8c82a9e0f5aab87e1f8c603565",
+      "coefficients": "7f3a75b52596f6ddefe27d4b1228191ab9fc02ffab07accabe2d3cdb66680f67",
+      "segments": "00000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          412,
+          184,
+          0
+        ]
+      }
+    }
+  ],
+  "motion-textured.ivf": [
+    null,
+    {
+      "modes": "29e1c3da0ab27c801a913e33d0f4571db5ca4f26760bb43070f5e449e816f0c3",
+      "coefficients": "93cbf07eac4ef1b4a042e15484c7c0c736746e6627a7ca11e7fc8739308bdac6",
+      "segments": "000000000000000000000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          739,
+          188,
+          0
+        ]
+      }
+    },
+    {
+      "modes": "c0ad7fa5a3785d9ccf9dfaa8eb6e41059ebdac9a40f02b248ef90e50548d99bc",
+      "coefficients": "339f1a791960e73eab1e5e60139b6bc7455fb625db8500baa99316941f3a6252",
+      "segments": "000000000000000000000000000000000000000000000000",
+      "reader": {
+        "tag": "Cursor",
+        "values": [
+          846,
+          128,
+          0
+        ]
+      }
+    }
+  ]
+}

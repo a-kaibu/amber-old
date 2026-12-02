@@ -484,7 +484,11 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `vp8_pixels.decode(data, pixel_limit)` は、セグメント別の強度、モード別の補正、シャープネスを反映して通常または簡易ループフィルターを適用し、同じ形式で復号済みの Y・U・V を返します。フィルターはマクロブロック境界と内部の 4×4 ブロック境界を処理してから表示寸法に切り出します。 [RFC 6386 §15](https://www.rfc-editor.org/rfc/rfc6386#section-15)
 
-`stdlib` に `vp8_inter` を指定すると、`vp8_inter.start(keyframe)` でキーフレームから継続用の状態を作れます。`vp8_inter.header(data, previous)` は差分フレームのペイロードからバージョン、表示指定、係数パーティション、量子化とフィルター、参照フレームの更新指示、確率表、次フレームへ引き継ぐ状態を読み取ります。`vp8_inter.update(buffers, current, references)` は last・golden・alternate のコピーと更新を適用します。`vp8_motion.delta` は指定した確率表と算術復号の位置から、輝度 1/8 画素単位の差分ベクトルを縦・横の順に読みます。マクロブロックの予測モードと動き補償による差分フレーム画素の復元は今後の対応です。 [RFC 6386 §9、§16–§18](https://www.rfc-editor.org/rfc/rfc6386)
+`stdlib` に `vp8_inter` を指定すると、`vp8_inter.start(keyframe)` でキーフレームから継続用の状態を作れます。`vp8_inter.header(data, previous)` は差分フレームのペイロードからバージョン、表示指定、係数パーティション、量子化とフィルター、参照フレームの更新指示、確率表、次フレームへ引き継ぐ状態を読み取ります。`vp8_inter.update(buffers, current, references)` は last・golden・alternate のコピーと更新を適用します。`vp8_motion.delta` は指定した確率表と算術復号の位置から、輝度 1/8 画素単位の差分ベクトルを縦・横の順に読みます。 [RFC 6386 §9、§16–§18](https://www.rfc-editor.org/rfc/rfc6386)
+
+`stdlib` に `vp8_inter_blocks` を指定すると、`vp8_inter_blocks.decode(data, header, width, height, previous, pixel_limit)` で差分フレームの予測モード、動きベクトル、量子化済み残差係数を取得できます。寸法は直前のキーフレームから、`previous` は前フレームのセグメント ID から取得します。キーフレームのセグメント ID は `vp8_inter_modes.key_segments(modes)` で抽出でき、差分フレームの ID は `Picture.Prepared(blocks, segments)` に含まれます。
+
+各マクロブロックのモードレコードは 88 バイトです。先頭の 20 バイトは `vp8_blocks` と同じ配置で、差分予測の輝度モード番号 5〜9 は NEARESTMV・NEARMV・ZEROMV・NEWMV・SPLITMV の順です。続いて参照番号（0 は intra、1 は last、2 は golden、3 は alternate）、分割形状（16×8、8×16、8×8、4×4 の順で 0〜3、それ以外は 255）、参照境界の補正が必要かを示すフラグ、予約バイトが並びます。残りの 64 バイトは 16 個の動きベクトルで、縦・横の符号付き 16 ビット値をリトルエンディアンで格納します。残差レコードはキーフレームと同じ 800 バイトです。動き補償と差分フレームの画素復元は今後の対応です。 [RFC 6386 §13、§16–§18](https://www.rfc-editor.org/rfc/rfc6386)
 
 `stdlib` に `webp_vp8` を指定すると、`webp_vp8.keyframe(data)` は非可逆 WebP の静止画から `Image.Coded(offset, size, header)` を返します。透明度付き静止画も VP8 ヘッダーを取得でき、拡張キャンバスの寸法を照合します。ヘッダー内の位置は VP8 ペイロードの先頭を基準にします。取り出したペイロードから `vp8_pixels.decode` で YUV を取得できます。RGBA と透明度を含む静止画の復号には `webp.decode` を使います。VP8 動画の差分フレームは今後の対応です。 [WebP RIFF コンテナ仕様](https://developers.google.com/speed/webp/docs/riff_container)
 

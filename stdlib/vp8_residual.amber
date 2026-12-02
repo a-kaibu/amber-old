@@ -126,6 +126,7 @@ fn read(data: String, end: Int, probabilities: String, mode: Int, skip: Int, abo
   reader: vp8_bool.Reader) -> Macroblock effects {}
   decreases 192;
 {
-  return if (mode < 0 || mode > 4 || skip < 0 || skip > 1 || text.length(above) != 9 || text.length(left) != 9) { Macroblock.Invalid }
-  else { decode(data, Config.Coding(end, probabilities, mode != 4, Context.Edges(above, left)), skip, mode != 4, reader) };
+  let has_y2 = mode != 4 && mode != 9;
+  return if (mode < 0 || mode > 9 || skip < 0 || skip > 1 || text.length(above) != 9 || text.length(left) != 9) { Macroblock.Invalid }
+  else { decode(data, Config.Coding(end, probabilities, has_y2, Context.Edges(above, left)), skip, has_y2, reader) };
 }
