@@ -1,0 +1,161 @@
+module av1_inter_mode layer stdlib;
+
+enum Cursor { Code(av1_entropy.Decoder, String, Bool) }
+enum Symbol { Value(Int, Cursor), Invalid }
+enum Parsed { Mode(Int, Int, av1_entropy.Decoder, String), Invalid }
+enum Contexts { Motion(Int, Int, Int, Int, String, Int) }
+enum Forced { Skip, Global, Coded(Bool) }
+
+private fn drl_context(priority: String, index: Int) -> String effects {}
+  decreases 0;
+{
+  return if (index + 1 >= text.length(priority)) { "\x00" }
+  else { if (text.byte(priority, index) == 0) { "\x02" }
+    else { if (text.byte(priority, index + 1) == 0) { "\x01" } else { "\x00" } } };
+}
+
+// Each candidate has a priority byte, zero for a weight below REF_CAT_LEVEL.
+// Only the first three DRL contexts can occur in inter-mode syntax.
+fn contexts(close: Int, total: Int, new_match: Bool, zero: Bool, priority: String) -> Option<Contexts> effects {}
+  decreases 2;
+{
+  let count = text.length(priority);
+  return if (close < 0 || close > total || total > 2 || count > 8) { Option::<Contexts>.None }
+  else {
+    candidate_contexts(close, total, new_match, zero, priority)
+  };
+}
+
+private fn candidate_contexts(close: Int, total: Int, new_match: Bool, zero: Bool, priority: String) -> Option<Contexts> effects {}
+  decreases 1;
+  requires 0 <= close && close <= total && total <= 2;
+{
+  let new_mv = if (close == 0) { if (total == 0) { 0 } else { 1 } }
+  else { 2 * close + (if (new_match) { 0 } else { 1 }) };
+  let ref_mv = if (close == 0) { total } else { if (close == 1) { 2 + total } else { 5 } };
+  let compound = text.byte("\x00\x01\x01\x01\x01\x01\x02\x03\x04\x04\x04\x04\x05\x06\x07",
+    5 * (ref_mv / 2) + (if (new_mv <= 4) { new_mv } else { 4 }));
+  return Option::<Contexts>.Some(Contexts.Motion(new_mv, if (zero) { 1 } else { 0 }, ref_mv, compound,
+      drl_context(priority, 0) + drl_context(priority, 1) + drl_context(priority, 2), text.length(priority)));
+}
+
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x5d\xe3\x80\x00\x00\x00"
+  + "\x40\xf6\x80\x00\x00\x00"
+  + "\x3b\xeb\x80\x00\x00\x00"
+  + "\x20\xc2\x80\x00\x00\x00"
+  + "\x2f\xbe\x80\x00\x00\x00"
+  + "\x12\x44\x80\x00\x00\x00"
+  + "\x08\x7f\x80\x00\x00\x00"
+  + "\x04\x1e\x80\x00\x00\x00"
+  + "\x5d\xa6\x80\x00\x00\x00"
+  + "\x5e\x7c\x80\x00\x00\x00"
+  + "\x45\xb8\x80\x00\x00\x00"
+  + "\x6f\xce\x80\x00\x00\x00"
+  + "\x5e\xf8\x80\x00\x00\x00"
+  + "\x4d\xd3\x80\x00\x00\x00"
+  + "\x33\x30\x80\x00\x00\x00"
+  + "\x5f\xf0\x80\x00\x00\x00"
+  + "\x4a\x01\x80\x00\x00\x00"
+  + "\x1e\x50\x35\xff\x3d\xc0\x44\xe9\x4a\xd4\x50\xba\x69\x0b\x80\x00\x00\x00"
+  + "\x29\xea\x4b\xfc\x52\x99\x58\xdd\x5d\xe7\x62\x2b\x70\x34\x80\x00\x00\x00"
+  + "\x29\xa8\x4e\xfd\x54\x54\x59\x7a\x5e\xe7\x63\x2b\x6f\x14\x80\x00\x00\x00"
+  + "\x33\xf2\x42\x58\x4f\xf7\x5e\x76\x61\xeb\x64\x88\x67\x36\x80\x00\x00\x00"
+  + "\x49\xd8\x5b\x1d\x62\x9a\x6b\x28\x6c\xfa\x6e\x62\x78\x26\x80\x00\x00\x00"
+  + "\x29\xe5\x44\x2e\x4e\x9c\x59\x24\x5e\x83\x62\x50\x65\xbe\x80\x00\x00\x00"
+  + "\x42\xe5\x5e\xd1\x64\xd6\x6b\x64\x6e\x36\x70\x20\x77\x80\x80\x00\x00\x00"
+  + "\x32\xf6\x5a\xae\x5f\xb9\x65\x56\x6b\x2b\x6f\x1a\x72\x92\x80\x00\x00\x00";
+}
+
+private fn symbol(cursor: Cursor, first: Int, width: Int) -> Symbol effects {}
+  decreases 39;
+{
+  return match (cursor) {
+    Code(decoder, model, update) => if (first < 0 || width < 1 || first + width > text.length(model)) { Symbol.Invalid }
+    else { match (av1_entropy.symbol(decoder, text.slice(model, first, first + width), update)) {
+        Invalid => Symbol.Invalid,
+        Read(value, next, cdf) => Symbol.Value(value, Cursor.Code(next,
+            if (update) { text.slice(model, 0, first) + cdf + text.slice(model, first + width, text.length(model)) } else { model }, update)),
+    } },
+  };
+}
+
+private fn saved(cursor: Cursor, mode: Int, index: Int) -> Parsed effects {}
+  decreases 0;
+{
+  return match (cursor) {
+    Code(decoder, model, update) => Parsed.Mode(mode, index, decoder, model),
+  };
+}
+
+private fn candidates(cursor: Cursor, mode: Int, index: Int, contexts: String, count: Int, left: Int) -> Parsed effects {}
+  decreases left + 40;
+  requires left >= 0;
+{
+  let probability = if (0 <= index && index < text.length(contexts)) { text.byte(contexts, index) } else { -1 };
+  return if (left == 0 || count <= index + 1) { saved(cursor, mode, index) }
+  else { if (probability < 0 || probability > 2) { Parsed.Invalid }
+    else { match (symbol(cursor, 84 + 6 * probability, 6)) {
+        Invalid => Parsed.Invalid,
+        Value(drl, after) => if (drl == 0) { saved(after, mode, index) }
+        else { candidates(after, mode, index + 1, contexts, count, left - 1) },
+  } } };
+}
+
+private fn selected(cursor: Cursor, mode: Int, contexts: String, count: Int) -> Parsed effects {}
+  decreases 43;
+{
+  let near = mode == 15 || mode == 19 || mode == 22 || mode == 23;
+  return if (near || mode == 17 || mode == 25) { candidates(cursor, mode, if (near) { 1 } else { 0 }, contexts, count, 2) }
+  else { saved(cursor, mode, 0) };
+}
+
+private fn relative(cursor: Cursor, near: Int, contexts: String, count: Int) -> Parsed effects {}
+  decreases 44;
+{
+  return match (symbol(cursor, 48 + 6 * near, 6)) {
+    Invalid => Parsed.Invalid,
+    Value(value, after) => selected(after, 14 + value, contexts, count),
+  };
+}
+
+private fn zero(cursor: Cursor, global: Int, near: Int, contexts: String, count: Int) -> Parsed effects {}
+  decreases 45;
+{
+  return match (symbol(cursor, 36 + 6 * global, 6)) {
+    Invalid => Parsed.Invalid,
+    Value(value, after) => if (value == 0) { saved(after, 16, 0) } else { relative(after, near, contexts, count) },
+  };
+}
+
+private fn coded(cursor: Cursor, compound: Bool, contexts: Contexts) -> Parsed effects {}
+  decreases 46;
+{
+  return match (contexts) {
+    Motion(fresh, global, near, combined, drl, count) =>
+    if (compound) { if (combined < 0 || combined > 7) { Parsed.Invalid }
+      else { match (symbol(cursor, 102 + 18 * combined, 18)) {
+          Invalid => Parsed.Invalid,
+          Value(value, after) => selected(after, 18 + value, drl, count),
+    } } }
+    else { if (fresh < 0 || fresh > 5 || global < 0 || global > 1 || near < 0 || near > 5) { Parsed.Invalid }
+      else { match (symbol(cursor, 6 * fresh, 6)) {
+          Invalid => Parsed.Invalid,
+          Value(value, after) => if (value == 0) { selected(after, 17, drl, count) } else { zero(after, global, near, drl, count) },
+    } } },
+  };
+}
+
+fn read(decoder: av1_entropy.Decoder, model: String, update: Bool, contexts: Contexts, prediction: Forced) -> Parsed effects {}
+  decreases 47;
+{
+  let cursor = Cursor.Code(decoder, model, update);
+  return if (text.length(model) != 246) { Parsed.Invalid }
+  else { match (prediction) {
+      Skip => saved(cursor, 18, 0),
+      Global => saved(cursor, 16, 0),
+      Coded(compound) => coded(cursor, compound, contexts),
+  } };
+}

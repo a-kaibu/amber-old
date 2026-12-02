@@ -1,0 +1,65 @@
+module av1_inter_block_header layer stdlib;
+
+enum Skip { Flags(Bool, Bool, av1_entropy.Decoder, String), Invalid }
+enum Inter { Flag(Bool, av1_entropy.Decoder, String), Invalid }
+enum Force { Infer, Intra, Inter }
+
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x7f\x6d\x80\x00\x00\x00" + "\x50\xe4\x80\x00\x00\x00" + "\x1f\xbf\x80\x00\x00\x00"
+  + "\x7b\xb7\x80\x00\x00\x00" + "\x40\x83\x80\x00\x00\x00" + "\x11\xe0\x80\x00\x00\x00"
+  + "\x03\x26\x80\x00\x00\x00" + "\x41\x16\x80\x00\x00\x00" + "\x4e\xda\x80\x00\x00\x00" + "\x67\xaa\x80\x00\x00\x00";
+}
+
+private fn binary(decoder: av1_entropy.Decoder, bank: String, offset: Int, update: Bool) -> av1_entropy.Symbol effects {}
+  decreases 39;
+{
+  return if (offset < 0 || offset + 6 > text.length(bank)) { av1_entropy.Symbol.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(bank, offset, offset + 6), update)) {
+      Invalid => av1_entropy.Symbol.Invalid,
+      Read(value, next, cdf) => av1_entropy.Symbol.Read(value, next,
+        if (update) { text.slice(bank, 0, offset) + cdf + text.slice(bank, offset + 6, text.length(bank)) }
+        else { bank }),
+  } };
+}
+
+private fn ordinary(decoder: av1_entropy.Decoder, bank: String, update: Bool, suppressed: Bool, context: Int) -> Skip effects {}
+  decreases 40;
+{
+  return if (suppressed) { Skip.Flags(false, true, decoder, bank) }
+  else { if (context < 0 || context > 2) { Skip.Invalid }
+    else { match (binary(decoder, bank, 18 + 6 * context, update)) {
+        Invalid => Skip.Invalid,
+        Read(value, next, after) => Skip.Flags(false, value == 1, next, after),
+  } } };
+}
+
+fn skip(decoder: av1_entropy.Decoder, bank: String, update: Bool, allowed: Bool, segment_skip: Bool, mode_context: Int,
+  skip_context: Int) -> Skip effects {}
+  decreases 41;
+{
+  return if (text.length(bank) != 60) { Skip.Invalid }
+  else { if (!allowed) { ordinary(decoder, bank, update, segment_skip, skip_context) }
+    else { if (mode_context < 0 || mode_context > 2) { Skip.Invalid }
+      else { match (binary(decoder, bank, 6 * mode_context, update)) {
+          Invalid => Skip.Invalid,
+          Read(value, next, after) => if (value == 1) { Skip.Flags(true, true, next, after) }
+          else { ordinary(next, after, update, segment_skip, skip_context) },
+  } } } };
+}
+
+fn inter(decoder: av1_entropy.Decoder, bank: String, update: Bool, forced: Force, context: Int) -> Inter effects {}
+  decreases 40;
+{
+  return if (text.length(bank) != 60) { Inter.Invalid }
+  else { match (forced) {
+      Intra => Inter.Flag(false, decoder, bank),
+      Inter => Inter.Flag(true, decoder, bank),
+      Infer => if (context < 0 || context > 3) { Inter.Invalid }
+      else { match (binary(decoder, bank, 36 + 6 * context, update)) {
+          Invalid => Inter.Invalid,
+          Read(value, next, after) => Inter.Flag(value == 1, next, after),
+      } },
+  } };
+}

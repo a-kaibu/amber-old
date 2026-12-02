@@ -1,0 +1,104 @@
+module av1_inter_motion layer stdlib;
+
+enum Selection { Coded(Bool), Segment(Int, Bool), Skip(Int, Int) }
+enum Models { Banks(String, String, String) }
+enum Delta { Predicted, Coded(Int, Int) }
+enum Parsed { Motion(Int, Int, Int, Int, Delta, Delta, av1_entropy.Decoder, Models), Invalid }
+enum State { Block(Int, Int, Int, Int, String, String, Bool, av1_mv.Precision) }
+
+fn defaults() -> Models effects {}
+  decreases 1;
+{
+  return Models.Banks(av1_ref_choice.defaults(), av1_inter_mode.defaults(), av1_mv.defaults());
+}
+
+private fn finish(block: State, first_delta: Delta, second_delta: Delta, decoder: av1_entropy.Decoder, vectors: String) -> Parsed effects {}
+  decreases 0;
+{
+  return match (block) {
+    Block(first, second, mode, index, references, modes, update, precision) =>
+    Parsed.Motion(first, second, mode, index, first_delta, second_delta, decoder, Models.Banks(references, modes, vectors)),
+  };
+}
+
+private fn second_delta(block: State, first_delta: Delta, decoder: av1_entropy.Decoder, vectors: String) -> Parsed effects {}
+  decreases 55;
+{
+  return match (block) {
+    Block(first, second, mode, index, references, modes, update, precision) =>
+    if (mode != 20 && mode != 22 && mode != 25) { finish(block, first_delta, Delta.Predicted, decoder, vectors) }
+    else { match (av1_mv.read(decoder, vectors, precision, update)) {
+        Invalid => Parsed.Invalid,
+        Motion(row, column, after, changed) => finish(block, first_delta, Delta.Coded(row, column), after, changed),
+    } },
+  };
+}
+
+private fn deltas(block: State, decoder: av1_entropy.Decoder, vectors: String) -> Parsed effects {}
+  decreases 56;
+{
+  return match (block) {
+    Block(first, second, mode, index, references, modes, update, precision) =>
+    if (mode != 17 && mode != 21 && mode != 23 && mode != 25) { second_delta(block, Delta.Predicted, decoder, vectors) }
+    else { match (av1_mv.read(decoder, vectors, precision, update)) {
+        Invalid => Parsed.Invalid,
+        Motion(row, column, after, changed) => second_delta(block, Delta.Coded(row, column), after, changed),
+    } },
+  };
+}
+
+private fn motion_mode(decoder: av1_entropy.Decoder, models: Models, first: Int, second: Int, update: Bool,
+  contexts: av1_inter_mode.Contexts, force: av1_inter_mode.Forced, precision: av1_mv.Precision) -> Parsed effects {}
+  decreases 57;
+{
+  return match (models) {
+    Banks(references, modes, vectors) => match (av1_inter_mode.read(decoder, modes, update, contexts, force)) {
+      Invalid => Parsed.Invalid,
+      Mode(mode, index, after, changed) => deltas(State.Block(first, second, mode, index, references, changed, update, precision), after, vectors),
+    },
+  };
+}
+
+private fn reference_selection(selection: Selection) -> av1_ref_choice.Selection effects {}
+  decreases 0;
+{
+  return match (selection) {
+    Coded(compound) => av1_ref_choice.Selection.Coded(compound),
+    Segment(reference, global) => av1_ref_choice.Selection.Fixed(reference, 0),
+    Skip(first, second) => av1_ref_choice.Selection.Fixed(first, second),
+  };
+}
+
+private fn mode_selection(selection: Selection, compound: Bool) -> av1_inter_mode.Forced effects {}
+  decreases 0;
+{
+  return match (selection) {
+    Coded(allowed) => av1_inter_mode.Forced.Coded(compound),
+    Segment(reference, global) => if (global) { av1_inter_mode.Forced.Global } else { av1_inter_mode.Forced.Coded(false) },
+    Skip(first, second) => av1_inter_mode.Forced.Skip,
+  };
+}
+
+fn references(decoder: av1_entropy.Decoder, models: Models, update: Bool, selection: Selection,
+  above: av1_ref_choice.Neighbor, left: av1_ref_choice.Neighbor) -> av1_ref_choice.Parsed effects {}
+  decreases 51;
+{
+  return match (models) {
+    Banks(refs, modes, vectors) => av1_ref_choice.read(decoder, refs, update, reference_selection(selection), above, left),
+  };
+}
+
+// Resume after finding the motion-vector candidates for the selected references.
+fn selected(refs: av1_ref_choice.Parsed, models: Models, update: Bool, selection: Selection,
+  contexts: av1_inter_mode.Contexts, precision: av1_mv.Precision) -> Parsed effects {}
+  decreases 58;
+{
+  return match (refs) {
+    Invalid => Parsed.Invalid,
+    Refs(first, second, decoder, changed) => match (models) {
+      Banks(old, modes, vectors) => if (text.length(vectors) != 286) { Parsed.Invalid }
+      else { motion_mode(decoder, Models.Banks(changed, modes, vectors), first, second, update,
+          contexts, mode_selection(selection, second != 0), precision) },
+    },
+  };
+}

@@ -1705,6 +1705,323 @@ def video_split_picture_tests(command):
         assert request(command, "video_picture", invalid, decoder, 0) == refused("Malformed")
 
 
+def reference_probabilities():
+    # Tile defaults in AV1, ordered by the named syntax-element families.
+    return [
+        26828, 24035, 12031, 10640, 2901, 1198, 2070, 9166, 7499, 22475,
+        4897, 1555, 4236, 8650, 904, 1444, 16973, 16751, 19647, 24773, 11014, 15087,
+        29744, 30279, 31194, 31895, 26875, 30304,
+        4946, 9468, 1503, 19891, 22441, 15160, 30731, 31059, 27544,
+        2235, 1423, 17182, 15175, 30606, 30489,
+        5284, 3865, 3128, 23152, 14173, 15270, 31774, 25120, 26710,
+    ]
+
+
+def reference_pair(pull, compound, above, left):
+    # A missing neighbor is None, an intra neighbor has no reference tuple.
+    neighbors = [refs for refs in (above, left) if refs is not None]
+    paired = [refs for refs in neighbors if len(refs) == 2]
+    singles = [refs for refs in neighbors if len(refs) != 2]
+
+    def backward(refs):
+        return bool(refs) and refs[0] >= 5
+
+    def unidirectional(refs):
+        return (refs[0] >= 5) == (refs[1] >= 5)
+
+    def compare(group1, group2):
+        first = sum(ref in group1 for refs in neighbors for ref in refs)
+        second = sum(ref in group2 for refs in neighbors for ref in refs)
+        return 1 + (first > second) - (first < second)
+
+    def vote(base, width, column, first, second):
+        return pull(base + width * compare(first, second) + column)
+
+    ctx = 1
+    if len(neighbors) == 1:
+        ctx = 3 if paired else int(backward(neighbors[0]))
+    elif len(neighbors) == 2:
+        if not paired:
+            ctx = int(backward(above) != backward(left))
+        elif singles:
+            ctx = 2 + (not singles[0] or backward(singles[0]))
+        else:
+            ctx = 4
+    if not compound or not pull(ctx):
+        if not vote(10, 6, 0, (1, 2, 3, 4), (5, 6, 7)):
+            if not vote(10, 6, 2, (1, 2), (3, 4)):
+                return 1 + vote(10, 6, 3, (1,), (2,)), 0
+            return 3 + vote(10, 6, 4, (3,), (4,)), 0
+        if vote(10, 6, 1, (5, 6), (7,)):
+            return 7, 0
+        return 5 + vote(10, 6, 5, (5,), (6,)), 0
+
+    same = len(neighbors) == 2 and backward(above) == backward(left)
+    if len(neighbors) == 1 and paired:
+        ctx = 4 * unidirectional(paired[0])
+    elif len(neighbors) < 2 or not above or not left:
+        ctx = 1 + 2 * unidirectional(paired[0]) if paired else 2
+    elif not paired:
+        ctx = 1 + 2 * same
+    elif singles:
+        ctx = 3 + same if unidirectional(paired[0]) else 1
+    else:
+        directions = sum(unidirectional(refs) for refs in paired)
+        ctx = 3 + ((above[0] == 5) == (left[0] == 5)) if directions == 2 else 2 * directions
+    if pull(5 + ctx):
+        first = (3 + vote(28, 3, 2, (3,), (4,)) if vote(28, 3, 0, (1, 2), (3, 4))
+                 else 1 + vote(28, 3, 1, (1,), (2,)))
+        second = 7 if vote(37, 2, 0, (5, 6), (7,)) else 5 + vote(37, 2, 1, (5,), (6,))
+        return first, second
+    if vote(43, 3, 0, (1, 2, 3, 4), (5, 6, 7)):
+        return 5, 7
+    if not vote(43, 3, 1, (2,), (3, 4)):
+        return 1, 2
+    return 1, 3 + vote(43, 3, 2, (3,), (4,))
+
+
+def reference_bank(bits, state, cuts, update):
+    bank = [[cut, 32768, 0] for cut in cuts]
+
+    def pull(index):
+        nonlocal state
+        value, state, bank[index] = reference_symbol(bits, state, bank[index], update)
+        return value
+
+    def finish():
+        return state, b"".join(struct.pack(">3H", *row) for row in bank)
+
+    return pull, finish
+
+
+def av1_range_start(data):
+    bits = entropy_bits(data)
+    return bits, (32768, 32767 ^ int(bits[:15], 2), 15)
+
+
+def decoder_state(data):
+    return tuple(data["values"][1:])
+
+
+def video_reference_block_tests(command):
+    from random import Random
+
+    rng = Random(10916)
+    coverage = set()
+    neighbors = [None, (), (1,), (2,), (4,), (5,), (7,), (1, 2), (5, 7), (1, 6), (4, 5)]
+    choices = {(ref, 0) for ref in range(1, 8)} | {(f, b) for f in range(1, 5) for b in range(5, 8)}
+    choices |= {(1, 2), (1, 3), (1, 4), (5, 7)}
+
+    def neighbor(refs):
+        if refs is None:
+            return "Missing"
+        if not refs:
+            return "Intra"
+        return variant("Single" if len(refs) == 1 else "Pair", *refs)
+
+    uniform = struct.pack(">3H", 16384, 32768, 0) * 52
+    for case in range(240):
+        data = rng.randbytes(12)
+        above, left = rng.choices(neighbors, k=2)
+        compound = case % 7 != 0
+        update = case % 2 == 0
+        use_defaults = case % 3 == 0
+        cuts = reference_probabilities() if use_defaults else [16384] * 52
+        bits, state = av1_range_start(data)
+        pull, finish = reference_bank(bits, state, cuts, update)
+        pair = reference_pair(pull, compound, above, left)
+        result = request(command, "block_references", data, "" if use_defaults else {"bytes": uniform.hex()},
+                         update, variant("Coded", compound), neighbor(above), neighbor(left))
+        assert result["tag"] == "Refs", result
+        first, second, decoder, bank = result["values"]
+        assert (first, second) == pair and (decoder_state(decoder), binary(bank)) == finish()
+        coverage.add(pair)
+    assert coverage == choices, choices - coverage
+
+    data = b"\xff\xff"
+    fixed = request(command, "block_references", data, "", True, variant("Fixed", 2, 7), "Intra", "Missing")
+    assert fixed["values"][:2] == [2, 7]
+    assert decoder_state(fixed["values"][2]) == av1_range_start(data)[1]
+    assert request(command, "block_references", data, "x", True, variant("Coded", True), "Missing", "Missing") == "Invalid"
+    assert request(command, "block_references", data, "", True, variant("Fixed", 8, 0), "Missing", "Missing") == "Invalid"
+
+
+def first_inter_mode(bits, state, compound, update):
+    # Both spatial neighbors are missing and temporal motion is disabled.
+    def pull(cdf):
+        nonlocal state
+        value, state, _ = reference_symbol(bits, state, [*cdf, 32768, 0], update)
+        return value
+    if compound:
+        mode = 18 + pull((7760, 13823, 15808, 17641, 19156, 20666, 26891))
+        index = pull((18945,)) if mode == 25 else int(mode in (19, 22, 23))
+    elif not pull((24035,)):
+        mode, index = 17, 0
+    else:
+        mode = 14 + pull((23974,)) if pull((2175,)) else 16
+        index = int(mode == 15)
+    return mode, index, state
+
+
+def motion_delta(bits, state, precision, update, bank):
+    def pull(key, *cdf):
+        nonlocal state
+        value, state, bank[key] = reference_symbol(bits, state, bank.get(key, [*cdf, 32768, 0]), update)
+        return value
+
+    joint = pull("joint", 4096, 11264, 19328)
+    axes = []
+    for mask in (2, 1):
+        if not joint & mask:
+            axes.append(0)
+            continue
+        sign = pull((mask, "sign"), 16384)
+        kind = pull((mask, "class"), 28672, 30976, 31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767)
+        if not kind:
+            whole = pull((mask, "class_zero"), 27648)
+            probability = (16384, 24576, 26624) if whole == 0 else (12288, 21248, 24128)
+            fraction_key = (mask, "fraction_class_zero", whole)
+            high_probability = 20480
+        else:
+            whole = (1 << kind) + sum(pull((mask, "magnitude_bit", i), 128 * cut) << i for i, cut in
+                                     enumerate((136, 140, 148, 160, 176, 192, 224, 234, 234, 240)[:kind]))
+            probability = (8192, 17408, 21248)
+            fraction_key = (mask, "fraction")
+            high_probability = 16384
+        fraction = 3 if precision == "Integer" else pull(fraction_key, *probability)
+        high = pull((mask, "high", kind == 0), high_probability) if precision == "Eighth" else 1
+        axes.append((1 - 2 * sign) * (8 * whole + 2 * fraction + high + 1))
+    return variant("Coded", *axes), state
+
+
+def video_first_motion_tests(command, name, expected_count, expected_vectors):
+    data = (fixtures / name).read_bytes()
+    position = inter_blocks = coded_vectors = 0
+    rows = {
+        2: [19132, 25510, 30392],
+        4: [15597, 20929, 24571, 26706, 27664, 28821, 29601, 30571, 31902],
+        8: [18462, 20920, 23124, 27647, 28227, 29049, 29519, 30178, 31544],
+        16: [20137, 21547, 23078, 29566, 29837, 30261, 30524, 30892, 31724],
+        32: [27899, 28219, 28529, 32484, 32539, 32619, 32639],
+    }
+    while position < len(data):
+        obu = position
+        kind, temporal, spatial, start, position, sized = request(command, "obu", data, position)["values"]
+        if kind == 1:
+            video, = request(command, "open_video", data[start:position])["values"]
+            sequence = video["values"][0]["values"][0]
+            superblock = 32 if sequence["values"][-2]["values"][1] >= 4 else 16
+        if kind not in (3, 6):
+            continue
+        picture, video, _ = ok(request(command, "video_picture", data, video, obu), "Read")
+        header, tail, _, count, directory = picture["values"]
+        control, _, prediction, _, layout, _, _, _, _ = header["values"]
+        display, frame_tools, frame_refs, _ = control["values"]
+        if display["values"][0] != 1:
+            continue
+        segments, filters, _, tools, _, _ = tail["values"]
+        assert count == 1 and frame_refs["values"][0] == 7 and not prediction["values"][3]
+        assert segments["values"][0]["values"][0] == "Disabled"
+        assert filters["values"][2] == "None" and not tools["values"][1]
+        first, end = struct.unpack("<QQ", binary(directory))
+        bits, state = av1_range_start(data[first:end])
+        update = not frame_tools["values"][0]
+        result = request(command, "first_video_tile", data, directory, layout, superblock, update)
+        assert result["tag"] == "Block", result
+        x, y, width, height, decoder, _ = result["values"]
+
+        def pull(cdf, adapt=update):
+            nonlocal state
+            value, state, _ = reference_symbol(bits, state, [*cdf, 32768, 0], adapt)
+            return value
+
+        side = superblock
+        while side > 1:
+            shape = pull(rows[side])
+            if shape != 3:
+                break
+            side //= 2
+        else:
+            shape = 0
+        extents = ((side, side), (side, side//2), (side//2, side), (0, 0), (side//2, side//2),
+                   (side, side//2), (side//2, side//2), (side//2, side), (side, side//4), (side//4, side))
+        assert (x, y, width, height) == (0, 0, *extents[shape]) and decoder_state(decoder) == state
+
+        cdef = filters["values"][1]["values"][1]
+        skip = pull((31671,))
+        if not skip:
+            for _ in range(cdef):
+                pull((16384,), False)
+        is_inter = bool(pull((806,)))
+        flags = request(command, "video_block_flags", b"", decoder, update, cdef)
+        assert flags["tag"] == "Flag"
+        inter, decoder, _ = flags["values"]
+        assert inter == is_inter and decoder_state(decoder) == state
+        if not inter:
+            continue
+        inter_blocks += 1
+        compound_allowed = tools["values"][0] and min(width, height) >= 2
+        ref_pull, ref_finish = reference_bank(bits, state, reference_probabilities(), update)
+        first, second = reference_pair(ref_pull, compound_allowed, None, None)
+        state, refs = ref_finish()
+        mode, index, state = first_inter_mode(bits, state, second != 0, update)
+        precision = "Integer" if frame_tools["values"][2] else "Eighth" if prediction["values"][0] else "Quarter"
+        d0, d1 = "Predicted", "Predicted"
+        bank = {}
+        if mode in (17, 21, 23, 25):
+            d0, state = motion_delta(bits, state, precision, update, bank)
+            coded_vectors += 1
+        if mode in (20, 22, 25):
+            d1, state = motion_delta(bits, state, precision, update, bank)
+            coded_vectors += 1
+
+        motion = request(command, "block_motion", b"", decoder, update, variant("Coded", compound_allowed), precision)
+        assert motion["tag"] == "Motion", motion
+        assert motion["values"][:6] == [first, second, mode, index, d0, d1]
+        assert decoder_state(motion["values"][6]) == state and binary(motion["values"][7]["values"][0]) == refs
+    assert (inter_blocks, coded_vectors) == (expected_count, expected_vectors), (inter_blocks, coded_vectors)
+
+
+def video_motion_tests(command):
+    from random import Random
+
+    video_reference_block_tests(command)
+    video_first_motion_tests(command, "av1-video-resilient.obu", 7, 0)
+    # libaom, random textured luma translated by (2, -2) pixels per frame,
+    # error resilience on, lag and global motion off, one tile at 96 x 64.
+    video_first_motion_tests(command, "av1-video-translating.obu", 3, 3)
+
+    rng = Random(712)
+    matched = 0
+    for _ in range(900):
+        data = rng.randbytes(24)
+        bits, start = av1_range_start(data)
+        pull, finish = reference_bank(bits, start, reference_probabilities(), True)
+        first, second = reference_pair(pull, True, None, None)
+        if not second:
+            continue
+        state, _ = finish()
+        mode, index, state = first_inter_mode(bits, state, True, True)
+        if mode != 25:
+            continue
+        bank = {}
+        first_delta, state = motion_delta(bits, state, "Eighth", True, bank)
+        second_delta, state = motion_delta(bits, state, "Eighth", True, bank)
+        decoder = variant("State", {"bytes": data.hex()}, *start)
+        motion = request(command, "block_motion", b"", decoder, True, variant("Coded", True), "Eighth")
+        assert motion["values"][:6] == [first, second, mode, index, first_delta, second_delta]
+        assert decoder_state(motion["values"][6]) == state
+        matched += 1
+        if matched == 6:
+            break
+    assert matched == 6
+
+    for selection, expected in ((variant("Skip", 2, 5), [2, 5, 18]), (variant("Segment", 4, True), [4, 0, 16])):
+        result = request(command, "block_motion", b"", decoder, True, selection, "Integer")
+        assert result["values"][:6] == [*expected, 0, "Predicted", "Predicted"]
+        assert result["values"][6] == decoder
+
+
 def inter_prediction_tests(command):
     # AV1 block-inter equations evaluated independently for all four filters,
     # edge extension, scaled strides, small blocks and signed compound samples.
@@ -2392,7 +2709,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_prediction","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_motion","av1_inter_prediction","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -2644,6 +2961,59 @@ fn video_picture(data: String, decoder: av1_video_picture.State, position: Int) 
   return av1_video_picture.read(decoder, data, position);
 }
 
+fn first_video_tile(data: String, directory: String, layout: av1_tiles.Layout, size: Int, update: Bool) -> av1_blocks.Step effects {}
+  decreases 166;
+{
+  return match (av1_tile_begin.read(data, directory, layout, 0, size, av1_partition.defaults(), update)) {
+    Invalid => av1_blocks.Step.Invalid,
+    Open(column, row, decoder, cursor) => av1_blocks.next(cursor, decoder),
+  };
+}
+
+fn video_block_flags(data: String, decoder: av1_entropy.Decoder, update: Bool, cdef: Int) -> av1_inter_block_header.Inter effects {}
+  decreases 75;
+{
+  return match (av1_inter_block_header.skip(decoder, av1_inter_block_header.defaults(), update, false, false, 0, 0)) {
+    Invalid => av1_inter_block_header.Inter.Invalid,
+    Flags(mode, skip, next, after) => if (skip || cdef < 0) {
+        av1_inter_block_header.inter(next, after, update, av1_inter_block_header.Force.Infer, 0)
+      } else { match (av1_entropy.literal(next, cdef)) {
+          Invalid => av1_inter_block_header.Inter.Invalid,
+          Read(index, more) => av1_inter_block_header.inter(more, after, update, av1_inter_block_header.Force.Infer, 0),
+        } },
+  };
+}
+
+fn block_references(data: String, model: String, update: Bool, selection: av1_ref_choice.Selection,
+  above: av1_ref_choice.Neighbor, left: av1_ref_choice.Neighbor) -> av1_ref_choice.Parsed effects {}
+  decreases 51;
+{
+  return av1_ref_choice.read(av1_entropy.open(data), if (text.length(model) == 0) { av1_ref_choice.defaults() } else { model },
+    update, selection, above, left);
+}
+
+fn block_motion(data: String, decoder: av1_entropy.Decoder, update: Bool, selection: av1_inter_motion.Selection,
+  precision: av1_mv.Precision) -> av1_inter_motion.Parsed effects {}
+  decreases 60;
+{
+  let models = av1_inter_motion.defaults();
+  let refs = av1_inter_motion.references(decoder, models, update, selection, av1_ref_choice.Neighbor.Missing, av1_ref_choice.Neighbor.Missing);
+  return match (refs) {
+    Invalid => av1_inter_motion.Parsed.Invalid,
+    Refs(first, second, next, bank) => first_block_motion(refs, models, update, selection, second != 0, precision),
+  };
+}
+
+private fn first_block_motion(refs: av1_ref_choice.Parsed, models: av1_inter_motion.Models, update: Bool,
+  selection: av1_inter_motion.Selection, compound: Bool, precision: av1_mv.Precision) -> av1_inter_motion.Parsed effects {}
+  decreases 59;
+{
+  return match (av1_inter_mode.contexts(0, 0, false, false, if (compound) { "\x00\x00" } else { "" })) {
+    None => av1_inter_motion.Parsed.Invalid,
+    Some(contexts) => av1_inter_motion.selected(refs, models, update, selection, contexts, precision),
+  };
+}
+
 fn inter_prediction(data: String, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int,
   dx: Int, dy: Int, hf: Int, vf: Int, depth: Int, compound: Bool) -> Option<String> effects {} {
   return av1_inter_prediction.predict(data, width, height, av1_inter_prediction.Block.At(x, y, w, h, dx, dy, hf, vf, depth, compound));
@@ -2741,6 +3111,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         inter_prediction_tests(command)
         video_header_tests(command)
         video_picture_tests(command)
+        video_motion_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

@@ -9,35 +9,12 @@ private fn invalid() -> Result<First, Error> effects {}
   return Result::<First, Error>.Err(Error.Malformed);
 }
 
-private fn cropped(size: Int, remaining: Int) -> Int effects {}
-  decreases 0;
+private fn opened(tile: av1_tile_begin.Tile) -> Result<First, Error> effects {}
+  decreases 1;
 {
-  return if (remaining < size) { remaining } else { size };
-}
-
-private fn begin(data: String, col: Int, row: Int, end_x: Int, end_y: Int, size: Int, update: Bool) -> Result<First, Error> effects {}
-  decreases 18;
-{
-  return if (end_x <= col || end_y <= row) { invalid() }
-  else { Result::<First, Error>.Ok(First.Superblock(col, row, av1_entropy.open(data),
-        av1_blocks.open(size, cropped(size, end_x - col), cropped(size, end_y - row), av1_blocks.zero_edge(),
-          av1_blocks.zero_edge(), av1_partition.defaults(), update))) };
-}
-
-private fn coordinates(data: String, xs: String, ys: String, x: Int, y: Int, size: Int, update: Bool) -> Result<First, Error> effects {}
-  decreases 19;
-{
-  return if (x < 0 || y < 0 || 2 * x + 4 > text.length(xs) || 2 * y + 4 > text.length(ys)) { invalid() }
-  else { begin(data, byteorder.decode_u16_be_at(xs, 2 * x), byteorder.decode_u16_be_at(ys, 2 * y),
-      byteorder.decode_u16_be_at(xs, 2 * x + 2), byteorder.decode_u16_be_at(ys, 2 * y + 2), size, update) };
-}
-
-private fn index(data: String, layout: av1_tiles.Layout, ordinal: Int, size: Int, update: Bool) -> Result<First, Error> effects {}
-  decreases 20;
-{
-  return match (layout) {
-    Grid(cols, rows, cb, rb, xs, ys, context, width, uniform) => if (cols < 1) { invalid() }
-    else { coordinates(data, xs, ys, ordinal % cols, ordinal / cols, size, update) },
+  return match (tile) {
+    Invalid => invalid(),
+    Open(col, row, decoder, cursor) => Result::<First, Error>.Ok(First.Superblock(col, row, decoder, cursor)),
   };
 }
 
@@ -49,7 +26,7 @@ private fn block_size(data: String, sequence: av1_sequence.Header, header: av1_f
       Coding(ids, intra, inter, compound, screen, motion, order, flags, grain) => match (header) {
         Key(size, coding, tiles, position) => match (coding) {
           Tools(id, hint, disable, end_update, allow_screen, intrabc) =>
-          index(data, tiles, ordinal, if (intra >= 4) { 32 } else { 16 }, !disable),
+          opened(av1_tile_begin.open(data, tiles, ordinal, if (intra >= 4) { 32 } else { 16 }, av1_partition.defaults(), !disable)),
         },
       },
     },

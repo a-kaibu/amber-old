@@ -1,0 +1,49 @@
+module av1_tile_begin layer stdlib;
+
+enum Tile { Open(Int, Int, av1_entropy.Decoder, av1_blocks.Cursor), Invalid }
+
+private fn cropped(size: Int, remaining: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (remaining < size) { remaining } else { size };
+}
+
+private fn prepare(tile: String, column: Int, row: Int, columns: Int, rows: Int,
+  superblock: Int, model: String, update: Bool) -> Tile effects {}
+  decreases 18;
+{
+  return if (text.length(tile) == 0 || columns <= column || rows <= row
+    || (superblock != 16 && superblock != 32) || text.length(model) != 376) { Tile.Invalid }
+  else { Tile.Open(column, row, av1_entropy.open(tile),
+      av1_blocks.open(superblock, cropped(superblock, columns - column), cropped(superblock, rows - row),
+        av1_blocks.zero_edge(), av1_blocks.zero_edge(), model, update)) };
+}
+
+private fn layout_at(tile: String, xs: String, ys: String, sx: Int, sy: Int,
+  superblock: Int, model: String, update: Bool) -> Tile effects {}
+  decreases 19;
+{
+  return if (sx < 0 || sy < 0 || 2 * sx + 4 > text.length(xs) || 2 * sy + 4 > text.length(ys)) { Tile.Invalid }
+  else { prepare(tile, byteorder.decode_u16_be_at(xs, 2 * sx), byteorder.decode_u16_be_at(ys, 2 * sy),
+      byteorder.decode_u16_be_at(xs, 2 * sx + 2), byteorder.decode_u16_be_at(ys, 2 * sy + 2), superblock, model, update) };
+}
+
+fn open(tile: String, layout: av1_tiles.Layout, ordinal: Int, superblock: Int, model: String, update: Bool) -> Tile effects {}
+  decreases 20;
+{
+  return match (layout) {
+    Grid(cols, rows, cb, rb, xs, ys, context, size, uniform) => if (cols < 1 || ordinal < 0) { Tile.Invalid }
+    else { layout_at(tile, xs, ys, ordinal % cols, ordinal / cols, superblock, model, update) },
+  };
+}
+
+fn read(data: String, directory: String, layout: av1_tiles.Layout, ordinal: Int, superblock: Int, model: String, update: Bool) -> Tile effects {}
+  decreases 21;
+{
+  return match (av1_tile_group.find(data, directory, ordinal)) {
+    Invalid => Tile.Invalid,
+    Missing => Tile.Invalid,
+    Bytes(first, end) => if (first < 0 || end <= first || end > text.length(data)) { Tile.Invalid }
+    else { open(text.slice(data, first, end), layout, ordinal, superblock, model, update) },
+  };
+}
