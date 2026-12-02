@@ -1,0 +1,96 @@
+module av1_coeff_context layer stdlib;
+
+enum Context { Strips(String, String), Invalid }
+enum Neighbors { Values(Int, Int), Invalid }
+enum Scan { Stats(Int, Int, Bool), Invalid }
+
+private fn repeat(count: Int, value: String) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { value }
+    else { repeat(count / 2, value) + repeat(count - count / 2, value) } };
+}
+
+fn open(width: Int, height: Int) -> Context effects {}
+  decreases 16385;
+{
+  return if (width < 1 || width > 16384 || height < 1 || height > 16384) { Context.Invalid }
+  else { Context.Strips(repeat(width, "\x00"), repeat(height, "\x00")) };
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+  ensures result == (if (a < b) { a } else { b });
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn category(sign: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (sign == 1) { -1 } else { if (sign == 2) { 1 } else { 0 } };
+}
+
+private fn accumulate(edge: String, first: Int, count: Int, top: Int, dc: Int, nonzero: Bool) -> Scan effects {}
+  decreases 2 * count + 1;
+  requires count >= 0 && first >= 0;
+{
+  return if (count == 0) { Scan.Stats(top, dc, nonzero) }
+  else { if (first >= text.length(edge)) { Scan.Invalid }
+    else { add(edge, first, count, top, dc, nonzero, text.byte(edge, first)) } };
+}
+
+private fn add(edge: String, first: Int, count: Int, top: Int, dc: Int, nonzero: Bool, value: Int) -> Scan effects {}
+  decreases 2 * count;
+  requires count >= 1 && first >= 0;
+{
+  let sign = value / 64;
+  let level = value % 64;
+  return if (sign > 2) { Scan.Invalid }
+  else { accumulate(edge, first + 1, count - 1, if (level > top) { level } else { top }, dc + category(sign), nonzero || value != 0) };
+}
+
+private fn combine(above_scan: Scan, left_scan: Scan, whole: Bool, chroma: Bool) -> Neighbors effects {}
+  decreases 1;
+{
+  return match (above_scan) {
+    Invalid => Neighbors.Invalid,
+    Stats(above, top_dc, top_nonzero) => match (left_scan) {
+      Invalid => Neighbors.Invalid,
+      Stats(left, side_dc, side_nonzero) => Neighbors.Values(
+        if (chroma) { av1_coeff.chroma_context(whole, top_nonzero, side_nonzero) } else { av1_coeff.luma_context(whole, above, left) },
+        if (top_dc + side_dc < 0) { 1 } else { if (top_dc + side_dc > 0) { 2 } else { 0 } }),
+    },
+  };
+}
+
+fn read(context: Context, x: Int, y: Int, w: Int, h: Int, whole: Bool, chroma: Bool) -> Neighbors effects {}
+  decreases 36;
+{
+  return match (context) {
+    Invalid => Neighbors.Invalid,
+    Strips(above, left) => if (w < 1 || w > 16 || h < 1 || h > 16 || x < 0 || y < 0 || x >= text.length(above) || y >= text.length(left)) { Neighbors.Invalid }
+    else { combine(accumulate(above, x, minimum(w, text.length(above) - x), 0, 0, false),
+        accumulate(left, y, minimum(h, text.length(left) - y), 0, 0, false), whole, chroma) },
+  };
+}
+
+private fn paint(edge: String, first: Int, count: Int, value: String) -> String effects {}
+  decreases 17;
+{
+  return if (first < 0 || count < 1 || count > 16 || first + count > text.length(edge)) { "" }
+  else { text.slice(edge, 0, first) + repeat(count, value) + text.slice(edge, first + count, text.length(edge)) };
+}
+
+fn record(context: Context, x: Int, y: Int, w: Int, h: Int, level: Int, dc: Int) -> Context effects {}
+  decreases 18;
+{
+  return match (context) {
+    Invalid => Context.Invalid,
+    Strips(above, left) => if (w < 1 || w > 16 || h < 1 || h > 16 || x < 0 || y < 0 || x >= text.length(above) || y >= text.length(left)
+      || level < 0 || level > 63 || dc < 0 || dc > 2) { Context.Invalid }
+    else { Context.Strips(paint(above, x, minimum(w, text.length(above) - x), bytes.from_byte((level + 64 * dc) % 256)),
+        paint(left, y, minimum(h, text.length(left) - y), bytes.from_byte((level + 64 * dc) % 256))) },
+  };
+}

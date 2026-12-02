@@ -554,7 +554,7 @@ def entropy_tests(command):
         assert state_values(next_decoder, tile) == state
         assert binary(packed) == model[:216] + uint(*adapted, size=2) + model[238:]
 
-        for right, indices in ((True, (2, 3, 5, 6, 7, 9)), (False, (1, 3, 4, 5, 6, 8))):
+        for right, indices in ((True, (2, 3, 4, 6, 7, 9)), (False, (1, 3, 4, 5, 6, 8))):
             split = sum(partition[i] - partition[i - 1] for i in indices)
             bit, state, _ = reference_symbol(data, initial, [32768 - split, 32768, 0], False)
             choice = request(command, "partition", b"", decoder, defaults, 64, 0, right, not right, True)
@@ -647,7 +647,7 @@ def first_tile_block_tests(command):
                 if has_cols and has_rows:
                     shape, ref, _ = reference_symbol(source, ref, cdf, True)
                 else:
-                    indices = (2, 3, 5, 6, 7, 9) if has_cols else (1, 3, 4, 5, 6, 8)
+                    indices = (2, 3, 4, 6, 7, 9) if has_cols else (1, 3, 4, 5, 6, 8)
                     split = sum(cdf[i] - cdf[i - 1] for i in indices)
                     bit, ref, _ = reference_symbol(source, ref, [32768 - split, 32768, 0], False)
                     shape = 3 if bit else 1 if has_cols else 2
@@ -1260,6 +1260,24 @@ def sample_bytes(samples):
     return b"".join(sample.to_bytes(2, "little") for sample in samples)
 
 
+def lossless_image_tests(command):
+    fixtures_and_samples = (
+        ("mono-lossless.avif", 16, 16, 8, lambda x, y: (37 + 11 * x + 17 * y) % 256),
+        ("mono-edge-lossless.avif", 19, 13, 8, lambda x, y: (37 + 11 * x + 17 * y + 3 * x * y % 17) % 256),
+        ("mono12-lossless.avif", 16, 16, 12, lambda x, y: (127 + 73 * x + 107 * y + 13 * x * y) % 4096),
+    )
+    for name, w, h, depth, sample in fixtures_and_samples:
+        data = (fixtures / name).read_bytes()
+        result = request(command, "lossless_image", data, w * h)
+        assert isinstance(result, dict) and result["tag"] == "Pixels", (name, result)
+        assert result["values"][:3] == [w, h, depth]
+        assert binary(result["values"][3]) == sample_bytes(sample(x, y) for y in range(h) for x in range(w))
+        assert request(command, "lossless_image", data, w * h - 1) == "OutputLimit"
+        assert request(command, "lossless_image", data[:-1], w * h) == "Invalid"
+    color = (fixtures / "testsrc.avif").read_bytes()
+    assert request(command, "lossless_image", color, 768) == "Unsupported"
+
+
 def intra_prediction_tests(command):
     above = {"bytes": sample_bytes(19 + 11 * i for i in range(13)).hex()}
     left = {"bytes": sample_bytes(187 - 7 * i for i in range(10)).hex()}
@@ -1522,7 +1540,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif","av1_tile","av1_coeff","av1_cfl","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -1724,6 +1742,10 @@ fn reconstruct_first(data: String, mode: av1_intra.ResultMode, residual: av1_inv
   return av1_tile.reconstruct_first(data, mode, residual);
 }
 
+fn lossless_image(data: String, limit: Int) -> av1_lossless_mono.Frame effects {} {
+  return avif_pixels.decode_lossless_mono(data, limit);
+}
+
 fn intra_pixels(data: String, mode: Int, delta: Int, w: Int, h: Int, depth: Int, above: String, left: String, corner: Int, filters: Bool, smooth: Bool) -> av1_intra_predict.Block effects {} {
   return av1_intra_predict.predict(mode, delta, w, h, depth, above, left, corner, filters, smooth);
 }
@@ -1779,6 +1801,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         dequantization_tests(command)
         inverse_tests(command)
         lossless_reconstruction_tests(command)
+        lossless_image_tests(command)
         intra_prediction_tests(command)
         cfl_tests(command)
         jxl_tests(command)

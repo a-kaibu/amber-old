@@ -433,6 +433,28 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("webp") || names.contains("webp_entropy") || names.contains("webp_prefix") {
         names.insert("byteorder");
     }
+    if names.contains("avif_pixels") {
+        names.insert("avif");
+        names.insert("av1_lossless_mono");
+    }
+    if names.contains("av1_lossless_mono") {
+        names.insert("av1_tile");
+        names.insert("av1_coeff_stream");
+        names.insert("av1_pixel_plane");
+    }
+    if names.contains("av1_coeff_stream") {
+        names.insert("av1_coeff_context");
+        names.insert("av1_levels");
+        names.insert("av1_residual");
+        names.insert("av1_transform");
+    }
+    if names.contains("av1_coeff_context") {
+        names.insert("av1_coeff");
+    }
+    if names.contains("av1_pixel_plane") {
+        names.insert("av1_reconstruct");
+        names.insert("av1_intra_edges");
+    }
     if names.contains("avif") {
         names.insert("avif_location");
         names.insert("avif_properties");
@@ -767,6 +789,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_cfl" => Ok(include_bytes!("../../stdlib/av1_cfl.amber").as_slice()),
             "av1_blocks" => Ok(include_bytes!("../../stdlib/av1_blocks.amber").as_slice()),
             "av1_coeff" => Ok(include_bytes!("../../stdlib/av1_coeff.amber").as_slice()),
+            "av1_coeff_context" => Ok(include_bytes!("../../stdlib/av1_coeff_context.amber").as_slice()),
+            "av1_coeff_stream" => Ok(include_bytes!("../../stdlib/av1_coeff_stream.amber").as_slice()),
             "av1_coeff_tables" => Ok(include_bytes!("../../stdlib/av1_coeff_tables.amber").as_slice()),
             "av1_color" => Ok(include_bytes!("../../stdlib/av1_color.amber").as_slice()),
             "av1_dequant" => Ok(include_bytes!("../../stdlib/av1_dequant.amber").as_slice()),
@@ -786,9 +810,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_inverse_tables" => Ok(include_bytes!("../../stdlib/av1_inverse_tables.amber").as_slice()),
             "av1_levels" => Ok(include_bytes!("../../stdlib/av1_levels.amber").as_slice()),
             "av1_levels_tables" => Ok(include_bytes!("../../stdlib/av1_levels_tables.amber").as_slice()),
+            "av1_lossless_mono" => Ok(include_bytes!("../../stdlib/av1_lossless_mono.amber").as_slice()),
             "av1_obu" => Ok(include_bytes!("../../stdlib/av1_obu.amber").as_slice()),
             "av1_partition" => Ok(include_bytes!("../../stdlib/av1_partition.amber").as_slice()),
             "av1_picture" => Ok(include_bytes!("../../stdlib/av1_picture.amber").as_slice()),
+            "av1_pixel_plane" => Ok(include_bytes!("../../stdlib/av1_pixel_plane.amber").as_slice()),
             "av1_quant" => Ok(include_bytes!("../../stdlib/av1_quant.amber").as_slice()),
             "av1_quant_matrix" => Ok(include_bytes!("../../stdlib/av1_quant_matrix.amber").as_slice()),
             "av1_quant_matrix_tables" => Ok(include_bytes!("../../stdlib/av1_quant_matrix_tables.amber").as_slice()),
@@ -804,6 +830,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_transform" => Ok(include_bytes!("../../stdlib/av1_transform.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),
             "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),
+            "avif_pixels" => Ok(include_bytes!("../../stdlib/avif_pixels.amber").as_slice()),
             "avif_properties" => Ok(include_bytes!("../../stdlib/avif_properties.amber").as_slice()),
             "base64" => Ok(include_bytes!("../../stdlib/base64.amber").as_slice()),
             "big" => Ok(include_bytes!("../../stdlib/big.amber").as_slice()),

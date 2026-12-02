@@ -1,0 +1,313 @@
+module av1_lossless_mono layer stdlib;
+
+enum Frame { Pixels(Int, Int, Int, String), Invalid, Unsupported, OutputLimit }
+enum Walk { Ready(Int, Int, Int, String, av1_entropy.Decoder), Invalid, Unsupported }
+enum Tools { Settings(Int, Bool, Bool, Bool, Bool) }
+enum Pixels { Built(av1_entropy.Decoder, av1_coeff_stream.Models, av1_coeff_context.Context, av1_pixel_plane.Plane), Invalid }
+enum Modes { Strips(String, String, String) }
+enum Neighbor { Block(Int, Bool, Bool, Int, Int) }
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+  ensures result == (if (a < b) { a } else { b });
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn repeat(count: Int, value: String) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { value }
+    else { repeat(count / 2, value) + repeat(count - count / 2, value) } };
+}
+
+private fn smooth(mode: Int) -> Bool effects {}
+  decreases 0;
+{
+  return mode >= 9 && mode <= 11;
+}
+
+private fn direction(plane: av1_pixel_plane.Plane, x: Int, y: Int, tools: Tools, neighbor: Neighbor) -> av1_intra_predict.Block effects {}
+  decreases 1035;
+{
+  return match (tools) {
+    Settings(depth, filters, bitstream_filter, screen, update) => match (neighbor) {
+      Block(mode, near_smooth, skipped, delta, selected_filter) => match (
+        av1_pixel_plane.edges(plane, x, y, 4, 4, av1_pixel_plane.available(plane, x + 4, y - 1),
+          av1_pixel_plane.available(plane, x - 1, y + 4))) {
+        Invalid => av1_intra_predict.Block.Invalid,
+        Samples(above, left, corner) => if (selected_filter < 0) {
+          av1_intra_predict.predict(mode, delta, 4, 4, depth, above, left, corner, filters, near_smooth)
+        } else { av1_intra_predict.filtered(selected_filter, 4, 4, depth, above, left, corner) },
+      },
+    },
+  };
+}
+
+private fn inverse(block: av1_dequant.Block, kind: Int, depth: Int) -> av1_inverse.Block effects {}
+  decreases 322;
+{
+  return match (block) {
+    Invalid => av1_inverse.Block.Invalid,
+    Raster(w, h, data) => av1_inverse.apply(data, 0, kind, depth, true),
+  };
+}
+
+private fn reconstruct(prediction: av1_intra_predict.Block, coeffs: String, kind: Int, depth: Int) -> av1_reconstruct.Block effects {}
+  decreases 4102;
+{
+  return match (prediction) {
+    Invalid => av1_reconstruct.Block.Invalid,
+    Prediction(w, h, data) => av1_reconstruct.compose(data, inverse(av1_dequant.apply(coeffs, 0, kind, depth, 0, 0, 0, ""), kind, depth), depth),
+  };
+}
+
+private fn store(update: av1_coeff_stream.Step, plane: av1_pixel_plane.Plane, x: Int, y: Int, tools: Tools, neighbor: Neighbor) -> Pixels effects {}
+  decreases 4103;
+{
+  return match (update) {
+    Invalid => Pixels.Invalid,
+    Decoded(kind, end, coeffs, decoder, models, context) => match (tools) {
+      Settings(depth, filters, bitstream_filter, screen, apply_update) => match (
+        av1_pixel_plane.record(plane, x, y, reconstruct(direction(plane, x, y, tools, neighbor), coeffs, kind, depth))) {
+        Invalid => Pixels.Invalid,
+        Stored(w, h, data) => Pixels.Built(decoder, models, context, av1_pixel_plane.Plane.Stored(w, h, data)),
+      },
+    },
+  };
+}
+
+private fn transform(decoded: Pixels, x: Int, y: Int, whole: Bool, tools: Tools, neighbor: Neighbor) -> Pixels effects {}
+  decreases 4215;
+{
+  return match (decoded) {
+    Invalid => Pixels.Invalid,
+    Built(decoder, models, context, plane) => match (tools) {
+      Settings(depth, filters, bitstream_filter, screen, update) => match (neighbor) {
+        Block(mode, near_smooth, skip, delta, filter) => store(
+          av1_coeff_stream.read(decoder, 0, 0, av1_coeff_stream.Syntax.Luma(mode, filter, false), skip,
+            models, context, x, y, whole, update),
+          plane, 4 * x, 4 * y, tools, neighbor),
+      },
+    },
+  };
+}
+
+private fn transforms(decoded: Pixels, x: Int, y: Int, w: Int, index: Int, remaining: Int,
+  whole: Bool, tools: Tools, neighbor: Neighbor) -> Pixels effects {}
+  decreases remaining + 4215;
+  requires remaining >= 0 && w > 0;
+{
+  return if (remaining == 0) { decoded }
+  else { transforms(transform(decoded, x + index % w, y + index / w, whole, tools, neighbor),
+      x, y, w, index + 1, remaining - 1, whole, tools, neighbor) };
+}
+
+private fn paint(data: String, first: Int, count: Int, value: String) -> String effects {}
+  decreases 33;
+{
+  let length = minimum(count, text.length(data) - first);
+  return if (first < 0 || length < 1 || length > 32 || first + length > text.length(data)) { "" }
+  else { text.slice(data, 0, first) + repeat(length, value) + text.slice(data, first + length, text.length(data)) };
+}
+
+private fn done(decoded: Pixels, width: Int, height: Int, tools: Tools) -> Walk effects {}
+  decreases width + height + 4;
+  requires width >= 0 && height >= 0;
+{
+  return match (decoded) {
+    Invalid => Walk.Invalid,
+    Built(decoder, models, context, plane) =>
+    match (av1_pixel_plane.crop(plane, width, height)) {
+      Invalid => Walk.Invalid,
+      Pixels(data) => match (tools) { Settings(depth, filters, bitstream_filter, screen, update) => Walk.Ready(width, height, depth, data, decoder), },
+    },
+  };
+}
+
+private fn run(cursor: av1_blocks.Cursor, decoded: Pixels, modes: Modes, tools: Tools, width: Int, height: Int, remaining: Int) -> Walk effects {}
+  decreases 5 * remaining + 6000;
+  requires remaining >= 0 && width >= 1 && width <= 128 && height >= 1 && height <= 128;
+{
+  return match (decoded) {
+    Invalid => Walk.Invalid,
+    Built(decoder, models, context, plane) => match (av1_blocks.next(cursor, decoder)) {
+      Invalid => Walk.Invalid,
+      End(above, left, partition) => done(decoded, width, height, tools),
+      Block(x, y, w, h, next, tail) => if (remaining == 0) { Walk.Invalid }
+      else { decode_block(tail, Pixels.Built(next, models, context, plane), modes, tools, x, y, w, h, width, height, remaining) },
+    },
+  };
+}
+
+private fn decode_block(tail: av1_blocks.Cursor, decoded: Pixels, modes: Modes, tools: Tools, x: Int, y: Int, w: Int, h: Int,
+  width: Int, height: Int, remaining: Int) -> Walk effects {}
+  decreases 5 * remaining + 5999;
+  requires remaining >= 1 && width >= 1 && width <= 128 && height >= 1 && height <= 128;
+{
+  return match (modes) {
+    Strips(model, above, left) => if (x < 0 || y < 0 || x >= text.length(above) || y >= text.length(left)) { Walk.Invalid }
+    else { entropy_block(tail, decoded, modes, tools, x, y, w, h, width, height, remaining, text.byte(above, x), text.byte(left, y)) },
+  };
+}
+
+private fn entropy_block(tail: av1_blocks.Cursor, decoded: Pixels, modes: Modes, tools: Tools, x: Int, y: Int, w: Int, h: Int,
+  width: Int, height: Int, remaining: Int, top: Int, side: Int) -> Walk effects {}
+  decreases 5 * remaining + 5998;
+  requires remaining >= 1 && width >= 1 && width <= 128 && height >= 1 && height <= 128;
+{
+  return match (decoded) {
+    Invalid => Walk.Invalid,
+    Built(decoder, coeff_models, context, plane) => match (modes) {
+      Strips(model, above, left) => match (tools) {
+        Settings(depth, edge_filter, intra_filter, screen, update) => match (
+          av1_intra.read(decoder, model, av1_intra.Block.Shape(w, h, false, false),
+            av1_intra.Neighbors.Context(top / 16 + side / 16, top % 16, side % 16, 0),
+            av1_intra.Tools.Settings(screen, intra_filter, -1), update)) {
+          Invalid => Walk.Invalid,
+          Unsupported => Walk.Unsupported,
+          Mode(skip, cdef, prediction, next, tables) => match (prediction) {
+            Planes(mode, delta, u, z, cl, cr, filter) => run_block(tail, Pixels.Built(next, coeff_models, context, plane),
+              Modes.Strips(tables, above, left), tools, x, y, w, h, width, height, remaining,
+              Neighbor.Block(mode, smooth(top % 16) || smooth(side % 16), skip, delta, filter)),
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn run_block(tail: av1_blocks.Cursor, decoded: Pixels, modes: Modes, tools: Tools, x: Int, y: Int, w: Int, h: Int,
+  width: Int, height: Int, remaining: Int, neighbor: Neighbor) -> Walk effects {}
+  decreases 5 * remaining + 5997;
+  requires remaining >= 1 && width >= 1 && width <= 128 && height >= 1 && height <= 128;
+{
+  return match (modes) {
+    Strips(model, above, left) => run_region(tail, decoded, modes, tools, x, y,
+      minimum(w, text.length(above) - x), minimum(h, text.length(left) - y), width, height, remaining, neighbor, w == 1 && h == 1),
+  };
+}
+
+private fn run_region(tail: av1_blocks.Cursor, decoded: Pixels, modes: Modes, tools: Tools, x: Int, y: Int, w: Int, h: Int,
+  width: Int, height: Int, remaining: Int, neighbor: Neighbor, whole: Bool) -> Walk effects {}
+  decreases 5 * remaining + 5996;
+  requires remaining >= 1 && width >= 1 && width <= 128 && height >= 1 && height <= 128;
+{
+  let count = mult(w, h);
+  return if (w < 1 || h < 1 || w > 32 || h > 32 || count < 1 || count > 1024) { Walk.Invalid }
+  else { match (modes) {
+      Strips(model, above, left) => match (neighbor) {
+        Block(mode, near_smooth, skip, delta, filter) => run(tail, transforms(decoded, x, y, w, 0, count, whole, tools, neighbor),
+          Modes.Strips(model, paint(above, x, w, bytes.from_byte((mode + (if (skip) { 16 } else { 0 })) % 256)),
+            paint(left, y, h, bytes.from_byte((mode + (if (skip) { 16 } else { 0 })) % 256))), tools,
+          width, height, remaining - 1),
+      },
+  } };
+}
+
+private fn walk(cursor: av1_blocks.Cursor, decoder: av1_entropy.Decoder, tools: Tools, w: Int, h: Int, cols: Int, rows: Int, count: Int) -> Walk effects {}
+  decreases 16400;
+{
+  return if (w < 1 || w > 128 || h < 1 || h > 128 || cols < 1 || cols > 32 || rows < 1 || rows > 32 || count < 1 || count > 1024) { Walk.Unsupported }
+  else { run(cursor, Pixels.Built(decoder, av1_coeff_stream.defaults(0), av1_coeff_context.open(cols, rows),
+        av1_pixel_plane.open(4 * cols, 4 * rows, 16384)),
+      Modes.Strips(av1_intra.defaults(), repeat(cols, "\x00"), repeat(rows, "\x00")), tools, w, h, count) };
+}
+
+fn first_superblock(cursor: av1_blocks.Cursor, decoder: av1_entropy.Decoder, w: Int, h: Int, tools: Tools) -> Frame effects {}
+{
+  let cols = 2 * ((w + 7) / 8);
+  let rows = 2 * ((h + 7) / 8);
+  return match (walk(cursor, decoder, tools, w, h, cols, rows, mult(cols, rows))) {
+    Invalid => Frame.Invalid,
+    Unsupported => Frame.Unsupported,
+    Ready(width, height, depth, bytes, next) => if (av1_entropy.finish(next)) { Frame.Pixels(width, height, depth, bytes) }
+    else { Frame.Invalid },
+  };
+}
+
+private fn tile(data: String, picture: av1_picture.Picture, w: Int, h: Int, tools: Tools) -> Frame effects {}
+{
+  return match (av1_tile.open(data, picture, 0, text.length(data))) {
+    Err(error) => match (error) {
+      Unsupported => Frame.Unsupported,
+      Missing => Frame.Invalid,
+      Malformed => Frame.Invalid,
+      OutputLimit => Frame.OutputLimit,
+    },
+    Ok(first) => match (first) {
+      Superblock(x, y, decoder, cursor) => if (x != 0 || y != 0) { Frame.Invalid }
+      else { first_superblock(cursor, decoder, w, h, tools) },
+    },
+  };
+}
+
+private fn settings(data: String, picture: av1_picture.Picture, sequence: av1_sequence.Header, header: av1_frame.Header, limit: Int) -> Frame effects {}
+{
+  return match (sequence) {
+    Sequence(profile, still, reduced, dims, points, clock, features, color) => match (features) {
+      Coding(ids, intra, inter, compound, force_screen, motion, order, flags, grain) => match (color) {
+        Channels(depth, mono, full, subx, suby, chroma, p, t, m, separate) => match (header) {
+          Key(size, coding, layout, position) => match (size) {
+            Raster(w, h, upscaled, rw, rh, denom) => match (coding) {
+              Tools(id, hint, disable, end_update, screen, intrabc) => if (!mono || intrabc || denom != 8 || upscaled != w
+                || w > (if (intra >= 4) { 128 } else { 64 }) || h > (if (intra >= 4) { 128 } else { 64 })) { Frame.Unsupported }
+              else { if (w < 1 || h < 1) { Frame.Invalid }
+                else { if (mult(w, h) > limit) { Frame.OutputLimit }
+                  else { tile(data, picture, w, h, Tools.Settings(depth, intra % 2 == 1, intra / 2 % 2 == 1, screen, !disable)) } } },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn lossless(data: String, picture: av1_picture.Picture, q: av1_frame.Quantized, sequence: av1_sequence.Header, limit: Int) -> Frame effects {}
+{
+  return match (q) {
+    Key(header, quantizer, segmentation, all_lossless) => match (segmentation) {
+      Coding(map, block, flags, coded_lossless, end) => match (map) {
+        Features(features, last, pre) => Frame.Unsupported,
+        Disabled => if (!coded_lossless || !all_lossless) { Frame.Unsupported }
+        else { settings(data, picture, sequence, header, limit) },
+      },
+    },
+  };
+}
+
+private fn single_tile(data: String, picture: av1_picture.Picture, sequence: av1_sequence.Header, limit: Int) -> Frame effects {}
+{
+  return match (picture) {
+    Key(complete, count, directory) => if (count != 1) { Frame.Unsupported }
+    else { match (complete) {
+        Key(q, deblock, cdef, restoration, transform, grain, position) => match (grain) {
+          None => lossless(data, picture, q, sequence, limit),
+          Model(seed, curves, taps, u, v, overlap, clip) => Frame.Unsupported,
+        },
+    } },
+  };
+}
+
+fn decode(data: String, pixel_limit: Int) -> Frame effects {}
+{
+  return if (pixel_limit < 0) { Frame.Invalid }
+  else { match (av1_picture.open(data)) {
+      Err(error) => match (error) {
+        Missing => Frame.Invalid,
+        Malformed => Frame.Invalid,
+        Unsupported => Frame.Unsupported,
+      },
+      Ok(picture) => match (av1_sequence.read(data)) {
+        Err(reason) => Frame.Invalid,
+        Ok(sequence) => single_tile(data, picture, sequence, pixel_limit),
+      },
+  } };
+}

@@ -1,0 +1,111 @@
+module av1_coeff_stream layer stdlib;
+
+enum Models { Tables(String, String, String, String) }
+enum Syntax { Luma(Int, Int, Bool), Chroma(Int) }
+enum Header { Read(Int, Int, av1_entropy.Decoder, String, String, String), Invalid }
+enum Step { Decoded(Int, Int, String, av1_entropy.Decoder, Models, av1_coeff_context.Context), Invalid }
+
+fn defaults(base: Int) -> Models effects {}
+  decreases 423;
+{
+  return Models.Tables(av1_coeff.defaults(base), av1_residual.transform_defaults(), av1_residual.end_defaults(base), av1_levels.defaults(base));
+}
+
+private fn is_chroma(syntax: Syntax) -> Bool effects {}
+  decreases 0;
+{
+  return match (syntax) {
+    Luma(mode, filter, reduced) => false,
+    Chroma(kind) => true,
+  };
+}
+
+private fn end_position(decoder: av1_entropy.Decoder, transform: Int, kind: Int, skip_model: String, type_model: String,
+  end_model: String, chroma: Bool, update: Bool) -> Header effects {}
+  decreases 77;
+{
+  return match (av1_residual.read_end(decoder, end_model, transform, kind, chroma, update)) {
+    Invalid => Header.Invalid,
+    Value(count, next, end_tables) => Header.Read(kind, count, next, skip_model, type_model, end_tables),
+  };
+}
+
+private fn nonzero(decoder: av1_entropy.Decoder, transform: Int, qindex: Int, syntax: Syntax,
+  skip_model: String, type_model: String, end_model: String, update: Bool) -> Header effects {}
+  decreases 78;
+{
+  return match (syntax) {
+    Chroma(kind) => end_position(decoder, transform, kind, skip_model, type_model, end_model, true, update),
+    Luma(mode, filter, reduced) => match (av1_residual.intra_type(decoder, type_model, transform, mode, filter, qindex, reduced, update)) {
+      Invalid => Header.Invalid,
+      Value(kind, next, types) => end_position(next, transform, kind, skip_model, types, end_model, false, update),
+    },
+  };
+}
+
+private fn header(decoder: av1_entropy.Decoder, transform: Int, qindex: Int, syntax: Syntax, skip: Bool, skip_context: Int,
+  skip_model: String, type_model: String, end_model: String, update: Bool) -> Header effects {}
+  decreases 79;
+{
+  return if (skip) { Header.Read(0, 0, decoder, skip_model, type_model, end_model) }
+  else { match (av1_coeff.all_zero(decoder, skip_model, transform, skip_context, update)) {
+      Invalid => Header.Invalid,
+      Flags(zero, next, tables) => if (zero) { Header.Read(0, 0, next, tables, type_model, end_model) }
+      else { nonzero(next, transform, qindex, syntax, tables, type_model, end_model, update) },
+  } };
+}
+
+private fn commit(decoded: av1_levels.Block, context: av1_coeff_context.Context, x: Int, y: Int, w: Int, h: Int, kind: Int, count: Int,
+  skip_model: String, type_model: String, end_model: String) -> Step effects {}
+  decreases 19;
+{
+  return match (decoded) {
+    Invalid => Step.Invalid,
+    Quantized(coefficients, level, dc, next, level_model) => match (av1_coeff_context.record(context, x, y, w, h, level, dc)) {
+      Invalid => Step.Invalid,
+      Strips(above, left) => Step.Decoded(kind, count, coefficients, next, Models.Tables(skip_model, type_model, end_model, level_model),
+        av1_coeff_context.Context.Strips(above, left)),
+    },
+  };
+}
+
+private fn coefficients(header: Header, context: av1_coeff_context.Context, x: Int, y: Int, w: Int, h: Int, transform: Int, level_model: String,
+  dc: Int, chroma: Bool, update: Bool) -> Step effects {}
+  decreases 4212;
+{
+  return match (header) {
+    Invalid => Step.Invalid,
+    Read(kind, count, decoder, skip_model, type_model, end_model) => commit(
+      av1_levels.read(decoder, level_model, transform, kind, count, chroma, dc, update), context, x, y, w, h, kind, count,
+      skip_model, type_model, end_model),
+  };
+}
+
+private fn with_size(decoder: av1_entropy.Decoder, transform: Int, qindex: Int, syntax: Syntax, skip: Bool, models: Models,
+  context: av1_coeff_context.Context, x: Int, y: Int, w: Int, h: Int, whole: Bool, update: Bool) -> Step effects {}
+  decreases 4213;
+{
+  let chroma = is_chroma(syntax);
+  return match (av1_coeff_context.read(context, x, y, w, h, whole, chroma)) {
+    Invalid => Step.Invalid,
+    Values(skip_context, dc) => match (models) {
+      Tables(skip_model, type_model, end_model, level_model) =>
+      coefficients(header(decoder, transform, qindex, syntax, skip, skip_context, skip_model, type_model, end_model, update),
+        context, x, y, w, h, transform, level_model, dc, chroma, update),
+    },
+  };
+}
+
+fn read(decoder: av1_entropy.Decoder, transform: Int, qindex: Int, syntax: Syntax, skip: Bool, models: Models,
+  context: av1_coeff_context.Context, x: Int, y: Int, whole: Bool, update: Bool) -> Step effects {}
+  decreases 4214;
+{
+  return if (qindex < 0 || qindex > 255) { Step.Invalid }
+  else { match (decoder) {
+      Invalid => Step.Invalid,
+      State(data, range, code, position) => match (av1_transform.size(transform)) {
+        Invalid => Step.Invalid,
+        Dimensions(id, w, h) => with_size(decoder, id, qindex, syntax, skip, models, context, x, y, w, h, whole, update),
+      },
+  } };
+}

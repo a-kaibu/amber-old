@@ -1,0 +1,174 @@
+module av1_pixel_plane layer stdlib;
+
+enum Plane { Stored(Int, Int, String), Invalid }
+enum Edges { Samples(String, String, Int), Invalid }
+enum Output { Pixels(String), Invalid }
+
+private fn area(w: Int, h: Int) -> Int effects {}
+  decreases 0;
+{
+  return w * h;
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+  ensures result == (if (a < b) { a } else { b });
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn zeros(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { "\x00\x00" }
+    else { zeros(count / 2) + zeros(count - count / 2) } };
+}
+
+fn open(w: Int, h: Int, limit: Int) -> Plane effects {}
+  decreases limit + 1;
+  requires limit >= 0;
+{
+  let count = area(w, h);
+  return if (w < 1 || h < 1 || count < 1 || count > limit) { Plane.Invalid }
+  else { Plane.Stored(w, h, zeros(count)) };
+}
+
+private fn cell(data: String, index: Int) -> Int effects {}
+  decreases 0;
+{
+  let start = 2 * index;
+  return if (start < 0 || start + 2 > text.length(data)) { -1 }
+  else { text.byte(data, start) + 256 * text.byte(data, start + 1) - 32768 };
+}
+
+private fn sample(plane: Plane, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  return match (plane) {
+    Invalid => -1,
+    Stored(w, h, data) => if (x < 0 || y < 0 || x >= w || y >= h) { -1 }
+    else { cell(data, area(y, w) + x) },
+  };
+}
+
+private fn collect(plane: Plane, x: Int, y: Int, dx: Int, dy: Int, remaining: Int, packed: String) -> String effects {}
+  decreases 2 * remaining + 1;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { packed }
+  else { append(plane, x, y, dx, dy, remaining, packed, sample(plane, x, y)) };
+}
+
+private fn append(plane: Plane, x: Int, y: Int, dx: Int, dy: Int, remaining: Int, packed: String, value: Int) -> String effects {}
+  decreases 2 * remaining;
+  requires remaining >= 1;
+{
+  return if (value < 0) { packed }
+  else { collect(plane, x + dx, y + dy, dx, dy, remaining - 1, packed + av1_intra_edges.word(value)) };
+}
+
+fn edges(plane: Plane, x: Int, y: Int, w: Int, h: Int, more_top: Bool, more_left: Bool) -> Edges effects {}
+  decreases 259;
+{
+  return if (x < 0 || y < 0 || w < 1 || h < 1 || w > 64 || h > 64) { Edges.Invalid }
+  else { Edges.Samples(collect(plane, x, y - 1, 1, 0, if (more_top) { 2 * w } else { w }, ""),
+      collect(plane, x - 1, y, 0, 1, if (more_left) { 2 * h } else { h }, ""),
+      sample(plane, x - 1, y - 1)) };
+}
+
+fn available(plane: Plane, x: Int, y: Int) -> Bool effects {}
+  decreases 2;
+{
+  return sample(plane, x, y) >= 0;
+}
+
+private fn marked(source: String, first: Int, count: Int, packed: String) -> String effects {}
+  decreases count;
+  requires count >= 0 && first >= 0;
+{
+  return if (count == 0) { packed }
+  else { if (first + 2 > text.length(source) || text.byte(source, first + 1) >= 16) { "" }
+    else { marked(source, first + 2, count - 1, packed
+        + bytes.from_byte(text.byte(source, first)) + bytes.from_byte(text.byte(source, first + 1) + 128)) } };
+}
+
+private fn replace(data: String, first: Int, count: Int, packed: String) -> String effects {}
+  decreases 0;
+{
+  return if (first < 0 || count < 1 || first + 2 * count > text.length(data) || text.length(packed) != 2 * count) { "" }
+  else { text.slice(data, 0, first) + packed + text.slice(data, first + 2 * count, text.length(data)) };
+}
+
+private fn rows(data: String, source: String, first: Int, from: Int, stride: Int, step: Int, count: Int, remaining: Int) -> String effects {}
+  decreases remaining + 65;
+  requires remaining >= 0 && count >= 0 && count <= 64 && from >= 0 && step >= 0;
+{
+  return if (remaining == 0 || text.length(data) == 0) { data }
+  else { rows(replace(data, first, count, marked(source, from, count, "")), source, first + 2 * stride, from + 2 * step,
+      stride, step, count, remaining - 1) };
+}
+
+private fn put(data: String, w: Int, h: Int, x: Int, y: Int, width: Int, height: Int, source: String) -> Plane effects {}
+  decreases 131;
+{
+  return if (x < 0 || y < 0 || x >= w || y >= h || width < 1 || height < 1 || width > 64 || height > 64
+    || text.length(source) != 2 * area(width, height)) { Plane.Invalid }
+  else { written(w, h, rows(data, source, 2 * (area(y, w) + x), 0, w, width, minimum(width, w - x), minimum(height, h - y))) };
+}
+
+private fn written(w: Int, h: Int, data: String) -> Plane effects {}
+  decreases 1;
+{
+  return if (text.length(data) == 0) { Plane.Invalid } else { Plane.Stored(w, h, data) };
+}
+
+fn record(plane: Plane, x: Int, y: Int, block: av1_reconstruct.Block) -> Plane effects {}
+  decreases 132;
+{
+  return match (plane) {
+    Invalid => Plane.Invalid,
+    Stored(w, h, data) => match (block) {
+      Invalid => Plane.Invalid,
+      Samples(bw, bh, source) => put(data, w, h, x, y, bw, bh, source),
+    },
+  };
+}
+
+private fn unpack(data: String, first: Int, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0) { "" }
+  else { if (count == 1) {
+      if (first < 0 || first + 2 > text.length(data) || text.byte(data, first + 1) < 128) { "" }
+      else { bytes.from_byte(text.byte(data, first)) + bytes.from_byte(text.byte(data, first + 1) - 128) }
+    } else { unpack(data, first, count / 2) + unpack(data, first + 2 * (count / 2), count - count / 2) } };
+}
+
+private fn crop_rows(data: String, first: Int, stride: Int, width: Int, remaining: Int) -> String effects {}
+  decreases remaining + width + 2;
+  requires width >= 0 && remaining >= 0;
+{
+  return if (remaining == 0) { "" }
+  else { if (remaining == 1) { unpack(data, first, width) }
+    else { crop_rows(data, first, stride, width, remaining / 2)
+      + crop_rows(data, first + 2 * area(stride, remaining / 2), stride, width, remaining - remaining / 2) } };
+}
+
+private fn finish(data: String, width: Int, height: Int) -> Output effects {}
+  decreases 1;
+{
+  return if (text.length(data) == 2 * area(width, height)) { Output.Pixels(data) } else { Output.Invalid };
+}
+
+fn crop(plane: Plane, width: Int, height: Int) -> Output effects {}
+  decreases width + height + 3;
+  requires width >= 0 && height >= 0;
+{
+  return match (plane) {
+    Invalid => Output.Invalid,
+    Stored(w, h, data) => if (width < 1 || height < 1 || width > w || height > h) { Output.Invalid }
+    else { finish(crop_rows(data, 0, w, width, height), width, height) },
+  };
+}

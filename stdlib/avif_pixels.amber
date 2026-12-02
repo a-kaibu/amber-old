@@ -1,0 +1,22 @@
+module avif_pixels layer stdlib;
+
+fn decode_lossless_mono(data: String, pixel_limit: Int) -> av1_lossless_mono.Frame effects {}
+{
+  return if (pixel_limit < 0) { av1_lossless_mono.Frame.Invalid }
+  else { match (avif.primary(data, text.length(data))) {
+      Err(error) => match (error) {
+        Malformed => av1_lossless_mono.Frame.Invalid,
+        Unsupported => av1_lossless_mono.Frame.Unsupported,
+        OutputLimit => av1_lossless_mono.Frame.OutputLimit,
+      },
+      Ok(image) => match (image) {
+        Coded(item, width, height, config, raw) => match (av1_lossless_mono.decode(raw, pixel_limit)) {
+          Invalid => av1_lossless_mono.Frame.Invalid,
+          Unsupported => av1_lossless_mono.Frame.Unsupported,
+          OutputLimit => av1_lossless_mono.Frame.OutputLimit,
+          Pixels(w, h, depth, samples) => if (w != width || h != height) { av1_lossless_mono.Frame.Invalid }
+          else { av1_lossless_mono.Frame.Pixels(w, h, depth, samples) },
+        },
+      },
+  } };
+}

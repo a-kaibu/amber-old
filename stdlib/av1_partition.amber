@@ -50,7 +50,7 @@ private fn split_mass(cdf: String, right: Bool) -> Int effects {}
   decreases 2;
   requires text.length(cdf) == 18 || text.length(cdf) == 22;
 {
-  return if (right) { mass(cdf, 2) + mass(cdf, 3) + mass(cdf, 5) + mass(cdf, 6) + mass(cdf, 7)
+  return if (right) { mass(cdf, 2) + mass(cdf, 3) + mass(cdf, 4) + mass(cdf, 6) + mass(cdf, 7)
     + (if (text.length(cdf) == 22) { mass(cdf, 9) } else { 0 }) }
   else { mass(cdf, 1) + mass(cdf, 3) + mass(cdf, 4) + mass(cdf, 5) + mass(cdf, 6)
     + (if (text.length(cdf) == 22) { mass(cdf, 8) } else { 0 }) };
