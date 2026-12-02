@@ -1,0 +1,60 @@
+module av1_reconstruct layer stdlib;
+
+enum Block { Samples(Int, Int, String), Invalid }
+
+private fn single(pred: String, residual: String, index: Int, max_sample: Int) -> String effects {}
+  decreases 2;
+{
+  let p = 2 * index;
+  let r = 4 * index;
+  return if (index < 0 || p + 2 > text.length(pred) || r + 4 > text.length(residual)) { "" }
+  else { clamp_sample(text.byte(pred, p) + 256 * text.byte(pred, p + 1), byteorder.decode_i32_le_at(residual, r), max_sample) };
+}
+
+private fn clamp_sample(pred: Int, residual: Int, max_sample: Int) -> String effects {}
+  decreases 1;
+{
+  let sum = pred + residual;
+  let sample = if (sum < 0) { 0 } else { if (sum > max_sample) { max_sample } else { sum } };
+  return if (pred < 0 || pred > max_sample) { "" } else { bytes.from_byte(sample % 256) + bytes.from_byte(sample / 256 % 256) };
+}
+
+private fn blend(pred: String, residual: String, first: Int, count: Int, max_sample: Int) -> String effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { single(pred, residual, first, max_sample) }
+    else { blend(pred, residual, first, count / 2, max_sample)
+      + blend(pred, residual, first + count / 2, count - count / 2, max_sample) } };
+}
+
+private fn check(data: String, width: Int, height: Int, count: Int) -> Block effects {}
+  decreases 0;
+{
+  return if (text.length(data) != 2 * count) { Block.Invalid } else { Block.Samples(width, height, data) };
+}
+
+private fn area(w: Int, h: Int) -> Int effects {}
+  decreases 0;
+{
+  return w * h;
+}
+
+private fn block(pred: String, residual: String, width: Int, height: Int, count: Int, depth: Int) -> Block effects {}
+  decreases 4100;
+{
+  return if (count < 1 || count > 4096 || text.length(pred) != 2 * count || text.length(residual) != 4 * count) { Block.Invalid }
+  else { check(blend(pred, residual, 0, count, if (depth == 8) { 255 } else { if (depth == 10) { 1023 } else { 4095 } }),
+      width, height, count) };
+}
+
+fn compose(pred: String, residual: av1_inverse.Block, depth: Int) -> Block effects {}
+  decreases 4101;
+{
+  return if (depth != 8 && depth != 10 && depth != 12) { Block.Invalid }
+  else { match (residual) {
+      Invalid => Block.Invalid,
+      Residual(w, h, data) => if (w < 1 || w > 64 || h < 1 || h > 64) { Block.Invalid }
+      else { block(pred, data, w, h, area(w, h), depth) },
+  } };
+}

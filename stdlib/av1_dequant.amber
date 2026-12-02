@@ -37,14 +37,6 @@ private fn zeros(count: Int) -> String effects {}
     else { zeros(count / 2) + zeros(count - count / 2) } };
 }
 
-private fn coefficient(packed: String, offset: Int) -> Int effects {}
-  decreases 1;
-  requires offset >= 0 && offset + 4 <= text.length(packed);
-{
-  let n = byteorder.decode_u32_le_at(packed, offset);
-  return if (n >= 2147483648) { n - 4294967296 } else { n };
-}
-
 private fn rescale(value: Int, step: Int, weight: Int, divisor: Int, limit: Int) -> String effects {}
   decreases 1;
   requires divisor > 0;
@@ -65,7 +57,7 @@ private fn walk(input: String, scan: String, weights: String, raster: String, in
   return if (count == 0) { Block.Raster(width, height, raster) }
   else { if (4 * index + 4 > text.length(input) || 2 * index + 2 > text.length(scan)) { Block.Invalid }
     else { write_at(input, scan, weights, raster, index, count, dc, ac, divisor, limit, width, height,
-        byteorder.decode_u16_be_at(scan, 2 * index), coefficient(input, 4 * index)) } };
+        byteorder.decode_u16_be_at(scan, 2 * index), byteorder.decode_i32_le_at(input, 4 * index)) } };
 }
 
 private fn write_at(input: String, scan: String, weights: String, raster: String, index: Int, count: Int, dc: Int, ac: Int,

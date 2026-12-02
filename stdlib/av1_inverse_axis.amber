@@ -1,0 +1,173 @@
+module av1_inverse_axis layer stdlib;
+
+private fn clamp(value: Int, limit: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < -limit) { -limit } else { if (value >= limit) { limit - 1 } else { value } };
+}
+
+private fn word(value: Int) -> String effects {}
+  decreases 1;
+  ensures text.length(result) == 4;
+{
+  return byteorder.encode_u32_le(value % 4294967296);
+}
+
+private fn permute(data: String, order: String, cursor: Int, count: Int, packed: String) -> String effects {}
+  decreases 2 * count + 2;
+  requires cursor >= 0 && count >= 0;
+{
+  return if (count == 0) { packed }
+  else { if (cursor >= text.length(order)) { "" }
+    else { permute_sample(data, order, cursor, count, packed, text.byte(order, cursor)) } };
+}
+
+private fn permute_sample(data: String, order: String, cursor: Int, count: Int, packed: String, index: Int) -> String effects {}
+  decreases 2 * count + 1;
+  requires cursor >= 0 && count >= 1;
+{
+  let offset = 4 * (index % 128);
+  return if (offset + 4 > text.length(data)) { "" }
+  else { permute(data, order, cursor + 1, count - 1, packed + word(
+        if (index < 128) { byteorder.decode_i32_le_at(data, offset) } else { -byteorder.decode_i32_le_at(data, offset) })) };
+}
+
+private fn base_cosine(angle: Int, negate: Bool) -> Int effects {}
+  decreases 1;
+{
+  let table = av1_inverse_tables.cosine();
+  let offset = 2 * angle;
+  return if (offset < 0 || offset + 2 > text.length(table)) { 0 }
+  else { if (negate) { -byteorder.decode_u16_be_at(table, offset) } else { byteorder.decode_u16_be_at(table, offset) } };
+}
+
+private fn cosine(angle: Int) -> Int effects {}
+  decreases 2;
+{
+  let a = angle % 256;
+  return if (a <= 64) { base_cosine(a, false) }
+  else { if (a <= 128) { base_cosine(128 - a, true) }
+    else { if (a <= 192) { base_cosine(a - 128, true) } else { base_cosine(256 - a, false) } } };
+}
+
+private fn write_pair(data: String, low: Int, high: Int, x: Int, y: Int) -> String effects {}
+  decreases 2;
+  requires low >= 0 && low + 4 <= high && high + 4 <= text.length(data);
+{
+  return text.slice(data, 0, low) + word(x) + text.slice(data, low + 4, high) + word(y)
+  + text.slice(data, high + 4, text.length(data));
+}
+
+private fn place(data: String, a: Int, b: Int, x: Int, y: Int) -> String effects {}
+  decreases 3;
+{
+  return if (a >= 0 && a + 4 <= b && b + 4 <= text.length(data)) { write_pair(data, a, b, x, y) }
+  else { if (b >= 0 && b + 4 <= a && a + 4 <= text.length(data)) { write_pair(data, b, a, y, x) } else { "" } };
+}
+
+private fn rotation(data: String, a: Int, b: Int, x: Int, y: Int, c: Int, s: Int, flip: Bool) -> String effects {}
+  decreases 4;
+{
+  let left = (c * x - s * y + 2048) / 4096;
+  let right = (s * x + c * y + 2048) / 4096;
+  return if (flip) { place(data, a, b, right, left) } else { place(data, a, b, left, right) };
+}
+
+private fn butterfly(data: String, a: Int, b: Int, x: Int, y: Int, code: Int, limit: Int) -> String effects {}
+  decreases 5;
+{
+  return if (code == 255) { place(data, a, b, clamp(x + y, limit), clamp(x - y, limit)) }
+  else { rotation(data, a, b, x, y, cosine(code % 128), cosine(code % 128 - 64), code >= 128) };
+}
+
+private fn apply_butterfly(data: String, a: Int, b: Int, code: Int, limit: Int) -> String effects {}
+  decreases 6;
+{
+  return if (a < 0 || b < 0 || a + 4 > text.length(data) || b + 4 > text.length(data)) { "" }
+  else { butterfly(data, a, b, byteorder.decode_i32_le_at(data, a), byteorder.decode_i32_le_at(data, b), code, limit) };
+}
+
+private fn rotations(data: String, schedule: String, cursor: Int, count: Int, limit: Int) -> String effects {}
+  decreases count + 7;
+  requires cursor >= 0 && count >= 0;
+{
+  return if (count == 0 || text.length(data) == 0) { data }
+  else { if (cursor + 3 > text.length(schedule)) { "" }
+    else { rotations(apply_butterfly(data, 4 * text.byte(schedule, cursor), 4 * text.byte(schedule, cursor + 1),
+          text.byte(schedule, cursor + 2), limit), schedule, cursor + 3, count - 1, limit) } };
+}
+
+private fn run(data: String, schedule: String, limit: Int) -> String effects {}
+  decreases 249;
+{
+  let count = text.length(schedule) / 3;
+  return if (count < 1 || count > 241) { "" } else { rotations(data, schedule, 0, count, limit) };
+}
+
+fn dct(data: String, size: Int, limit: Int) -> String effects {}
+  decreases 250;
+{
+  let schedule = if (size == 4) { av1_inverse_tables.dct_4() } else { if (size == 8) { av1_inverse_tables.dct_8() }
+    else { if (size == 16) { av1_inverse_tables.dct_16() } else { if (size == 32) { av1_inverse_tables.dct_32() }
+        else { av1_inverse_tables.dct_64() } } } };
+  return if ((size != 4 && size != 8 && size != 16 && size != 32 && size != 64) || text.length(data) != 4 * size) { "" }
+  else { run(permute(data, av1_inverse_tables.dct_order(), size - 4, size, ""), schedule, limit) };
+}
+
+private fn adst_four(a: Int, b: Int, c: Int, d: Int) -> String effects {}
+  decreases 2;
+{
+  let s0 = 1321 * a + 3803 * c + 2482 * d;
+  let s1 = 2482 * a - 1321 * c - 3803 * d;
+  let s3 = 3344 * b;
+  return word((s0 + s3 + 2048) / 4096) + word((s1 + s3 + 2048) / 4096)
+  + word((3344 * (a - c + d) + 2048) / 4096) + word((s0 + s1 - s3 + 2048) / 4096);
+}
+
+fn adst(data: String, size: Int, limit: Int) -> String effects {}
+  decreases 250;
+{
+  return if (size == 4 && text.length(data) == 16) { adst_four(byteorder.decode_i32_le_at(data, 0), byteorder.decode_i32_le_at(data, 4), byteorder.decode_i32_le_at(data, 8), byteorder.decode_i32_le_at(data, 12)) }
+  else { if ((size == 8 || size == 16) && text.length(data) == 4 * size) {
+      permute(run(permute(data, av1_inverse_tables.adst_input(), size - 8, size, ""),
+          if (size == 8) { av1_inverse_tables.adst_8() } else { av1_inverse_tables.adst_16() }, limit),
+        av1_inverse_tables.adst_output(), size - 8, size, "")
+    } else { "" } };
+}
+
+private fn hadamard_four(a0: Int, b0: Int, c0: Int, d0: Int) -> String effects {}
+  decreases 2;
+{
+  let a = a0 + c0;
+  let d = d0 - b0;
+  let e = (a - d) / 2;
+  let b = e - b0;
+  let c = e - c0;
+  return word(a - b) + word(b) + word(c) + word(d + c);
+}
+
+fn wht(data: String, divisor: Int) -> String effects {}
+  decreases 3;
+{
+  return if (text.length(data) != 16 || divisor <= 0) { "" }
+  else { hadamard_four(byteorder.decode_i32_le_at(data, 0) / divisor, byteorder.decode_i32_le_at(data, 12) / divisor,
+      byteorder.decode_i32_le_at(data, 4) / divisor, byteorder.decode_i32_le_at(data, 8) / divisor) };
+}
+
+private fn identity_samples(data: String, cursor: Int, count: Int, factor: Int, packed: String) -> String effects {}
+  decreases count + 2;
+  requires cursor >= 0 && count >= 0;
+{
+  return if (count == 0) { packed }
+  else { if (cursor + 4 > text.length(data)) { "" }
+    else { identity_samples(data, cursor + 4, count - 1, factor,
+        packed + word((byteorder.decode_i32_le_at(data, cursor) * factor + 2048) / 4096)) } };
+}
+
+fn identity(data: String, size: Int) -> String effects {}
+  decreases 35;
+{
+  let factor = if (size == 4) { 5793 } else { if (size == 8) { 8192 } else { if (size == 16) { 11586 } else { 16384 } } };
+  return if ((size != 4 && size != 8 && size != 16 && size != 32) || text.length(data) != size * 4) { "" }
+  else { identity_samples(data, 0, size, factor, "") };
+}

@@ -442,6 +442,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_blocks");
         names.insert("av1_dequant");
         names.insert("av1_intra");
+        names.insert("av1_inverse");
         names.insert("av1_levels");
         names.insert("av1_picture");
         names.insert("av1_residual");
@@ -479,6 +480,17 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_partition") {
         names.insert("av1_entropy");
+    }
+    if names.contains("av1_reconstruct") {
+        names.insert("av1_inverse");
+    }
+    if names.contains("av1_inverse") {
+        names.insert("av1_inverse_axis");
+        names.insert("av1_transform");
+    }
+    if names.contains("av1_inverse_axis") {
+        names.insert("av1_inverse_tables");
+        names.insert("byteorder");
     }
     if names.contains("av1_dequant") {
         names.insert("av1_dequant_tables");
@@ -746,6 +758,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_grain" => Ok(include_bytes!("../../stdlib/av1_grain.amber").as_slice()),
             "av1_intra" => Ok(include_bytes!("../../stdlib/av1_intra.amber").as_slice()),
             "av1_intra_tables" => Ok(include_bytes!("../../stdlib/av1_intra_tables.amber").as_slice()),
+            "av1_inverse" => Ok(include_bytes!("../../stdlib/av1_inverse.amber").as_slice()),
+            "av1_inverse_axis" => Ok(include_bytes!("../../stdlib/av1_inverse_axis.amber").as_slice()),
+            "av1_inverse_tables" => Ok(include_bytes!("../../stdlib/av1_inverse_tables.amber").as_slice()),
             "av1_levels" => Ok(include_bytes!("../../stdlib/av1_levels.amber").as_slice()),
             "av1_levels_tables" => Ok(include_bytes!("../../stdlib/av1_levels_tables.amber").as_slice()),
             "av1_obu" => Ok(include_bytes!("../../stdlib/av1_obu.amber").as_slice()),
@@ -754,6 +769,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_quant" => Ok(include_bytes!("../../stdlib/av1_quant.amber").as_slice()),
             "av1_quant_matrix" => Ok(include_bytes!("../../stdlib/av1_quant_matrix.amber").as_slice()),
             "av1_quant_matrix_tables" => Ok(include_bytes!("../../stdlib/av1_quant_matrix_tables.amber").as_slice()),
+            "av1_reconstruct" => Ok(include_bytes!("../../stdlib/av1_reconstruct.amber").as_slice()),
             "av1_residual" => Ok(include_bytes!("../../stdlib/av1_residual.amber").as_slice()),
             "av1_residual_tables" => Ok(include_bytes!("../../stdlib/av1_residual_tables.amber").as_slice()),
             "av1_scan" => Ok(include_bytes!("../../stdlib/av1_scan.amber").as_slice()),

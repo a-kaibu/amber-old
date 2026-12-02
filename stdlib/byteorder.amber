@@ -68,6 +68,14 @@ fn decode_u32_le_at(value: String, first: Int) -> Index<4294967296> effects {}
   + text.byte(value, first + 2) * 65536 + text.byte(value, first + 3) * 16777216;
 }
 
+fn decode_i32_le_at(value: String, first: Int) -> Int effects {}
+  decreases 1;
+  requires 0 <= first && first + 4 <= text.length(value);
+{
+  let raw = decode_u32_le_at(value, first);
+  return if (raw < 2147483648) { raw } else { raw - 4294967296 };
+}
+
 fn encode_u64_le(value: Index<18446744073709551616>) -> String effects {}
   decreases 1;
   ensures text.length(result) == 8;

@@ -1,0 +1,177 @@
+module av1_inverse layer stdlib;
+
+enum Block { Residual(Int, Int, String), Invalid }
+enum Axes { Pair(Int, Int, Bool, Bool), Invalid }
+enum RowPlan { Plan(Int, Int, Bool, Bool, Bool, Int, Int, Int, Int) }
+
+private fn axes(kind: Int, lossless: Bool) -> Axes effects {}
+  decreases 0;
+{
+  let kinds = "\x00\x00\x00\x01\x01\x00\x01\x01\x00\x01\x01\x00\x01\x01\x01\x01\x01\x01\x02\x02\x02\x00\x00\x02\x02\x01\x01\x02\x02\x01\x01\x02";
+  return if (kind < 0 || 2 * kind + 2 > text.length(kinds)) { Axes.Invalid }
+  else { if (lossless) { if (kind == 0) { Axes.Pair(3, 3, false, false) } else { Axes.Invalid } }
+    else { Axes.Pair(text.byte(kinds, 2 * kind), text.byte(kinds, 2 * kind + 1),
+        kind == 5 || kind == 6 || kind == 7 || kind == 15,
+        kind == 4 || kind == 6 || kind == 8 || kind == 14) } };
+}
+
+private fn pack(value: Int) -> String effects {}
+  decreases 1;
+{
+  return byteorder.encode_u32_le(value % 4294967296);
+}
+
+private fn round_clip(value: Int, divisor: Int, limit: Int) -> Int effects {}
+  decreases 0;
+  requires divisor > 0;
+{
+  let q = (value + divisor / 2) / divisor;
+  return if (limit <= 0) { q } else { if (q < -limit) { -limit } else { if (q >= limit) { limit - 1 } else { q } } };
+}
+
+private fn gather(data: String, cursor: Int, stride: Int, count: Int, divisor: Int, scale: Int, limit: Int, packed: String) -> String effects {}
+  decreases count + 2;
+  requires count >= 0 && divisor > 0;
+{
+  return if (count == 0) { packed }
+  else { if (cursor < 0 || cursor + 4 > text.length(data)) { "" }
+    else { gather(data, cursor + stride, stride, count - 1, divisor, scale, limit,
+        packed + pack(round_clip(byteorder.decode_i32_le_at(data, cursor) * scale, divisor, limit))) } };
+}
+
+private fn zeros(size: Int) -> String effects {}
+  decreases size;
+  requires size >= 0;
+{
+  return if (size == 0) { "" } else { if (size == 1) { "\x00\x00\x00\x00" }
+    else { zeros(size / 2) + zeros(size - size / 2) } };
+}
+
+private fn inverse_vector(data: String, kind: Int, size: Int, limit: Int, row: Bool) -> String effects {}
+  decreases 251;
+{
+  return if (kind == 0) { av1_inverse_axis.dct(data, size, limit) }
+  else { if (kind == 1) { av1_inverse_axis.adst(data, size, limit) }
+    else { if (kind == 2) { av1_inverse_axis.identity(data, size) }
+      else { av1_inverse_axis.wht(data, if (row) { 4 } else { 1 }) } } };
+}
+
+private fn adjust(data: String, size: Int, flip: Bool, divisor: Int, limit: Int) -> String effects {}
+  decreases 68;
+{
+  return if (size < 1 || size > 64 || divisor < 1 || text.length(data) != 4 * size) { "" }
+  else { gather(data, if (flip) { 4 * (size - 1) } else { 0 }, if (flip) { -4 } else { 4 }, size, divisor, 1, limit, "") };
+}
+
+private fn in_range(data: String, offset: Int, count: Int, limit: Int) -> Bool effects {}
+  decreases count + 1;
+  requires count >= 0 && offset >= 0;
+{
+  return if (count == 0) { true }
+  else { if (offset + 4 > text.length(data)) { false }
+    else { -limit <= byteorder.decode_i32_le_at(data, offset) && byteorder.decode_i32_le_at(data, offset) < limit
+      && in_range(data, offset + 4, count - 1, limit) } };
+}
+
+private fn row_samples(source: String, first: Int, stride: Int, size: Int, normalize: Bool, limit: Int) -> String effects {}
+  decreases 68;
+{
+  return if (stride < 1 || size < stride || size > 64 || first < 0) { "" }
+  else { if (first >= text.length(source)) { zeros(size) }
+    else { if (first + 4 * stride > text.length(source) || !in_range(source, first, stride, limit)) { "" }
+      else { (if (normalize) { gather(source, first, 4, stride, 4096, 2896, 0, "") }
+          else { text.slice(source, first, first + 4 * stride) }) + zeros(size - stride) } } };
+}
+
+private fn row(source: String, cursor: Int, plan: RowPlan) -> String effects {}
+  decreases 252;
+{
+  return match (plan) {
+    Plan(size, stride, normalize, flip, lossless, kind, divisor, row_limit, col_limit) => adjust(
+      inverse_vector(row_samples(source, cursor, stride, size, normalize, row_limit), kind, size, row_limit, true),
+      size, flip, divisor, col_limit),
+  };
+}
+
+private fn rows(source: String, cursor: Int, stride: Int, remaining: Int, plan: RowPlan, packed: String) -> String effects {}
+  decreases remaining + 253;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { packed }
+  else { rows(source, cursor + 4 * stride, stride, remaining - 1, plan, packed + row(source, cursor, plan)) };
+}
+
+private fn column(source: String, cursor: Int, w: Int, h: Int, kind: Int, flip: Bool, lossless: Bool, limit: Int) -> String effects {}
+  decreases 252;
+{
+  return if (h < 1 || h > 64) { "" }
+  else { adjust(inverse_vector(gather(source, cursor, 4 * w, h, 1, 1, 0, ""), kind, h, limit, false),
+      h, flip, if (lossless) { 1 } else { 16 }, 0) };
+}
+
+private fn columns(source: String, cursor: Int, remaining: Int, w: Int, h: Int, kind: Int, flip: Bool, lossless: Bool,
+  limit: Int, packed: String) -> String effects {}
+  decreases remaining + 253;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { packed }
+  else { columns(source, cursor + 4, remaining - 1, w, h, kind, flip, lossless, limit,
+      packed + column(source, cursor, w, h, kind, flip, lossless, limit)) };
+}
+
+private fn transpose(data: String, cursor: Int, remaining: Int, w: Int, h: Int, packed: String) -> String effects {}
+  decreases remaining + 66;
+  requires remaining >= 0 && w >= 1 && w <= 64;
+{
+  return if (remaining == 0) { packed }
+  else { transpose(data, cursor + 4, remaining - 1, w, h, packed + gather(data, cursor, 4 * h, w, 1, 1, 0, "")) };
+}
+
+private fn finish(data: String, w: Int, h: Int, samples: Int) -> Block effects {}
+  decreases 132;
+{
+  return if (text.length(data) != 4 * samples || w < 1 || w > 64 || h < 1 || h > 64) { Block.Invalid }
+  else { Block.Residual(w, h, transpose(data, 0, h, w, h, "")) };
+}
+
+private fn samples(w: Int, h: Int) -> Int effects {}
+  decreases 0;
+{
+  return w * h;
+}
+
+private fn transform(source: String, w: Int, h: Int, tw: Int, th: Int, plan: RowPlan, column_kind: Int, flip: Bool,
+  lossless: Bool, col_limit: Int) -> Block effects {}
+  decreases 319;
+{
+  return if (w < 1 || w > 64 || h < 1 || h > 64 || text.length(source) != 4 * samples(tw, th)) { Block.Invalid }
+  else { finish(columns(rows(source, 0, tw, h, plan, ""), 0, w, w, h, column_kind, flip, lossless, col_limit, ""),
+      w, h, samples(w, h)) };
+}
+
+private fn dimensions(source: String, id: Int, axes: Axes, w: Int, h: Int, depth: Int, lossless: Bool) -> Block effects {}
+  decreases 320;
+{
+  let divisors = "\x01\x02\x04\x04\x04\x01\x01\x02\x02\x02\x02\x02\x02\x02\x02\x04\x04\x04\x04";
+  let tw = if (w > 32) { 32 } else { w };
+  let th = if (h > 32) { 32 } else { h };
+  let columns = if (depth == 12) { 131072 } else { 32768 };
+  let rows = if (depth == 8) { 32768 } else { if (depth == 10) { 131072 } else { 524288 } };
+  return if (id < 0 || id >= text.length(divisors) || (lossless && (w != 4 || h != 4))) { Block.Invalid }
+  else { match (axes) {
+      Invalid => Block.Invalid,
+      Pair(row, col, horizontal, vertical) => transform(source, w, h, tw, th,
+        RowPlan.Plan(w, tw, w == 2 * h || h == 2 * w, horizontal, lossless, row, if (lossless) { 1 } else { text.byte(divisors, id) }, rows, columns),
+        col, vertical, lossless, columns),
+  } };
+}
+
+fn apply(source: String, tx: Int, kind: Int, depth: Int, lossless: Bool) -> Block effects {}
+  decreases 321;
+{
+  return if (depth != 8 && depth != 10 && depth != 12) { Block.Invalid }
+  else { match (av1_transform.size(tx)) {
+      Invalid => Block.Invalid,
+      Dimensions(id, w, h) => dimensions(source, id, axes(kind, lossless), 4 * w, 4 * h, depth, lossless),
+  } };
+}

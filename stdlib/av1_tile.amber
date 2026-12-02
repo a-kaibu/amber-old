@@ -307,3 +307,41 @@ fn dequant_first(picture: av1_picture.Picture, transform: av1_transform.Step, he
     },
   };
 }
+
+private fn inverse_config(q: av1_frame.Quantized, input: String, transform: Int, kind: Int, depth: Int) -> av1_inverse.Block effects {}
+  decreases 322;
+{
+  return match (q) {
+    Key(prefix, quantizer, segments, all_lossless) => match (segments) {
+      Coding(map, steps, flags, lossless, end) => match (map) {
+        Features(data, last, preskip) => av1_inverse.Block.Invalid,
+        Disabled => av1_inverse.apply(input, transform, kind, depth, lossless),
+      },
+    },
+  };
+}
+
+fn inverse_first(picture: av1_picture.Picture, transform: av1_transform.Step, header: av1_residual.Header,
+  coefficients: av1_dequant.Block, depth: Int) -> av1_inverse.Block effects {}
+  decreases 323;
+{
+  return match (coefficients) {
+    Invalid => av1_inverse.Block.Invalid,
+    Raster(w, h, input) => match (header) {
+      Invalid => av1_inverse.Block.Invalid,
+      Coefficients(kind, end, first, skip_model, type_model, end_model) => match (transform) {
+        Invalid => av1_inverse.Block.Invalid,
+        Selected(size, earlier, tx_model) => match (size) {
+          Invalid => av1_inverse.Block.Invalid,
+          Dimensions(id, width, height) => if (w != (if (width > 8) { 32 } else { 4 * width })
+            || h != (if (height > 8) { 32 } else { 4 * height })) { av1_inverse.Block.Invalid }
+          else { match (picture) {
+              Key(config, count, directory) => match (config) {
+                Key(q, loop, cdef, restoration, tx, grain, position) => inverse_config(q, input, id, kind, depth),
+              },
+          } },
+        },
+      },
+    },
+  };
+}

@@ -989,6 +989,9 @@ def first_residual_tests(command):
     assert_levels(empty_levels, tile, ([], 0, state_values(decoder, tile), binary(initial_levels)))
     raster = request(command, "dequant_first", b"", picture, transform, actual, residual, 8)
     assert_raster(raster, 4, 4, [-1990, 265, 0, 0, 265, -265] + [0] * 10)
+    inverse = request(command, "inverse_first", b"", picture, transform, actual, raster, 8)
+    assert inverse == variant("Residual", 4, 4, {"bytes": signed32(
+        [-55, -53, -50, -48, -53, -56, -60, -63, -50, -60, -73, -83, -48, -63, -83, -98]).hex()})
     zero_raster = request(command, "dequant_first", b"", picture, transform, empty, empty_levels, 8)
     assert_raster(zero_raster, 4, 4, [0] * 16)
 
@@ -1182,6 +1185,75 @@ def dequantization_tests(command):
         assert_raster(result, w, h, expected)
     assert request(command, "dequant", b"\x00", 0, 0, 8, 152, 0, 0, "") == "Invalid"
     assert request(command, "dequant", data, 0, 0, 8, 152, 0, 0, {"bytes": "20"}) == "Invalid"
+
+
+def inverse_tests(command):
+    divisors = (1, 2, 4, 4, 4, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4, 4)
+
+    def inverse(data, tx, kind):
+        result = request(command, "inverse", signed32(data), tx, kind, 8, False)
+        assert result["tag"] == "Residual"
+        w, h, packed = result["values"]
+        raw = binary(packed)
+        return w, h, [int.from_bytes(raw[i:i + 4], "little", signed=True) for i in range(0, len(raw), 4)]
+
+    for tx, (width, height) in enumerate(TRANSFORM_DIMENSIONS):
+        w, h = 4 * width, 4 * height
+        data = [3200] + [0] * (min(32, w) * min(32, h) - 1)
+        # A single DC coefficient gives a constant block. Rectangular 2:1
+        # transforms also scale by 1/sqrt(2) before the row pass.
+        if max(w, h) == 2 * min(w, h):
+            data_normalized = (3200 * 2896 + 2048) // 4096
+        else:
+            data_normalized = 3200
+        divisor = divisors[tx]
+        row = ((data_normalized * 2896 + 2048) // 4096 + divisor // 2) // divisor
+        expected = ((row * 2896 + 2048) // 4096 + 8) // 16
+        assert inverse(data, tx, 0) == (w, h, [expected] * (w * h))
+
+    data = [i * i % 71 - 35 for i in range(8 * 16)]
+    w, h, base = inverse(data, 7, 3)
+    assert (w, h) == (8, 16)
+    rows = [base[i * w:(i + 1) * w] for i in range(h)]
+    assert inverse(data, 7, 8)[2] == [sample for row in reversed(rows) for sample in row]
+    assert inverse(data, 7, 7)[2] == [sample for row in rows for sample in reversed(row)]
+    assert inverse(data, 7, 6)[2] == list(reversed(base))
+    assert request(command, "inverse", bytes(64), 1, 0, 8, False) == "Invalid"
+    assert request(command, "inverse", signed32([32768] + [0] * 15), 0, 0, 8, False) == "Invalid"
+    assert request(command, "inverse", bytes(64), 0, 9, 8, True) == "Invalid"
+
+    for depth in (8, 10, 12):
+        limit = (1 << depth) - 1
+        pred = uint(0, size=2) + limit.to_bytes(2, "little") + b"\x20\x00\x40\x00"
+        residual = variant("Residual", 2, 2, {"bytes": signed32((-100, 100, -5, 6)).hex()})
+        result = request(command, "compose", pred, residual, depth)
+        assert result["tag"] == "Samples" and result["values"][:2] == [2, 2]
+        assert binary(result["values"][2]) == pred[:4] + b"\x1b\x00\x46\x00"
+    assert request(command, "compose", b"\x00\x01" * 4, residual, 8) == "Invalid"
+
+
+def lossless_reconstruction_tests(command):
+    fixture = (fixtures / "mono-lossless.avif").read_bytes()
+    _, width, height, _, payload = ok(request(command, "image", fixture, len(fixture)), "Coded")
+    assert (width, height) == (16, 16)
+    raw = binary(payload)
+    picture = request(command, "picture", raw)["values"][0]
+    _, _, decoder, cursor = ok(request(command, "tile_start", raw, picture, 0, len(raw)), "Superblock")
+    _, _, w, h, decoder, _ = request(command, "block_next", b"", cursor, decoder)["values"]
+    mode = request(command, "intra_first", raw, picture, decoder, w, h)
+    assert mode["values"][2]["values"][0] == 12  # Paeth uses the midpoint without either edge.
+    transform = request(command, "transform_first", b"", picture, mode, w, h)
+    header = request(command, "residual_first", b"", picture, mode, transform, w, h)
+    assert header["values"][:2] == [0, 10]
+    levels = request(command, "levels_first", b"", picture, transform, header)
+    dequant = request(command, "dequant_first", b"", picture, transform, header, levels, 8)
+    residual = request(command, "inverse_first", b"", picture, transform, header, dequant, 8)
+    result = request(command, "compose", b"\x80\x00" * 16, residual, 8)
+    assert result["tag"] == "Samples" and result["values"][:2] == [4, 4]
+    # Original PCM before encoding with libaom-av1 in lossless mode.
+    source = bytes((37 + 11 * x + 17 * y) % 256 for y in range(16) for x in range(16))
+    expected = b"".join(bytes((source[y * 16 + x], 0)) for y in range(4) for x in range(4))
+    assert binary(result["values"][2]) == expected
 
 
 def jxl_container(*contents, minor=0, brand=b"jxl "):
@@ -1390,7 +1462,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif","av1_tile","av1_coeff","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif","av1_tile","av1_coeff","av1_reconstruct","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -1576,6 +1648,18 @@ fn dequant_first(data: String, picture: av1_picture.Picture, transform: av1_tran
   return av1_tile.dequant_first(picture, transform, header, levels, depth);
 }
 
+fn inverse(data: String, tx: Int, kind: Int, depth: Int, lossless: Bool) -> av1_inverse.Block effects {} {
+  return av1_inverse.apply(data, tx, kind, depth, lossless);
+}
+
+fn inverse_first(data: String, picture: av1_picture.Picture, transform: av1_transform.Step, header: av1_residual.Header, coefficients: av1_dequant.Block, depth: Int) -> av1_inverse.Block effects {} {
+  return av1_tile.inverse_first(picture, transform, header, coefficients, depth);
+}
+
+fn compose(data: String, residual: av1_inverse.Block, depth: Int) -> av1_reconstruct.Block effects {} {
+  return av1_reconstruct.compose(data, residual, depth);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -1617,6 +1701,8 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         first_residual_tests(command)
         levels_tests(command)
         dequantization_tests(command)
+        inverse_tests(command)
+        lossless_reconstruction_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)
