@@ -1,0 +1,82 @@
+module av1_obu layer stdlib;
+
+enum Unit { Payload(Int, Int, Int, Int, Int, Bool), End, Invalid }
+enum Length { Bytes(Int, Int), Invalid }
+
+private fn product(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+private fn leb(data: String, position: Int, remaining: Int, factor: Int, value: Int) -> Length effects {}
+  decreases 2 * remaining + 1;
+  requires remaining >= 0;
+{
+  return if (remaining == 0 || position < 0 || position >= text.length(data)) { Length.Invalid }
+  else { branch(data, position, remaining, factor, value, text.byte(data, position)) };
+}
+
+private fn branch(data: String, position: Int, remaining: Int, factor: Int, value: Int, octet: Int) -> Length effects {}
+  decreases 2 * remaining;
+  requires remaining >= 1;
+{
+  let total = value + product(factor, octet % 128);
+  return if (total >= 4294967296 || total < 0) { Length.Invalid }
+  else { if (octet < 128) { Length.Bytes(total, position + 1) }
+    else { leb(data, position + 1, remaining - 1, 128 * factor, total) } };
+}
+
+private fn bounded(data: String, start: Int, kind: Int, t: Int, s: Int, length: Length) -> Unit effects {}
+  decreases 0;
+{
+  return match (length) {
+    Invalid => Unit.Invalid,
+    Bytes(size, first) => if (first <= start || size < 0 || first + size > text.length(data)) { Unit.Invalid }
+    else { Unit.Payload(kind, t, s, first, first + size, true) },
+  };
+}
+
+private fn size(data: String, position: Int, kind: Int, t: Int, s: Int, has_size: Bool) -> Unit effects {}
+  decreases 26;
+{
+  return if (has_size) { bounded(data, position, kind, t, s, leb(data, position, 8, 1, 0)) }
+  else { if (position < 0 || position > text.length(data)) { Unit.Invalid }
+    else { Unit.Payload(kind, t, s, position, text.length(data), false) } };
+}
+
+private fn extension(data: String, position: Int, kind: Int, has_size: Bool) -> Unit effects {}
+  decreases 27;
+{
+  return if (position < 0 || position >= text.length(data) || text.byte(data, position) % 8 != 0) { Unit.Invalid }
+  else { size(data, position + 1, kind, text.byte(data, position) / 32, text.byte(data, position) / 8 % 4, has_size) };
+}
+
+private fn parse(data: String, position: Int, header: Int) -> Unit effects {}
+  decreases 28;
+{
+  let kind = header / 8 % 16;
+  let has_size = header / 2 % 2 == 1;
+  return if (header >= 128 || header % 2 != 0) { Unit.Invalid }
+  else { if (header / 4 % 2 == 0) { size(data, position + 1, kind, 0, 0, has_size) }
+    else { extension(data, position + 1, kind, has_size) } };
+}
+
+fn read(data: String, position: Int) -> Unit effects {}
+  decreases 29;
+{
+  return if (position < 0 || position > text.length(data)) { Unit.Invalid }
+  else { if (position == text.length(data)) { Unit.End } else { parse(data, position, text.byte(data, position)) } };
+}
+
+fn find(data: String, position: Int, wanted: Int) -> Unit effects {}
+  decreases text.length(data) - position + 30;
+  requires 0 <= position && position <= text.length(data);
+{
+  return match (read(data, position)) {
+    Payload(kind, t, s, first, end, sized) => if (end <= position || end > text.length(data)) { Unit.Invalid }
+    else { if (kind == wanted) { Unit.Payload(kind, t, s, first, end, sized) } else { find(data, end, wanted) } },
+    End => Unit.End,
+    Invalid => Unit.Invalid,
+  };
+}

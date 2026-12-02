@@ -54,16 +54,15 @@ def full(tag, header, payload):
     return box(tag, uint(header) + payload)
 
 
-def avif_idat(coded, method=1, protection=0, association=3):
+def avif_idat(coded, method=1, protection=0, association=3, config=bytes.fromhex("81000c00"), width=32):
     item = 65542
-    config = bytes.fromhex("81000c00")
     handle = full(b"hdlr", 0, bytes(4) + b"pict" + bytes(12) + b"\0")
     primary = full(b"pitm", 1 << 24, uint(item))
     info = full(b"infe", 3 << 24, uint(item) + uint(protection, size=2) + b"av01primary\0")
     items = full(b"iinf", 1 << 24, uint(1) + info)
     # Extended-size UUID property and a 16-bit essential association index.
     properties = box(b"ipco", box(b"uuid", bytes(16) + b"opaque", extended=True)
-                     + full(b"ispe", 0, uint(32, 24)) + box(b"av1C", config))
+                     + full(b"ispe", 0, uint(width, 24)) + box(b"av1C", config))
     other_item = uint(65541) + b"\x01" + uint(1, size=2)
     primary_item = uint(item) + b"\x02" + uint(2, 32768 + association, size=2)
     associations = full(b"ipma", (1 << 24) + 1, uint(2) + other_item + primary_item)
@@ -91,12 +90,96 @@ def avif_tests(command):
         assert binary(metadata[3]) == bytes.fromhex("81000c00")
         assert binary(metadata[4]) == coded
         assert request(command, "image", content, len(coded) - 1) == refused("OutputLimit")
+        sequence = ok(request(command, "image_sequence", content, len(coded)), "Coded")
+        assert sequence[:3] == [item, 32, 24]
+        assert sequence[3] == {"tag": "Sequence", "values": reduced_sequence(0, 8, False, False, True)}
+        assert request(command, "image_sequence", content, len(coded) - 1) == refused("OutputLimit")
 
     assert request(command, "image", fixture[:-1], len(coded)) == refused("Malformed")
     assert request(command, "image", avif_idat(coded, method=2), len(coded)) == refused("Unsupported")
     assert request(command, "image", avif_idat(coded, protection=1), len(coded)) == refused("Unsupported")
     assert request(command, "image", avif_idat(coded, association=4), len(coded)) == refused("Malformed")
     assert request(command, "image", box(b"ftyp", b"avis" + bytes(4)), len(coded)) == refused("Unsupported")
+    length = 2 + coded[1]
+    sequence_obu = coded[:length]
+    config = bytes.fromhex("81000c00")
+    assert ok(request(command, "image_sequence", avif_idat(coded, config=config + sequence_obu), len(coded)), "Coded")[:3] == [65542, 32, 24]
+    length_limit = len(coded) + length
+    malformed = [
+        avif_idat(coded, config=bytes.fromhex("81004c00")),
+        avif_idat(coded, config=bytes.fromhex("81000c01")),
+        avif_idat(coded, config=config + sequence_obu[:-1]),
+        avif_idat(coded, config=config + sequence_obu[:-1] + bytes((sequence_obu[-1] ^ 1,))),
+        avif_idat(coded, config=config + b"\x2a\x00" + sequence_obu),
+        avif_idat(coded, config=config + sequence_obu + b"\x28"),
+        avif_idat(coded, width=33),
+        avif_idat(coded[length:]),
+        avif_idat(sequence_obu + coded),
+    ]
+    for content in malformed:
+        assert request(command, "image_sequence", content, length_limit) == refused("Malformed")
+
+
+def variant(tag, *values):
+    return {"tag": tag, "values": list(values)}
+
+
+def reduced_sequence(profile, depth, mono, full_range, subsampled):
+    return [profile, True, True, variant("Dimensions", 32, 24, 5, 5), "\0" * 6, "None",
+            variant("Coding", -1, 3, 0, 0, 2, 2, 0, 2, False),
+            variant("Channels", depth, mono, full_range, subsampled, subsampled, 0, 2, 2, 2, False)]
+
+
+def av1_tests(command):
+    # Sequence OBUs extracted from libaom AVIF images. FFmpeg trace_headers
+    # supplies the profile, chroma and coding metadata independently.
+    for coded, profile, depth, mono, full_range, subsampled in (
+        ("0a0518113f7695", 0, 8, True, True, True),
+        ("0a0618113f76a020", 0, 10, False, False, True),
+        ("0a0538113f7681", 1, 8, False, False, False),
+        ("0a0658113f76b020", 2, 12, False, False, False),
+    ):
+        assert ok(request(command, "sequence", bytes.fromhex(coded)), "Sequence") == reduced_sequence(
+            profile, depth, mono, full_range, subsampled)
+
+    # First two OBUs of the AV1/WebM fixture, demuxed by FFmpeg.
+    video = bytes.fromhex("12000a0a0000000227ee6d7c8020")
+    sequence = ok(request(command, "sequence", video), "Sequence")
+    assert sequence == [0, False, False, variant("Dimensions", 32, 24, 5, 5), "\0" * 6, "None",
+                        variant("Coding", -1, 3, 13, 1, 2, 2, 7, 2, False),
+                        variant("Channels", 8, False, False, True, True, 0, 2, 2, 2, False)]
+    assert request(command, "obu", video, 0) == variant("Payload", 2, 0, 0, 2, 2, True)
+    assert request(command, "obu", video, 2) == variant("Payload", 1, 0, 0, 4, 14, True)
+    assert request(command, "obu", video, 14) == "End"
+    assert request(command, "obu", b"\x34\x70abc", 0) == variant("Payload", 6, 3, 2, 2, 5, False)
+    for malformed in (b"\x8a\x00", b"\x0b\x00", b"\x0e", b"\x0e\x01\x00", b"\x0a\x02x",
+                      b"\x0a" + b"\x80" * 8, bytes.fromhex("0a8080808010")):
+        assert request(command, "obu", malformed, 0) == "Invalid"
+    assert request(command, "obu", video, -1) == "Invalid"
+    assert request(command, "sequence", video[:2]) == refused("Missing")
+    assert request(command, "sequence", video[:-1]) == refused("Malformed")
+    assert request(command, "sequence", video[:-1] + b"\x21") == refused("Malformed")
+
+    fields = [
+        (0, 5), (1, 1), (1000, 32), (30000, 32), (1, 1), (3, 3),  # timing, UVLC(2)
+        (1, 1), (3, 5), (100, 32), (5, 5), (6, 5),  # decoder model
+        (1, 1), (1, 5),  # initial display delay and two operating points
+        (0, 12), (8, 5), (1, 1), (1, 1), (2, 4), (3, 4), (0, 1), (1, 1), (7, 4),
+        (257, 12), (1, 5), (0, 1), (0, 1),
+        (4, 4), (4, 4), (31, 5), (23, 5), (1, 1), (14, 7),  # dimensions and frame ID
+        (3, 3), (1, 5), (3, 2), (1, 2), (1, 1), (7, 3), (5, 3),
+        (0, 1), (0, 1), (1, 1), (9, 8), (16, 8), (9, 8), (1, 1), (2, 2), (1, 1), (1, 1),
+        (1, 1),  # trailing one bit
+    ]
+    bits = "".join(f"{value:0{width}b}" for value, width in fields)
+    bits += "0" * (-len(bits) % 8)
+    body = int(bits, 2).to_bytes(len(bits) // 8, "big")
+    result = ok(request(command, "sequence", bytes((10, len(body))) + body), "Sequence")
+    assert result[:4] == [0, False, False, variant("Dimensions", 32, 24, 5, 5)]
+    assert binary(result[4]) == bytes((0, 0, 8, 1, 8, 1, 1, 1, 1, 0, 0, 0))
+    assert result[5:] == [variant("Clock", 1000, 30000, 3, 4, 100, 6, 7),
+                          variant("Coding", 14, 3, 1, 3, 1, 2, 8, 5, True),
+                          variant("Channels", 8, False, True, True, True, 2, 9, 16, 9, True)]
 
 
 def jxl_container(*contents, minor=0, brand=b"jxl "):
@@ -314,6 +397,20 @@ fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
   return avif.primary(input, limit);
 }
 
+fn image_sequence(input: String, limit: Int) -> Result<avif.Sequence, avif.Error> effects {}
+  requires limit >= 0;
+{
+  return avif.sequence(input, limit);
+}
+
+fn sequence(input: String) -> Result<av1_sequence.Header, av1_sequence.Error> effects {} {
+  return av1_sequence.read(input);
+}
+
+fn obu(input: String, offset: Int) -> av1_obu.Unit effects {} {
+  return av1_obu.read(input, offset);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -339,9 +436,10 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
            "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix())
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         avif_tests(command)
+        av1_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)
         fragment_field_tests(command)
 
-print("Amber AVIF, JPEG XL and MP4 payloads and metadata match independent fixtures")
+print("Amber AV1, AVIF, JPEG XL and MP4 payloads and metadata match independent fixtures")

@@ -1,0 +1,81 @@
+module av1_color layer stdlib;
+
+enum Format { Channels(Int, Bool, Bool, Bool, Bool, Int, Int, Int, Int, Bool) }
+enum Parsed { Color(Format, Int), Invalid }
+enum Description { Cicp(Int, Int, Int) }
+
+private fn complete(data: String, position: Int, depth: Int, full: Bool, x: Bool, y: Bool, chroma: Int, desc: Description) -> Parsed effects {}
+  decreases 1;
+{
+  let separate = av1_bits.bit(data, position);
+  return if (separate < 0 || chroma < 0 || chroma == 3) { Parsed.Invalid }
+  else { match (desc) {
+      Cicp(p, t, m) => if (m == 0 && (x || y)) { Parsed.Invalid }
+      else { Parsed.Color(Format.Channels(depth, false, full, x, y, chroma, p, t, m, separate == 1), position + 1) },
+  } };
+}
+
+private fn subsampled(data: String, position: Int, depth: Int, full: Bool, x: Bool, y: Bool, desc: Description) -> Parsed effects {}
+  decreases 35;
+{
+  return if (x && y) { complete(data, position + 2, depth, full, x, y, av1_bits.value(data, position, 2), desc) }
+  else { complete(data, position, depth, full, x, y, 0, desc) };
+}
+
+private fn subsampling(data: String, position: Int, profile: Int, depth: Int, desc: Description) -> Parsed effects {}
+  decreases 36;
+{
+  let range = av1_bits.bit(data, position);
+  let x = av1_bits.bit(data, position + 1);
+  let y = av1_bits.bit(data, position + 2);
+  return if (range < 0) { Parsed.Invalid }
+  else { if (profile == 0) { subsampled(data, position + 1, depth, range == 1, true, true, desc) }
+    else { if (profile == 1 || depth != 12) { subsampled(data, position + 1, depth, range == 1, profile == 2, false, desc) }
+      else { if (x == 0) { subsampled(data, position + 2, depth, range == 1, false, false, desc) }
+        else { if (x < 0 || y < 0) { Parsed.Invalid }
+          else { subsampled(data, position + 3, depth, range == 1, true, y == 1, desc) } } } } };
+}
+
+private fn described(data: String, position: Int, profile: Int, depth: Int, mono: Bool, desc: Description) -> Parsed effects {}
+  decreases 37;
+{
+  let range = av1_bits.bit(data, position);
+  return match (desc) {
+    Cicp(p, t, m) => if (mono) {
+      if (range < 0) { Parsed.Invalid }
+      else { Parsed.Color(Format.Channels(depth, true, range == 1, true, true, 0, p, t, m, false), position + 1) }
+    } else { if (p == 1 && t == 13 && m == 0) {
+        if (profile == 1 || (profile == 2 && depth == 12)) { complete(data, position, depth, true, false, false, 0, desc) }
+        else { Parsed.Invalid }
+      } else { subsampling(data, position, profile, depth, desc) } },
+  };
+}
+
+private fn description(data: String, position: Int, profile: Int, depth: Int, mono: Bool) -> Parsed effects {}
+  decreases 38;
+{
+  let present = av1_bits.bit(data, position);
+  return if (present == 0) { described(data, position + 1, profile, depth, mono, Description.Cicp(2, 2, 2)) }
+  else { if (present == 1 && av1_bits.fits(data, position, 25)) { described(data, position + 25, profile, depth, mono,
+        Description.Cicp(av1_bits.value(data, position + 1, 8), av1_bits.value(data, position + 9, 8), av1_bits.value(data, position + 17, 8))) }
+    else { Parsed.Invalid } };
+}
+
+private fn channels(data: String, position: Int, profile: Int, depth: Int) -> Parsed effects {}
+  decreases 39;
+{
+  let mono = av1_bits.bit(data, position);
+  return if (profile == 1) { description(data, position, profile, depth, false) }
+  else { if (mono < 0) { Parsed.Invalid } else { description(data, position + 1, profile, depth, mono == 1) } };
+}
+
+fn read(data: String, position: Int, profile: Int) -> Parsed effects {}
+  decreases 40;
+{
+  let high = av1_bits.bit(data, position);
+  let twelve = av1_bits.bit(data, position + 1);
+  return if (profile < 0 || profile > 2 || high < 0) { Parsed.Invalid }
+  else { if (profile == 2 && high == 1) {
+      if (twelve < 0) { Parsed.Invalid } else { channels(data, position + 2, profile, if (twelve == 1) { 12 } else { 10 }) }
+    } else { channels(data, position + 1, profile, if (high == 1) { 10 } else { 8 }) } };
+}

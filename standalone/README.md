@@ -496,6 +496,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `avif` を指定すると、`avif.primary(data, byte_limit)` は静止画の主画像項目を読み、`Image.Coded(item_id, width, height, configuration, bytes)` を返します。`configuration` は `av1C` のペイロードで、`bytes` は `mdat` または `idat` 内の区間を項目の順に連結した AV1 データです。`width` と `height` は `ispe` の寸法です。上限は連結した AV1 データのバイト数に適用します。対象はファイル内に AV1 ビットストリームを持つ単一の主画像です。画素への復号、表示変換、補助画像の合成、グリッド画像、画像シーケンスは今後の対応です。 [AVIF 仕様](https://aomediacodec.github.io/av1-avif/)
 
+`avif.sequence(data, byte_limit)` は同じ主画像から `Sequence.Coded(item_id, width, height, header)` を返します。シーケンスヘッダーと `av1C` のプロファイル・レベル・色形式を照合し、`ispe` の寸法がシーケンスの最大寸法を超えていれば拒否します。
+
+`stdlib` に `av1_sequence` を指定すると、`av1_sequence.read(bytes)` は低オーバーヘッド形式の AV1 データから最初のシーケンスヘッダーを読み取ります。`av1_sequence.payload(bytes)` はシーケンスヘッダー OBU のペイロードを直接読み取ります。結果にはプロファイル、最大寸法、8・10・12 ビットの色形式、タイミング、オペレーティングポイント、符号化ツールの設定が含まれます。オペレーティングポイントの各エントリーは 6 バイトで、ID がビッグエンディアン 2 バイト、レベル、ティア、初期表示までのフレーム数（指定なしは 0）、デコーダーモデルの有無が各 1 バイトです。`av1_obu.read(bytes, offset)` は OBU の種別、時間・空間レイヤー ID、ペイロードの半開区間、サイズフィールドの有無を返します。 [AV1 ビットストリーム仕様](https://aomediacodec.github.io/av1-spec/) [AV1 ISOBMFF 仕様](https://aomediacodec.github.io/av1-isobmff/)
+
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 
 `stdlib` に `webm` を指定すると、`webm.video_track(data, ordinal)` は VP8・VP9・AV1 の映像トラックについて `Track.Video(number, codec, width, height, timestamp_scale, default_duration, codec_delay, codec_private)` を返します。映像トラックの番号 `ordinal` は 0 から始まり、`number` はコンテナ内のトラック番号です。`timestamp_scale` はタイムスタンプ単位あたりのナノ秒で、`default_duration` と `codec_delay` もナノ秒です。

@@ -1,0 +1,231 @@
+module av1_sequence layer stdlib;
+
+enum Error { Malformed, Missing, Unsupported }
+enum Header { Sequence(Int, Bool, Bool, Size, String, Timing, Features, av1_color.Format) }
+enum Size { Dimensions(Int, Int, Int, Int) }
+enum Timing { None, Clock(Int, Int, Int, Int, Int, Int, Int) }
+enum Prefix { Fields(Timing, Int, Bool, Int, Int), Invalid }
+enum Points { Data(String, Int), Invalid }
+enum Flags { Prefix(Int, Int, Int, Int, Int, Int, Int) }
+enum Features { Coding(Int, Int, Int, Int, Int, Int, Int, Int, Bool) }
+
+private fn malformed() -> Result<Header, Error> effects {}
+  decreases 0;
+{
+  return Result::<Header, Error>.Err(Error.Malformed);
+}
+
+private fn finish(data: String, profile: Int, still: Bool, reduced: Bool, dims: Size, points: String, timing: Timing,
+  flags: Flags, tool_flags: Int, color: av1_color.Parsed) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 3;
+{
+  return match (color) {
+    Invalid => malformed(),
+    Color(format, end) => if (av1_bits.bit(data, end) < 0 || !av1_bits.trailing(data, end + 1)) { malformed() }
+    else { match (flags) {
+        Prefix(frame_ids, intra, inter, compound, screen, integer_mv, order) => Result::<Header, Error>.Ok(
+          Header.Sequence(profile, still, reduced, dims, points, timing,
+            Features.Coding(frame_ids, intra, inter, compound, screen, integer_mv, order, tool_flags, av1_bits.bit(data, end) == 1), format)),
+    } },
+  };
+}
+
+private fn tools(data: String, position: Int, profile: Int, still: Bool, reduced: Bool, dims: Size, points: String,
+  timing: Timing, flags: Flags) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 41;
+{
+  let tail = av1_bits.value(data, position, 3);
+  return if (tail < 0) { malformed() }
+  else { finish(data, profile, still, reduced, dims, points, timing, flags, tail, av1_color.read(data, position + 3, profile)) };
+}
+
+private fn order_hint(data: String, position: Int, profile: Int, still: Bool, dims: Size, points: String, timing: Timing,
+  ids: Int, intra: Int, inter: Int, compound: Int, screen: Int, integer_mv: Int) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 42;
+{
+  let order = if (inter % 2 == 0) { 0 } else { av1_bits.value(data, position, 3) + 1 };
+  return if (inter % 2 == 1 && order == 0) { malformed() }
+  else { tools(data, position + (if (order == 0) { 0 } else { 3 }), profile, still, false, dims, points, timing,
+      Flags.Prefix(ids, intra, inter, compound, screen, integer_mv, order)) };
+}
+
+private fn forced(data: String, position: Int) -> Int effects {}
+  decreases 1;
+{
+  let choose = av1_bits.bit(data, position);
+  return if (choose < 0) { -1 }
+  else { if (choose == 1) { 2 } else { av1_bits.bit(data, position + 1) } };
+}
+
+private fn integer_motion(data: String, position: Int, profile: Int, still: Bool, dims: Size, points: String, timing: Timing,
+  ids: Int, intra: Int, inter: Int, compound: Int, screen: Int) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 43;
+{
+  let integer_mv = if (screen == 0) { 2 } else { forced(data, position) };
+  return if (screen < 0 || compound < 0 || integer_mv < 0) { malformed() }
+  else { order_hint(data, position + (if (screen == 0) { 0 } else { if (integer_mv == 2) { 1 } else { 2 } }), profile, still,
+      dims, points, timing, ids, intra, inter, compound, screen, integer_mv) };
+}
+
+private fn inter_tools(data: String, position: Int, profile: Int, still: Bool, dims: Size, points: String, timing: Timing,
+  ids: Int, intra: Int, inter: Int) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 44;
+{
+  let order = inter % 2 != 0;
+  let first = position + (if (order) { 2 } else { 0 });
+  let screen = forced(data, first);
+  let compound = if (order) { av1_bits.value(data, position, 2) } else { 0 };
+  return integer_motion(data, first + (if (screen == 2) { 1 } else { 2 }), profile, still, dims, points, timing, ids, intra, inter, compound, screen);
+}
+
+private fn prediction(data: String, position: Int, profile: Int, still: Bool, reduced: Bool, dims: Size, points: String,
+  timing: Timing, ids: Int) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 45;
+{
+  let intra = av1_bits.value(data, position, 3);
+  let inter = av1_bits.value(data, position + 3, 5);
+  return if (intra < 0 || ids < -1) { malformed() }
+  else { if (reduced) { tools(data, position + 3, profile, still, true, dims, points, timing, Flags.Prefix(-1, intra, 0, 0, 2, 2, 0)) }
+    else { if (inter < 0) { malformed() } else { inter_tools(data, position + 8, profile, still, dims, points, timing, ids, intra, inter) } } };
+}
+
+private fn identifiers(data: String, position: Int, profile: Int, still: Bool, reduced: Bool, dims: Size, points: String, timing: Timing) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 46;
+{
+  let present = av1_bits.bit(data, position);
+  let ids = av1_bits.value(data, position + 1, 7);
+  return if (reduced) { prediction(data, position, profile, still, true, dims, points, timing, -1) }
+  else { if (present < 0 || (present == 1 && ids < 0)) { malformed() }
+    else { prediction(data, position + (if (present == 1) { 8 } else { 1 }), profile, still, false, dims, points, timing,
+        if (present == 1) { ids } else { -1 }) } };
+}
+
+private fn dimensions(data: String, position: Int, profile: Int, still: Bool, reduced: Bool, points: String, timing: Timing) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 47;
+{
+  let wb = av1_bits.value(data, position, 4) + 1;
+  let hb = av1_bits.value(data, position + 4, 4) + 1;
+  let width = av1_bits.value(data, position + 8, wb) + 1;
+  let height = av1_bits.value(data, position + 8 + wb, hb) + 1;
+  return if (wb < 1 || hb < 1 || width < 1 || height < 1) { malformed() }
+  else { identifiers(data, position + 8 + wb + hb, profile, still, reduced, Size.Dimensions(width, height, wb, hb), points, timing) };
+}
+
+private fn pack(id: Int, level: Int, tier: Int, delay: Int, modeled: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(id / 256 % 256) + bytes.from_byte(id % 256) + bytes.from_byte(level % 256)
+  + bytes.from_byte(tier % 256) + bytes.from_byte(delay % 256) + bytes.from_byte(modeled % 256);
+}
+
+private fn op_point(data: String, position: Int, count: Int, model_bits: Int, delays: Bool, table: String,
+  id: Int, level: Int, tier: Int, has_model: Int) -> Points effects {}
+  decreases 2 * count + 37;
+  requires count >= 1;
+{
+  let first = position + (if (has_model == 1) { 2 * model_bits + 1 } else { 0 });
+  let present = if (delays) { av1_bits.bit(data, first) } else { 0 };
+  let delay = if (present == 1) { av1_bits.value(data, first + 1, 4) + 1 } else { 0 };
+  let end = first + (if (delays) { 1 } else { 0 }) + (if (present == 1) { 4 } else { 0 });
+  return if (id < 0 || level < 0 || tier < 0 || has_model < 0 || present < 0 || (present == 1 && delay == 0)
+    || !av1_bits.fits(data, end, 0)) { Points.Invalid }
+  else { op_points(data, end, count - 1, model_bits, delays, table + pack(id, level, tier, delay, has_model)) };
+}
+
+private fn op_points(data: String, position: Int, count: Int, model_bits: Int, delays: Bool, table: String) -> Points effects {}
+  decreases 2 * count + 38;
+  requires count >= 0;
+{
+  let id = av1_bits.value(data, position, 12);
+  let level = av1_bits.value(data, position + 12, 5);
+  let tier = if (level > 7) { av1_bits.bit(data, position + 17) } else { 0 };
+  let first = position + (if (level > 7) { 18 } else { 17 });
+  let modeled = if (model_bits > 0) { av1_bits.bit(data, first) } else { 0 };
+  return if (count == 0) { Points.Data(table, position) }
+  else { op_point(data, first + (if (model_bits > 0) { 1 } else { 0 }), count, model_bits, delays, table, id, level, tier, modeled) };
+}
+
+private fn timing_suffix(data: String, position: Int, units: Int, scale: Int, ticks_per_picture: Int) -> Prefix effects {}
+  decreases 36;
+{
+  let model = av1_bits.bit(data, position);
+  let delay = av1_bits.value(data, position + 1, 5) + 1;
+  let tick = av1_bits.value(data, position + 6, 32);
+  let remove = av1_bits.value(data, position + 38, 5) + 1;
+  let present = av1_bits.value(data, position + 43, 5) + 1;
+  return if (model == 0) { op_prefix(data, position + 1, Timing.Clock(units, scale, ticks_per_picture, 0, 0, 0, 0), 0) }
+  else { if (model < 0 || delay < 1 || tick < 1 || remove < 1 || present < 1) { Prefix.Invalid }
+    else { op_prefix(data, position + 48, Timing.Clock(units, scale, ticks_per_picture, delay, tick, remove, present), delay) } };
+}
+
+private fn op_prefix(data: String, position: Int, timing: Timing, model: Int) -> Prefix effects {}
+  decreases 35;
+{
+  let delays = av1_bits.bit(data, position);
+  let count = av1_bits.value(data, position + 1, 5) + 1;
+  return if (delays < 0 || count < 1) { Prefix.Invalid }
+  else { Prefix.Fields(timing, model, delays == 1, count, position + 6) };
+}
+
+private fn timing(data: String, position: Int) -> Prefix effects {}
+  decreases 37;
+{
+  let units = av1_bits.value(data, position, 32);
+  let scale = av1_bits.value(data, position + 32, 32);
+  let equal = av1_bits.bit(data, position + 64);
+  return if (units < 1 || scale < 1 || equal < 0) { Prefix.Invalid }
+  else { if (equal == 0) { timing_suffix(data, position + 65, units, scale, 0) }
+    else { match (av1_bits.uvlc(data, position + 65)) {
+        Code(value, end) => timing_suffix(data, end, units, scale, value + 1),
+        Invalid => Prefix.Invalid,
+  } } };
+}
+
+private fn from_points(data: String, profile: Int, still: Bool, timing: Timing, points: Points) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 48;
+{
+  return match (points) {
+    Invalid => malformed(),
+    Data(table, position) => dimensions(data, position, profile, still, false, table, timing),
+  };
+}
+
+private fn expanded(data: String, profile: Int, still: Bool, prefix: Prefix) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 104;
+{
+  return match (prefix) {
+    Invalid => malformed(),
+    Fields(clock, model, delay, count, start) => if (count < 1 || count > 32) { malformed() }
+    else { from_points(data, profile, still, clock, op_points(data, start, count, model, delay, "")) },
+  };
+}
+
+private fn sequence(data: String, profile: Int, still: Int, reduced: Int) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 105;
+{
+  let next = av1_bits.bit(data, 5);
+  let level = av1_bits.value(data, 5, 5);
+  return if (profile < 0 || still < 0 || reduced < 0 || next < 0 || (reduced == 1 && still == 0)) { malformed() }
+  else { if (profile > 2) { Result::<Header, Error>.Err(Error.Unsupported) }
+    else { if (reduced == 1) { if (level < 0) { malformed() }
+        else { dimensions(data, 10, profile, true, true, pack(0, level, 0, 0, 0), Timing.None) }
+      } else { expanded(data, profile, still == 1,
+          if (next == 1) { timing(data, 6) } else { op_prefix(data, 6, Timing.None, 0) }) } } };
+}
+
+fn payload(data: String) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 106;
+{
+  return sequence(data, av1_bits.value(data, 0, 3), av1_bits.bit(data, 3), av1_bits.bit(data, 4));
+}
+
+fn read(data: String) -> Result<Header, Error> effects {}
+  decreases 8 * text.length(data) + 107;
+{
+  return match (av1_obu.find(data, 0, 1)) {
+    End => Result::<Header, Error>.Err(Error.Missing),
+    Invalid => malformed(),
+    Payload(kind, t, s, first, end, sized) => if (first < 0 || first >= end || end > text.length(data) || t != 0 || s != 0) { malformed() }
+    else { payload(text.slice(data, first, end)) },
+  };
+}

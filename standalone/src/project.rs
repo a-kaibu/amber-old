@@ -436,6 +436,15 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("avif") {
         names.insert("avif_location");
         names.insert("avif_properties");
+        names.insert("av1_sequence");
+    }
+    if names.contains("av1_sequence") {
+        names.insert("av1_obu");
+        names.insert("av1_color");
+        names.insert("bytes");
+    }
+    if names.contains("av1_color") {
+        names.insert("av1_bits");
     }
     if names.contains("mp4") {
         names.insert("mp4_chunks");
@@ -642,6 +651,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "avi_data" => Ok(include_bytes!("../../stdlib/avi_data.amber").as_slice()),
             "avi_headers" => Ok(include_bytes!("../../stdlib/avi_headers.amber").as_slice()),
             "avi_writer" => Ok(include_bytes!("../../stdlib/avi_writer.amber").as_slice()),
+            "av1_bits" => Ok(include_bytes!("../../stdlib/av1_bits.amber").as_slice()),
+            "av1_color" => Ok(include_bytes!("../../stdlib/av1_color.amber").as_slice()),
+            "av1_obu" => Ok(include_bytes!("../../stdlib/av1_obu.amber").as_slice()),
+            "av1_sequence" => Ok(include_bytes!("../../stdlib/av1_sequence.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),
             "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),
             "avif_properties" => Ok(include_bytes!("../../stdlib/avif_properties.amber").as_slice()),

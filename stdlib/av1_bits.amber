@@ -1,0 +1,72 @@
+module av1_bits layer stdlib;
+
+enum Uvlc { Code(Int, Int), Invalid }
+
+fn fits(data: String, offset: Int, count: Int) -> Bool effects {}
+  decreases 0;
+{
+  return offset >= 0 && count >= 0 && offset + count <= 8 * text.length(data);
+}
+
+fn bit(data: String, position: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (position < 0 || position >= 8 * text.length(data)) { -1 }
+  else { (text.byte(data, position / 8) / text.byte("\x80\x40\x20\x10\x08\x04\x02\x01", position % 8)) % 2 };
+}
+
+private fn read(data: String, position: Int, count: Int, prefix: Int) -> Int effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0) { prefix } else { read(data, position + 1, count - 1, 2 * prefix + bit(data, position)) };
+}
+
+fn value(data: String, position: Int, count: Int) -> Int effects {}
+  decreases 34;
+{
+  return if (count < 0 || count > 32 || !fits(data, position, count)) { -1 }
+  else { read(data, position, count, 0) };
+}
+
+private fn zero_prefix(data: String, position: Int, count: Int) -> Int effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  let digit = bit(data, position);
+  return if (digit < 0) { -1 }
+  else { if (digit == 1) { position } else { if (count == 0) { -1 } else { zero_prefix(data, position + 1, count - 1) } } };
+}
+
+private fn power_of_two(width: Int) -> Int effects {}
+  decreases width;
+  requires width >= 0;
+{
+  return if (width == 0) { 1 } else { 2 * power_of_two(width - 1) };
+}
+
+fn uvlc(data: String, position: Int) -> Uvlc effects {}
+  decreases 35;
+{
+  let stop = zero_prefix(data, position, 31);
+  let width = stop - position;
+  let suffix = value(data, stop + 1, width);
+  return if (position < 0 || width < 0 || width > 31 || suffix < 0) { Uvlc.Invalid }
+  else { Uvlc.Code(power_of_two(width) - 1 + suffix, stop + 1 + width) };
+}
+
+private fn zeros(data: String, low: Int, count: Int) -> Bool effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { true } else { if (count == 1) { bit(data, low) == 0 }
+    else { zeros(data, low, half) && zeros(data, low + half, count - half) } };
+}
+
+fn trailing(data: String, position: Int) -> Bool effects {}
+  decreases 8 * text.length(data) + 2;
+{
+  return position >= 0 && position < 8 * text.length(data) && bit(data, position) == 1
+  && zeros(data, position + 1, 8 * text.length(data) - position - 1);
+}

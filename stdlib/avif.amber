@@ -2,6 +2,7 @@ module avif layer stdlib;
 
 enum Error { Malformed, Unsupported, OutputLimit }
 enum Image { Coded(Int, Int, Int, String, String) }
+enum Sequence { Coded(Int, Int, Int, av1_sequence.Header) }
 enum Kind { Av1, Invalid, Other, Skip }
 
 private fn item_type(data: String, first: Int, item: Int, width: Int) -> Kind effects {}
@@ -170,6 +171,7 @@ private fn compatible(data: String, first: Int, end: Int) -> Bool effects {}
 }
 
 fn primary(data: String, byte_limit: Int) -> Result<Image, Error> effects {}
+  decreases text.length(data) + 8590000210;
   requires byte_limit >= 0;
 {
   return match (bmff.find(data, 0, text.length(data), "ftyp")) {
@@ -178,5 +180,93 @@ fn primary(data: String, byte_limit: Int) -> Result<Image, Error> effects {}
       else { Result::<Image, Error>.Err(Error.Unsupported) } },
     End => Result::<Image, Error>.Err(Error.Malformed),
     Invalid => Result::<Image, Error>.Err(Error.Malformed),
+  };
+}
+
+private fn color_flags(depth: Int, mono: Bool, x: Bool, y: Bool, chroma: Int) -> Int effects {}
+  decreases 0;
+{
+  return (if (depth > 8) { 64 } else { 0 })
+  + (if (depth == 12) { 32 } else { 0 }) + (if (mono) { 16 } else { 0 })
+  + (if (x) { 8 } else { 0 }) + (if (y) { 4 } else { 0 }) + chroma;
+}
+
+private fn configuration_fields(config: String, points: String, profile: Int, flags: Int) -> Bool effects {}
+  decreases 0;
+  requires text.length(config) >= 4 && text.length(points) >= 6;
+{
+  let delay = text.byte(config, 3);
+  return text.byte(config, 1) == 32 * profile + text.byte(points, 2) && text.byte(config, 2) == 128 * text.byte(points, 3) + flags
+  && (delay == 0 || (16 <= delay && delay < 32));
+}
+
+private fn configuration_matches(config: String, points: String, profile: Int, color: av1_color.Format) -> Bool effects {}
+  decreases 1;
+{
+  return if (text.length(config) < 4 || text.length(points) < 6 || text.byte(config, 0) != 129) { false }
+  else { match (color) {
+      Channels(depth, mono, full, x, y, chroma, p, t, m, separate) => configuration_fields(config, points, profile, color_flags(depth, mono, x, y, chroma)),
+  } };
+}
+
+private fn config_obus_match(config: String, payload: String, position: Int) -> Bool effects {}
+  decreases text.length(config) - position + 30;
+  requires 4 <= position && position <= text.length(config);
+{
+  return match (av1_obu.read(config, position)) {
+    End => true,
+    Invalid => false,
+    Payload(kind, t, s, first, end, sized) => if (!sized || first <= position || first > end || end > text.length(config)) { false }
+    else { config_obus_match(config, payload, end)
+      && (kind != 1 || (position == 4 && t == 0 && s == 0 && text.slice(config, first, end) == payload)) },
+  };
+}
+
+private fn verified_sequence(item: Int, width: Int, height: Int, config: String, payload: String) -> Result<Sequence, Error> effects {}
+  decreases 8 * text.length(payload) + text.length(config) + 108;
+  requires text.length(config) >= 4;
+{
+  let invalid = Result::<Sequence, Error>.Err(Error.Malformed);
+  return match (av1_sequence.payload(payload)) {
+    Err(error) => match (error) {
+      Unsupported => Result::<Sequence, Error>.Err(Error.Unsupported),
+      Malformed => invalid,
+      Missing => invalid,
+    },
+    Ok(header) => match (header) {
+      Sequence(profile, still, reduced, size, points, clock, features, color) => match (size) {
+        Dimensions(max_width, max_height, width_bits, height_bits) => if (width > max_width || height > max_height
+          || !configuration_matches(config, points, profile, color) || !config_obus_match(config, payload, 4)) { invalid }
+        else { Result::<Sequence, Error>.Ok(Sequence.Coded(item, width, height, header)) },
+      },
+    },
+  };
+}
+
+private fn coded_sequence(item: Int, width: Int, height: Int, config: String, coded: String) -> Result<Sequence, Error> effects {}
+  decreases 8 * text.length(coded) + text.length(config) + 109;
+{
+  let invalid = Result::<Sequence, Error>.Err(Error.Malformed);
+  return if (text.length(config) < 4) { invalid }
+  else { match (av1_obu.find(coded, 0, 1)) {
+      End => invalid,
+      Invalid => invalid,
+      Payload(kind, t, s, first, end, sized) => if (!sized || t != 0 || s != 0 || first < 0 || first >= end || end > text.length(coded)) { invalid }
+      else { match (av1_obu.find(coded, end, 1)) {
+          End => verified_sequence(item, width, height, config, text.slice(coded, first, end)),
+          Invalid => invalid,
+          Payload(k, a, b, f, e, z) => invalid,
+      } },
+  } };
+}
+
+fn sequence(data: String, byte_limit: Int) -> Result<Sequence, Error> effects {}
+  requires byte_limit >= 0;
+{
+  return match (primary(data, byte_limit)) {
+    Err(error) => Result::<Sequence, Error>.Err(error),
+    Ok(image) => match (image) {
+      Coded(item, width, height, config, coded) => coded_sequence(item, width, height, config, coded),
+    },
   };
 }
