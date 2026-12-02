@@ -2966,14 +2966,14 @@ def local_warp_tests(command):
     assert actual == expected and actual["tag"] == "Samples"
 
 
-def av1_video_fixture(stem, w, h, sx, sy, depth=8):
+def av1_video_fixture(stem, w, h, sx, sy, depth=8, frame_count=5):
     stream = (fixtures / (stem + ".obu")).read_bytes()
     raw = zlib.decompress((fixtures / (stem + ".z")).read_bytes())
     sample_width = 1 if depth == 8 else 2
     ysize = sample_width * w * h
     uvsize = sample_width * ((w + sx) >> sx) * ((h + sy) >> sy)
     stride = ysize + 2 * uvsize
-    assert len(raw) == 5 * stride
+    assert len(raw) == frame_count * stride
     frames = []
     for offset in range(0, len(raw), stride):
         next_u = offset + ysize
@@ -3153,9 +3153,9 @@ def inter_frame_tests(command):
                         depth=10, subsampling=(True, False))
 
 
-def video_stream_fixture(command, stem, width, height, replay=None):
-    stream, frames = av1_video_fixture(stem, width, height, True, True)
-    expected = [(order, False, pixels) for order, pixels in enumerate(frames)]
+def video_stream_fixture(command, stem, width, height, replay=None, frame_count=5, hidden_orders=(), repeated_orders=()):
+    stream, frames = av1_video_fixture(stem, width, height, True, True, frame_count=frame_count)
+    expected = [(order, order in repeated_orders, pixels) for order, pixels in enumerate(frames)]
     if replay is not None:
         # The fixture uses no frame IDs or presentation-time fields. Slot N
         # holds inter frame N. dav1d displays these same saved samples again.
@@ -3166,15 +3166,24 @@ def video_stream_fixture(command, stem, width, height, replay=None):
     assert request(command, "video_next", stream, 0, initial, limit - 1) == variant("Failed", "OutputLimit")
     state = initial
     position = 0
-    for order, repeated, pixels in expected:
+    remaining = iter(expected)
+    hidden = []
+    for ordinal in range(len(expected) + len(hidden_orders)):
         decoded = request(command, "video_next", stream, position, state, limit)
-        assert decoded["tag"] == "Frame", (stem, order, decoded)
+        assert decoded["tag"] == "Frame", (stem, ordinal, decoded)
         image, display, state, next_offset = decoded["values"]
         assert position < next_offset <= len(stream)
-        assert display == variant("Output", order, True, repeated, "None")
         assert image["tag"] == "Raster" and image["values"][:6] == [width, height, 8, False, True, True]
-        assert tuple(map(binary, image["values"][6]["values"])) == pixels, (stem, order)
         position = next_offset
+        assert display["tag"] == "Output"
+        if not display["values"][1]:
+            assert display["values"][2:] == [False, "None"]
+            hidden.append(display["values"][0])
+            continue
+        order, repeated, pixels = next(remaining)
+        assert display == variant("Output", order, True, repeated, "None")
+        assert tuple(map(binary, image["values"][6]["values"])) == pixels, (stem, order)
+    assert hidden == list(hidden_orders) and next(remaining, None) is None
     assert request(command, "video_next", stream, position, state, limit) == variant("End", state, len(stream))
     assert request(command, "video_next", stream, -1, initial, limit) == variant("Failed", "Invalid")
     assert request(command, "video_next", stream, 0, initial, -1) == variant("Failed", "Invalid")
@@ -3194,6 +3203,10 @@ def video_stream_tests(command):
     video_stream_fixture(command, "av1-video-inherited-cdf", 128, 96, replay=2)
     # The initial CDF comes from tile 3 of the key. Subsequent selected tiles switch between 2 and 3.
     video_stream_fixture(command, "av1-video-inherited-grid", 128, 128)
+    # Hidden inter pictures are saved in decode order and displayed by show_existing_frame.
+    video_stream_fixture(command, "av1-video-inherited-reordered", 128, 96, frame_count=24,
+                         hidden_orders=(16, 8, 4, 2, 6, 12, 10, 14, 23, 19, 21),
+                         repeated_orders=(2, 4, 6, 8, 10, 12, 14, 16, 19, 21))
 
 
 def inter_prediction_tests(command):
