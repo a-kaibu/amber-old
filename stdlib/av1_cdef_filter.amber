@@ -1,0 +1,203 @@
+module av1_cdef_filter layer stdlib;
+
+enum Direction { Found(Int, Int), Invalid }
+enum Sample { Filtered(Int), Invalid }
+enum Window { Filter(String, Int, Int, Int, Int, Int, Int) }
+
+private fn clip(lo: Int, hi: Int, value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < lo) { lo } else { if (value > hi) { hi } else { value } };
+}
+
+private fn step(depth: Int) -> Int effects {}
+  decreases 0;
+  ensures result >= 1;
+{
+  return if (depth == 8) { 1 } else { if (depth == 10) { 4 } else { 16 } };
+}
+
+private fn sample(data: String, index: Int) -> Int effects {}
+  decreases 0;
+{
+  let first = 2 * index;
+  return if (first < 0 || first + 2 > text.length(data)) { -1 }
+  else { text.byte(data, first) + 256 * text.byte(data, first + 1) };
+}
+
+private fn valid(data: String, i: Int, count: Int, max: Int, extension: Bool) -> Bool effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  let x = sample(data, i);
+  return count == 0 || ((x >= 0 && x <= max || extension && x == 65535) && valid(data, i + 1, count - 1, max, extension));
+}
+
+private fn line(dir: Int, row: Int, col: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (dir == 0) { row + col }
+  else { if (dir == 1) { row + col / 2 }
+    else { if (dir == 2) { row }
+      else { if (dir == 3) { 3 + row - col / 2 }
+        else { if (dir == 4) { 7 + row - col }
+          else { if (dir == 5) { 3 - row / 2 + col }
+            else { if (dir == 6) { col } else { row / 2 + col } } } } } } };
+}
+
+private fn line_width(dir: Int, position: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (dir == 2 || dir == 6) { if (position < 8) { 8 } else { 0 } }
+  else { if (dir == 0 || dir == 4) { if (position < 8) { position + 1 } else { 15 - position } }
+    else { if (position < 3) { 2 * (position + 1) }
+      else { if (position < 8) { 8 } else { if (position < 11) { 2 * (11 - position) } else { 0 } } } } };
+}
+
+private fn add(sums: String, slot: Int, value: Int) -> String effects {}
+  decreases 1;
+{
+  let first = 2 * slot;
+  return if (first < 0 || first + 2 > text.length(sums)) { sums }
+  else { text.slice(sums, 0, first) + av1_intra_edges.word(sample(sums, slot) + value) + text.slice(sums, first + 2, text.length(sums)) };
+}
+
+private fn partials(data: String, dir: Int, scale: Int, i: Int, remaining: Int, sums: String) -> String effects {}
+  decreases remaining + 1;
+  requires remaining >= 0 && scale >= 1;
+{
+  return if (remaining == 0) { sums }
+  else { partials(data, dir, scale, i + 1, remaining - 1,
+      add(sums, line(dir, i / 8, i % 8), sample(data, i) / scale - 128)) };
+}
+
+private fn contribution(sums: String, i: Int, n: Int) -> Int effects {}
+  decreases 1;
+{
+  let value = sample(sums, i) - 32768;
+  return if (n < 1 || n > 8) { 0 } else { value * value * (840 / n) };
+}
+
+private fn total(sums: String, dir: Int, i: Int, remaining: Int, cost: Int) -> Int effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { cost }
+  else { total(sums, dir, i + 1, remaining - 1, cost + contribution(sums, i, line_width(dir, i))) };
+}
+
+private fn score(data: String, dir: Int, scale: Int) -> Int effects {}
+  decreases 66;
+  requires scale >= 1;
+{
+  let zero = "\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80\x00\x80";
+  return total(partials(data, dir, scale, 0, 64, zero), dir, 0, 15, 0);
+}
+
+private fn best(data: String, scale: Int, dir: Int, remaining: Int, direction: Int, saved: Int) -> Direction effects {}
+  decreases 2 * remaining + 67;
+  requires scale >= 1 && remaining >= 0;
+{
+  return if (remaining == 0) { Direction.Found(direction, (saved - score(data, (direction + 4) % 8, scale)) / 1024) }
+  else { better(data, scale, dir, remaining, direction, saved, score(data, dir, scale)) };
+}
+
+private fn better(data: String, scale: Int, dir: Int, remaining: Int, direction: Int, saved: Int, current: Int) -> Direction effects {}
+  decreases 2 * remaining + 66;
+  requires scale >= 1 && remaining >= 1;
+{
+  return if (current > saved) { best(data, scale, dir + 1, remaining - 1, dir, current) }
+  else { best(data, scale, dir + 1, remaining - 1, direction, saved) };
+}
+
+fn direction(data: String, depth: Int) -> Direction effects {}
+  decreases 84;
+{
+  let scale = step(depth);
+  return if (text.length(data) != 128 || (depth != 8 && depth != 10 && depth != 12) || !valid(data, 0, 64, 256 * scale - 1, false)) { Direction.Invalid }
+  else { best(data, scale, 0, 8, 0, 0) };
+}
+
+private fn log2(value: Int) -> Int effects {}
+  decreases value;
+  requires value >= 1;
+{
+  return if (value < 2) { 0 } else { 1 + log2(value / 2) };
+}
+
+private fn power(exponent: Int) -> Int effects {}
+  decreases exponent;
+  requires exponent >= 0;
+  ensures result >= 1;
+{
+  return if (exponent == 0) { 1 } else { 2 * power(exponent - 1) };
+}
+
+private fn attenuate(delta: Int, threshold: Int, damping: Int) -> Int effects {}
+  decreases 244;
+{
+  return if (threshold <= 0 || threshold > 240 || damping < 0 || damping > 12) { 0 }
+  else { constrained(delta, threshold, damping - log2(threshold)) };
+}
+
+private fn constrained(delta: Int, threshold: Int, adjustment: Int) -> Int effects {}
+  decreases 14;
+{
+  let absolute = if (delta < 0) { -delta } else { delta };
+  let divisor = if (adjustment <= 0 || adjustment > 12) { 1 } else { power(adjustment) };
+  let weighted = clip(0, absolute, threshold - absolute / divisor);
+  return if (delta < 0) { -weighted } else { weighted };
+}
+
+private fn near(data: String, d: Int, tap: Int, sign: Int) -> Int effects {}
+  decreases 1;
+{
+  let offsets = "\x01\x03\x00\x04\x02\x03\x01\x04\x02\x03\x02\x04\x02\x03\x03\x04\x03\x03\x04\x04\x03\x02\x04\x03\x03\x02\x04\x02\x03\x02\x04\x01";
+  let i = 4 * d + 2 * tap;
+  return if (i < 0 || i + 2 > text.length(offsets)) { 65535 }
+  else { sample(data, 12 + sign * (5 * (text.byte(offsets, i) - 2) + text.byte(offsets, i + 1) - 2)) };
+}
+
+private fn finish(center: Int, sum: Int, lo: Int, hi: Int) -> Sample effects {}
+  decreases 1;
+{
+  let n = 8 + sum - (if (sum < 0) { 1 } else { 0 });
+  let rounded = if (n < 0) { -((-n + 15) / 16) } else { n / 16 };
+  return Sample.Filtered(clip(lo, hi, center + rounded));
+}
+
+private fn taps(window: Window, i: Int, remaining: Int, sum: Int, low: Int, high: Int) -> Sample effects {}
+  decreases 2 * remaining + 246;
+  requires remaining >= 0;
+{
+  return match (window) {
+    Filter(data, center, dir, primary, secondary, damping, parity) => if (remaining == 0) { finish(center, sum, low, high) }
+    else { add_tap(window, i, remaining, sum, low, high,
+        near(data, (dir + 8 + (if (i < 4) { 0 } else { if (i < 8) { -2 } else { 2 } })) % 8, i / 2 % 2, if (i % 2 == 0) { -1 } else { 1 })) },
+  };
+}
+
+private fn add_tap(window: Window, i: Int, remaining: Int, sum: Int, low: Int, high: Int, neighbor: Int) -> Sample effects {}
+  decreases 2 * remaining + 245;
+  requires remaining >= 1;
+{
+  return if (neighbor < 0 || neighbor == 65535) { taps(window, i + 1, remaining - 1, sum, low, high) }
+  else { match (window) {
+      Filter(data, center, dir, primary, secondary, damping, parity) =>
+      taps(window, i + 1, remaining - 1,
+        sum + (if (i < 4) { if (parity != 0) { 3 } else { 4 - 2 * (i / 2 % 2) } } else { 2 - (i / 2 % 2) })
+        * attenuate(neighbor - center, if (i < 4) { primary } else { secondary }, damping),
+        if (neighbor < low) { neighbor } else { low }, if (neighbor > high) { neighbor } else { high }),
+  } };
+}
+
+fn pixel(data: String, dir: Int, primary: Int, secondary: Int, damping: Int, depth: Int) -> Sample effects {}
+  decreases 271;
+{
+  let scale = step(depth);
+  let center = sample(data, 12);
+  return if (text.length(data) != 50 || dir < 0 || dir > 7 || primary < 0 || primary > 15 * scale || secondary < 0 || secondary > 4 * scale
+    || damping < 0 || damping > 12 || (depth != 8 && depth != 10 && depth != 12) || center < 0 || center >= 256 * scale
+    || !valid(data, 0, 25, 256 * scale - 1, true)) { Sample.Invalid }
+  else { taps(Window.Filter(data, center, dir, primary, secondary, damping, primary / scale % 2), 0, 12, 0, center, center) };
+}

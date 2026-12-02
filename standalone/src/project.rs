@@ -443,7 +443,29 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_lossless") {
         names.insert("av1_tile");
         names.insert("av1_color_block");
+        names.insert("av1_frame_filters");
         names.insert("av1_partition_context");
+        names.insert("av1_tile_raster");
+    }
+    if names.contains("av1_frame_filters") {
+        names.insert("av1_cdef_plane");
+        names.insert("av1_deblock_plane");
+        names.insert("av1_filter_grid");
+        names.insert("av1_filters");
+    }
+    if names.contains("av1_cdef_plane") {
+        names.insert("av1_cdef_filter");
+        names.insert("av1_filters");
+        names.insert("av1_tile_raster");
+    }
+    if names.contains("av1_deblock_plane") {
+        names.insert("av1_deblock_edge");
+    }
+    if names.contains("av1_cdef_filter") || names.contains("av1_deblock_edge") {
+        names.insert("av1_intra_edges");
+    }
+    if names.contains("av1_filter_grid") {
+        names.insert("av1_chroma_layout");
         names.insert("av1_tile_raster");
     }
     if names.contains("av1_color_block") {
@@ -804,6 +826,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "avi_headers" => Ok(include_bytes!("../../stdlib/avi_headers.amber").as_slice()),
             "avi_writer" => Ok(include_bytes!("../../stdlib/avi_writer.amber").as_slice()),
             "av1_bits" => Ok(include_bytes!("../../stdlib/av1_bits.amber").as_slice()),
+            "av1_cdef_filter" => Ok(include_bytes!("../../stdlib/av1_cdef_filter.amber").as_slice()),
+            "av1_cdef_plane" => Ok(include_bytes!("../../stdlib/av1_cdef_plane.amber").as_slice()),
             "av1_cfl" => Ok(include_bytes!("../../stdlib/av1_cfl.amber").as_slice()),
             "av1_blocks" => Ok(include_bytes!("../../stdlib/av1_blocks.amber").as_slice()),
             "av1_chroma_layout" => Ok(include_bytes!("../../stdlib/av1_chroma_layout.amber").as_slice()),
@@ -813,12 +837,16 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_coeff_tables" => Ok(include_bytes!("../../stdlib/av1_coeff_tables.amber").as_slice()),
             "av1_color" => Ok(include_bytes!("../../stdlib/av1_color.amber").as_slice()),
             "av1_color_block" => Ok(include_bytes!("../../stdlib/av1_color_block.amber").as_slice()),
+            "av1_deblock_edge" => Ok(include_bytes!("../../stdlib/av1_deblock_edge.amber").as_slice()),
+            "av1_deblock_plane" => Ok(include_bytes!("../../stdlib/av1_deblock_plane.amber").as_slice()),
             "av1_dequant" => Ok(include_bytes!("../../stdlib/av1_dequant.amber").as_slice()),
             "av1_dequant_tables" => Ok(include_bytes!("../../stdlib/av1_dequant_tables.amber").as_slice()),
             "av1_entropy" => Ok(include_bytes!("../../stdlib/av1_entropy.amber").as_slice()),
+            "av1_filter_grid" => Ok(include_bytes!("../../stdlib/av1_filter_grid.amber").as_slice()),
             "av1_filter_intra" => Ok(include_bytes!("../../stdlib/av1_filter_intra.amber").as_slice()),
             "av1_filters" => Ok(include_bytes!("../../stdlib/av1_filters.amber").as_slice()),
             "av1_frame" => Ok(include_bytes!("../../stdlib/av1_frame.amber").as_slice()),
+            "av1_frame_filters" => Ok(include_bytes!("../../stdlib/av1_frame_filters.amber").as_slice()),
             "av1_grain" => Ok(include_bytes!("../../stdlib/av1_grain.amber").as_slice()),
             "av1_intra" => Ok(include_bytes!("../../stdlib/av1_intra.amber").as_slice()),
             "av1_intra_edges" => Ok(include_bytes!("../../stdlib/av1_intra_edges.amber").as_slice()),

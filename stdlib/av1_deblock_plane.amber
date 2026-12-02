@@ -1,0 +1,142 @@
+module av1_deblock_plane layer stdlib;
+
+enum Plane { Pixels(String), Invalid }
+enum Grid { Raster(Int, Int, String) }
+enum Filter { Edge(Int, Int, Int, Int, Int, Int, Int) }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn clip(value: Int, limit: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { 0 } else { if (value >= limit) { limit - 1 } else { value } };
+}
+
+private fn sample(data: String, offset: Int) -> String effects {}
+  decreases 0;
+{
+  return if (offset < 0 || offset + 2 > text.length(data)) { "\x00\x00" } else { text.slice(data, offset, offset + 2) };
+}
+
+private fn gather(data: String, w: Int, h: Int, x: Int, y: Int, dx: Int, dy: Int, remaining: Int, packed: String) -> String effects {}
+  decreases remaining;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { packed }
+  else { gather(data, w, h, x + dx, y + dy, dx, dy, remaining - 1,
+      packed + sample(data, 2 * (product(clip(y, h), w) + clip(x, w)))) };
+}
+
+private fn write(data: String, value: String, where: Int) -> String effects {}
+  decreases 0;
+{
+  return if (where < 0 || where + 2 > text.length(data) || text.length(value) != 2) { "" }
+  else { text.slice(data, 0, where) + value + text.slice(data, where + 2, text.length(data)) };
+}
+
+private fn scatter(data: String, w: Int, h: Int, x: Int, y: Int, dx: Int, dy: Int,
+  packed: String, offset: Int, remaining: Int) -> String effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  return if (remaining == 0 || text.length(data) == 0) { data }
+  else { scatter(if (x < 0 || y < 0 || x >= w || y >= h) { data }
+      else { write(data, sample(packed, offset), 2 * (product(y, w) + x)) },
+      w, h, x + dx, y + dy, dx, dy, packed, offset + 2, remaining - 1) };
+}
+
+private fn handle(data: String, w: Int, h: Int, x: Int, y: Int, dx: Int, dy: Int, before: String, edge: av1_deblock_edge.Edge) -> String effects {}
+  decreases 16;
+{
+  return match (edge) {
+    Invalid => "",
+    Samples(packed) => if (packed == before) { data } else { scatter(data, w, h, x, y, dx, dy, packed, 0, 14) },
+  };
+}
+
+private fn apply(data: String, w: Int, h: Int, x: Int, y: Int, dx: Int, dy: Int, band: String, filter: Filter) -> String effects {}
+  decreases 33;
+{
+  return match (filter) {
+    Edge(size, level, sharp, depth, plane, across, down) =>
+    handle(data, w, h, x, y, dx, dy, band, av1_deblock_edge.filter(band, plane, size, level, sharp, depth)),
+  };
+}
+
+private fn four(data: String, w: Int, h: Int, x: Int, y: Int, filter: Filter, remaining: Int) -> String effects {}
+  decreases remaining + 33;
+  requires remaining >= 0;
+{
+  return if (remaining == 0 || text.length(data) == 0) { data }
+  else { match (filter) {
+      Edge(size, level, sharp, depth, plane, dx, dy) =>
+      four(apply(data, w, h, x - 7 * dx, y - 7 * dy, dx, dy,
+          gather(data, w, h, x - 7 * dx, y - 7 * dy, dx, dy, 14, ""), filter),
+        w, h, x + dy, y + dx, filter, remaining - 1),
+  } };
+}
+
+private fn tx(data: String, index: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (index < 0 || index >= text.length(data)) { 0 } else { text.byte(data, index) % 32 };
+}
+
+private fn strength(a: Int, b: Int, plane: Int) -> Int effects {}
+  decreases 1;
+{
+  let small = if (a < b) { a } else { b };
+  return 4 * clip(small, if (plane == 0) { 5 } else { 3 });
+}
+
+private fn edge(data: String, w: Int, h: Int, cells: String, x: Int, y: Int, horizontal: Bool,
+  plane: Int, level: Int, sharp: Int, depth: Int) -> String effects {}
+  decreases 38;
+{
+  let index = 2 * (product(y, w / 4) + x) + (if (horizontal) { 1 } else { 0 });
+  let pos = if (horizontal) { y } else { x };
+  let here = tx(cells, index);
+  let prior = tx(cells, index - (if (horizontal) { w / 2 } else { 2 }));
+  return if (pos == 0 || (here > 0 && pos % here != 0)) { data }
+  else { if (here < 1 || prior < 1) { "" }
+    else { four(data, w, h, 4 * x, 4 * y, Filter.Edge(strength(here, prior, plane),
+          level, sharp, depth, plane, if (horizontal) { 0 } else { 1 }, if (horizontal) { 1 } else { 0 }), 4) } };
+}
+
+private fn scan(data: String, layout: Grid, across: Int, cursor: Int, remaining: Int, horizontal: Bool,
+  plane: Int, level: Int, sharp: Int, depth: Int) -> String effects {}
+  decreases remaining + 38;
+  requires across >= 1 && remaining >= 0;
+{
+  return if (remaining == 0 || level == 0 || text.length(data) == 0) { data }
+  else { match (layout) {
+      Raster(w, h, cells) => scan(edge(data, w, h, cells, cursor % across, cursor / across, horizontal, plane, level, sharp, depth),
+        layout, across, cursor + 1, remaining - 1, horizontal, plane, level, sharp, depth),
+  } };
+}
+
+private fn passes(data: String, layout: Grid, across: Int, count: Int, plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int) -> Plane effects {}
+  decreases count + 39;
+  requires count >= 0 && across >= 1;
+{
+  let filtered = scan(scan(data, layout, across, 0, count, false, plane, vert, sharp, depth),
+    layout, across, 0, count, true, plane, horiz, sharp, depth);
+  return if (text.length(filtered) == text.length(data)) { Plane.Pixels(filtered) } else { Plane.Invalid };
+}
+
+fn filter(data: String, cells: String, w: Int, h: Int, visible_w: Int, visible_h: Int,
+  plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int) -> Plane effects {}
+  decreases 268435500;
+{
+  let across = (visible_w + 3) / 4;
+  let down = (visible_h + 3) / 4;
+  let count = product(across, down);
+  return if (visible_w < 1 || visible_h < 1 || visible_w > w || visible_h > h || w % 4 != 0 || h % 4 != 0
+    || across < 1 || down < 1 || count < 1 || count > 268435456 || text.length(data) != 2 * product(w, h)
+    || text.length(cells) != 2 * product(w / 4, h / 4)) { Plane.Invalid }
+  else { passes(data, Grid.Raster(w, h, cells), across, count, plane, vert, horiz, sharp, depth) };
+}

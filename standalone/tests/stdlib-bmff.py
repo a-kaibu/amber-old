@@ -1322,6 +1322,24 @@ def lossless_color_tests(command):
     assert request(command, "lossless_color", lossy, 768) == "Unsupported"
 
 
+def assert_lossy_image(command, name, w, h, depth, mono, subx, suby, expected):
+    data = (fixtures / name).read_bytes()
+    result = request(command, "decode_image", data, w * h)
+    assert isinstance(result, dict) and result["tag"] == "Pixels", (name, result)
+    assert result["values"][:6] == [w, h, depth, mono, subx, suby]
+    planes = result["values"][6]
+    assert planes["tag"] == "Samples"
+    y, u, v = map(binary, planes["values"])
+    cw, ch = (w + subx) // (1 + subx), (h + suby) // (1 + suby)
+    chroma = 0 if mono else 2 * cw * ch
+    assert (len(y), len(u), len(v)) == (2 * w * h, chroma, chroma)
+    assert hashlib.sha256(y + u + v).hexdigest() == expected, name
+    assert request(command, "decode_image", data, w * h - 1) == "OutputLimit"
+    assert request(command, "decode_image", data[:-1], w * h) == "Invalid"
+    assert request(command, "lossless_color", data, w * h) == "Unsupported"
+    assert request(command, "lossless_image", data, w * h) == "Unsupported"
+
+
 def lossy_image_tests(command):
     # libaom still images with in-loop filters disabled. The hashes cover all
     # Y, U and V samples decoded by dav1d, packed as unsigned 16-bit little-endian.
@@ -1338,27 +1356,37 @@ def lossy_image_tests(command):
         ("color420-10-lossy.avif", 19, 19, 10, False, True, True, "87fd7e1bab280cdd87292aefdde20bbe312a4ef5b8329e4550d01eefdb5c3e4a"),
         ("color444-12-lossy.avif", 17, 15, 12, False, False, False, "1cc78afffa62beda674b2b82ed48de8f1fac754b19d1cc0a88c8a5c32532ba6b"),
     )
-    for name, w, h, depth, mono, subx, suby, expected in cases:
-        data = (fixtures / name).read_bytes()
-        result = request(command, "decode_image", data, w * h)
-        assert isinstance(result, dict) and result["tag"] == "Pixels", (name, result)
-        assert result["values"][:6] == [w, h, depth, mono, subx, suby]
-        planes = result["values"][6]
-        assert planes["tag"] == "Samples"
-        y, u, v = map(binary, planes["values"])
-        cw, ch = (w + subx) // (1 + subx), (h + suby) // (1 + suby)
-        chroma = 0 if mono else 2 * cw * ch
-        assert (len(y), len(u), len(v)) == (2 * w * h, chroma, chroma)
-        assert hashlib.sha256(y + u + v).hexdigest() == expected, name
-        assert request(command, "decode_image", data, w * h - 1) == "OutputLimit"
-        assert request(command, "decode_image", data[:-1], w * h) == "Invalid"
-        assert request(command, "lossless_color", data, w * h) == "Unsupported"
-        assert request(command, "lossless_image", data, w * h) == "Unsupported"
+    for entry in cases:
+        assert_lossy_image(command, *entry)
 
     lossless = (fixtures / "color422-lossless.avif").read_bytes()
     assert request(command, "decode_image", lossless, 285) == request(command, "lossless_color", lossless, 285)
     filtered = (fixtures / "mono-lossy-filtered.avif").read_bytes()
     assert request(command, "decode_image", filtered, 135 * 141) == "Unsupported"
+
+
+def filtered_image_tests(command):
+    # Deblock-only, CDEF-only and combined frames. All visible Y/U/V samples
+    # are compared with dav1d, including odd edges and boundaries between tiles.
+    cases = (
+        ("mono-deblock.avif", 135, 141, 8, True, True, True, "b5234514b1da67c2534c5eafe6e24fb69573c9ee76214f76e8cc4fd43bdeaf4c"),
+        ("mono-deblock-multitile.avif", 129, 131, 8, True, True, True, "d3e76a645b308144547b1ebe2e560ecc7ee4aec797af8a9fe08747336ac30a6c"),
+        ("mono-cdef.avif", 135, 141, 8, True, True, True, "5230371017bdc96c2aa50999b567d1811b81da5fcb53d49b42e410d2ac13a278"),
+        ("mono-deblock-cdef.avif", 135, 141, 8, True, True, True, "2ec17693092488c4cd6131b3a6a8521b27e0c6ec65f78efe9bbef9066327b348"),
+        ("color420-filtered-multitile.avif", 129, 131, 8, False, True, True, "d43987880f4c599dc11070bfd7aefdd8a3abed09689c57ac2a1d6adf1edd1dff"),
+        ("color422-filtered.avif", 71, 67, 8, False, True, False, "f623687bf6a21620b2c9c9b84fbc2b33767a6a025bb1ce4b4502e1b7b1705b32"),
+        ("color420-10-filtered.avif", 131, 137, 10, False, True, True, "795ca2c21e930906a9d2356fe7350904257d24096ea0f57c2a1cf227a4ade918"),
+        ("color444-12-filtered.avif", 81, 69, 12, False, False, False, "120467c5704b6dd5dcf6906bba0a46d7577b7fd4923e24cb5331fae04f690ee8"),
+        ("color420-filtered-cdef2.avif", 385, 257, 8, False, True, True, "57aa3a1cc72f6fe68988366a22f18f81d1aa3e6a60cfd7e22bc49859523096a7"),
+    )
+    for entry in cases:
+        assert_lossy_image(command, *entry)
+
+    coded = (fixtures / "color420-filtered-cdef2.avif").read_bytes()
+    _, width, height, _, payload = ok(request(command, "image", coded, len(coded)), "Coded")
+    complete, count, _ = request(command, "picture", binary(payload))["values"][0]["values"]
+    assert (width, height, count) == (385, 257, 4)
+    assert complete["values"][2]["values"][1] == 2
 
 
 def intra_prediction_tests(command):
@@ -1895,6 +1923,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         lossless_image_tests(command)
         lossless_color_tests(command)
         lossy_image_tests(command)
+        filtered_image_tests(command)
         intra_prediction_tests(command)
         cfl_tests(command)
         jxl_tests(command)

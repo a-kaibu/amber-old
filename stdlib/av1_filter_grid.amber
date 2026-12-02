@@ -1,0 +1,202 @@
+module av1_filter_grid layer stdlib;
+
+// Each luma cell stores the transform width and height in units of four
+// samples. Bit five of the width marks skipped residuals. Chroma uses the
+// same transform grid for both planes. Each 64x64 region has one CDEF index.
+enum Tile { Grid(Int, Int, Int, Int, String, String, String), Off, Invalid }
+enum Cells { Data(String, String, String), Empty, Invalid }
+enum Bands { Rows(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band), Invalid }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+  ensures result == (if (a < b) { a } else { b });
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn repeat(count: Int, value: String) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { value }
+    else { repeat(count / 2, value) + repeat(count - count / 2, value) } };
+}
+
+private fn fill(cols: Int, rows: Int, value: String) -> String effects {}
+  decreases 268435457;
+{
+  let count = product(cols, rows);
+  return if (count < 1 || count > 268435456) { "" } else { repeat(count, value) };
+}
+
+fn open(cols: Int, rows: Int, cw: Int, ch: Int) -> Tile effects {}
+  decreases 268435458;
+{
+  return if (cols < 1 || rows < 1 || cols > 16384 || rows > 16384 || cw < 0 || ch < 0 || cw > cols || ch > rows) { Tile.Invalid }
+  else { Tile.Grid(cols, rows, cw, ch, fill(cols, rows, "\x00\x00"), fill(cw, ch, "\x00\x00"),
+      fill((cols + 15) / 16, (rows + 15) / 16, "\xff\x00")) };
+}
+
+private fn row(data: String, stride: Int, x: Int, y: Int, value: String) -> String effects {}
+  decreases 1;
+{
+  let first = 2 * (product(y, stride) + x);
+  let end = first + text.length(value);
+  return if (first < 0 || end > text.length(data)) { "" }
+  else { text.slice(data, 0, first) + value + text.slice(data, end, text.length(data)) };
+}
+
+private fn rows(data: String, stride: Int, x: Int, y: Int, value: String, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0 || text.length(data) == 0) { data }
+  else { rows(row(data, stride, x, y, value), stride, x, y + 1, value, count - 1) };
+}
+
+private fn rect(data: String, cols: Int, lines: Int, x: Int, y: Int, w: Int, h: Int, value: String) -> String effects {}
+  decreases 34;
+{
+  let wide = minimum(w, cols - x);
+  let high = minimum(h, lines - y);
+  return if (x < 0 || y < 0 || wide < 1 || high < 1 || wide > 32 || high > 32) { "" }
+  else { rows(data, cols, x, y, repeat(wide, value), high) };
+}
+
+fn cdef_bits(tile: Tile, x: Int, y: Int, bits: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (bits < 0) { -1 }
+  else { match (tile) {
+      Off => -1,
+      Invalid => -1,
+      Grid(cols, lines, cw, ch, luma, chroma, cdef) => read_index(cdef, 2 * (product(y / 16, (cols + 15) / 16) + x / 16), bits),
+  } };
+}
+
+private fn read_index(data: String, index: Int, bits: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (index < 0 || index >= text.length(data) || text.byte(data, index) != 255) { -1 } else { bits };
+}
+
+fn cdef_index(tile: Tile, x: Int, y: Int, w: Int, h: Int, code: Int) -> Tile effects {}
+  decreases 35;
+{
+  return if (code < 0) { tile }
+  else { match (tile) {
+      Off => Tile.Invalid,
+      Invalid => Tile.Invalid,
+      Grid(cols, lines, cw, ch, luma, chroma, cdef) => Tile.Grid(cols, lines, cw, ch, luma, chroma,
+        rect(cdef, (cols + 15) / 16, (lines + 15) / 16, x / 16, y / 16, (w + 15) / 16, (h + 15) / 16,
+          bytes.from_byte(code % 256) + "\x00")),
+  } };
+}
+
+private fn uv_grid(data: String, cols: Int, lines: Int, uv: av1_chroma_layout.Block, size: av1_transform.Size) -> String effects {}
+  decreases 35;
+{
+  return match (uv) {
+    None => data,
+    Invalid => "",
+    Region(x, y, w, h) => match (size) {
+      Invalid => "",
+      Dimensions(id, tw, th) => rect(data, cols, lines, x, y, w, h, bytes.from_byte(tw % 256) + bytes.from_byte(th % 256)),
+    },
+  };
+}
+
+fn transforms(tile: Tile, x: Int, y: Int, w: Int, h: Int, tw: Int, th: Int, skip: Bool, uv: av1_chroma_layout.Block,
+  subx: Bool, suby: Bool) -> Tile effects {}
+  decreases 36;
+{
+  return match (tile) {
+    Off => Tile.Off,
+    Invalid => Tile.Invalid,
+    Grid(cols, lines, cw, ch, sy, suv, cdef) => Tile.Grid(cols, lines, cw, ch,
+      rect(sy, cols, lines, x, y, w, h, bytes.from_byte((tw + (if (skip) { 32 } else { 0 })) % 256) + bytes.from_byte(th % 256)),
+      uv_grid(suv, cw, ch, uv, av1_transform.chroma_size(av1_transform.block(w, h), subx, suby, false)), cdef),
+  };
+}
+
+fn cells(tile: Tile) -> Cells effects {}
+  decreases 0;
+{
+  return match (tile) {
+    Invalid => Cells.Invalid,
+    Off => Cells.Empty,
+    Grid(cols, lines, cw, ch, sy, uv, cdef) => Cells.Data(sy, uv, cdef),
+  };
+}
+
+fn empty() -> Bands effects {}
+  decreases 0;
+{
+  return Bands.Rows(av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty);
+}
+
+fn append(band: Bands, cells: Cells, w: Int, h: Int, cw: Int, ch: Int, mono: Bool) -> Bands effects {}
+  decreases 65539;
+{
+  return match (band) {
+    Invalid => Bands.Invalid,
+    Rows(y, uv, cdef) => match (cells) {
+      Invalid => Bands.Invalid,
+      Empty => band,
+      Data(tx, utc, index) => Bands.Rows(av1_tile_raster.append(y, tx, w / 4, h / 4),
+        if (mono) { uv } else { av1_tile_raster.append(uv, utc, cw / 4, ch / 4) },
+        av1_tile_raster.append(cdef, index, (w + 63) / 64, (h + 63) / 64)),
+    },
+  };
+}
+
+private fn count_ok(band: av1_tile_raster.Band, expected: Int) -> Bool effects {}
+  decreases 0;
+{
+  return match (band) {
+    Invalid => false,
+    Empty => expected == 0,
+    Pixels(width, height, data) => width == expected,
+  };
+}
+
+private fn packed(band: av1_tile_raster.Band) -> String effects {}
+  decreases 0;
+{
+  return match (band) {
+    Invalid => "",
+    Empty => "",
+    Pixels(width, height, data) => data,
+  };
+}
+
+fn close(band: Bands, w: Int, cw: Int, mono: Bool, active: Bool) -> Cells effects {}
+  decreases 1;
+{
+  return match (band) {
+    Invalid => Cells.Invalid,
+    Rows(y, uv, cdef) => if (!active) { Cells.Empty }
+    else { if (!count_ok(y, w / 4) || !count_ok(uv, if (mono) { 0 } else { cw / 4 }) || !count_ok(cdef, (w + 63) / 64)) { Cells.Invalid }
+      else { Cells.Data(packed(y), packed(uv), packed(cdef)) } },
+  };
+}
+
+fn join(left: Cells, right: Cells) -> Cells effects {}
+  decreases 0;
+{
+  return match (right) {
+    Invalid => Cells.Invalid,
+    Empty => left,
+    Data(ry, ru, rc) => match (left) {
+      Invalid => Cells.Invalid,
+      Empty => right,
+      Data(ly, lu, lc) => Cells.Data(ly + ry, lu + ru, lc + rc),
+    },
+  };
+}

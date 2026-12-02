@@ -1,0 +1,269 @@
+module av1_cdef_plane layer stdlib;
+
+enum Planes { Pixels(String, String, String), Invalid }
+enum Format { Raster(Int, Int, Int, Bool, Bool, Bool) }
+enum Source { Frame(Planes, Format, String, String, Int, Int, String) }
+enum Block { Filter(Int, Int, Int, Int, Int, Int, Int) }
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn scaled(size: Int, half: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (half) { size / 2 } else { size };
+}
+
+private fn cell(data: String, w: Int, h: Int, x: Int, y: Int) -> String effects {}
+  decreases 1;
+{
+  let first = 2 * (mult(y, w) + x);
+  return if (x < 0 || y < 0 || x >= w || y >= h || first < 0 || first + 2 > text.length(data)) { "\xff\xff" }
+  else { text.slice(data, first, first + 2) };
+}
+
+private fn window(data: String, w: Int, h: Int, x: Int, y: Int, wide: Int, index: Int, remaining: Int, pixels: String) -> String effects {}
+  decreases remaining + 1;
+  requires remaining >= 0 && wide >= 1;
+{
+  return if (remaining == 0) { pixels }
+  else { window(data, w, h, x, y, wide, index + 1, remaining - 1, pixels + cell(data, w, h, x + index % wide, y + index / wide)) };
+}
+
+private fn mark(data: String, offset: Int) -> Bool effects {}
+  decreases 0;
+{
+  return offset >= 0 && offset < text.length(data) && text.byte(data, offset) / 32 != 0;
+}
+
+private fn skipped(skips: String, stride: Int, x: Int, y: Int) -> Bool effects {}
+  decreases 1;
+{
+  let start = 2 * (mult(y / 4, stride) + x / 4);
+  return mark(skips, start) && mark(skips, start + 2) && mark(skips, start + 2 * stride) && mark(skips, start + 2 * stride + 2);
+}
+
+private fn logarithm(value: Int, remaining: Int) -> Int effects {}
+  decreases remaining;
+  requires remaining >= 0;
+{
+  return if (remaining == 0 || value < 2) { 0 } else { 1 + logarithm(value / 2, remaining - 1) };
+}
+
+private fn adjusted(primary: Int, variance: Int) -> Int effects {}
+  decreases 13;
+{
+  return if (variance <= 0) { 0 } else { (mult(primary, 4 + logarithm(variance / 64, 12)) + 8) / 16 };
+}
+
+private fn proj(direction: Int, sx: Bool, sy: Bool) -> Int effects {}
+  decreases 0;
+{
+  let table = "\x00\x01\x02\x03\x04\x05\x06\x07\x01\x02\x02\x02\x03\x04\x06\x00\x07\x00\x02\x04\x05\x06\x06\x06\x00\x01\x02\x03\x04\x05\x06\x07";
+  return if (direction < 0 || direction > 7) { 0 }
+  else { text.byte(table, (if (sx) { 16 } else { 0 }) + (if (sy) { 8 } else { 0 }) + direction) };
+}
+
+private fn sample_word(response: av1_cdef_filter.Sample) -> String effects {}
+  decreases 1;
+{
+  return match (response) {
+    Invalid => "",
+    Filtered(value) => av1_intra_edges.word(value),
+  };
+}
+
+private fn filter_pixel(data: String, w: Int, h: Int, x: Int, y: Int, config: Block) -> String effects {}
+  decreases 272;
+{
+  return match (config) {
+    Filter(left, top, dir, primary, secondary, damping, depth) =>
+    sample_word(av1_cdef_filter.pixel(window(data, w, h, x - 2, y - 2, 5, 0, 25, ""),
+        dir, primary, secondary, damping, depth)),
+  };
+}
+
+private fn pixels(data: String, w: Int, h: Int, config: Block, wide: Int, index: Int, remaining: Int, packed: String) -> String effects {}
+  decreases remaining + 272;
+  requires remaining >= 0 && wide >= 1;
+{
+  return if (remaining == 0) { packed }
+  else { match (config) {
+      Filter(x, y, dir, primary, secondary, damping, depth) =>
+      pixels(data, w, h, config, wide, index + 1, remaining - 1,
+        packed + filter_pixel(data, w, h, x + index % wide, y + index / wide, config)),
+  } };
+}
+
+private fn plane_block(data: String, w: Int, h: Int, config: Block, wide: Int, high: Int) -> String effects {}
+  decreases 337;
+{
+  let count = mult(wide, high);
+  return if (wide < 1 || high < 1 || count < 1 || count > 64) { "" }
+  else { match (config) {
+      Filter(x, y, dir, primary, secondary, damping, depth) => if (primary == 0 && secondary == 0) { window(data, w, h, x, y, wide, 0, count, "") }
+      else { pixels(data, w, h, config, wide, 0, count, "") },
+  } };
+}
+
+private fn chroma_block(data: String, format: Format, x: Int, y: Int, dir: Int, pri: Int, sec: Int, damping: Int) -> String effects {}
+  decreases 338;
+{
+  return match (format) {
+    Raster(w, h, depth, mono, sx, sy) => if (mono) { "" }
+    else { plane_block(data, scaled(w, sx), scaled(h, sy), Block.Filter(scaled(x, sx), scaled(y, sy),
+          if (pri == 0) { 0 } else { proj(dir, sx, sy) }, pri, sec, damping - 1, depth), scaled(8, sx), scaled(8, sy)) },
+  };
+}
+
+private fn reconstruct(source: Planes, format: Format, x: Int, y: Int, ypri: Int, ysec: Int, up: Int, us: Int, damping: Int,
+  direction: av1_cdef_filter.Direction) -> Planes effects {}
+  decreases 339;
+{
+  return match (direction) {
+    Invalid => Planes.Invalid,
+    Found(dir, variance) => match (source) {
+      Invalid => Planes.Invalid,
+      Pixels(py, pu, pv) => match (format) {
+        Raster(w, h, depth, mono, sx, sy) => Planes.Pixels(
+          plane_block(py, w, h, Block.Filter(x, y, if (ypri == 0) { 0 } else { dir }, adjusted(ypri, variance), ysec, damping, depth), 8, 8),
+          chroma_block(pu, format, x, y, dir, up, us, damping),
+          chroma_block(pv, format, x, y, dir, up, us, damping)),
+      },
+    },
+  };
+}
+
+private fn copy(source: Planes, format: Format, x: Int, y: Int) -> Planes effects {}
+  decreases 340;
+{
+  return reconstruct(source, format, x, y, 0, 0, 0, 0, 0, av1_cdef_filter.Direction.Found(0, 0));
+}
+
+private fn apply(source: Planes, format: Format, luma: String, x: Int, y: Int, entries: String, index: Int, damping: Int) -> Planes effects {}
+  decreases 342;
+{
+  let start = 4 * index;
+  return if (start < 0 || start + 4 > text.length(entries)) { Planes.Invalid }
+  else { match (format) {
+      Raster(w, h, depth, mono, sx, sy) => patch(source, format, luma, x, y, w, h, depth, entries, start, damping),
+  } };
+}
+
+private fn patch(source: Planes, format: Format, luma: String, x: Int, y: Int, w: Int, h: Int, depth: Int, entries: String, start: Int,
+  damping: Int) -> Planes effects {}
+  decreases 341;
+  requires start >= 0 && start + 4 <= text.length(entries);
+{
+  let scale = if (depth == 8) { 1 } else { if (depth == 10) { 4 } else { 16 } };
+  let pri = text.byte(entries, start);
+  let sec = text.byte(entries, start + 1);
+  let uvp = text.byte(entries, start + 2);
+  let uvs = text.byte(entries, start + 3);
+  return if (pri == 0 && sec == 0 && uvp == 0 && uvs == 0) { copy(source, format, x, y) }
+  else { reconstruct(source, format, x, y, mult(pri, scale), mult(sec, scale), mult(uvp, scale), mult(uvs, scale), damping + depth - 8,
+      av1_cdef_filter.direction(window(luma, w, h, x, y, 8, 0, 64, ""), depth)) };
+}
+
+private fn block(source: Source, x: Int, y: Int) -> Planes effects {}
+  decreases 344;
+{
+  return match (source) {
+    Frame(planes, format, maps, indices, damping, across, entries) => match (format) {
+      Raster(w, h, depth, mono, sx, sy) => select(planes, format, maps, indices, damping,
+        2 * (mult(y / 64, across) + x / 64), entries, x, y, w),
+    },
+  };
+}
+
+private fn select(planes: Planes, format: Format, maps: String, indices: String, damping: Int, where: Int, entries: String,
+  x: Int, y: Int, w: Int) -> Planes effects {}
+  decreases 343;
+{
+  return if (where < 0 || where >= text.length(indices)) { Planes.Invalid }
+  else { if (text.byte(indices, where) == 255 || skipped(maps, w / 4, x, y)) { copy(planes, format, x, y) }
+    else { match (planes) {
+        Invalid => Planes.Invalid,
+        Pixels(luma, u, v) => apply(planes, format, luma, x, y, entries, text.byte(indices, where), damping),
+  } } };
+}
+
+private fn join_plane(a: String, b: String, left: Int, right: Int, height: Int) -> String effects {}
+  decreases 65539;
+{
+  return match (av1_tile_raster.append(av1_tile_raster.Band.Pixels(left, height, a), b, right, height)) {
+    Invalid => "",
+    Empty => "",
+    Pixels(w, h, data) => data,
+  };
+}
+
+private fn across(left: Planes, right: Planes, a: Int, b: Int, subx: Bool, suby: Bool, mono: Bool) -> Planes effects {}
+  decreases 65540;
+{
+  return match (left) {
+    Invalid => Planes.Invalid,
+    Pixels(ay, au, av) => match (right) {
+      Invalid => Planes.Invalid,
+      Pixels(by, bu, bv) => Planes.Pixels(join_plane(ay, by, a, b, 8),
+        if (mono) { "" } else { join_plane(au, bu, scaled(a, subx), scaled(b, subx), scaled(8, suby)) },
+        if (mono) { "" } else { join_plane(av, bv, scaled(a, subx), scaled(b, subx), scaled(8, suby)) }),
+    },
+  };
+}
+
+private fn row(source: Source, x: Int, y: Int, count: Int, sx: Bool, sy: Bool, mono: Bool) -> Planes effects {}
+  decreases count + 65540;
+  requires count >= 1;
+{
+  let left = count / 2;
+  return if (count == 1) { block(source, x, y) }
+  else { across(row(source, x, y, left, sx, sy, mono), row(source, x + 8 * left, y, count - left, sx, sy, mono),
+      8 * left, 8 * (count - left), sx, sy, mono) };
+}
+
+private fn below(top: Planes, bottom: Planes) -> Planes effects {}
+  decreases 0;
+{
+  return match (top) {
+    Invalid => Planes.Invalid,
+    Pixels(y, u, v) => match (bottom) {
+      Invalid => Planes.Invalid,
+      Pixels(by, bu, bv) => Planes.Pixels(y + by, u + bu, v + bv),
+    },
+  };
+}
+
+private fn rows(source: Source, y: Int, count: Int, columns: Int, sx: Bool, sy: Bool, mono: Bool) -> Planes effects {}
+  decreases count + columns + 65541;
+  requires count >= 1 && columns >= 1;
+{
+  let top = count / 2;
+  return if (count == 1) { row(source, 0, y, columns, sx, sy, mono) }
+  else { below(rows(source, y, top, columns, sx, sy, mono), rows(source, y + 8 * top, count - top, columns, sx, sy, mono)) };
+}
+
+fn filter(data: Planes, format: Format, maps: String, indices: String, cdef: av1_filters.Cdef) -> Planes effects {}
+  decreases 81927;
+{
+  return match (format) {
+    Raster(w, h, depth, mono, sx, sy) => match (cdef) {
+      Strengths(damping, bits, entries) => if (w < 8 || h < 8 || w > 65536 || h > 65536 || w % 8 != 0 || h % 8 != 0) { Planes.Invalid }
+      else { run(data, format, maps, indices, w, h, damping, entries, mono, sx, sy) },
+    },
+  };
+}
+
+private fn run(data: Planes, format: Format, maps: String, indices: String, w: Int, h: Int, damping: Int, entries: String,
+  mono: Bool, sx: Bool, sy: Bool) -> Planes effects {}
+  decreases 81926;
+  requires w >= 8 && h >= 8 && w <= 65536 && h <= 65536;
+{
+  let across = (w + 63) / 64;
+  let down = (h + 63) / 64;
+  return if (text.length(maps) != 2 * mult(w / 4, h / 4) || text.length(indices) != 2 * mult(across, down)) { Planes.Invalid }
+  else { rows(Source.Frame(data, format, maps, indices, damping, across, entries), 0, h / 8, w / 8, sx, sy, mono) };
+}

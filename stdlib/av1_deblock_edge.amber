@@ -1,0 +1,146 @@
+module av1_deblock_edge layer stdlib;
+
+enum Edge { Samples(String), Invalid }
+
+private fn clip(lo: Int, hi: Int, value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < lo) { lo } else { if (value > hi) { hi } else { value } };
+}
+
+private fn floor_shift(value: Int, divisor: Int) -> Int effects {}
+  decreases 0;
+  requires divisor > 0;
+{
+  return if (value < 0) { -((-value + divisor - 1) / divisor) } else { value / divisor };
+}
+
+private fn scale(depth: Int) -> Int effects {}
+  decreases 0;
+  ensures result >= 1;
+{
+  return if (depth == 8) { 1 } else { if (depth == 10) { 4 } else { 16 } };
+}
+
+// Index -1 is p0 and index 0 is q0. The stored band spans p6 through q6.
+private fn sample(data: String, index: Int) -> Int effects {}
+  decreases 0;
+{
+  let start = 2 * (index + 7);
+  return if (start < 0 || start + 2 > text.length(data)) { 0 }
+  else { text.byte(data, start) + 256 * text.byte(data, start + 1) };
+}
+
+private fn valid(data: String, index: Int, max: Int, remaining: Int) -> Bool effects {}
+  decreases remaining;
+  requires remaining >= 0;
+{
+  return remaining == 0 || (sample(data, index) <= max && valid(data, index + 1, max, remaining - 1));
+}
+
+private fn delta(data: String, i: Int, j: Int) -> Int effects {}
+  decreases 1;
+{
+  let value = sample(data, i) - sample(data, j);
+  return if (value < 0) { -value } else { value };
+}
+
+private fn tight(data: String, limit: Int, blimit: Int) -> Bool effects {}
+  decreases 2;
+{
+  return delta(data, -2, -1) <= limit && delta(data, 1, 0) <= limit
+  && 2 * delta(data, -1, 0) + delta(data, -2, 1) / 2 <= blimit;
+}
+
+private fn near(data: String, narrow: Int, limit: Int) -> Bool effects {}
+  decreases 3;
+{
+  return (narrow < 6 || (delta(data, -3, -2) <= limit && delta(data, 2, 1) <= limit))
+  && (narrow < 8 || (delta(data, -4, -3) <= limit && delta(data, 3, 2) <= limit));
+}
+
+private fn flat(data: String, radius: Int, threshold: Int) -> Bool effects {}
+  decreases radius + 2;
+  requires radius >= 0;
+{
+  return radius == 0 || (delta(data, -1 - radius, -1) <= threshold && delta(data, radius, 0) <= threshold
+    && flat(data, radius - 1, threshold));
+}
+
+private fn narrow_values(data: String, p1: Int, p0: Int, q0: Int, q1: Int, mid: Int, hev: Bool) -> String effects {}
+  decreases 2;
+  requires mid >= 1 && text.length(data) == 28;
+{
+  let initial = if (hev) { clip(-mid, mid - 1, p1 - q1) } else { 0 };
+  let change = clip(-mid, mid - 1, initial + 3 * (q0 - p0));
+  let a = floor_shift(clip(-mid, mid - 1, change + 4), 8);
+  let b = floor_shift(clip(-mid, mid - 1, change + 3), 8);
+  let outer = if (hev) { 0 } else { floor_shift(a + 1, 2) };
+  return text.slice(data, 0, 10)
+  + av1_intra_edges.word(clip(0, 2 * mid - 1, p1 + outer))
+  + av1_intra_edges.word(clip(0, 2 * mid - 1, p0 + b))
+  + av1_intra_edges.word(clip(0, 2 * mid - 1, q0 - a))
+  + av1_intra_edges.word(clip(0, 2 * mid - 1, q1 - outer))
+  + text.slice(data, 18, 28);
+}
+
+private fn narrow(data: String, mid: Int, threshold: Int) -> Edge effects {}
+  decreases 3;
+  requires mid >= 1 && text.length(data) == 28;
+{
+  return Edge.Samples(narrow_values(data, sample(data, -2), sample(data, -1), sample(data, 0), sample(data, 1), mid,
+      delta(data, -2, -1) > threshold || delta(data, 1, 0) > threshold));
+}
+
+private fn weighted(data: String, pos: Int, radius: Int, strength: Int, offset: Int, remaining: Int, total: Int) -> Int effects {}
+  decreases remaining;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { total }
+  else { weighted(data, pos, radius, strength, offset + 1, remaining - 1, total
+      + (if (offset >= -strength && offset <= strength) { 2 } else { 1 })
+      * sample(data, clip(-radius - 1, radius, pos + offset))) };
+}
+
+private fn wide_values(data: String, pos: Int, radius: Int, strength: Int, denominator: Int, remaining: Int, packed: String) -> String effects {}
+  decreases remaining + 14;
+  requires radius >= 1 && radius <= 6 && remaining >= 0 && denominator >= 2;
+{
+  return if (remaining == 0) { packed }
+  else { wide_values(data, pos + 1, radius, strength, denominator, remaining - 1, packed
+      + av1_intra_edges.word((weighted(data, pos, radius, strength, -radius, 2 * radius + 1, 0) + denominator / 2) / denominator)) };
+}
+
+private fn wide(data: String, radius: Int, strength: Int, denominator: Int) -> Edge effects {}
+  decreases 27;
+  requires radius >= 1 && radius <= 6 && denominator >= 2 && text.length(data) == 28;
+{
+  return Edge.Samples(text.slice(data, 0, 2 * (7 - radius))
+    + wide_values(data, -radius, radius, strength, denominator, 2 * radius, "")
+    + text.slice(data, 2 * (7 + radius), 28));
+}
+
+private fn apply(data: String, size: Int, taps: Int, level: Int, sharpness: Int, step: Int) -> Edge effects {}
+  decreases 28;
+  requires text.length(data) == 28 && step >= 1;
+{
+  let inner = if (sharpness == 0) { clip(1, 63, level) }
+  else { clip(1, 9 - sharpness, level / (if (sharpness > 4) { 4 } else { 2 })) };
+  let outer = 2 * (level + 2) + inner;
+  return if (!tight(data, step * inner, step * outer) || !near(data, taps, step * inner)) { Edge.Samples(data) }
+  else { if (size == 4 || !flat(data, if (taps == 6) { 2 } else { 3 }, step)) {
+      narrow(data, 128 * step, step * (level / 16))
+    } else { if (size == 16 && flat(data, 6, step)) { wide(data, 6, 1, 16) }
+      else { if (taps == 6) { wide(data, 2, 1, 8) } else { wide(data, 3, 0, 8) } } } };
+}
+
+fn filter(data: String, plane: Int, size: Int, level: Int, sharpness: Int, depth: Int) -> Edge effects {}
+  decreases 32;
+{
+  let step = scale(depth);
+  return if (text.length(data) != 28 || plane < 0 || plane > 2 || (size != 4 && size != 8 && size != 16)
+    || (size == 16 && plane > 0) || level < 0 || level > 63 || sharpness < 0 || sharpness > 7
+    || (depth != 8 && depth != 10 && depth != 12) || !valid(data, -7, 256 * step - 1, 14)) { Edge.Invalid }
+  else { if (level == 0) { Edge.Samples(data) }
+    else { apply(data, size, if (size == 4) { 4 } else { if (plane > 0) { 6 } else { size } }, level, sharpness, step) } };
+}

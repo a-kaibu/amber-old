@@ -1,0 +1,162 @@
+module av1_frame_filters layer stdlib;
+
+enum Plan { Active(av1_filters.Deblock, av1_filters.Cdef), Off }
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn chroma(value: Int, subsampled: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (subsampled) { (value + 1) / 2 } else { value };
+}
+
+private fn uses_cdef(cdef: av1_filters.Cdef) -> Bool effects {}
+  decreases 0;
+{
+  return match (cdef) { Strengths(damping, bits, entries) => bits != 0 || entries != "\x00\x00\x00\x00", };
+}
+
+fn plan(deblock: av1_filters.Deblock, cdef: av1_filters.Cdef) -> Plan effects {}
+  decreases 1;
+{
+  return match (deblock) {
+    Levels(yv, yh, u, v, sharp, enabled, delta) => if (yv != 0 || yh != 0 || u != 0 || v != 0 || uses_cdef(cdef)) {
+      Plan.Active(deblock, cdef)
+    } else { Plan.Off },
+  };
+}
+
+fn active(operation: Plan) -> Bool effects {}
+  decreases 0;
+{
+  return match (operation) { Off => false, Active(deblock, cdef) => true, };
+}
+
+fn padded(operation: Plan, length: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (active(operation)) { 8 * ((length + 7) / 8) } else { length };
+}
+
+fn cdef_bits(operation: Plan) -> Int effects {}
+  decreases 1;
+{
+  return match (operation) {
+    Off => -1,
+    Active(deblock, cdef) => match (cdef) {
+      Strengths(damping, bits, strengths) => if (uses_cdef(cdef)) { bits } else { -1 },
+    },
+  };
+}
+
+private fn intra_level(base: Int, use_delta: Bool, deltas: String) -> Int effects {}
+  decreases 0;
+{
+  let raw = if (!use_delta || text.length(deltas) < 1) { 0 } else { text.byte(deltas, 0) };
+  let delta = if (raw >= 128) { raw - 256 } else { raw };
+  let level = base + (if (base >= 32) { 2 * delta } else { delta });
+  return if (level < 0) { 0 } else { if (level > 63) { 63 } else { level } };
+}
+
+private fn deblock_chroma(data: String, map: String, w: Int, h: Int, visible_w: Int, visible_h: Int, plane: Int, depth: Int,
+  raw: Int, sharp: Int, enabled: Bool, deltas: String) -> av1_deblock_plane.Plane effects {}
+  decreases 268435501;
+{
+  let level = intra_level(raw, enabled, deltas);
+  return if (raw == 0) { av1_deblock_plane.Plane.Pixels(data) }
+  else { av1_deblock_plane.filter(data, map, w, h, visible_w, visible_h, plane, level, level, sharp, depth) };
+}
+
+private fn collect(y: av1_deblock_plane.Plane, u: av1_deblock_plane.Plane, v: av1_deblock_plane.Plane) -> av1_cdef_plane.Planes effects {}
+  decreases 0;
+{
+  return match (y) {
+    Invalid => av1_cdef_plane.Planes.Invalid,
+    Pixels(py) => match (u) {
+      Invalid => av1_cdef_plane.Planes.Invalid,
+      Pixels(pu) => match (v) {
+        Invalid => av1_cdef_plane.Planes.Invalid,
+        Pixels(pv) => av1_cdef_plane.Planes.Pixels(py, pu, pv),
+      },
+    },
+  };
+}
+
+private fn deblock(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, visible_w: Int, visible_h: Int,
+  ymap: String, uvmap: String, settings: av1_filters.Deblock) -> av1_cdef_plane.Planes effects {}
+  decreases 268435502;
+{
+  return match (settings) {
+    Levels(yv, yh, ul, vl, sharp, enabled, deltas) => if (yv == 0 && yh == 0 && ul == 0 && vl == 0) { planes }
+    else { match (planes) {
+        Invalid => av1_cdef_plane.Planes.Invalid,
+        Pixels(y, u, v) => match (format) {
+          Raster(w, h, depth, mono, sx, sy) => collect(
+            av1_deblock_plane.filter(y, ymap, w, h, visible_w, visible_h, 0, intra_level(yv, enabled, deltas),
+              intra_level(yh, enabled, deltas), sharp, depth),
+            if (mono) { av1_deblock_plane.Plane.Pixels("") } else { deblock_chroma(u, uvmap, chroma(w, sx), chroma(h, sy),
+                chroma(visible_w, sx), chroma(visible_h, sy), 1, depth, ul, sharp, enabled, deltas) },
+            if (mono) { av1_deblock_plane.Plane.Pixels("") } else { deblock_chroma(v, uvmap, chroma(w, sx), chroma(h, sy),
+                chroma(visible_w, sx), chroma(visible_h, sy), 2, depth, vl, sharp, enabled, deltas) }),
+        },
+    } },
+  };
+}
+
+private fn cdef(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, ymap: String, indices: String,
+  settings: av1_filters.Cdef) -> av1_cdef_plane.Planes effects {}
+  decreases 81928;
+{
+  return if (uses_cdef(settings)) { av1_cdef_plane.filter(planes, format, ymap, indices, settings) } else { planes };
+}
+
+private fn rows(data: String, stride: Int, width: Int, first: Int, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0) { "" }
+  else { if (count == 1) {
+      if (first < 0 || width < 1 || first + width > text.length(data)) { "" } else { text.slice(data, first, first + width) }
+    } else { rows(data, stride, width, first, count / 2)
+      + rows(data, stride, width, first + mult(stride, count / 2), count - count / 2) } };
+}
+
+private fn crop(data: String, w: Int, h: Int, visible_w: Int, visible_h: Int) -> av1_deblock_plane.Plane effects {}
+  decreases 65539;
+{
+  return if (visible_w < 1 || visible_h < 1 || visible_w > w || visible_h > h || visible_h > 65536
+    || text.length(data) != 2 * mult(w, h)) { av1_deblock_plane.Plane.Invalid }
+  else { if (visible_w == w && visible_h == h) { av1_deblock_plane.Plane.Pixels(data) }
+    else { av1_deblock_plane.Plane.Pixels(rows(data, 2 * w, 2 * visible_w, 0, visible_h)) } };
+}
+
+private fn finish(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int) -> av1_cdef_plane.Planes effects {}
+  decreases 65540;
+{
+  return match (planes) {
+    Invalid => av1_cdef_plane.Planes.Invalid,
+    Pixels(y, u, v) => match (format) {
+      Raster(pw, ph, depth, mono, sx, sy) => collect(crop(y, pw, ph, w, h),
+        if (mono) { av1_deblock_plane.Plane.Pixels("") } else { crop(u, chroma(pw, sx), chroma(ph, sy), chroma(w, sx), chroma(h, sy)) },
+        if (mono) { av1_deblock_plane.Plane.Pixels("") } else { crop(v, chroma(pw, sx), chroma(ph, sy), chroma(w, sx), chroma(h, sy)) }),
+    },
+  };
+}
+
+fn filter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+  operation: Plan) -> av1_cdef_plane.Planes effects {}
+  decreases 268435504;
+{
+  return match (operation) {
+    Off => planes,
+    Active(loop, directional) => match (grid) {
+      Invalid => av1_cdef_plane.Planes.Invalid,
+      Empty => av1_cdef_plane.Planes.Invalid,
+      Data(ymap, uvmap, indices) => finish(cdef(deblock(planes, format, w, h, ymap, uvmap, loop), format, ymap, indices, directional), format, w, h),
+    },
+  };
+}

@@ -494,7 +494,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `webp_vp8` を指定すると、`webp_vp8.keyframe(data)` は非可逆 WebP の静止画から `Image.Coded(offset, size, header)` を返します。透明度付き静止画も VP8 ヘッダーを取得でき、拡張キャンバスの寸法を照合します。ヘッダー内の位置は VP8 ペイロードの先頭を基準にします。取り出したペイロードから `vp8_pixels.decode` で YUV を取得できます。RGBA と透明度を含む静止画の復号には `webp.decode` を使います。[WebP RIFF コンテナ仕様](https://developers.google.com/speed/webp/docs/riff_container)
 
-`stdlib` に `avif` を指定すると、`avif.primary(data, byte_limit)` は静止画の主画像項目を読み、`Image.Coded(item_id, width, height, configuration, bytes)` を返します。`configuration` は `av1C` のペイロードで、`bytes` は `mdat` または `idat` 内の区間を項目の順に連結した AV1 データです。`width` と `height` は `ispe` の寸法です。上限は連結した AV1 データのバイト数に適用します。対象はファイル内に AV1 ビットストリームを持つ単一の主画像です。画素への復号、表示変換、補助画像の合成、グリッド画像、画像シーケンスは今後の対応です。 [AVIF 仕様](https://aomediacodec.github.io/av1-avif/)
+`stdlib` に `avif` を指定すると、`avif.primary(data, byte_limit)` は静止画の主画像項目を読み、`Image.Coded(item_id, width, height, configuration, bytes)` を返します。`configuration` は `av1C` のペイロードで、`bytes` は `mdat` または `idat` 内の区間を項目の順に連結した AV1 データです。`width` と `height` は `ispe` の寸法です。上限は連結した AV1 データのバイト数に適用します。対象はファイル内に AV1 ビットストリームを持つ単一の主画像です。主画像を画素に復号するには `avif_pixels` を使います。表示変換、補助画像の合成、グリッド画像、画像シーケンスは今後の対応です。 [AVIF 仕様](https://aomediacodec.github.io/av1-avif/)
 
 `avif.sequence(data, byte_limit)` は同じ主画像から `Sequence.Coded(item_id, width, height, header)` を返します。シーケンスヘッダーと `av1C` のプロファイル・レベル・色形式を照合し、`ispe` の寸法がシーケンスの最大寸法を超えていれば拒否します。
 
@@ -540,7 +540,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 複数タイルのキーフレームを扱います。セグメンテーション、超解像、フィルムグレイン、パレット、イントラブロックコピーを含む入力や、非可逆画像は `Unsupported` を返します。`decode_lossless_mono` は従来どおりモノクロ画像を `Pixels(width, height, depth, samples)` で返します。AV1 の OBU 列は `av1_lossless.decode(data, pixel_limit)` または `av1_lossless_mono.decode(data, pixel_limit)` で直接扱えます。 [AVIF ファイル形式](https://aomediacodec.github.io/av1-avif/) [AV1 タイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)
 
-`avif_pixels.decode(data, pixel_limit)` は上記の可逆画像に加え、非可逆のキーフレームを同じ `Pixels` 形式で返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 と複数タイルに対応します。非可逆入力ではデブロッキング、CDEF、ループ復元、ブロック単位の量子化差分が無効な画像を扱います。AV1 の OBU 列には `av1_lossless.decode_picture(data, pixel_limit)` を使用します。
+`avif_pixels.decode(data, pixel_limit)` は上記の可逆画像に加え、非可逆のキーフレームを同じ `Pixels` 形式で返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 と複数タイルに対応します。非可逆入力ではタイルを結合した後にデブロッキングと CDEF を適用します。ループ復元やブロック単位の量子化差分を使う入力は `Unsupported` を返します。AV1 の OBU 列には `av1_lossless.decode_picture(data, pixel_limit)` を使用します。
 
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 
