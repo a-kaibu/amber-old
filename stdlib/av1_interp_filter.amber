@@ -1,0 +1,102 @@
+module av1_interp_filter layer stdlib;
+
+enum Frame { Fixed(Int), Switchable(Bool) }
+enum Block { Predicted(Int, Int, Int, Bool, Bool, Bool, Bool, Bool) }
+enum Neighbor { Missing, Inter(Int, Int, Int, Int) }
+enum ResultFilters { Filters(Int, Int, av1_entropy.Decoder, String), Invalid }
+
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x7c\xbf\x7f\xd0\x80\x00\x00\x00"
+  + "\x15\xc0\x7f\xcf\x80\x00\x00\x00"
+  + "\x01\xa6\x0b\x7a\x80\x00\x00\x00"
+  + "\x6e\x54\x7f\x60\x80\x00\x00\x00"
+  + "\x79\xe6\x7c\xd1\x80\x00\x00\x00"
+  + "\x12\xfe\x7d\x79\x80\x00\x00\x00"
+  + "\x03\x02\x04\x80\x80\x00\x00\x00"
+  + "\x51\x99\x64\x25\x80\x00\x00\x00"
+  + "\x7c\xa6\x7f\xd4\x80\x00\x00\x00"
+  + "\x10\x18\x7f\xc8\x80\x00\x00\x00"
+  + "\x01\x31\x08\xc7\x80\x00\x00\x00"
+  + "\x6b\x0b\x7f\x7c\x80\x00\x00\x00"
+  + "\x79\x2e\x7d\x09\x80\x00\x00\x00"
+  + "\x0b\x93\x7d\x5d\x80\x00\x00\x00"
+  + "\x02\x59\x03\xaf\x80\x00\x00\x00"
+  + "\x3a\x79\x53\x96\x80\x00\x00\x00";
+}
+
+private fn from_neighbor(neighbor: Neighbor, reference: Int, vertical: Bool) -> Int effects {}
+  decreases 0;
+{
+  return match (neighbor) {
+    Missing => 3,
+    Inter(first, second, v, h) => if (first != reference && second != reference) { 3 }
+    else { if (vertical) { if (v >= 0 && v < 3) { v } else { 3 } }
+      else { if (h >= 0 && h < 3) { h } else { 3 } } },
+  };
+}
+
+private fn context(above: Neighbor, left: Neighbor, reference: Int, compound: Bool, vertical: Bool) -> Int effects {}
+  decreases 1;
+{
+  let a = from_neighbor(above, reference, vertical);
+  let b = from_neighbor(left, reference, vertical);
+  let kind = if (a == b || b == 3) { a } else { if (a == 3) { b } else { 3 } };
+  return kind + (if (compound) { 4 } else { 0 }) + (if (vertical) { 0 } else { 8 });
+}
+
+private fn needed(mode: Int, skip_mode: Bool, local_warp: Bool, large: Bool, translated0: Bool, translated1: Bool) -> Bool effects {}
+  decreases 0;
+{
+  return if (skip_mode || local_warp) { false }
+  else { if (large && mode == 16) { translated0 }
+    else { if (large && mode == 24) { translated0 || translated1 } else { true } } };
+}
+
+private fn symbol(decoder: av1_entropy.Decoder, bank: String, offset: Int, update: Bool) -> av1_entropy.Symbol effects {}
+  decreases 39;
+{
+  return if (offset < 0 || offset + 8 > text.length(bank)) { av1_entropy.Symbol.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(bank, offset, offset + 8), update)) {
+      Invalid => av1_entropy.Symbol.Invalid,
+      Read(value, next, changed) => av1_entropy.Symbol.Read(value, next,
+        if (update) { text.slice(bank, 0, offset) + changed + text.slice(bank, offset + 8, text.length(bank)) } else { bank }),
+  } };
+}
+
+private fn horizontal(decoder: av1_entropy.Decoder, bank: String, update: Bool, dual: Bool, vertical: Int, index: Int) -> ResultFilters effects {}
+  decreases 40;
+{
+  return if (!dual) { ResultFilters.Filters(vertical, vertical, decoder, bank) }
+  else { match (symbol(decoder, bank, 8 * index, update)) {
+      Invalid => ResultFilters.Invalid,
+      Read(value, next, changed) => ResultFilters.Filters(vertical, value, next, changed),
+  } };
+}
+
+private fn switched(decoder: av1_entropy.Decoder, bank: String, update: Bool, dual: Bool, block: Block, above: Neighbor, left: Neighbor)
+-> ResultFilters effects {}
+  decreases 41;
+{
+  return match (block) {
+    Predicted(first, second, mode, skip_mode, local_warp, large, translation0, translation1) =>
+    if (!needed(mode, skip_mode, local_warp, large, translation0, translation1)) { ResultFilters.Filters(0, 0, decoder, bank) }
+    else { match (symbol(decoder, bank, 8 * context(above, left, first, second != 0, true), update)) {
+        Invalid => ResultFilters.Invalid,
+        Read(v, next, after) => horizontal(next, after, update, dual, v, context(above, left, first, second != 0, false)),
+    } },
+  };
+}
+
+// The bitstream signals the vertical filter first, then the horizontal one.
+fn read(decoder: av1_entropy.Decoder, bank: String, update: Bool, frame: Frame, block: Block, above: Neighbor, left: Neighbor)
+-> ResultFilters effects {}
+  decreases 42;
+{
+  return if (text.length(bank) != 128) { ResultFilters.Invalid }
+  else { match (frame) {
+      Fixed(filter) => if (filter < 0 || filter > 3) { ResultFilters.Invalid } else { ResultFilters.Filters(filter, filter, decoder, bank) },
+      Switchable(dual) => switched(decoder, bank, update, dual, block, above, left),
+  } };
+}

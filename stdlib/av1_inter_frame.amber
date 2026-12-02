@@ -1,0 +1,50 @@
+module av1_inter_frame layer stdlib;
+
+private fn period(bits: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (bits == 8) { 256 }
+  else { if (bits < 1 || bits > 7) { 0 } else { text.byte("\x00\x02\x04\x08\x10\x20\x40\x80", bits) } };
+}
+
+private fn tools(coding: av1_video_picture.Coding, features: av1_sequence.Features, filter: Int,
+  switchable: Bool, integer: Bool, order: Int, hints: String) -> Option<av1_inter_tail.Frame> effects {}
+  decreases 1;
+{
+  return match (coding) {
+    Tail(segments, filters, transform, motion, models, end) => match (motion) {
+      Prediction(compound, skip, pair, warp) => match (features) {
+        Coding(ids, intra, inter, compounds, screen, mv, bits, flags, grain) =>
+        if (filter < 0 || filter > 4 || (bits > 0 && text.length(hints) != 7)) { Option::<av1_inter_tail.Frame>.None }
+        else { Option::<av1_inter_tail.Frame>.Some(av1_inter_tail.Frame.Tools(inter / 16 % 2 == 1,
+              av1_motion_mode.Frame.Tools(switchable, integer, warp),
+              av1_compound_prediction.Frame.Tools(inter / 8 % 2 == 1, compounds / 2 % 2 == 1),
+              if (filter == 4) { av1_interp_filter.Frame.Switchable(inter / 2 % 2 == 1) } else { av1_interp_filter.Frame.Fixed(filter) },
+              av1_inter_tail.Header.References(models, hints, order, period(bits)))) },
+      },
+    },
+  };
+}
+
+fn configuration(sequence: av1_sequence.Header, picture: av1_video_picture.Picture, hints: String) -> Option<av1_inter_tail.Frame> effects {}
+  decreases 2;
+{
+  return match (sequence) {
+    Sequence(profile, still, reduced, dimensions, points, timing, features, color) => match (picture) {
+      Existing(control, size, grain) => Option::<av1_inter_tail.Frame>.None,
+      Coded(header, coding, grain, count, directory) => match (header) {
+        Existing(control, size) => Option::<av1_inter_tail.Frame>.None,
+        Coded(control, size, prediction, freeze, layout, quantization, slots, start, end) => match (prediction) {
+          Intra(copy) => Option::<av1_inter_tail.Frame>.None,
+          Inter(high, filter, switchable, reuse) => match (control) {
+            ShowExisting(slot, id, position) => Option::<av1_inter_tail.Frame>.None,
+            Coded(display, frame_tools, references, position) => match (frame_tools) {
+              Motion(disabled, screen, integer, id, override, order) =>
+              tools(coding, features, filter, switchable, integer, order, hints),
+            },
+          },
+        },
+      },
+    },
+  };
+}

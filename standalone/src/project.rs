@@ -542,6 +542,27 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_tiles");
         names.insert("byteorder");
     }
+    if names.contains("av1_inter_frame") {
+        names.insert("av1_inter_tail");
+        names.insert("av1_video_picture");
+    }
+    if names.contains("av1_inter_tail") {
+        names.insert("av1_compound_prediction");
+        names.insert("av1_inter_vectors");
+        names.insert("av1_interintra");
+        names.insert("av1_interp_filter");
+        names.insert("av1_motion_mode");
+        names.insert("av1_transform");
+    }
+    if names.contains("av1_compound_prediction") || names.contains("av1_interintra") {
+        names.insert("av1_wedge_index");
+    }
+    if names.contains("av1_wedge_index")
+        || names.contains("av1_interp_filter")
+        || names.contains("av1_motion_mode")
+    {
+        names.insert("av1_entropy");
+    }
     if names.contains("av1_inter_vectors") {
         names.insert("av1_inter_motion");
         names.insert("av1_mv_assign");
@@ -1221,6 +1242,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_coeff_tables" => Ok(include_bytes!("../../stdlib/av1_coeff_tables.amber").as_slice()),
             "av1_color" => Ok(include_bytes!("../../stdlib/av1_color.amber").as_slice()),
             "av1_color_block" => Ok(include_bytes!("../../stdlib/av1_color_block.amber").as_slice()),
+            "av1_compound_prediction" => Ok(include_bytes!("../../stdlib/av1_compound_prediction.amber").as_slice()),
             "av1_deblock_edge" => Ok(include_bytes!("../../stdlib/av1_deblock_edge.amber").as_slice()),
             "av1_deblock_plane" => Ok(include_bytes!("../../stdlib/av1_deblock_plane.amber").as_slice()),
             "av1_dequant" => Ok(include_bytes!("../../stdlib/av1_dequant.amber").as_slice()),
@@ -1238,9 +1260,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_header_subexp" => Ok(include_bytes!("../../stdlib/av1_header_subexp.amber").as_slice()),
             "av1_inter_prediction" => Ok(include_bytes!("../../stdlib/av1_inter_prediction.amber").as_slice()),
             "av1_inter_block_header" => Ok(include_bytes!("../../stdlib/av1_inter_block_header.amber").as_slice()),
+            "av1_inter_frame" => Ok(include_bytes!("../../stdlib/av1_inter_frame.amber").as_slice()),
             "av1_inter_mode" => Ok(include_bytes!("../../stdlib/av1_inter_mode.amber").as_slice()),
             "av1_inter_motion" => Ok(include_bytes!("../../stdlib/av1_inter_motion.amber").as_slice()),
+            "av1_inter_tail" => Ok(include_bytes!("../../stdlib/av1_inter_tail.amber").as_slice()),
             "av1_inter_vectors" => Ok(include_bytes!("../../stdlib/av1_inter_vectors.amber").as_slice()),
+            "av1_interintra" => Ok(include_bytes!("../../stdlib/av1_interintra.amber").as_slice()),
+            "av1_interp_filter" => Ok(include_bytes!("../../stdlib/av1_interp_filter.amber").as_slice()),
             "av1_intra" => Ok(include_bytes!("../../stdlib/av1_intra.amber").as_slice()),
             "av1_intra_edges" => Ok(include_bytes!("../../stdlib/av1_intra_edges.amber").as_slice()),
             "av1_intra_predict" => Ok(include_bytes!("../../stdlib/av1_intra_predict.amber").as_slice()),
@@ -1277,6 +1303,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_sequence" => Ok(include_bytes!("../../stdlib/av1_sequence.amber").as_slice()),
             "av1_subpel_filters" => Ok(include_bytes!("../../stdlib/av1_subpel_filters.amber").as_slice()),
             "av1_mv" => Ok(include_bytes!("../../stdlib/av1_mv.amber").as_slice()),
+            "av1_motion_mode" => Ok(include_bytes!("../../stdlib/av1_motion_mode.amber").as_slice()),
             "av1_mv_assign" => Ok(include_bytes!("../../stdlib/av1_mv_assign.amber").as_slice()),
             "av1_mv_candidates" => Ok(include_bytes!("../../stdlib/av1_mv_candidates.amber").as_slice()),
             "av1_mv_estimate" => Ok(include_bytes!("../../stdlib/av1_mv_estimate.amber").as_slice()),
@@ -1302,6 +1329,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_video_picture" => Ok(include_bytes!("../../stdlib/av1_video_picture.amber").as_slice()),
             "av1_video_tail" => Ok(include_bytes!("../../stdlib/av1_video_tail.amber").as_slice()),
             "av1_wiener" => Ok(include_bytes!("../../stdlib/av1_wiener.amber").as_slice()),
+            "av1_wedge_index" => Ok(include_bytes!("../../stdlib/av1_wedge_index.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),
             "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),
             "avif_pixels" => Ok(include_bytes!("../../stdlib/avif_pixels.amber").as_slice()),

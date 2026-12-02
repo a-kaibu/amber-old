@@ -1,0 +1,197 @@
+module av1_inter_tail layer stdlib;
+
+enum Models { Banks(String, String, String, String, String) }
+enum Header { References(String, String, Int, Int) }
+enum Frame { Tools(Bool, av1_motion_mode.Frame, av1_compound_prediction.Frame, av1_interp_filter.Frame, Header) }
+// Skip mode, overlappable neighbor, warp samples, scaled reference.
+enum Features { Available(Bool, Bool, Bool, Bool) }
+// Reference identifiers, vertical and horizontal filters, group and index.
+enum Neighbor { Missing, Inter(Int, Int, Int, Int, Int, Int) }
+enum Edges { Around(Neighbor, Neighbor) }
+enum Blend { Single, InterIntra(Int, av1_interintra.Mask), Compound(av1_compound_prediction.Blend) }
+enum Prediction { Tools(Blend, av1_motion_mode.Mode, Int, Int, Neighbor) }
+enum Parsed { Block(Prediction, av1_entropy.Decoder, Models), Invalid }
+enum Working { Syntax(av1_entropy.Decoder, Models, Bool) }
+enum ModeInfo { Block(Int, Int, Int, Int, Features, Int, Int, Bool) }
+
+fn defaults() -> Models effects {}
+  decreases 1;
+{
+  return Models.Banks(av1_interintra.defaults(), av1_motion_mode.defaults(), av1_compound_prediction.defaults(),
+    av1_interp_filter.defaults(), av1_wedge_index.defaults());
+}
+
+private fn filter_neighbor(neighbor: Neighbor) -> av1_interp_filter.Neighbor effects {}
+  decreases 0;
+{
+  return match (neighbor) {
+    Missing => av1_interp_filter.Neighbor.Missing,
+    Inter(a, b, vertical, horizontal, group, index) => av1_interp_filter.Neighbor.Inter(a, b, vertical, horizontal),
+  };
+}
+
+private fn compound_neighbor(neighbor: Neighbor) -> av1_compound_prediction.Neighbor effects {}
+  decreases 0;
+{
+  return match (neighbor) {
+    Missing => av1_compound_prediction.Neighbor.Missing,
+    Inter(a, b, vertical, horizontal, group, index) => if (b == 0) { av1_compound_prediction.Neighbor.Single(a) }
+    else { av1_compound_prediction.Neighbor.Pair(group, index) },
+  };
+}
+
+private fn adapted(decoder: av1_entropy.Decoder, models: Models, update: Bool, intra: String, wedges: String) -> Working effects {}
+  decreases 0;
+{
+  return match (models) {
+    Banks(old, variants, compound, filters, previous) =>
+    Working.Syntax(decoder, Models.Banks(intra, variants, compound, filters, wedges), update),
+  };
+}
+
+private fn is_large(shape: Int) -> Bool effects {}
+  decreases 0;
+{
+  return shape > 2 && shape != 16 && shape != 17;
+}
+
+private fn interpolation(working: Working, config: av1_interp_filter.Frame, block: ModeInfo, edges: Edges, blend: Blend,
+  motion: av1_motion_mode.Mode, group: Int, index: Int) -> Parsed effects {}
+  decreases 43;
+{
+  return match (working) {
+    Syntax(decoder, models, update) => match (models) {
+      Banks(intra, modes, compound, bank, wedges) => match (block) {
+        Block(shape, first, second, mode, flags, kind0, kind1, equal) => match (flags) {
+          Available(skip, overlap, samples, scaled) => match (edges) {
+            Around(above, left) => match (av1_interp_filter.read(decoder, bank, update, config,
+                av1_interp_filter.Block.Predicted(first, second, mode, skip, motion == av1_motion_mode.Mode.Warp,
+                  is_large(shape), kind0 == 1, kind1 == 1), filter_neighbor(above), filter_neighbor(left))) {
+              Invalid => Parsed.Invalid,
+              Filters(vertical, horizontal, next, changed) => Parsed.Block(Prediction.Tools(blend, motion, vertical, horizontal,
+                  Neighbor.Inter(first, second, vertical, horizontal, group, index)), next, Models.Banks(intra, modes, compound, changed, wedges)),
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn compound(working: Working, config: av1_compound_prediction.Frame, filters: av1_interp_filter.Frame, block: ModeInfo, edges: Edges,
+  blend: Blend, motion: av1_motion_mode.Mode) -> Parsed effects {}
+  decreases 77;
+{
+  return match (block) {
+    Block(shape, first, second, mode, flags, kind0, kind1, equal) =>
+    if (second == 0) { interpolation(working, filters, block, edges, blend, motion, 0, 1) }
+    else { match (working) {
+        Syntax(decoder, models, update) => match (models) {
+          Banks(intra, modes, bank, interpolation_models, wedges) => match (edges) {
+            Around(above, left) => match (flags) {
+              Available(skip, overlap, samples, scaled) => match (av1_compound_prediction.read(decoder, bank, wedges, update, config,
+                  av1_compound_prediction.Block.Shape(shape, skip, equal), compound_neighbor(above), compound_neighbor(left))) {
+                Invalid => Parsed.Invalid,
+                Ready(mixed, group, index, next, changed, next_wedges) => interpolation(
+                  Working.Syntax(next, Models.Banks(intra, modes, changed, interpolation_models, next_wedges), update),
+                  filters, block, edges, Blend.Compound(mixed), motion, group, index),
+              },
+            },
+          },
+        },
+    } },
+  };
+}
+
+private fn has_intra(blend: Blend) -> Bool effects {}
+  decreases 0;
+{
+  return match (blend) {
+    Single => false,
+    InterIntra(mode, mask) => true,
+    Compound(mix) => false,
+  };
+}
+
+private fn variation(working: Working, frame: Frame, block: ModeInfo, edges: Edges, blend: Blend) -> Parsed effects {}
+  decreases 78;
+{
+  return match (frame) {
+    Tools(enabled, mode_config, compound_config, filters, refs) => match (working) {
+      Syntax(decoder, models, update) => match (models) {
+        Banks(intra, modes, compound_models, filter_models, wedges) => match (block) {
+          Block(shape, first, second, mode, flags, kind0, kind1, equal) => match (flags) {
+            Available(skip, overlap, samples, scaled) => match (av1_motion_mode.read(decoder, modes, update, mode_config,
+                av1_motion_mode.Block.Shape(shape, mode, skip, second != 0, has_intra(blend)),
+                av1_motion_mode.Options.Neighbors(overlap, samples, scaled, kind0 > 1))) {
+              Invalid => Parsed.Invalid,
+              Motion(kind, next, changed) => compound(Working.Syntax(next,
+                  Models.Banks(intra, changed, compound_models, filter_models, wedges), update),
+                compound_config, filters, block, edges, blend, kind),
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn intra(working: Working, frame: Frame, block: ModeInfo, edges: Edges) -> Parsed effects {}
+  decreases 79;
+{
+  return match (frame) {
+    Tools(allow, modes, compound, filters, refs) => match (working) {
+      Syntax(decoder, models, update) => match (models) {
+        Banks(bank, variants, mixes, interp, wedges) => match (block) {
+          Block(shape, first, second, mode, flags, kind0, kind1, equal) => match (flags) {
+            Available(skip, overlap, samples, scaled) => match (av1_interintra.read(decoder, bank, wedges, update,
+                av1_interintra.Tools.Block(shape, allow, second != 0, skip))) {
+              Invalid => Parsed.Invalid,
+              Plain(next, changed, next_wedges) => variation(adapted(next, models, update, changed, next_wedges), frame, block, edges, Blend.Single),
+              Blended(intra_mode, mask, next, changed, next_wedges) => variation(adapted(next, models, update, changed, next_wedges),
+                frame, block, edges, Blend.InterIntra(intra_mode, mask)),
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+private fn magnitude(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { -value } else { value };
+}
+
+private fn shape(working: Working, frame: Frame, block: av1_mv_scan.Region, first: Int, second: Int, mode: Int,
+  features: Features, edges: Edges) -> Parsed effects {}
+  decreases 80;
+{
+  return match (block) {
+    Block(col, row, width, height) => match (frame) {
+      Tools(allow, modes, compound, filters, header) => match (header) {
+        References(global, orders, order, period) => if (first < 1 || first > 7 || second < 0 || second > 7 || first == second
+          || (text.length(global) != 0 && text.length(global) != 175)
+          || (period != 0 && (period < 2 || period > 256 || text.length(orders) != 7))) { Parsed.Invalid }
+        else { intra(working, frame, ModeInfo.Block(av1_transform.block(width, height), first, second, mode, features,
+              text.byte(global, 25 * (first - 1)), if (second == 0) { 0 } else { text.byte(global, 25 * (second - 1)) },
+              magnitude(av1_mv_projection.relative(text.byte(orders, first - 1), order, period)) ==
+              magnitude(av1_mv_projection.relative(if (second == 0) { 0 } else { text.byte(orders, second - 1) }, order, period))), edges) },
+      },
+    },
+  };
+}
+
+// Read prediction tools after motion assignment, leaving the decoder at the
+// first bit of the transform syntax. Pass both model banks to the next block.
+fn read(decoded: av1_inter_vectors.Block, models: Models, update: Bool, frame: Frame, block: av1_mv_scan.Region, features: Features,
+  edges: Edges) -> Parsed effects {}
+  decreases 81;
+{
+  return match (decoded) {
+    Invalid => Parsed.Invalid,
+    Decoded(first, second, mode, index, vectors, decoder, motion_models, scene) =>
+    shape(Working.Syntax(decoder, models, update), frame, block, first, second, mode, features, edges),
+  };
+}

@@ -1,0 +1,128 @@
+module av1_compound_prediction layer stdlib;
+
+enum Neighbor { Missing, Single(Int), Pair(Int, Int) }
+enum Frame { Tools(Bool, Bool) }
+enum Block { Shape(Int, Bool, Bool) }
+enum Blend { Average, Distance, Wedge(Int, Bool), Difference(Bool) }
+enum Parsed { Ready(Blend, Int, Int, av1_entropy.Decoder, String, String), Invalid }
+
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x67\xef\x80\x00\x00\x00"
+  + "\x59\x6b\x80\x00\x00\x00"
+  + "\x49\x98\x80\x00\x00\x00"
+  + "\x60\x12\x80\x00\x00\x00"
+  + "\x4d\xde\x80\x00\x00\x00"
+  + "\x58\x92\x80\x00\x00\x00"
+  + "\x47\x44\x80\x00\x00\x00"
+  + "\x32\x41\x80\x00\x00\x00"
+  + "\x1b\x8d\x80\x00\x00\x00"
+  + "\x33\xcb\x80\x00\x00\x00"
+  + "\x24\x76\x80\x00\x00\x00"
+  + "\x12\x24\x80\x00\x00\x00"
+  + "\x5b\x87\x80\x00\x00\x00"
+  + "\x33\x73\x80\x00\x00\x00"
+  + "\x2c\xce\x80\x00\x00\x00"
+  + "\x26\x2a\x80\x00\x00\x00"
+  + "\x23\x8c\x80\x00\x00\x00"
+  + "\x20\x29\x80\x00\x00\x00"
+  + "\x18\x1c\x80\x00\x00\x00"
+  + "\x2e\x2c\x80\x00\x00\x00"
+  + "\x1e\x15\x80\x00\x00\x00";
+}
+
+private fn group_vote(neighbor: Neighbor) -> Int effects {}
+  decreases 0;
+{
+  return match (neighbor) {
+    Missing => 0,
+    Single(reference) => if (reference == 7) { 3 } else { 0 },
+    Pair(group, index) => if (group == 1) { 1 } else { 0 },
+  };
+}
+
+private fn index_vote(neighbor: Neighbor) -> Int effects {}
+  decreases 0;
+{
+  return match (neighbor) {
+    Missing => 0,
+    Single(reference) => if (reference == 7) { 1 } else { 0 },
+    Pair(group, index) => if (index == 1) { 1 } else { 0 },
+  };
+}
+
+private fn bit(decoder: av1_entropy.Decoder, bank: String, update: Bool, offset: Int) -> av1_entropy.Symbol effects {}
+  decreases 39;
+{
+  return if (offset < 0 || offset + 6 > text.length(bank)) { av1_entropy.Symbol.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(bank, offset, offset + 6), update)) {
+      Invalid => av1_entropy.Symbol.Invalid,
+      Read(value, next, updated) => av1_entropy.Symbol.Read(value, next,
+        if (update) { text.slice(bank, 0, offset) + updated + text.slice(bank, offset + 6, text.length(bank)) } else { bank }),
+  } };
+}
+
+private fn mask(decoder: av1_entropy.Decoder, bank: String, wedges: String, wedge: Int) -> Parsed effects {}
+  decreases 73;
+{
+  return match (av1_entropy.literal(decoder, 1)) {
+    Invalid => Parsed.Invalid,
+    Read(inverted, next) => Parsed.Ready(if (wedge < 0) { Blend.Difference(inverted == 1) } else { Blend.Wedge(wedge, inverted == 1) },
+      1, 1, next, bank, wedges),
+  };
+}
+
+private fn masked(decoder: av1_entropy.Decoder, bank: String, wedges: String, update: Bool, shape: Int) -> Parsed effects {}
+  decreases 74;
+{
+  let slot = if (shape >= 3 && shape <= 9) { shape - 3 } else { if (shape == 18 || shape == 19) { shape - 11 } else { -1 } };
+  return if (slot < 0) { mask(decoder, bank, wedges, -1) }
+  else { match (bit(decoder, bank, update, 72 + 6 * slot)) {
+      Invalid => Parsed.Invalid,
+      Read(kind, next, updated) => if (kind == 1) { mask(next, updated, wedges, -1) }
+      else { match (av1_wedge_index.read(next, wedges, update, shape)) {
+          Invalid => Parsed.Invalid,
+          Read(index, after, changed) => mask(after, updated, changed, index),
+      } },
+  } };
+}
+
+private fn average(decoder: av1_entropy.Decoder, bank: String, wedges: String, update: Bool, joint: Bool, equal: Bool,
+  above: Neighbor, left: Neighbor) -> Parsed effects {}
+  decreases 40;
+{
+  let context = (if (equal) { 3 } else { 0 }) + index_vote(above) + index_vote(left);
+  return if (!joint) { Parsed.Ready(Blend.Average, 0, 1, decoder, bank, wedges) }
+  else { match (bit(decoder, bank, update, 36 + 6 * context)) {
+      Invalid => Parsed.Invalid,
+      Read(index, next, changed) => Parsed.Ready(if (index == 1) { Blend.Average } else { Blend.Distance }, 0, index, next, changed, wedges),
+  } };
+}
+
+private fn group(decoder: av1_entropy.Decoder, bank: String, wedges: String, update: Bool, shape: Int, equal: Bool,
+  masked_allowed: Bool, joint: Bool, above: Neighbor, left: Neighbor) -> Parsed effects {}
+  decreases 75;
+{
+  let votes = group_vote(above) + group_vote(left);
+  return if (!masked_allowed) { average(decoder, bank, wedges, update, joint, equal, above, left) }
+  else { match (bit(decoder, bank, update, 6 * (if (votes > 5) { 5 } else { votes }))) {
+      Invalid => Parsed.Invalid,
+      Read(value, next, changed) => if (value == 0) { average(next, changed, wedges, update, joint, equal, above, left) }
+      else { masked(next, changed, wedges, update, shape) },
+  } };
+}
+
+fn read(decoder: av1_entropy.Decoder, bank: String, wedges: String, update: Bool, frame: Frame, block: Block,
+  above: Neighbor, left: Neighbor) -> Parsed effects {}
+  decreases 76;
+{
+  return if (text.length(bank) != 126 || text.length(wedges) != 306) { Parsed.Invalid }
+  else { match (block) {
+      Shape(shape, skip, equal) => if (shape < 0 || shape >= 22) { Parsed.Invalid }
+      else { if (skip) { Parsed.Ready(Blend.Average, 0, 1, decoder, bank, wedges) }
+        else { match (frame) {
+            Tools(masked_allowed, joint) => group(decoder, bank, wedges, update, shape, equal, masked_allowed, joint, above, left),
+      } } },
+  } };
+}

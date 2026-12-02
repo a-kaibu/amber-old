@@ -1,0 +1,78 @@
+module av1_interintra layer stdlib;
+
+enum Mask { Smooth, Wedge(Int) }
+enum ResultMode { Plain(av1_entropy.Decoder, String, String), Blended(Int, Mask, av1_entropy.Decoder, String, String), Invalid }
+enum Tools { Block(Int, Bool, Bool, Bool) }
+
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x69\x07\x80\x00\x00\x00"
+  + "\x6b\xcd\x80\x00\x00\x00"
+  + "\x76\x1d\x80\x00\x00\x00"
+  + "\x07\x53\x2b\x4a\x6a\xc4\x80\x00\x00\x00"
+  + "\x09\xa9\x27\x0c\x67\x14\x80\x00\x00\x00"
+  + "\x10\x8e\x2d\x11\x65\x46\x80\x00\x00\x00"
+  + "\x4e\x44\x80\x00\x00\x00"
+  + "\x61\x7d\x80\x00\x00\x00"
+  + "\x68\x50\x80\x00\x00\x00"
+  + "\x6b\x8a\x80\x00\x00\x00"
+  + "\x73\x7c\x80\x00\x00\x00"
+  + "\x73\x04\x80\x00\x00\x00"
+  + "\x68\xf8\x80\x00\x00\x00";
+}
+
+private fn symbol(decoder: av1_entropy.Decoder, bank: String, update: Bool, offset: Int, width: Int) -> av1_entropy.Symbol effects {}
+  decreases 39;
+{
+  return if (offset < 0 || width < 1 || offset + width > text.length(bank)) { av1_entropy.Symbol.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(bank, offset, offset + width), update)) {
+      Invalid => av1_entropy.Symbol.Invalid,
+      Read(value, next, changed) => av1_entropy.Symbol.Read(value, next,
+        if (update) { text.slice(bank, 0, offset) + changed + text.slice(bank, offset + width, text.length(bank)) } else { bank }),
+  } };
+}
+
+private fn wedge(decoder: av1_entropy.Decoder, bank: String, wedges: String, update: Bool, shape: Int, mode: Int) -> ResultMode effects {}
+  decreases 40;
+{
+  return match (symbol(decoder, bank, update, 48 + 6 * (shape - 3), 6)) {
+    Invalid => ResultMode.Invalid,
+    Read(signaled, next, changed) => if (signaled == 0) { ResultMode.Blended(mode, Mask.Smooth, next, changed, wedges) }
+    else { match (av1_wedge_index.read(next, wedges, update, shape)) {
+        Invalid => ResultMode.Invalid,
+        Read(index, after, following) => ResultMode.Blended(mode, Mask.Wedge(index), after, changed, following),
+    } },
+  };
+}
+
+private fn intra(decoder: av1_entropy.Decoder, bank: String, wedges: String, update: Bool, shape: Int, group: Int) -> ResultMode effects {}
+  decreases 41;
+{
+  return match (symbol(decoder, bank, update, 18 + 10 * group, 10)) {
+    Invalid => ResultMode.Invalid,
+    Read(mode, next, changed) => wedge(next, changed, wedges, update, shape, mode),
+  };
+}
+
+private fn enabled(decoder: av1_entropy.Decoder, bank: String, wedges: String, update: Bool, shape: Int) -> ResultMode effects {}
+  decreases 42;
+{
+  let group = if (shape <= 5) { 0 } else { if (shape <= 8) { 1 } else { 2 } };
+  return match (symbol(decoder, bank, update, 6 * group, 6)) {
+    Invalid => ResultMode.Invalid,
+    Read(value, next, changed) => if (value == 0) { ResultMode.Plain(next, changed, wedges) }
+    else { intra(next, changed, wedges, update, shape, group) },
+  };
+}
+
+fn read(decoder: av1_entropy.Decoder, bank: String, wedges: String, update: Bool, tools: Tools) -> ResultMode effects {}
+  decreases 43;
+{
+  return if (text.length(bank) != 90 || text.length(wedges) != 306) { ResultMode.Invalid }
+  else { match (tools) {
+      Block(shape, allow, compound, skipped) => if (!allow || compound || skipped || shape < 3 || shape > 9) {
+        ResultMode.Plain(decoder, bank, wedges)
+      } else { enabled(decoder, bank, wedges, update, shape) },
+  } };
+}

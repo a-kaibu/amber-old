@@ -1894,9 +1894,10 @@ def motion_delta(bits, state, precision, update, bank):
     return variant("Coded", *axes), state
 
 
-def video_first_motion_tests(command, name, expected_count, expected_vectors, vectors=False):
+def video_first_motion_tests(command, name, expected_count, expected_vectors, vectors=False, tails=None):
     data = (fixtures / name).read_bytes()
     position = inter_blocks = coded_vectors = 0
+    previous_hints = [0] * 8
     rows = {
         2: [19132, 25510, 30392],
         4: [15597, 20929, 24571, 26706, 27664, 28821, 29601, 30571, 31902],
@@ -1915,8 +1916,15 @@ def video_first_motion_tests(command, name, expected_count, expected_vectors, ve
             continue
         picture, video, _ = ok(request(command, "video_picture", data, video, obu), "Read")
         header, tail, _, count, directory = picture["values"]
-        control, geometry, prediction, _, layout, _, _, _, _ = header["values"]
+        control, geometry, prediction, _, layout, _, slots, _, _ = header["values"]
         display, frame_tools, frame_refs, _ = control["values"]
+        if tails is not None:
+            kind = display["values"][0]
+            hints = bytes(previous_hints[slot] for slot in binary(slots))
+            refresh = frame_refs["values"][int(kind not in (0, 2))]
+            for slot in range(8):
+                if refresh & (1 << slot):
+                    previous_hints[slot] = frame_tools["values"][-1]
         if display["values"][0] != 1:
             continue
         segments, filters, _, tools, global_motion, _ = tail["values"]
@@ -1979,7 +1987,7 @@ def video_first_motion_tests(command, name, expected_count, expected_vectors, ve
         assert motion["tag"] == "Motion", motion
         assert motion["values"][:6] == [first, second, mode, index, d0, d1]
         assert decoder_state(motion["values"][6]) == state and binary(motion["values"][7]["values"][0]) == refs
-        if vectors:
+        if vectors or tails is not None:
             mi_cols, mi_rows = (2 * ((n + 7) // 8) for n in geometry["values"][:2])
             scene = motion_scene(mi_cols, mi_rows)
             point = (x, y, width, height)
@@ -1996,6 +2004,18 @@ def video_first_motion_tests(command, name, expected_count, expected_vectors, ve
             assert decoder_state(decoded["values"][5]) == state
             grid = binary(decoded["values"][7]["values"][0]["values"][-1])
             assert struct.unpack_from(">5B4h", grid) == (width, height, first, second, mode, *expected[0], *expected[1])
+            if tails is not None:
+                switching = prediction["values"][1] == 4
+                flags = sequence["values"][-2]["values"]
+                config, = request(command, "inter_tools_config", hints, sequence, picture)["values"]
+                expected = variant("Tools", bool(flags[2] & 16), variant("Tools", prediction["values"][2], frame_tools["values"][2],
+                                   tools["values"][3]), variant("Tools", bool(flags[2] & 8), bool(flags[3] & 2)),
+                                   variant("Switchable", bool(flags[2] & 2)) if switching else variant("Fixed", prediction["values"][1]),
+                                   variant("References", global_motion, hints.decode(), frame_tools["values"][-1], 1 << flags[6]))
+                assert config == expected
+                result, after = verify_inter_tools(command, bits, state, decoded, update, config, variant("Block", *point),
+                                                   (False, False, False, False), (None, None))
+                tails.append((switching, state, after, result))
     assert (inter_blocks, coded_vectors) == (expected_count, expected_vectors), (inter_blocks, coded_vectors)
 
 
@@ -2427,6 +2447,184 @@ def temporal_video_tests(command):
 def temporal_motion_tests(command):
     temporal_projection_tests(command)
     temporal_video_tests(command)
+
+
+def inter_tool_cdfs():
+    flat = lambda *values: [[v, 32768, 0] for v in values]
+    large = lambda rows: [[*row, 32768, 0] for row in rows]
+    intra_flags = flat(26887, 27597, 30237)
+    intra_modes = large(((1875, 11082, 27332), (2473, 9996, 26388), (4238, 11537, 25926)))
+    intra_masks = flat(20036, 24957, 26704, 27530, 29564, 29444, 26872)
+    motion = large(((10923, 21845),) * 3 + (
+        (7651, 24760), (4738, 24765), (5391, 25528), (19419, 26810), (5123, 23606), (11606, 24308),
+        (26260, 29116), (20360, 28062), (21679, 26830), (29516, 30701), (28898, 30397), (30878, 31335),
+        (32507, 32558), (10923, 21845), (10923, 21845), (28799, 31390), (26431, 30774), (28973, 31594), (29742, 31203),
+    )) + flat(16384, 16384, 16384, 10437, 9371, 9301, 17432, 14423, 15142, 25817, 22823, 22083, 30128, 31014, 31560, 32638,
+              16384, 16384, 23664, 20901, 24008, 26879)
+    compound = flat(26607, 22891, 18840, 24594, 19934, 22674, 18244, 12865, 7053, 13259, 9334, 4644,
+                    23431, 13171, 11470, 9770, 9100, 8233, 6172, 11820, 7701)
+    filters = large(((31935, 32720), (5568, 32719), (422, 2938), (28244, 32608), (31206, 31953), (4862, 32121),
+                     (770, 1152), (20889, 25637), (31910, 32724), (4120, 32712), (305, 2247), (27403, 32636),
+                     (31022, 32009), (2963, 32093), (601, 943), (14969, 21398)))
+    wedges = large((
+        (2438, 4440, 6599, 8663, 11005, 12874, 15751, 18094, 20359, 22362, 24127, 25702, 27752, 29450, 31171),
+        (806, 3266, 6005, 6738, 7218, 7367, 7771, 14588, 16323, 17367, 18452, 19422, 22839, 26127, 29629),
+        (2779, 3738, 4683, 7213, 7775, 8017, 8655, 14357, 17939, 21332, 24520, 27470, 29456, 30529, 31656),
+        (1684, 3625, 5675, 7108, 9302, 11274, 14429, 17144, 19163, 20961, 22884, 24471, 26719, 28714, 30877),
+        (1142, 3491, 6277, 7314, 8089, 8355, 9023, 13624, 15369, 16730, 18114, 19313, 22521, 26012, 29550),
+        (2742, 4195, 5727, 8035, 8980, 9336, 10146, 14124, 17270, 20533, 23434, 25972, 27944, 29570, 31416),
+        (1727, 3948, 6101, 7796, 9841, 12344, 15766, 18944, 20638, 22038, 23963, 25311, 26988, 28766, 31012),
+        (154, 987, 1925, 2051, 2088, 2111, 2151, 23033, 23703, 24284, 24985, 25684, 27259, 28883, 30911),
+        (1135, 1322, 1493, 2635, 2696, 2737, 2770, 21016, 22935, 25057, 27251, 29173, 30089, 30960, 31933),
+    ))
+    return intra_flags + intra_modes + intra_masks, motion, compound, filters, wedges
+
+
+inter_shapes = ((1, 1), (1, 2), (2, 1), (2, 2), (2, 4), (4, 2), (4, 4), (4, 8), (8, 4), (8, 8),
+                (8, 16), (16, 8), (16, 16), (16, 32), (32, 16), (32, 32), (1, 4), (4, 1), (2, 8), (8, 2), (4, 16), (16, 4))
+
+
+def reference_inter_tools(bits, state, frame, shape, motion, feature_values, neighbors, update):
+    intra, motion_table, compound_table, filters, wedges = inter_tool_cdfs()
+    enabled, variation, mixtures, filter_config, references = frame["values"]
+    switchable, integer, allow_warp = variation["values"]
+    masked_allowed, joint = mixtures["values"]
+    models, hints, order, period = references["values"]
+    first, second, mode = motion
+    skip, overlap, samples, scaled = feature_values
+    def symbol(bank, index):
+        nonlocal state
+        value, state, bank[index] = reference_symbol(bits, state, bank[index], update)
+        return value
+    def literal():
+        nonlocal state
+        value, state, _ = reference_symbol(bits, state, [16384, 32768, 0], False)
+        return bool(value)
+    data = binary(models)
+    types = [data[(i - 1) * 25] if i and data else 0 for i in (first, second)]
+    large = min(inter_shapes[shape]) >= 2
+    wedge_shapes = list(range(3, 10)) + [18, 19]
+    blend, variant_mode, group, index = "Single", "Simple", 0, 1
+    if enabled and not skip and not second and 3 <= shape <= 9:
+        context = 0 if shape <= 5 else 1 if shape <= 8 else 2
+        if symbol(intra, context):
+            kind = symbol(intra, 3 + context)
+            mask = variant("Wedge", symbol(wedges, wedge_shapes.index(shape))) if symbol(intra, 6 + shape - 3) else "Smooth"
+            blend = variant("InterIntra", kind, mask)
+    if (switchable and large and overlap and not (skip or second or blend != "Single")
+        and not (mode in (16, 24) and not integer and types[0] > 1)):
+        full = allow_warp and samples and not (integer or scaled)
+        variant_mode = ("Simple", "Obmc", "Warp")[symbol(motion_table, shape + (0 if full else 22))]
+    if second:
+        mixture = "Average"
+        if not skip:
+            if masked_allowed:
+                votes = sum(n[4] if n[1] else 3 * (n[0] == 7) for n in neighbors if n)
+                group = symbol(compound_table, min(votes, 5))
+            if group:
+                wedge_slot = wedge_shapes.index(shape) if shape in wedge_shapes else None
+                if wedge_slot is not None and symbol(compound_table, 12 + wedge_slot) == 0:
+                    choice = symbol(wedges, wedge_slot)
+                    mixture = variant("Wedge", choice, literal())
+                else:
+                    mixture = variant("Difference", literal())
+            elif joint:
+                orders = binary(hints)
+                equal = not period or abs(relative_hint(orders[first - 1], order, period)) == abs(relative_hint(orders[second - 1], order, period))
+                votes = sum(n[5] if n[1] else n[0] == 7 for n in neighbors if n)
+                index = symbol(compound_table, 6 + 3 * equal + votes)
+                mixture = "Average" if index else "Distance"
+        blend = variant("Compound", mixture)
+    filter_types = [filter_config["values"][0]] * 2
+    if filter_config["tag"] == "Switchable":
+        filter_types = [0, 0]
+        if (not skip and variant_mode != "Warp"
+            and (not large or mode not in (16, 24) or types[0] == 1 or (mode == 24 and types[1] == 1))):
+            dual, = filter_config["values"]
+            for axis in range(2 if dual else 1):
+                votes = {n[2 + axis] for n in neighbors if n and first in n[:2]} - {3}
+                category = votes.pop() if len(votes) == 1 else 3
+                filter_types[axis] = symbol(filters, 8 * axis + 4 * bool(second) + category)
+            if not dual:
+                filter_types[1] = filter_types[0]
+    prediction = variant("Tools", blend, variant_mode, *filter_types, variant("Inter", first, second, *filter_types, group, index))
+    banks = [b"".join(struct.pack(f">{len(row)}H", *row) for row in bank)
+             for bank in (intra, motion_table, compound_table, filters, wedges)]
+    return prediction, state, banks
+
+
+def verify_inter_tools(command, bits, state, decoded, update, frame, block, features, neighbors):
+    # The reference reader walks the four syntax families in bitstream order.
+    shape = inter_shapes.index(tuple(block["values"][2:]))
+    motion = decoded["values"][:3]
+    expected, after, banks = reference_inter_tools(bits, state, frame, shape, motion, features, neighbors, update)
+    edges = variant("Around", *(variant("Inter", *n) if n else "Missing" for n in neighbors))
+    parsed = request(command, "inter_tools", b"", decoded, update, frame, block, variant("Available", *features), edges)
+    assert parsed["tag"] == "Block", parsed
+    prediction, decoder, models = parsed["values"]
+    assert prediction == expected and decoder_state(decoder) == after and list(map(binary, models["values"])) == banks
+    return prediction, after
+
+
+def inter_tools_tests(command):
+    from random import Random
+    rng = Random(14932)
+    needed = {"Single", "InterIntraSmooth", "InterIntraWedge", "Average", "Distance", "Difference", "Wedge", "Simple", "Obmc", "Warp"}
+    coverage = set()
+    distinct_axes = False
+    for case in range(840):
+        data = rng.randbytes(32)
+        bits, start = av1_range_start(data)
+        style = case % 7
+        shape = rng.choice((3, 5, 6, 8, 9, 18, 19) if style not in (5, 6) else (1, 3, 10, 16))
+        first = rng.randrange(1, 8)
+        second = first % 7 + 1 if style in (1, 2) else 0
+        mode = 18 if second else 16 if style == 5 else 17
+        translated = [0] * 175
+        translated[25 * (first - 1)] = case % 3 if mode == 16 else 0
+        orders = bytes((9, 8, 7, 6, 11, 12, 13))
+        interpolation = variant("Fixed", case % 4) if case % 11 == 0 else variant("Switchable", case % 2 == 0)
+        frame = variant("Tools", style == 0, variant("Tools", style in (3, 4), style == 4, True),
+                        variant("Tools", style == 1, style in (1, 2)), interpolation,
+                        variant("References", {"bytes": bytes(translated).hex()}, {"bytes": orders.hex()}, 10, 128))
+        features = (style == 6, True, True, style == 4)
+        if case % 4 == 0:
+            neighbors = ((first, 0, 1, 2, 0, 1), (7, 0, 2, 1, 0, 1))
+        elif case % 4 == 1:
+            neighbors = ((first, first % 7 + 1, 2, 0, 1, 1), (first % 7 + 1, first, 0, 1, 0, 0))
+        else:
+            neighbors = (None, None)
+        expected, _, _ = reference_inter_tools(bits, start, frame, shape, (first, second, mode), features, neighbors, bool(case % 2))
+        blend, variant_mode = expected["values"][:2]
+        category = "Single"
+        if isinstance(blend, dict):
+            if blend["tag"] == "InterIntra":
+                category = "InterIntra" + ("Smooth" if blend["values"][1] == "Smooth" else "Wedge")
+            else:
+                mixture, = blend["values"]
+                category = mixture if isinstance(mixture, str) else mixture["tag"]
+        axes_differ = expected["values"][2] != expected["values"][3]
+        if case < 140 or category not in coverage or variant_mode not in coverage or (axes_differ and not distinct_axes):
+            decoder = variant("State", {"bytes": data.hex()}, *start)
+            decoded = variant("Decoded", first, second, mode, 0, motion_pair((0, 0)), decoder,
+                              variant("Banks", "", "", ""), motion_scene(1, 1))
+            block = variant("Block", 0, 0, *inter_shapes[shape])
+            verify_inter_tools(command, bits, start, decoded, bool(case % 2), frame, block, features, neighbors)
+            distinct_axes = distinct_axes or axes_differ
+        coverage.update((category, variant_mode))
+        if case >= 140 and needed <= coverage and distinct_axes:
+            break
+    assert needed <= coverage, needed - coverage
+    assert distinct_axes
+
+    # libaom with CDF updates disabled and different subpixel shifts across
+    # the image. Four inter frame headers select switchable interpolation.
+    observed = []
+    video_first_motion_tests(command, "av1-video-inter-tools.obu", 7, 7, tails=observed)
+    assert len(observed) == 7
+    assert sum(switched and after != before for switched, before, after, prediction in observed) == 4
+    assert all(prediction["values"][:4] == ["Single", "Simple", 0, 0]
+               for switched, before, after, prediction in observed)
 
 
 def inter_prediction_tests(command):
@@ -3116,7 +3314,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_vectors","av1_inter_prediction","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_frame","av1_inter_prediction","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -3492,6 +3690,19 @@ fn temporal_block(data: String, decoder: av1_entropy.Decoder, selection: av1_int
   return av1_inter_vectors.read(decoder, av1_inter_motion.defaults(), false, selection, scene, region, frame, temporal);
 }
 
+fn inter_tools_config(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture) -> Option<av1_inter_tail.Frame> effects {}
+  decreases 3;
+{
+  return av1_inter_frame.configuration(sequence, picture, data);
+}
+
+fn inter_tools(data: String, decoded: av1_inter_vectors.Block, update: Bool, frame: av1_inter_tail.Frame, block: av1_mv_scan.Region,
+  features: av1_inter_tail.Features, edges: av1_inter_tail.Edges) -> av1_inter_tail.Parsed effects {}
+  decreases 82;
+{
+  return av1_inter_tail.read(decoded, av1_inter_tail.defaults(), update, frame, block, features, edges);
+}
+
 fn inter_prediction(data: String, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int,
   dx: Int, dy: Int, hf: Int, vf: Int, depth: Int, compound: Bool) -> Option<String> effects {} {
   return av1_inter_prediction.predict(data, width, height, av1_inter_prediction.Block.At(x, y, w, h, dx, dy, hf, vf, depth, compound));
@@ -3592,6 +3803,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         video_motion_tests(command)
         spatial_motion_tests(command)
         temporal_motion_tests(command)
+        inter_tools_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

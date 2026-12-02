@@ -1,0 +1,104 @@
+module av1_motion_mode layer stdlib;
+
+enum Frame { Tools(Bool, Bool, Bool) }
+enum Block { Shape(Int, Int, Bool, Bool, Bool) }
+enum Options { Neighbors(Bool, Bool, Bool, Bool) }
+enum Mode { Simple, Obmc, Warp }
+enum Parsed { Motion(Mode, av1_entropy.Decoder, String), Invalid }
+
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x2a\xab\x55\x55\x80\x00\x00\x00"
+  + "\x2a\xab\x55\x55\x80\x00\x00\x00"
+  + "\x2a\xab\x55\x55\x80\x00\x00\x00"
+  + "\x1d\xe3\x60\xb8\x80\x00\x00\x00"
+  + "\x12\x82\x60\xbd\x80\x00\x00\x00"
+  + "\x15\x0f\x63\xb8\x80\x00\x00\x00"
+  + "\x4b\xdb\x68\xba\x80\x00\x00\x00"
+  + "\x14\x03\x5c\x36\x80\x00\x00\x00"
+  + "\x2d\x56\x5e\xf4\x80\x00\x00\x00"
+  + "\x66\x94\x71\xbc\x80\x00\x00\x00"
+  + "\x4f\x88\x6d\x9e\x80\x00\x00\x00"
+  + "\x54\xaf\x68\xce\x80\x00\x00\x00"
+  + "\x73\x4c\x77\xed\x80\x00\x00\x00"
+  + "\x70\xe2\x76\xbd\x80\x00\x00\x00"
+  + "\x78\x9e\x7a\x67\x80\x00\x00\x00"
+  + "\x7e\xfb\x7f\x2e\x80\x00\x00\x00"
+  + "\x2a\xab\x55\x55\x80\x00\x00\x00"
+  + "\x2a\xab\x55\x55\x80\x00\x00\x00"
+  + "\x70\x7f\x7a\x9e\x80\x00\x00\x00"
+  + "\x67\x3f\x78\x36\x80\x00\x00\x00"
+  + "\x71\x2d\x7b\x6a\x80\x00\x00\x00"
+  + "\x74\x2e\x79\xe3\x80\x00\x00\x00"
+  + "\x40\x00\x80\x00\x00\x00"
+  + "\x40\x00\x80\x00\x00\x00"
+  + "\x40\x00\x80\x00\x00\x00"
+  + "\x28\xc5\x80\x00\x00\x00"
+  + "\x24\x9b\x80\x00\x00\x00"
+  + "\x24\x55\x80\x00\x00\x00"
+  + "\x44\x18\x80\x00\x00\x00"
+  + "\x38\x57\x80\x00\x00\x00"
+  + "\x3b\x26\x80\x00\x00\x00"
+  + "\x64\xd9\x80\x00\x00\x00"
+  + "\x59\x27\x80\x00\x00\x00"
+  + "\x56\x43\x80\x00\x00\x00"
+  + "\x75\xb0\x80\x00\x00\x00"
+  + "\x79\x26\x80\x00\x00\x00"
+  + "\x7b\x48\x80\x00\x00\x00"
+  + "\x7f\x7e\x80\x00\x00\x00"
+  + "\x40\x00\x80\x00\x00\x00"
+  + "\x40\x00\x80\x00\x00\x00"
+  + "\x5c\x70\x80\x00\x00\x00"
+  + "\x51\xa5\x80\x00\x00\x00"
+  + "\x5d\xc8\x80\x00\x00\x00"
+  + "\x68\xff\x80\x00\x00\x00";
+}
+
+private fn mode(value: Int) -> Mode effects {}
+  decreases 0;
+{
+  return if (value == 0) { Mode.Simple } else { if (value == 1) { Mode.Obmc } else { Mode.Warp } };
+}
+
+private fn symbol(decoder: av1_entropy.Decoder, bank: String, update: Bool, offset: Int, width: Int) -> Parsed effects {}
+  decreases 39;
+{
+  return if (offset < 0 || width < 1 || offset + width > text.length(bank)) { Parsed.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(bank, offset, offset + width), update)) {
+      Invalid => Parsed.Invalid,
+      Read(value, next, changed) => Parsed.Motion(mode(value), next,
+        if (update) { text.slice(bank, 0, offset) + changed + text.slice(bank, offset + width, text.length(bank)) } else { bank }),
+  } };
+}
+
+private fn selectable(decoder: av1_entropy.Decoder, bank: String, update: Bool, shape: Int, warp: Bool) -> Parsed effects {}
+  decreases 40;
+{
+  return if (warp) { symbol(decoder, bank, update, 8 * shape, 8) }
+  else { symbol(decoder, bank, update, 176 + 6 * shape, 6) };
+}
+
+// Neighbors include overlaps on the 8x8 grid and whether a usable warp
+// sample was found. The global-warp flag is for the first reference model.
+private fn variation(decoder: av1_entropy.Decoder, bank: String, update: Bool, frame: Frame, block: Block, options: Options) -> Parsed effects {}
+  decreases 41;
+{
+  return match (frame) {
+    Tools(switchable, integer, allow_warp) => match (block) {
+      Shape(shape, mode, skip, compound, intra) => match (options) {
+        Neighbors(overlap, samples, scaled, global_warp) =>
+        if (shape < 0 || shape >= 22) { Parsed.Invalid }
+        else { if (skip || !switchable || shape <= 2 || shape == 16 || shape == 17 || compound || intra || !overlap
+            || (!integer && global_warp && (mode == 16 || mode == 24))) { Parsed.Motion(Mode.Simple, decoder, bank) }
+          else { selectable(decoder, bank, update, shape, !integer && samples && allow_warp && !scaled) } },
+      },
+    },
+  };
+}
+
+fn read(decoder: av1_entropy.Decoder, bank: String, update: Bool, frame: Frame, block: Block, options: Options) -> Parsed effects {}
+  decreases 42;
+{
+  return if (text.length(bank) != 308) { Parsed.Invalid } else { variation(decoder, bank, update, frame, block, options) };
+}
