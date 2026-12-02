@@ -499,19 +499,23 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_intra_predict");
         names.insert("av1_pixel_plane");
     }
+    if names.contains("av1_inter_reconstruct") {
+        names.insert("av1_coeff_stream");
+        names.insert("av1_dequant");
+        names.insert("av1_inter_chroma");
+        names.insert("av1_inverse");
+        names.insert("av1_pixel_plane");
+        names.insert("av1_reconstruct");
+    }
+    if names.contains("av1_inter_chroma") {
+        names.insert("av1_chroma_layout");
+        names.insert("av1_inter_tx");
+    }
     if names.contains("av1_chroma_layout") {
         names.insert("av1_transform");
     }
     if names.contains("av1_partition_context") {
         names.insert("av1_blocks");
-    }
-    if names.contains("av1_inter_reconstruct") {
-        names.insert("av1_coeff_stream");
-        names.insert("av1_dequant");
-        names.insert("av1_inter_tx");
-        names.insert("av1_inverse");
-        names.insert("av1_pixel_plane");
-        names.insert("av1_reconstruct");
     }
     if names.contains("av1_coeff_stream") {
         names.insert("av1_coeff_context");
@@ -1277,6 +1281,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_header_subexp" => Ok(include_bytes!("../../stdlib/av1_header_subexp.amber").as_slice()),
             "av1_inter_prediction" => Ok(include_bytes!("../../stdlib/av1_inter_prediction.amber").as_slice()),
             "av1_inter_block_header" => Ok(include_bytes!("../../stdlib/av1_inter_block_header.amber").as_slice()),
+            "av1_inter_chroma" => Ok(include_bytes!("../../stdlib/av1_inter_chroma.amber").as_slice()),
             "av1_inter_frame" => Ok(include_bytes!("../../stdlib/av1_inter_frame.amber").as_slice()),
             "av1_inter_mode" => Ok(include_bytes!("../../stdlib/av1_inter_mode.amber").as_slice()),
             "av1_inter_motion" => Ok(include_bytes!("../../stdlib/av1_inter_motion.amber").as_slice()),

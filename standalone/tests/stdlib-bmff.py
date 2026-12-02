@@ -2704,6 +2704,110 @@ def inter_luma_tests(command):
     assert cases == [(1, False), (2, True), (3, True), (4, True)]
 
 
+def inter_color_fixture(command, name, side, coded_vectors, adapt, sampling=(True, True)):
+    # The streams were encoded by libaom with the three in-loop filters
+    # disabled. The reference frames and expected YUV are dav1d's output.
+    source = zlib.decompress((fixtures / (name + ".z")).read_bytes())
+    sx, sy = sampling
+    cw, ch = side >> sx, side >> sy
+    ysize = side * side
+    uvsize = cw * ch
+    stride = ysize + 2 * uvsize
+    assert len(source) == 5 * stride
+    frames = []
+    for offset in range(0, len(source), stride):
+        frames.append(tuple(sample_bytes(source[start:end]) for start, end in (
+            (offset, offset + ysize),
+            (offset + ysize, offset + ysize + uvsize),
+            (offset + ysize + uvsize, offset + stride),
+        )))
+    cases = []
+
+    def rebuild(command, hints, decoded, tools, after, picture, block, skip, update):
+        header, coding, _, _, _ = picture["values"]
+        control, geom, _, _, _, quant, _, _, _ = header["values"]
+        order = control["values"][1]["values"][-1]
+        _, filters, tx, *_ = coding["values"]
+        assert geom["values"][:2] == [side, side]
+        assert filters["values"][0]["values"][:4] == [0, 0, 0, 0]
+        assert not any(binary(filters["values"][1]["values"][2])) and filters["values"][2] == "None"
+        first, second, _, _, vectors, decoder, _, _ = decoded["values"]
+        assert second == 0 and tools["values"][:2] == ["Single", "Simple"]
+        assert not skip and update == adapt
+        previous = hints[first - 1]
+        col, row, w, h = block["values"]
+        assert [col, row, 4 * w, 4 * h] == [0, 0, side, side]
+        predictions = []
+        contexts = []
+        for channel, ref in enumerate(frames[previous]):
+            uv = channel > 0
+            plane_width, plane_height = (cw, ch) if uv else (side, side)
+            result = request(command, "predict_inter_pixels", b"", variant("Plane", {"bytes": ref.hex()}, side, side), "Missing",
+                             variant("Plane", side, side, 8, uv and sx, uv and sy), variant("Block", 0, 0, plane_width, plane_height),
+                             vectors, tools, variant("Order", 7, order, previous, 0))
+            assert result["tag"] == "Samples", result
+            predictions.append(binary(result["values"][0]))
+            contexts.append(variant("Strips", "\0" * (plane_width // 4), "\0" * (plane_height // 4)))
+        qindex = quant["values"][0]
+        assert qindex > 0
+        tx_mode, reduced = tx["values"]
+        window = variant("Block", w, h, w, h, "\x10" * w, "\x10" * h, update)
+        result = request(command, "reconstruct_inter_block", predictions[0],
+                         *({"bytes": item.hex()} for item in predictions[1:]),
+                         variant("State", decoder["values"][0], *after), variant("Planes", *contexts), col, row, window, tx_mode,
+                         variant("Frame", 8, qindex, quant, reduced, False, skip, update), variant("Color", sx, sy))
+        assert result["tag"] == "Pixels", result
+        planes, transforms, kinds, next_decoder, _, _, next_contexts = result["values"]
+        assert planes["tag"] == "Planes"
+        actual = tuple(binary(p) for p in planes["values"])
+        for channel, (got, want) in enumerate(zip(actual, frames[order])):
+            assert got == want, (name, order, channel, hashlib.sha256(got).hexdigest(), hashlib.sha256(want).hexdigest())
+        assert decoder_state(next_decoder) != after
+        assert next_contexts["tag"] == "Planes"
+        cases.append((order, tuple(p != a for p, a in zip(predictions, actual))))
+
+    video_first_motion_tests(command, name + ".obu", 4, coded_vectors, rebuild=rebuild)
+    assert [order for order, _ in cases] == [1, 2, 3, 4]
+    assert all(any(changes[channel] for _, changes in cases) for channel in range(3)), cases
+
+
+def inter_color_tests(command):
+    def units(width, height, cols, rows, col, row, sx, sy, lossless, x, y):
+        window = variant("Block", width, height, cols, rows, "", "", False)
+        result = request(command, "inter_chroma_units", b"", col, row, window, False, sx, sy, lossless, x, y)
+        assert result["tag"] == "Leaves", result
+        values = binary(result["values"][0])
+        return list(zip(values[::3], values[1::3], values[2::3]))
+
+    assert units(32, 32, 31, 29, 0, 0, True, True, False, 16, 16) == [(8, 8, 3)]
+    assert units(32, 32, 31, 29, 0, 0, False, False, False, 16, 16) == [(16, 16, 3), (24, 16, 3), (16, 24, 3), (24, 24, 3)]
+    assert units(32, 32, 17, 17, 0, 0, False, False, False, 16, 16) == [(16, 16, 3)]
+    assert units(1, 1, 1, 1, 0, 1, True, True, True, 0, 0) == []
+    assert units(1, 1, 1, 1, 1, 1, True, True, True, 0, 0) == [(0, 0, 0)]
+    assert units(8, 8, 7, 7, 0, 0, True, False, True, 0, 0) == [(x, y, 0) for y in range(7) for x in range(4)]
+
+    decoder = variant("State", "", 32768, 0, 15)
+    luma_context = variant("Strips", "\x01\x02", "\x03\x04")
+    chroma_context = variant("Strips", "\x05", "\x06")
+    contexts = variant("Planes", luma_context, chroma_context, chroma_context)
+    quant = variant("Values", 0, variant("Delta", 0, 0, 0, 0, 0), "None")
+    window = variant("Block", 1, 1, 1, 1, "\x10", "\x10", False)
+    settings = variant("Frame", 8, 0, quant, False, True, True, False)
+    samples = sample_bytes(range(16))
+    for sampling in ("Mono", variant("Color", True, True)):
+        pixels = request(command, "reconstruct_inter_block", samples, "", "", decoder, contexts, 0, 1, window, 0, settings, sampling)
+        assert pixels["tag"] == "Pixels", pixels
+        planes, _, _, next_decoder, _, _, next_contexts = pixels["values"]
+        assert tuple(binary(p) for p in planes["values"]) == (samples, b"", b"")
+        assert next_decoder == decoder
+        assert next_contexts == variant("Planes", variant("Strips", "\0\x02", "\x03\0"), chroma_context, chroma_context)
+
+    inter_color_fixture(command, "av1-video-inter-color", 64, 4, adapt=False)
+    inter_color_fixture(command, "av1-video-inter-color-128", 128, 4, adapt=True)
+    inter_color_fixture(command, "av1-video-inter-color-422", 64, 4, adapt=True, sampling=(True, False))
+    inter_color_fixture(command, "av1-video-inter-color-444", 64, 4, adapt=True, sampling=(False, False))
+
+
 def inter_prediction_tests(command):
     # AV1 block-inter equations evaluated independently for all four filters,
     # edge extension, scaled strides, small blocks and signed compound samples.
@@ -3805,6 +3909,25 @@ fn reconstruct_inter_luma(data: String, decoder: av1_entropy.Decoder, context: a
   };
 }
 
+fn reconstruct_inter_block(data: String, u: String, v: String, decoder: av1_entropy.Decoder, contexts: av1_inter_reconstruct.Contexts,
+  col: Int, row: Int, window: av1_inter_tx.Window, mode: Int, frame: av1_inter_reconstruct.Settings,
+  sampling: av1_inter_reconstruct.Subsampling) -> av1_inter_reconstruct.ResultBlock effects {}
+  decreases 16389;
+{
+  return match (frame) {
+    Frame(depth, qindex, quant, reduced, lossless, skip, update) =>
+    av1_inter_reconstruct.block(decoder, av1_inter_tx.defaults(), av1_coeff_stream.video_defaults(qindex), contexts,
+      av1_inter_reconstruct.Samples.Planes(data, u, v), col, row, window, mode, frame, sampling),
+  };
+}
+
+fn inter_chroma_units(data: String, col: Int, row: Int, window: av1_inter_tx.Window, mono: Bool, sx: Bool, sy: Bool, lossless: Bool,
+  chunk_x: Int, chunk_y: Int) -> av1_inter_chroma.Units effects {}
+  decreases 259;
+{
+  return av1_inter_chroma.units(av1_inter_chroma.open(col, row, window, mono, sx, sy, lossless), chunk_x, chunk_y);
+}
+
 fn inter_prediction(data: String, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int,
   dx: Int, dy: Int, hf: Int, vf: Int, depth: Int, compound: Bool) -> Option<String> effects {} {
   return av1_inter_prediction.predict(data, width, height, av1_inter_prediction.Block.At(x, y, w, h, dx, dy, hf, vf, depth, compound));
@@ -3907,6 +4030,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         temporal_motion_tests(command)
         inter_tools_tests(command)
         inter_luma_tests(command)
+        inter_color_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

@@ -1,9 +1,17 @@
 module av1_inter_reconstruct layer stdlib;
 
 enum Settings { Frame(Int, Int, av1_quant.Parameters, Bool, Bool, Bool, Bool) }
+enum Subsampling { Mono, Color(Bool, Bool) }
+enum Samples { Planes(String, String, String) }
+enum Contexts { Planes(av1_coeff_context.Context, av1_coeff_context.Context, av1_coeff_context.Context) }
 enum ResultLuma { Pixels(String, String, String, av1_entropy.Decoder, String, av1_coeff_stream.Models, av1_coeff_context.Context), Invalid }
+enum ResultBlock { Pixels(Samples, String, String, av1_entropy.Decoder, String, av1_coeff_stream.Models, Contexts), Invalid }
 enum Cursor { Block(av1_pixel_plane.Plane, String, av1_entropy.Decoder, av1_coeff_stream.Models, av1_coeff_context.Context), Invalid }
 enum Geometry { Region(Int, Int, Int, Int) }
+enum Pass { Luma(Geometry), Chroma(Geometry, Geometry, Bool, Bool, Int) }
+enum ColorPlanes { Ready(av1_pixel_plane.Plane, av1_pixel_plane.Plane, av1_coeff_context.Context, av1_coeff_context.Context),
+  Absent(av1_coeff_context.Context, av1_coeff_context.Context), Invalid }
+enum BlockCursor { Section(Cursor, ColorPlanes, Int), Invalid }
 
 private fn inverse(coefficients: av1_dequant.Block, transform: Int, kind: Int, depth: Int, lossless: Bool) -> av1_inverse.Block effects {}
   decreases 322;
@@ -26,12 +34,12 @@ private fn corrected(plane: av1_pixel_plane.Plane, x: Int, y: Int, width: Int, h
 }
 
 private fn paint(plane: av1_pixel_plane.Plane, col: Int, row: Int, w: Int, h: Int, transform: Int, kind: Int, coeffs: String,
-  frame: Settings) -> av1_pixel_plane.Plane effects {}
+  channel: Int, frame: Settings) -> av1_pixel_plane.Plane effects {}
   decreases 4103;
 {
   return match (frame) {
     Frame(depth, qindex, quant, reduced, lossless, skip, update) => corrected(plane, 4 * col, 4 * row, 4 * w, 4 * h,
-      inverse(av1_dequant.for_plane(coeffs, quant, transform, kind, depth, qindex, 0, lossless), transform, kind, depth, lossless), depth),
+      inverse(av1_dequant.for_plane(coeffs, quant, transform, kind, depth, qindex, channel, lossless), transform, kind, depth, lossless), depth),
   };
 }
 
@@ -46,18 +54,19 @@ private fn saved(plane: av1_pixel_plane.Plane, kinds: String, decoder: av1_entro
 }
 
 private fn commit(step: av1_coeff_stream.Step, plane: av1_pixel_plane.Plane, kinds: String, transform: Int, col: Int, row: Int,
-  w: Int, h: Int, stride: Int, frame: Settings) -> Cursor effects {}
+  w: Int, h: Int, stride: Int, channel: Int, frame: Settings) -> Cursor effects {}
   decreases 4104;
 {
   return match (step) {
     Invalid => Cursor.Invalid,
     Decoded(kind, count, data, next, models, context) =>
-    saved(if (count == 0) { plane } else { paint(plane, col, row, w, h, transform, kind, data, frame) },
-      av1_inter_tx.stamp(kinds, stride, col, row, w, h, kind), next, models, context),
+    saved(if (count == 0) { plane } else { paint(plane, col, row, w, h, transform, kind, data, channel, frame) },
+      if (channel == 0) { av1_inter_tx.stamp(kinds, stride, col, row, w, h, kind) } else { kinds }, next, models, context),
   };
 }
 
-private fn coefficient(cursor: Cursor, frame: Settings, geometry: Geometry, col: Int, row: Int, transform: Int, tw: Int, th: Int)
+private fn coefficient(cursor: Cursor, frame: Settings, geometry: Geometry, col: Int, row: Int, transform: Int, tw: Int, th: Int,
+  channel: Int, syntax: av1_coeff_stream.Syntax)
 -> Cursor effects {}
   decreases 4215;
 {
@@ -66,33 +75,63 @@ private fn coefficient(cursor: Cursor, frame: Settings, geometry: Geometry, col:
       Invalid => Cursor.Invalid,
       Block(plane, kinds, decoder, models, context) => match (frame) {
         Frame(depth, qindex, quant, reduced, lossless, skip, update) => commit(
-          av1_coeff_stream.read(decoder, transform, qindex, av1_coeff_stream.Syntax.InterLuma(reduced), skip, models, context,
+          av1_coeff_stream.read(decoder, transform, qindex, syntax, skip, models, context,
             x + col, y + row, width == tw && height == th, update),
-          plane, kinds, transform, col, row, tw, th, width, frame),
+          plane, kinds, transform, col, row, tw, th, width, channel, frame),
       },
     },
   };
 }
 
-private fn one(cursor: Cursor, frame: Settings, geometry: Geometry, col: Int, row: Int, transform: Int) -> Cursor effects {}
-  decreases 4216;
+private fn colocated(origin: Int, coordinate: Int, subsampled: Bool) -> Int effects {}
+  decreases 0;
 {
-  return match (av1_transform.size(transform)) {
-    Invalid => Cursor.Invalid,
-    Dimensions(id, tw, th) => coefficient(cursor, frame, geometry, col, row, id, tw, th),
+  let offset = 2 * coordinate - origin % 2;
+  return if (subsampled) { if (offset < 0) { 0 } else { offset } } else { coordinate };
+}
+
+private fn inherited(cursor: Cursor, luma: Geometry, col: Int, row: Int, sx: Bool, sy: Bool) -> Int effects {}
+  decreases 1;
+{
+  return match (cursor) {
+    Invalid => 0,
+    Block(plane, kinds, decoder, models, context) => match (luma) {
+      Region(x, y, width, height) => text.byte(kinds, width * colocated(y, row, sy) + colocated(x, col, sx)),
+    },
   };
 }
 
-private fn walk(cursor: Cursor, frame: Settings, geometry: Geometry, units: String, first: Int, left: Int) -> Cursor effects {}
-  decreases left + 4217;
+private fn read_unit(cursor: Cursor, frame: Settings, pass: Pass, col: Int, row: Int, transform: Int, tw: Int, th: Int) -> Cursor effects {}
+  decreases 4216;
+{
+  return match (frame) {
+    Frame(depth, qindex, quant, reduced, lossless, skip, update) => match (pass) {
+      Luma(area) => coefficient(cursor, frame, area, col, row, transform, tw, th, 0, av1_coeff_stream.Syntax.InterLuma(reduced)),
+      Chroma(area, luma, sx, sy, index) => coefficient(cursor, frame, area, col, row, transform, tw, th, index,
+        av1_coeff_stream.Syntax.Chroma(av1_inter_type.chroma(transform, inherited(cursor, luma, col, row, sx, sy), reduced, lossless))),
+    },
+  };
+}
+
+private fn one(cursor: Cursor, frame: Settings, pass: Pass, col: Int, row: Int, transform: Int) -> Cursor effects {}
+  decreases 4217;
+{
+  return match (av1_transform.size(transform)) {
+    Invalid => Cursor.Invalid,
+    Dimensions(id, tw, th) => read_unit(cursor, frame, pass, col, row, id, tw, th),
+  };
+}
+
+private fn walk(cursor: Cursor, frame: Settings, pass: Pass, units: String, first: Int, end: Int, left: Int) -> Cursor effects {}
+  decreases left + 4218;
   requires left >= 0 && first >= 0;
 {
   return match (cursor) {
     Invalid => Cursor.Invalid,
-    Block(plane, kinds, decoder, models, context) => if (first == text.length(units)) { cursor }
-    else { if (left == 0 || first + 3 > text.length(units)) { Cursor.Invalid }
-      else { walk(one(cursor, frame, geometry, text.byte(units, first), text.byte(units, first + 1), text.byte(units, first + 2)),
-          frame, geometry, units, first + 3, left - 1) } },
+    Block(plane, kinds, decoder, models, context) => if (first == end) { cursor }
+    else { if (left == 0 || first + 3 > end || end > text.length(units)) { Cursor.Invalid }
+      else { walk(one(cursor, frame, pass, text.byte(units, first), text.byte(units, first + 1), text.byte(units, first + 2)),
+          frame, pass, units, first + 3, end, left - 1) } },
   };
 }
 
@@ -119,7 +158,7 @@ private fn start(prediction: String, transform: av1_inter_tx.Parsed, context: av
       Region(x, y, width, height) => match (av1_inter_tx.units(grid, window, lossless)) {
         Invalid => ResultLuma.Invalid,
         Leaves(units) => finish(walk(Cursor.Block(av1_pixel_plane.load(4 * width, 4 * height, prediction, 16384), grid, decoder, models, context),
-            frame, geometry, units, 0, 1024), grid, tx_model, width, height),
+            frame, Pass.Luma(geometry), units, 0, text.length(units), 1024), grid, tx_model, width, height),
       },
     },
   };
@@ -137,6 +176,200 @@ fn luma(decoder: av1_entropy.Decoder, tx_model: String, models: av1_coeff_stream
       if (col < 0 || row < 0 || (depth != 8 && depth != 10 && depth != 12) || update_tx != update_coeff) { ResultLuma.Invalid }
       else { start(prediction, av1_inter_tx.read(decoder, tx_model, window, mode, skip, lossless), context, models, frame,
           Geometry.Region(col, row, width, height), window, lossless) },
+    },
+  };
+}
+
+private fn boundary(units: String, offset: Int, x: Int, y: Int, left: Int) -> Int effects {}
+  decreases left;
+  requires offset >= 0 && left >= 0;
+{
+  return if (left == 0 || offset + 3 > text.length(units) || text.byte(units, offset) / 16 != x
+    || text.byte(units, offset + 1) / 16 != y) { offset }
+  else { boundary(units, offset + 3, x, y, left - 1) };
+}
+
+private fn after_chroma(luma: Cursor, u: av1_pixel_plane.Plane, upper: av1_coeff_context.Context, v: Cursor, offset: Int)
+-> BlockCursor effects {}
+  decreases 0;
+{
+  return match (luma) {
+    Invalid => BlockCursor.Invalid,
+    Block(y, kinds, unused, initial, y_context) => match (v) {
+      Invalid => BlockCursor.Invalid,
+      Block(plane, same, decoder, models, context) => BlockCursor.Section(Cursor.Block(y, kinds, decoder, models, y_context),
+        ColorPlanes.Ready(u, plane, upper, context), offset),
+    },
+  };
+}
+
+private fn chroma_v(luma: Cursor, u: Cursor, v: av1_pixel_plane.Plane, context: av1_coeff_context.Context, jobs: String,
+  frame: Settings, area: Geometry, luma_area: Geometry, sx: Bool, sy: Bool, offset: Int) -> BlockCursor effects {}
+  decreases 4475;
+{
+  return match (u) {
+    Invalid => BlockCursor.Invalid,
+    Block(plane, kinds, decoder, models, u_context) => after_chroma(luma, plane, u_context,
+      walk(Cursor.Block(v, kinds, decoder, models, context), frame, Pass.Chroma(area, luma_area, sx, sy, 2), jobs, 0,
+        text.length(jobs), 256), offset),
+  };
+}
+
+private fn chroma_chunk(luma: Cursor, colors: ColorPlanes, frame: Settings, area: Geometry, plan: av1_inter_chroma.Plan,
+  x: Int, y: Int, offset: Int) -> BlockCursor effects {}
+  decreases 4476;
+{
+  return match (luma) {
+    Invalid => BlockCursor.Invalid,
+    Block(y_plane, kinds, decoder, models, y_context) => match (colors) {
+      Invalid => BlockCursor.Invalid,
+      Absent(u_context, v_context) => BlockCursor.Section(luma, colors, offset),
+      Ready(u, v, u_context, v_context) => match (plan) {
+        None => BlockCursor.Invalid,
+        Invalid => BlockCursor.Invalid,
+        Block(col, row, width, height, cols, rows, sx, sy, size) => match (av1_inter_chroma.units(plan, 16 * x, 16 * y)) {
+          Invalid => BlockCursor.Invalid,
+          Leaves(jobs) => chroma_v(luma,
+            walk(Cursor.Block(u, kinds, decoder, models, u_context), frame, Pass.Chroma(Geometry.Region(col, row, width, height), area, sx, sy, 1),
+              jobs, 0, text.length(jobs), 256), v, v_context, jobs, frame, Geometry.Region(col, row, width, height), area, sx, sy, offset),
+        },
+      },
+    },
+  };
+}
+
+private fn chunk(cursor: BlockCursor, frame: Settings, area: Geometry, plan: av1_inter_chroma.Plan, luma_units: String, x: Int, y: Int)
+-> BlockCursor effects {}
+  decreases 4478;
+{
+  return match (cursor) {
+    Invalid => BlockCursor.Invalid,
+    Section(luma, colors, offset) => if (offset < 0) { BlockCursor.Invalid }
+    else { chunk_range(luma, colors, frame, area, plan, luma_units, x, y, offset) },
+  };
+}
+
+private fn chunk_range(luma: Cursor, colors: ColorPlanes, frame: Settings, area: Geometry, plan: av1_inter_chroma.Plan,
+  luma_units: String, x: Int, y: Int, offset: Int) -> BlockCursor effects {}
+  decreases 4477;
+  requires offset >= 0;
+{
+  let end = boundary(luma_units, offset, x, y, 256);
+  return chroma_chunk(walk(luma, frame, Pass.Luma(area), luma_units, offset, end, 256), colors, frame, area, plan, x, y, end);
+}
+
+private fn chunks(cursor: BlockCursor, frame: Settings, area: Geometry, plan: av1_inter_chroma.Plan, units: String,
+  two_columns: Bool, index: Int, left: Int) -> BlockCursor effects {}
+  decreases 4479 + left;
+  requires left >= 0;
+{
+  return if (left == 0) {
+    match (cursor) {
+      Invalid => BlockCursor.Invalid,
+      Section(luma, plane, offset) => if (offset == text.length(units)) { cursor } else { BlockCursor.Invalid },
+    }
+  }
+  else { chunks(chunk(cursor, frame, area, plan, units, if (two_columns) { index % 2 } else { 0 },
+        if (two_columns) { index / 2 } else { index }), frame, area, plan, units, two_columns, index + 1, left - 1) };
+}
+
+private fn load_colors(plan: av1_inter_chroma.Plan, u: String, v: String, uc: av1_coeff_context.Context, vc: av1_coeff_context.Context)
+-> ColorPlanes effects {}
+  decreases 16386;
+{
+  return match (plan) {
+    Invalid => ColorPlanes.Invalid,
+    None => if (text.length(u) == 0 && text.length(v) == 0) { ColorPlanes.Absent(uc, vc) } else { ColorPlanes.Invalid },
+    Block(x, y, w, h, cols, rows, sx, sy, size) =>
+    ColorPlanes.Ready(av1_pixel_plane.load(4 * w, 4 * h, u, 16384), av1_pixel_plane.load(4 * w, 4 * h, v, 16384), uc, vc),
+  };
+}
+
+private fn samples(plane: av1_pixel_plane.Plane) -> Option<String> effects {}
+  decreases 260;
+{
+  return match (plane) {
+    Invalid => Option::<String>.None,
+    Stored(w, h, data) => if (w < 1 || w > 128 || h < 1 || h > 128) { Option::<String>.None }
+    else { match (av1_pixel_plane.crop(plane, w, h)) {
+        Invalid => Option::<String>.None,
+        Pixels(output) => Option::<String>.Some(output),
+    } },
+  };
+}
+
+private fn color_result(y: String, u: Option<String>, v: Option<String>, grid: String, kinds: String, model: String,
+  decoder: av1_entropy.Decoder, models: av1_coeff_stream.Models, contexts: Contexts) -> ResultBlock effects {}
+  decreases 0;
+{
+  return match (u) {
+    None => ResultBlock.Invalid,
+    Some(upper) => match (v) {
+      None => ResultBlock.Invalid,
+      Some(lower) => ResultBlock.Pixels(Samples.Planes(y, upper, lower), grid, kinds, decoder, model, models, contexts),
+    },
+  };
+}
+
+private fn finish_block(cursor: BlockCursor, grid: String, tx_model: String) -> ResultBlock effects {}
+  decreases 261;
+{
+  return match (cursor) {
+    Invalid => ResultBlock.Invalid,
+    Section(luma, colors, offset) => match (luma) {
+      Invalid => ResultBlock.Invalid,
+      Block(y_plane, kinds, decoder, models, yc) => match (samples(y_plane)) {
+        None => ResultBlock.Invalid,
+        Some(y) => match (colors) {
+          Invalid => ResultBlock.Invalid,
+          Absent(uc, vc) => ResultBlock.Pixels(Samples.Planes(y, "", ""), grid, kinds, decoder, tx_model, models, Contexts.Planes(yc, uc, vc)),
+          Ready(u, v, uc, vc) => color_result(y, samples(u), samples(v), grid, kinds, tx_model, decoder, models, Contexts.Planes(yc, uc, vc)),
+        },
+      },
+    },
+  };
+}
+
+private fn start_block(transform: av1_inter_tx.Parsed, models: av1_coeff_stream.Models, contexts: Contexts, prediction: Samples,
+  plan: av1_inter_chroma.Plan, frame: Settings, area: Geometry, window: av1_inter_tx.Window, lossless: Bool) -> ResultBlock effects {}
+  decreases 16387;
+{
+  return match (transform) {
+    Invalid => ResultBlock.Invalid,
+    Grid(grid, decoder, model) => match (av1_inter_tx.units(grid, window, lossless)) {
+      Invalid => ResultBlock.Invalid,
+      Leaves(units) => match (area) {
+        Region(x, y, width, height) => match (contexts) {
+          Planes(yc, uc, vc) => match (prediction) {
+            Planes(luma, u, v) => finish_block(chunks(BlockCursor.Section(
+                  Cursor.Block(av1_pixel_plane.load(4 * width, 4 * height, luma, 16384), grid, decoder, models, yc),
+                  load_colors(plan, u, v, uc, vc), 0), frame, area, plan, units,
+                width > 16, 0,
+                (if (width > 16) { 2 } else { 1 }) * (if (height > 16) { 2 } else { 1 })), grid, model),
+          },
+        },
+      },
+    },
+  };
+}
+
+// The prediction has full block-sized LE16 rasters. A block without chroma
+// ownership uses empty U/V rasters and retains the incoming chroma contexts.
+fn block(decoder: av1_entropy.Decoder, tx_model: String, models: av1_coeff_stream.Models, contexts: Contexts, prediction: Samples,
+  col: Int, row: Int, window: av1_inter_tx.Window, mode: Int, frame: Settings, sampling: Subsampling) -> ResultBlock effects {}
+  decreases 16388;
+{
+  return match (window) {
+    Block(width, height, cols, rows, above, left, update_tx) => match (frame) {
+      Frame(depth, qindex, quant, reduced, lossless, skip, update_coeff) =>
+      if (col < 0 || row < 0 || (depth != 8 && depth != 10 && depth != 12) || update_tx != update_coeff) { ResultBlock.Invalid }
+      else {
+        start_block(av1_inter_tx.read(decoder, tx_model, window, mode, skip, lossless), models, contexts, prediction,
+          match (sampling) {
+            Mono => av1_inter_chroma.Plan.None,
+            Color(sx, sy) => av1_inter_chroma.open(col, row, window, false, sx, sy, lossless),
+          }, frame, Geometry.Region(col, row, width, height), window, lossless)
+      },
     },
   };
 }

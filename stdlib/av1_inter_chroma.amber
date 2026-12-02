@@ -1,0 +1,72 @@
+module av1_inter_chroma layer stdlib;
+
+enum Plan { Block(Int, Int, Int, Int, Int, Int, Bool, Bool, av1_transform.Size), None, Invalid }
+enum Units { Leaves(String), Invalid }
+
+private fn visible(origin: Int, length: Int, subsampled: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (subsampled) { (origin % 2 + length + 1) / 2 } else { length };
+}
+
+fn open(col: Int, row: Int, window: av1_inter_tx.Window, mono: Bool, sx: Bool, sy: Bool, lossless: Bool) -> Plan effects {}
+  decreases 27;
+{
+  return match (window) {
+    Block(w, h, cols, rows, above, side, update) =>
+    if (cols < 1 || rows < 1 || cols > w || rows > h) { Plan.Invalid }
+    else {
+      match (av1_chroma_layout.block(col, row, w, h, mono, sx, sy)) {
+        Invalid => Plan.Invalid,
+        None => Plan.None,
+        Region(x, y, width, height) => Plan.Block(x, y, width, height, visible(col, cols, sx), visible(row, rows, sy), sx, sy,
+          av1_transform.chroma_size(av1_transform.block(w, h), sx, sy, lossless)),
+      }
+    },
+  };
+}
+
+private fn clipped(bound: Int, chunk_end: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (bound < chunk_end) { bound } else { chunk_end };
+}
+
+private fn walk(transform: Int, end_x: Int, end_y: Int, step_x: Int, step_y: Int,
+  start_x: Int, col: Int, row: Int, left: Int) -> String effects {}
+  decreases left;
+  requires left >= 0;
+{
+  return if (left == 0 || col >= end_x || row >= end_y) { "" }
+  else {
+    bytes.from_byte(col % 256) + bytes.from_byte(row % 256) + bytes.from_byte(transform % 256)
+    + (if (col + step_x >= end_x) { walk(transform, end_x, end_y, step_x, step_y, start_x, start_x, row + step_y, left - 1) }
+      else { walk(transform, end_x, end_y, step_x, step_y, start_x, col + step_x, row, left - 1) })
+  };
+}
+
+private fn units_of(size: av1_transform.Size, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int) -> Units effects {}
+  decreases 257;
+{
+  return match (size) {
+    Invalid => Units.Invalid,
+    Dimensions(id, tw, th) => Units.Leaves(walk(id, clipped(width, x + w), clipped(height, y + h), tw, th, x, x, y, 256)),
+  };
+}
+
+// Chunk origins are block-local luma coordinates in 4x4 cells. Returned
+// records (col,row,tx) are block-local chroma coordinates in 4x4 cells.
+fn units(plan: Plan, chunk_x: Int, chunk_y: Int) -> Units effects {}
+  decreases 258;
+{
+  return if ((chunk_x != 0 && chunk_x != 16) || (chunk_y != 0 && chunk_y != 16)) { Units.Invalid }
+  else {
+    match (plan) {
+      Invalid => Units.Invalid,
+      None => Units.Leaves(""),
+      Block(x, y, w, h, cols, rows, sx, sy, size) =>
+      units_of(size, clipped(w, cols), clipped(h, rows), if (sx) { chunk_x / 2 } else { chunk_x },
+        if (sy) { chunk_y / 2 } else { chunk_y }, if (sx) { 8 } else { 16 }, if (sy) { 8 } else { 16 }),
+    }
+  };
+}
