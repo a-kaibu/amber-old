@@ -1,0 +1,161 @@
+module av1_grain layer stdlib;
+
+enum Parsed { Grain(Parameters, Int), Invalid }
+enum Parameters { None, Model(Int, Curves, Coefficients, Chroma, Chroma, Bool, Bool) }
+enum Curves { Scaling(String, String, String, Bool, Int) }
+enum Coefficients { Taps(String, String, String, Int, Int, Int) }
+enum Chroma { Mix(Int, Int, Int), None }
+enum Plane { Points(String, Int, Int), Invalid }
+enum Bytes { Read(String, Int), Invalid }
+enum Color { Format(Bool, Bool) }
+
+private fn curve(data: String, position: Int, count: Int, previous: Int, packed: String, total: Int) -> Plane effects {}
+  decreases count + 35;
+  requires count >= 0;
+{
+  let sample = av1_bits.value(data, position, 8);
+  let scale = av1_bits.value(data, position + 8, 8);
+  return if (count == 0) { Plane.Points(packed, total, position) }
+  else { if (sample <= previous || sample < 0 || scale < 0) { Plane.Invalid }
+    else { curve(data, position + 16, count - 1, sample, packed + bytes.from_byte(sample % 256) + bytes.from_byte(scale % 256), total) } };
+}
+
+private fn points(data: String, position: Int, maximum: Int) -> Plane effects {}
+  decreases 50;
+{
+  let count = av1_bits.value(data, position, 4);
+  return if (count < 0 || count > maximum || count > 14) { Plane.Invalid }
+  else { curve(data, position + 4, count, -1, "", count) };
+}
+
+private fn octets(data: String, position: Int, count: Int, packed: String) -> Bytes effects {}
+  decreases count + 35;
+  requires count >= 0;
+{
+  let value = av1_bits.value(data, position, 8);
+  return if (count == 0) { Bytes.Read(packed, position) }
+  else { if (value < 0) { Bytes.Invalid } else { octets(data, position + 8, count - 1, packed + bytes.from_byte(value % 256)) } };
+}
+
+private fn mixing(data: String, position: Int, count: Int) -> Chroma effects {}
+  decreases 35;
+  requires count >= 0;
+{
+  return if (count == 0) { Chroma.None }
+  else { Chroma.Mix(av1_bits.value(data, position, 8), av1_bits.value(data, position + 8, 8), av1_bits.value(data, position + 16, 9)) };
+}
+
+private fn finish(data: String, position: Int, seed: Int, curves: Curves, coeffs: Coefficients, cb: Int, cr: Int) -> Parsed effects {}
+  decreases 36;
+  requires cb >= 0 && cr >= 0;
+{
+  let cr_start = position + (if (cb > 0) { 25 } else { 0 });
+  let flags = cr_start + (if (cr > 0) { 25 } else { 0 });
+  return if (!av1_bits.fits(data, position, flags - position + 2)) { Parsed.Invalid }
+  else { Parsed.Grain(Parameters.Model(seed, curves, coeffs, mixing(data, position, cb), mixing(data, cr_start, cr),
+        av1_bits.bit(data, flags) == 1, av1_bits.bit(data, flags + 1) == 1), flags + 2) };
+}
+
+private fn coeff_tail(data: String, position: Int, seed: Int, curves: Curves, lag: Int, y: String, u: String, v: String, cb: Int, cr: Int) -> Parsed effects {}
+  decreases 37;
+  requires cb >= 0 && cr >= 0;
+{
+  let shift = av1_bits.value(data, position, 2);
+  let scale = av1_bits.value(data, position + 2, 2);
+  return if (shift < 0 || scale < 0) { Parsed.Invalid }
+  else { finish(data, position + 4, seed, curves, Coefficients.Taps(y, u, v, lag, shift + 6, scale), cb, cr) };
+}
+
+private fn coeff_cr(data: String, position: Int, seed: Int, curves: Curves, lag: Int,
+  y: String, u: String, cb: Int, cr: Int, count: Int) -> Parsed effects {}
+  decreases 61;
+  requires cb >= 0 && cr >= 0 && 0 <= count && count <= 25;
+{
+  return match (octets(data, position, count, "")) {
+    Invalid => Parsed.Invalid,
+    Read(v, end) => coeff_tail(data, end, seed, curves, lag, y, u, v, cb, cr),
+  };
+}
+
+private fn coeff_cb(data: String, position: Int, seed: Int, curves: Curves, lag: Int, y: String,
+  cb: Int, cr: Int, from_luma: Bool, count: Int) -> Parsed effects {}
+  decreases 62;
+  requires cb >= 0 && cr >= 0 && 0 <= count && count <= 25;
+{
+  return match (octets(data, position, if (cb > 0 || from_luma) { count } else { 0 }, "")) {
+    Invalid => Parsed.Invalid,
+    Read(u, end) => coeff_cr(data, end, seed, curves, lag, y, u, cb, cr, if (cr > 0 || from_luma) { count } else { 0 }),
+  };
+}
+
+private fn taps(data: String, position: Int, seed: Int, curves: Curves, lag: Int, luma: Bool, cb: Int, cr: Int, from_luma: Bool, count: Int) -> Parsed effects {}
+  decreases 63;
+  requires cb >= 0 && cr >= 0 && 0 <= count && count <= 24;
+{
+  return match (octets(data, position, if (luma) { count } else { 0 }, "")) {
+    Invalid => Parsed.Invalid,
+    Read(y, end) => coeff_cb(data, end, seed, curves, lag, y, cb, cr, from_luma, count + (if (luma) { 1 } else { 0 })),
+  };
+}
+
+private fn coefficient_count(lag: Int) -> Int effects {}
+  decreases 0;
+{
+  return 2 * lag * (lag + 1);
+}
+
+private fn coefficients(data: String, position: Int, seed: Int, y: String, luma: Bool, u: String, cb: Int, v: String, cr: Int, from_luma: Bool) -> Parsed effects {}
+  decreases 64;
+{
+  let scale = av1_bits.value(data, position, 2);
+  let lag = av1_bits.value(data, position + 2, 2);
+  let count = coefficient_count(lag);
+  return if (scale < 0 || lag < 0 || lag > 3 || count < 0 || count > 24 || cb < 0 || cr < 0) { Parsed.Invalid }
+  else { taps(data, position + 4, seed, Curves.Scaling(y, u, v, from_luma, scale + 8), lag, luma, cb, cr, from_luma, count) };
+}
+
+private fn chroma(data: String, position: Int, seed: Int, y: String, luma: Bool, subsampled: Bool, cb: Plane) -> Parsed effects {}
+  decreases 65;
+{
+  return match (cb) {
+    Invalid => Parsed.Invalid,
+    Points(u, nu, first) => match (points(data, first, 10)) {
+      Invalid => Parsed.Invalid,
+      Points(v, nv, end) => if (subsampled && ((nu == 0 && nv != 0) || (nu != 0 && nv == 0))) { Parsed.Invalid }
+      else { coefficients(data, end, seed, y, luma, u, nu, v, nv, false) },
+    },
+  };
+}
+
+private fn luma_points(data: String, seed: Int, configuration: Color, y: Plane) -> Parsed effects {}
+  decreases 67;
+{
+  return match (y) {
+    Invalid => Parsed.Invalid,
+    Points(curve, count, end) => match (configuration) {
+      Format(mono, subsampled) => if (mono) { coefficients(data, end, seed, curve, count > 0, "", 0, "", 0, false) }
+      else { chroma_points(data, end, seed, curve, count > 0, subsampled) },
+    },
+  };
+}
+
+private fn chroma_points(data: String, position: Int, seed: Int, y: String, luma: Bool, subsampled: Bool) -> Parsed effects {}
+  decreases 66;
+{
+  let from_luma = av1_bits.bit(data, position);
+  return if (from_luma < 0) { Parsed.Invalid }
+  else { if (from_luma == 1 || (subsampled && !luma)) {
+      coefficients(data, position + 1, seed, y, luma, "", 0, "", 0, from_luma == 1)
+    } else { chroma(data, position + 1, seed, y, luma, subsampled, points(data, position + 1, 10)) } };
+}
+
+fn read(data: String, position: Int, enabled: Bool, mono: Bool, subsampled: Bool) -> Parsed effects {}
+  decreases 68;
+{
+  let apply = av1_bits.bit(data, position);
+  let seed = av1_bits.value(data, position + 1, 16);
+  return if (!enabled) { Parsed.Grain(Parameters.None, position) }
+  else { if (apply == 0) { Parsed.Grain(Parameters.None, position + 1) }
+    else { if (apply < 0 || seed < 0) { Parsed.Invalid }
+      else { luma_points(data, seed, Color.Format(mono, subsampled), points(data, position + 17, 14)) } } };
+}

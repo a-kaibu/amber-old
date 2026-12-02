@@ -4,6 +4,9 @@ enum Error { Malformed, Missing, Unsupported }
 enum Header { Key(Size, Coding, av1_tiles.Layout, Int) }
 enum Frame { Payload(Header, av1_sequence.Header, String) }
 enum Quantized { Key(Header, av1_quant.Parameters, av1_segments.Parameters, Bool) }
+enum Complete { Key(Quantized, av1_filters.Deblock, av1_filters.Cdef, av1_filters.Restoration, Transform, av1_grain.Parameters, Int) }
+enum Transform { Mode(Int, Bool) }
+enum Finish { Flags(Bool, Bool, Bool, Bool, Bool, Bool, Bool) }
 enum Size { Raster(Int, Int, Int, Int, Int, Int) }
 enum Coding { Tools(Int, Int, Bool, Bool, Bool, Bool) }
 enum Mode { Prefix(Bool, Bool, Int, Int, Bool, Bool) }
@@ -343,4 +346,99 @@ fn quantized(data: String) -> Result<Quantized, Error> effects {}
     Err(error) => Result::<Quantized, Error>.Err(error),
     Ok(frame) => quantize(frame),
   };
+}
+
+private fn grain_result(quantization: Quantized, deblock: av1_filters.Deblock, cdef: av1_filters.Cdef, restoration: av1_filters.Restoration,
+  transform: Transform, grain: av1_grain.Parsed) -> Result<Complete, Error> effects {}
+  decreases 0;
+{
+  return match (grain) {
+    Invalid => Result::<Complete, Error>.Err(Error.Malformed),
+    Grain(parameters, end) => Result::<Complete, Error>.Ok(Complete.Key(quantization, deblock, cdef, restoration, transform, parameters, end)),
+  };
+}
+
+private fn transform(data: String, position: Int, quantization: Quantized, deblock: av1_filters.Deblock, cdef: av1_filters.Cdef,
+  restoration: av1_filters.Restoration, lossless: Bool, grain: Bool, mono: Bool, subsampled: Bool) -> Result<Complete, Error> effects {}
+  decreases 69;
+{
+  let mode = if (lossless) { 0 } else { av1_bits.bit(data, position) + 1 };
+  let next = position + (if (lossless) { 0 } else { 1 });
+  let reduced_set = av1_bits.bit(data, next);
+  return if ((!lossless && mode < 1) || reduced_set < 0) { Result::<Complete, Error>.Err(Error.Malformed) }
+  else { grain_result(quantization, deblock, cdef, restoration, Transform.Mode(mode, reduced_set == 1),
+      av1_grain.read(data, next + 1, grain, mono, subsampled)) };
+}
+
+private fn frame_filters(data: String, position: Int, quantization: Quantized, lossless: Bool,
+  all_lossless: Bool, options: Finish) -> Result<Complete, Error> effects {}
+  decreases 70;
+{
+  return match (options) {
+    Flags(mono, subsampled, large, intrabc, cdef, restoration, grain) => match (
+      av1_filters.read(data, position, av1_filters.Options.Flags(mono, subsampled, large, lossless || intrabc,
+          lossless || intrabc || !cdef, all_lossless || intrabc || !restoration))) {
+      Invalid => Result::<Complete, Error>.Err(Error.Malformed),
+      Filters(deblock, directional, restored, next) =>
+      transform(data, next, quantization, deblock, directional, restored, lossless, grain, mono, subsampled),
+    },
+  };
+}
+
+private fn finish_tools(data: String, quantization: Quantized, intrabc: Bool, features: av1_sequence.Features,
+  color: av1_color.Format) -> Result<Complete, Error> effects {}
+  decreases 71;
+{
+  return match (quantization) {
+    Key(header, quantizer, segments, all_lossless) => match (segments) {
+      Coding(map, deltas, flags, coded_lossless, position) => match (features) {
+        Coding(ids, intra, inter, compound, screen, mv, order, tools, grain) => match (color) {
+          Channels(depth, mono, full, x, y, chroma, p, t, m, separate) =>
+          frame_filters(data, position, quantization, coded_lossless, all_lossless,
+            Finish.Flags(mono, x && y, intra >= 4, intrabc, tools / 2 % 2 == 1, tools % 2 == 1, grain)),
+        },
+      },
+    },
+  };
+}
+
+private fn complete_frame(frame: Frame, quantization: Quantized) -> Result<Complete, Error> effects {}
+  decreases 72;
+{
+  return match (frame) {
+    Payload(header, sequence, data) => match (header) {
+      Key(size, tools, tiles, start) => match (tools) {
+        Tools(id, order, disable, end_update, screen, intrabc) => match (sequence) {
+          Sequence(profile, still, reduced, dims, points, clock, features, color) =>
+          finish_tools(data, quantization, intrabc, features, color),
+        },
+      },
+    },
+  };
+}
+
+fn finish_key(frame: Frame) -> Result<Complete, Error> effects {}
+  decreases 170;
+{
+  return match (quantize(frame)) {
+    Err(error) => Result::<Complete, Error>.Err(error),
+    Ok(quantization) => complete_frame(frame, quantization),
+  };
+}
+
+fn complete(data: String) -> Result<Complete, Error> effects {}
+  decreases 8 * text.length(data) + 319;
+{
+  return match (open(data)) {
+    Err(error) => Result::<Complete, Error>.Err(error),
+    Ok(frame) => finish_key(frame),
+  };
+}
+
+fn tile_offset(payload: String, header_bits: Int) -> Int effects {}
+  decreases 35;
+{
+  let padding = (8 - header_bits % 8) % 8;
+  return if (header_bits < 0 || av1_bits.value(payload, header_bits, padding) != 0) { -1 }
+  else { (header_bits + padding) / 8 };
 }

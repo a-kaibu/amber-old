@@ -261,6 +261,66 @@ def quantization_tests(command):
         "Settings", variant("Coding", "Disabled", variant("Steps", 0, 0, False), "\1" * 8, True, 1))
 
 
+def filter_tests(command):
+    still = (fixtures / "testsrc.avif").read_bytes()[289:]
+    _, loop, cdef, restored, tx, grain, bit_end = ok(request(command, "complete_frame", still), "Key")
+    default_deltas = bytes((1, 0, 0, 0, 255, 0, 255, 255, 0, 0))
+    assert loop["values"][:6] == [8, 8, 8, 0, 0, True]
+    assert binary(loop["values"][6]) == default_deltas
+    assert cdef == variant("Strengths", 5, 0, "\x0b\x02\x0b\x02")
+    assert (restored, tx, grain, bit_end) == ("None", variant("Mode", 2, False), "None", 65)
+    payload = still[11:]
+    assert request(command, "tile_offset", payload, bit_end) == 9
+    assert request(command, "tile_offset", payload[:8], bit_end) == -1
+    assert request(command, "tile_offset", payload[:8] + b"\x01", bit_end) == -1
+    mono = bytes.fromhex("0a0518113f769532021000")
+    _, loop, cdef, restored, tx, grain, bit_end = ok(request(command, "complete_frame", mono), "Key")
+    assert loop["values"][:6] == [0, 0, 0, 0, 0, False]
+    assert (cdef, restored, tx, grain, bit_end) == (
+        variant("Strengths", 3, 0, "\0" * 4), "None", variant("Mode", 0, False), "None", 16)
+
+    fields = [(7, 6), (0, 6), (5, 6), (2, 6), (3, 3), (1, 1), (1, 1)]
+    fields += [(1, 1), (64, 7)] + [(0, 1)] * 8 + [(1, 1), (63, 7)]
+    fields += [(2, 2), (1, 2), (31, 6), (32, 6), (1, 6), (62, 6)]
+    fields += [(2, 2), (1, 2), (3, 2), (1, 1), (1, 1), (1, 1)]
+    coded = bitstream(fields)
+    filters = request(command, "filters", coded, False, True, False, False, False, False)
+    loop, cdef, restored, bit_end = filters["values"]
+    assert filters["tag"] == "Filters"
+    assert loop["values"][:6] == [7, 0, 5, 2, 3, True]
+    assert binary(loop["values"][6]) == bytes((192, 0, 0, 0, 255, 0, 255, 255, 0, 63))
+    assert cdef == variant("Strengths", 5, 1, "\x07\x04\x08\x00\x00\x01\x0f\x02")
+    assert (restored, bit_end) == (variant("Units", 2, 1, 3, 256, 128), 90)
+    assert request(command, "filters", coded[:-1], False, True, False, False, False, False) == "Invalid"
+    filters = request(command, "filters", b"\x80", True, True, True, True, True, False)
+    assert filters["values"][-2:] == [variant("Units", 2, 0, 0, 128, 128), 3]
+
+    # AVIF encoded with libaom film-grain-test=1, keeping the complete
+    # uncompressed header identified by FFmpeg trace_headers.
+    sequence = bytes.fromhex("0a0618113f768060")
+    payload = bytes.fromhex(
+        "180010408145175d6c2bf8400066208640a680c2a0e2210e014a418661c64202c23ea27ac2cae102000288038b078"
+        "d0b510d3410d5151a12200038c070a084c0a0d0d8c0f4e112e15361d01008d01010069c8ab009ba501009f010100"
+        "b92cc500b50f4f0100a3010100c33ecf00c11a391ef8012e5c01b20"
+    )
+    coded = sequence + bytes((50, len(payload))) + payload
+    _, _, _, _, _, grain, bit_end = ok(request(command, "complete_frame", coded), "Key")
+    assert grain["tag"] == "Model"
+    seed, curve, taps, u, v, overlap, restricted = grain["values"]
+    assert seed == 45231 and restricted
+    assert curve["tag"] == "Scaling" and taps["tag"] == "Taps"
+    luma, cb, cr, from_luma, scale = curve["values"]
+    assert (len(binary(luma)), len(binary(cb)), len(binary(cr)), from_luma, scale) == (28, 16, 18, False, 11)
+    y, u_coeff, v_coeff, lag, shift, grain_scale = taps["values"]
+    assert (len(binary(y)), len(binary(u_coeff)), len(binary(v_coeff)), lag, shift, grain_scale) == (12, 13, 13, 2, 8, 0)
+    assert (u, v, overlap) == (variant("Mix", 247, 192, 18), variant("Mix", 229, 192, 54), False)
+    assert bit_end == 955 and request(command, "tile_offset", payload, bit_end) == 120
+    assert request(command, "complete_frame", sequence + bytes((50, len(payload) - 1)) + payload[:-1]) == refused("Malformed")
+    assert request(command, "film_grain", b"\0", True, False, True) == variant("Grain", "None", 1)
+    repeated = bitstream([(1, 1), (7, 16), (2, 4), (7, 8), (120, 8), (7, 8), (130, 8)])
+    assert request(command, "film_grain", repeated, True, False, True) == "Invalid"
+
+
 def av1_tests(command):
     # Sequence OBUs extracted from libaom AVIF images. FFmpeg trace_headers
     # supplies the profile, chroma and coding metadata independently.
@@ -569,6 +629,22 @@ fn segment_parameters(input: String, position: Int, base: Int, zero: Bool, intra
   return av1_segments.read(input, position, base, zero, intrabc);
 }
 
+fn complete_frame(input: String) -> Result<av1_frame.Complete, av1_frame.Error> effects {} {
+  return av1_frame.complete(input);
+}
+
+fn tile_offset(input: String, position: Int) -> Int effects {} {
+  return av1_frame.tile_offset(input, position);
+}
+
+fn film_grain(input: String, enabled: Bool, mono: Bool, sub: Bool) -> av1_grain.Parsed effects {} {
+  return av1_grain.read(input, 0, enabled, mono, sub);
+}
+
+fn filters(input: String, mono: Bool, sub: Bool, large: Bool, loop_off: Bool, cdef_off: Bool, lr_off: Bool) -> av1_filters.Parsed effects {} {
+  return av1_filters.read(input, 0, av1_filters.Options.Flags(mono, sub, large, loop_off, cdef_off, lr_off));
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -597,6 +673,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         av1_tests(command)
         frame_tests(command)
         quantization_tests(command)
+        filter_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

@@ -439,6 +439,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_sequence");
     }
     if names.contains("av1_frame") {
+        names.insert("av1_filters");
+        names.insert("av1_grain");
         names.insert("av1_quant");
         names.insert("av1_segments");
         names.insert("av1_sequence");
@@ -451,6 +453,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_color") {
         names.insert("av1_bits");
+    }
+    if names.contains("av1_filters") || names.contains("av1_grain") {
+        names.insert("av1_bits");
+        names.insert("bytes");
     }
     if names.contains("av1_quant") || names.contains("av1_segments") {
         names.insert("av1_bits");
@@ -669,7 +675,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "avi_writer" => Ok(include_bytes!("../../stdlib/avi_writer.amber").as_slice()),
             "av1_bits" => Ok(include_bytes!("../../stdlib/av1_bits.amber").as_slice()),
             "av1_color" => Ok(include_bytes!("../../stdlib/av1_color.amber").as_slice()),
+            "av1_filters" => Ok(include_bytes!("../../stdlib/av1_filters.amber").as_slice()),
             "av1_frame" => Ok(include_bytes!("../../stdlib/av1_frame.amber").as_slice()),
+            "av1_grain" => Ok(include_bytes!("../../stdlib/av1_grain.amber").as_slice()),
             "av1_obu" => Ok(include_bytes!("../../stdlib/av1_obu.amber").as_slice()),
             "av1_quant" => Ok(include_bytes!("../../stdlib/av1_quant.amber").as_slice()),
             "av1_segments" => Ok(include_bytes!("../../stdlib/av1_segments.amber").as_slice()),

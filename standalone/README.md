@@ -506,6 +506,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `av1_frame.quantized(bytes)` は表示キーフレームの量子化、セグメント、ブロックごとの量子化とループフィルターの差分設定まで読みます。`open(bytes)` でヘッダーと OBU のペイロードを合わせて取得し、`quantize(frame)` に渡すこともできます。返り値の `Quantized.Key(header, quantization, segments, all_lossless)` に、セグメントごとの可逆フラグとループフィルターヘッダーの開始ビット位置が含まれます。`segments` の `Map.Features` はセグメント順に各8機能を格納し、各機能を有効フラグ1バイトと符号付きビッグエンディアン2バイトで表します。画素復号と参照フレームを使うフレームの解析は今後の対応です。 [AV1 量子化パラメーターの構文](https://aomediacodec.github.io/av1-spec/#quantization-params-syntax)
 
+`av1_frame.complete(bytes)` と `finish_key(frame)` は、表示キーフレームの非圧縮ヘッダーを末尾まで読みます。ループフィルター、CDEF、ループ復元、変換モード、フィルムグレインの設定を取得できます。`Complete.Key` の末尾のビット位置を、フレーム OBU のペイロードと一緒に `tile_offset(payload, header_bits)` に渡すと、ゼロパディングを検査してタイルグループの開始バイト位置を返します。別個のフレームヘッダー OBU には AV1 の trailing bits が付きます。 [AV1 非圧縮ヘッダーとフレーム OBU](https://aomediacodec.github.io/av1-spec/#frame-obu-syntax)
+
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 
 `stdlib` に `webm` を指定すると、`webm.video_track(data, ordinal)` は VP8・VP9・AV1 の映像トラックについて `Track.Video(number, codec, width, height, timestamp_scale, default_duration, codec_delay, codec_private)` を返します。映像トラックの番号 `ordinal` は 0 から始まり、`number` はコンテナ内のトラック番号です。`timestamp_scale` はタイムスタンプ単位あたりのナノ秒で、`default_duration` と `codec_delay` もナノ秒です。

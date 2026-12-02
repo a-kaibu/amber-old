@@ -1,0 +1,159 @@
+module av1_filters layer stdlib;
+
+enum Parsed { Filters(Deblock, Cdef, Restoration, Int), Invalid }
+enum Deblock { Levels(Int, Int, Int, Int, Int, Bool, String) }
+enum Cdef { Strengths(Int, Int, String) }
+enum Restoration { Units(Int, Int, Int, Int, Int), None }
+enum Loop { Found(Deblock, Int), Invalid }
+enum Directional { Found(Cdef, Int), Invalid }
+enum Restored { Found(Restoration, Int), Invalid }
+enum Series { Bytes(String, Int), Invalid }
+enum Options { Flags(Bool, Bool, Bool, Bool, Bool, Bool) }
+
+private fn defaults() -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 10;
+{
+  return "\x01\x00\x00\x00\xff\x00\xff\xff\x00\x00";
+}
+
+private fn delta_entries(data: String, position: Int, index: Int, values: String) -> Series effects {}
+  decreases 2 * (10 - index) + 36;
+  requires 0 <= index && index <= 10;
+{
+  let update = av1_bits.bit(data, position);
+  let raw = av1_bits.value(data, position + 1, 7);
+  return if (index == 10) { Series.Bytes(values, position) }
+  else { if (update < 0) { Series.Invalid }
+    else { if (update == 0) { delta_entries(data, position + 1, index + 1, values + text.slice(defaults(), index, index + 1)) }
+      else { if (raw < 0) { Series.Invalid }
+        else { delta_entries(data, position + 8, index + 1, values + bytes.from_byte((if (raw >= 64) { raw + 128 } else { raw }) % 256)) } } } };
+}
+
+private fn loop_result(y0: Int, y1: Int, u: Int, v: Int, sharp: Int, series: Series) -> Loop effects {}
+  decreases 0;
+{
+  return match (series) {
+    Invalid => Loop.Invalid,
+    Bytes(values, end) => Loop.Found(Deblock.Levels(y0, y1, u, v, sharp, true, values), end),
+  };
+}
+
+private fn loop_deltas(data: String, position: Int, y0: Int, y1: Int, u: Int, v: Int) -> Loop effects {}
+  decreases 57;
+{
+  let sharp = av1_bits.value(data, position, 3);
+  let enabled = av1_bits.bit(data, position + 3);
+  let update = av1_bits.bit(data, position + 4);
+  return if (u < 0 || v < 0 || sharp < 0 || enabled < 0) { Loop.Invalid }
+  else { if (enabled == 0) { Loop.Found(Deblock.Levels(y0, y1, u, v, sharp, false, defaults()), position + 4) }
+    else { if (update < 0) { Loop.Invalid }
+      else { if (update == 0) { Loop.Found(Deblock.Levels(y0, y1, u, v, sharp, true, defaults()), position + 5) }
+        else { loop_result(y0, y1, u, v, sharp, delta_entries(data, position + 5, 0, "")) } } } };
+}
+
+private fn loop_filter(data: String, position: Int, monochrome: Bool, disabled: Bool) -> Loop effects {}
+  decreases 58;
+{
+  let y0 = av1_bits.value(data, position, 6);
+  let y1 = av1_bits.value(data, position + 6, 6);
+  return if (disabled) { Loop.Found(Deblock.Levels(0, 0, 0, 0, 0, false, defaults()), position) }
+  else { if (y0 < 0 || y1 < 0) { Loop.Invalid }
+    else { if (monochrome || (y0 == 0 && y1 == 0)) { loop_deltas(data, position + 12, y0, y1, 0, 0) }
+      else { loop_deltas(data, position + 24, y0, y1, av1_bits.value(data, position + 12, 6), av1_bits.value(data, position + 18, 6)) } } };
+}
+
+private fn cdef_pair(raw: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(raw / 4 % 256) + bytes.from_byte(if (raw % 4 == 3) { 4 } else { raw % 4 });
+}
+
+private fn cdef_entries(data: String, position: Int, count: Int, monochrome: Bool, values: String) -> Series effects {}
+  decreases count + 35;
+  requires count >= 0;
+{
+  let y = av1_bits.value(data, position, 6);
+  let uv = if (monochrome) { 0 } else { av1_bits.value(data, position + 6, 6) };
+  return if (count == 0) { Series.Bytes(values, position) }
+  else { if (y < 0 || uv < 0) { Series.Invalid }
+    else { cdef_entries(data, position + (if (monochrome) { 6 } else { 12 }), count - 1, monochrome, values + cdef_pair(y) + cdef_pair(uv)) } };
+}
+
+private fn cdef_result(damping: Int, bits: Int, series: Series) -> Directional effects {}
+  decreases 0;
+{
+  return match (series) {
+    Invalid => Directional.Invalid,
+    Bytes(values, end) => Directional.Found(Cdef.Strengths(damping, bits, values), end),
+  };
+}
+
+private fn cdef(data: String, position: Int, monochrome: Bool, disabled: Bool) -> Directional effects {}
+  decreases 44;
+{
+  let damping = av1_bits.value(data, position, 2);
+  let bits = av1_bits.value(data, position + 2, 2);
+  return if (disabled) { Directional.Found(Cdef.Strengths(3, 0, "\x00\x00\x00\x00"), position) }
+  else { if (damping < 0 || bits < 0 || bits > 3) { Directional.Invalid }
+    else { cdef_result(damping + 3, bits, cdef_entries(data, position + 4, text.byte("\x01\x02\x04\x08", bits), monochrome, "")) } };
+}
+
+private fn uv_units(data: String, position: Int, y: Int, u: Int, v: Int, shift: Int, subsampled: Bool) -> Restored effects {}
+  decreases 1;
+{
+  let uv_bit = subsampled && (u != 0 || v != 0);
+  let uv_shift = if (uv_bit) { av1_bits.bit(data, position) } else { 0 };
+  let size = if (shift == 0) { 64 } else { if (shift == 1) { 128 } else { 256 } };
+  return if (uv_shift < 0 || shift < 0 || shift > 2) { Restored.Invalid }
+  else { Restored.Found(Restoration.Units(y, u, v, size, if (uv_shift == 1) { size / 2 } else { size }),
+      position + (if (uv_bit) { 1 } else { 0 })) };
+}
+
+private fn units(data: String, position: Int, y: Int, u: Int, v: Int, large: Bool, subsampled: Bool) -> Restored effects {}
+  decreases 2;
+{
+  let shift = av1_bits.bit(data, position);
+  let extra = av1_bits.bit(data, position + 1);
+  return if (y < 0 || u < 0 || v < 0) { Restored.Invalid }
+  else { if (y == 0 && u == 0 && v == 0) { Restored.Found(Restoration.None, position) }
+    else { if (shift < 0) { Restored.Invalid }
+      else { if (large || shift == 0) { uv_units(data, position + 1, y, u, v, shift + (if (large) { 1 } else { 0 }), subsampled) }
+        else { if (extra < 0) { Restored.Invalid } else { uv_units(data, position + 2, y, u, v, 1 + extra, subsampled) } } } } };
+}
+
+private fn restoration(data: String, position: Int, mono: Bool, large: Bool, subsampled: Bool, disabled: Bool) -> Restored effects {}
+  decreases 35;
+{
+  let y = av1_bits.value(data, position, 2);
+  return if (disabled) { Restored.Found(Restoration.None, position) }
+  else { if (mono) { units(data, position + 2, y, 0, 0, large, false) }
+    else { units(data, position + 6, y, av1_bits.value(data, position + 2, 2), av1_bits.value(data, position + 4, 2), large, subsampled) } };
+}
+
+private fn after_loop(data: String, filter: Deblock, position: Int, options: Options) -> Parsed effects {}
+  decreases 45;
+{
+  return match (options) {
+    Flags(mono, subsampled, large, no_loop, no_cdef, no_restoration) =>
+    match (cdef(data, position, mono, no_cdef)) {
+      Invalid => Parsed.Invalid,
+      Found(directional, next) => match (restoration(data, next, mono, large, subsampled, no_restoration)) {
+        Invalid => Parsed.Invalid,
+        Found(restored, end) => Parsed.Filters(filter, directional, restored, end),
+      },
+    },
+  };
+}
+
+fn read(data: String, position: Int, options: Options) -> Parsed effects {}
+  decreases 59;
+{
+  return match (options) {
+    Flags(mono, subsampled, large, no_loop, no_cdef, no_restoration) =>
+    match (loop_filter(data, position, mono, no_loop)) {
+      Invalid => Parsed.Invalid,
+      Found(filter, next) => after_loop(data, filter, next, options),
+    },
+  };
+}
