@@ -1264,6 +1264,7 @@ def lossless_image_tests(command):
     fixtures_and_samples = (
         ("mono-lossless.avif", 16, 16, 8, lambda x, y: (37 + 11 * x + 17 * y) % 256),
         ("mono-edge-lossless.avif", 19, 13, 8, lambda x, y: (37 + 11 * x + 17 * y + 3 * x * y % 17) % 256),
+        ("mono-multisb-lossless.avif", 131, 135, 8, lambda x, y: (37 + 11 * x + 17 * y + 3 * x * y % 17) % 256),
         ("mono12-lossless.avif", 16, 16, 12, lambda x, y: (127 + 73 * x + 107 * y + 13 * x * y) % 4096),
     )
     for name, w, h, depth, sample in fixtures_and_samples:
@@ -1780,7 +1781,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
     invoke([amber], "build", project, "--cache", cache, "--aot", "--target", target, "-o", native)
     invoke([wasmtime, "run", "--dir", ".", component],
            "build", project.as_posix(), "--cache", cache.as_posix(),
-           "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix(), timeout=600)
+           "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix(), timeout=1200)
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         avif_tests(command)
         av1_tests(command)

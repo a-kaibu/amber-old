@@ -1,0 +1,65 @@
+module av1_partition_context layer stdlib;
+
+enum Context { Edges(String, String, String), Invalid }
+
+private fn zero(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { "\x00" }
+    else { zero(count / 2) + zero(count - count / 2) } };
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+  ensures result == (if (a < b) { a } else { b });
+{
+  return if (a < b) { a } else { b };
+}
+
+fn defaults(tile_cols: Int) -> Context effects {}
+  decreases 16385;
+{
+  return if (tile_cols < 1 || tile_cols > 16384) { Context.Invalid }
+  else { Context.Edges(zero(tile_cols), av1_blocks.zero_edge(), av1_partition.defaults()) };
+}
+
+private fn edge(above: String, column: Int, count: Int) -> String effects {}
+  decreases 33;
+{
+  return if (column < 0 || count < 1 || count > 32 || column + count > text.length(above)) { "" }
+  else { text.slice(above, column, column + count) + zero(32 - count) };
+}
+
+fn cursor(context: Context, superblock: Int, column: Int, row: Int, rows: Int, update: Bool) -> av1_blocks.Cursor effects {}
+  decreases 34;
+{
+  return match (context) {
+    Invalid => av1_blocks.Cursor.Invalid,
+    Edges(above, left, model) => if ((superblock != 16 && superblock != 32) || column < 0 || column >= text.length(above)
+      || row < 0 || row >= rows || column % superblock != 0 || row % superblock != 0) { av1_blocks.Cursor.Invalid }
+    else { av1_blocks.open(superblock, minimum(superblock, text.length(above) - column), minimum(superblock, rows - row),
+        edge(above, column, minimum(superblock, text.length(above) - column)),
+        if (column == 0) { av1_blocks.zero_edge() } else { left }, model, update) },
+  };
+}
+
+private fn record(above: String, column: Int, count: Int, segment: String, left: String, model: String) -> Context effects {}
+  decreases 0;
+{
+  return if (column < 0 || count < 1 || count > 32 || column + count > text.length(above)
+    || text.length(segment) != 32 || text.length(left) != 32 || text.length(model) != 376) { Context.Invalid }
+  else { Context.Edges(text.slice(above, 0, column) + text.slice(segment, 0, count)
+      + text.slice(above, column + count, text.length(above)), left, model) };
+}
+
+fn update(context: Context, superblock: Int, column: Int, above_edge: String, left_edge: String, model: String) -> Context effects {}
+  decreases 1;
+{
+  return match (context) {
+    Invalid => Context.Invalid,
+    Edges(above, left, old) => if ((superblock != 16 && superblock != 32) || column < 0 || column >= text.length(above)
+      || column % superblock != 0) { Context.Invalid }
+    else { record(above, column, minimum(superblock, text.length(above) - column), above_edge, left_edge, model) },
+  };
+}

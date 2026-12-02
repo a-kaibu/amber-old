@@ -440,7 +440,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_lossless_mono") {
         names.insert("av1_tile");
         names.insert("av1_coeff_stream");
+        names.insert("av1_partition_context");
         names.insert("av1_pixel_plane");
+    }
+    if names.contains("av1_partition_context") {
+        names.insert("av1_blocks");
     }
     if names.contains("av1_coeff_stream") {
         names.insert("av1_coeff_context");
@@ -813,6 +817,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_lossless_mono" => Ok(include_bytes!("../../stdlib/av1_lossless_mono.amber").as_slice()),
             "av1_obu" => Ok(include_bytes!("../../stdlib/av1_obu.amber").as_slice()),
             "av1_partition" => Ok(include_bytes!("../../stdlib/av1_partition.amber").as_slice()),
+            "av1_partition_context" => Ok(include_bytes!("../../stdlib/av1_partition_context.amber").as_slice()),
             "av1_picture" => Ok(include_bytes!("../../stdlib/av1_picture.amber").as_slice()),
             "av1_pixel_plane" => Ok(include_bytes!("../../stdlib/av1_pixel_plane.amber").as_slice()),
             "av1_quant" => Ok(include_bytes!("../../stdlib/av1_quant.amber").as_slice()),
