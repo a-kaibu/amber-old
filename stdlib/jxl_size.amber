@@ -1,0 +1,60 @@
+module jxl_size layer stdlib;
+
+enum Header { Size(Int, Int, Int), Invalid }
+
+private fn dimension(data: String, cursor: Int, small: Bool, preview: Bool) -> jxl_bits.Field effects {}
+  decreases 47;
+{
+  return if (preview) {
+    jxl_bits.u32(data, cursor, if (small) { jxl_bits.Choices.Four(0, 16, 0, 32, 5, 1, 9, 33) }
+      else { jxl_bits.Choices.Four(6, 1, 8, 65, 10, 321, 12, 1345) })
+  } else { if (small) { jxl_bits.read(data, cursor, 5) }
+    else { jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(9, 1, 13, 1, 18, 1, 30, 1)) } };
+}
+
+private fn scale(n: Int, small: Bool, preview: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (!small) { n } else { if (preview) { 8 * n } else { 8 * (n + 1) } };
+}
+
+private fn aspect(height: Int, ratio: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (ratio == 1) { height }
+  else { if (ratio == 2) { 6 * height / 5 }
+    else { if (ratio == 3) { 4 * height / 3 }
+      else { if (ratio == 4) { 3 * height / 2 }
+        else { if (ratio == 5) { 16 * height / 9 }
+          else { if (ratio == 6) { 5 * height / 4 } else { 2 * height } } } } } };
+}
+
+private fn width(data: String, ratio: jxl_bits.Field, height: Int, small: Bool, preview: Bool) -> Header effects {}
+  decreases 48;
+{
+  return match (ratio) {
+    Invalid => Header.Invalid,
+    Value(n, after) => if (n != 0) { Header.Size(aspect(height, n), height, after) }
+    else { match (dimension(data, after, small, preview)) {
+        Invalid => Header.Invalid,
+        Value(w, end) => Header.Size(scale(w, small, preview), height, end),
+    } },
+  };
+}
+
+private fn height(data: String, field: jxl_bits.Field, small: Bool, preview: Bool) -> Header effects {}
+  decreases 49;
+{
+  return match (field) {
+    Invalid => Header.Invalid,
+    Value(h, after) => width(data, jxl_bits.read(data, after, 3), scale(h, small, preview), small, preview),
+  };
+}
+
+fn read(data: String, cursor: Int, preview: Bool) -> Header effects {}
+  decreases 50;
+{
+  let small = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.next(small) < 0) { Header.Invalid }
+  else { height(data, dimension(data, jxl_bits.next(small), jxl_bits.value(small) == 1, preview), jxl_bits.value(small) == 1, preview) };
+}

@@ -1,0 +1,187 @@
+module jxl_bits layer stdlib;
+
+enum Field { Value(Int, Int), Invalid }
+enum Choices { Four(Int, Int, Int, Int, Int, Int, Int, Int) }
+
+fn value(field: Field) -> Int effects {}
+  decreases 0;
+{
+  return match (field) { Value(n, next) => n, Invalid => -1, };
+}
+
+fn next(field: Field) -> Int effects {}
+  decreases 0;
+{
+  return match (field) { Value(n, cursor) => cursor, Invalid => -1, };
+}
+
+fn skip(data: String, cursor: Int, width: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (cursor < 0 || width < 0 || cursor + width > 8 * text.length(data)) { -1 } else { cursor + width };
+}
+
+private fn fixed(data: String, cursor: Int, width: Int) -> Field effects {}
+  decreases 42;
+{
+  return match (zstd_bits.forward(data, cursor, 8 * text.length(data), width)) {
+    None => Field.Invalid,
+    Some(field) => match (field) { Both(n, after) => Field.Value(n, after), },
+  };
+}
+
+private fn add(field: Field, offset: Int) -> Field effects {}
+  decreases 0;
+{
+  return match (field) { Value(n, after) => Field.Value(n + offset, after), Invalid => Field.Invalid, };
+}
+
+private fn full_word(data: String, first: Field) -> Field effects {}
+  decreases 43;
+{
+  return match (first) {
+    Invalid => Field.Invalid,
+    Value(n, after) => match (fixed(data, after, 1)) {
+      Invalid => Field.Invalid,
+      Value(high, end) => Field.Value(n + 2147483648 * high, end),
+    },
+  };
+}
+
+fn read(data: String, cursor: Int, width: Int) -> Field effects {}
+  decreases 44;
+{
+  return if (width == 32) { full_word(data, fixed(data, cursor, 31)) } else { fixed(data, cursor, width) };
+}
+
+private fn selected(data: String, cursor: Int, choices: Choices, selector: Int) -> Field effects {}
+  decreases 45;
+{
+  return match (choices) {
+    Four(w0, b0, w1, b1, w2, b2, w3, b3) =>
+    if (selector == 0) { add(read(data, cursor, w0), b0) }
+    else { if (selector == 1) { add(read(data, cursor, w1), b1) }
+      else { if (selector == 2) { add(read(data, cursor, w2), b2) }
+        else { if (selector == 3) { add(read(data, cursor, w3), b3) } else { Field.Invalid } } } },
+  };
+}
+
+fn u32(data: String, cursor: Int, choices: Choices) -> Field effects {}
+  decreases 46;
+{
+  let selector = read(data, cursor, 2);
+  return selected(data, next(selector), choices, value(selector));
+}
+
+fn code(data: String, cursor: Int) -> Field effects {}
+  decreases 47;
+{
+  return u32(data, cursor, Choices.Four(0, 0, 0, 1, 4, 2, 6, 18));
+}
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn tail(data: String, cursor: Int, n: Int, scale: Int, groups: Int) -> Field effects {}
+  decreases 2 * groups + 45;
+  requires groups >= 0;
+{
+  let flag = read(data, cursor, 1);
+  return if (value(flag) < 0) { Field.Invalid }
+  else { if (value(flag) == 0) { Field.Value(n, next(flag)) }
+    else { if (groups == 0) { add_scaled(read(data, next(flag), 4), n, scale) }
+      else { append(data, read(data, next(flag), 8), n, scale, groups) } } };
+}
+
+private fn add_scaled(field: Field, n: Int, scale: Int) -> Field effects {}
+  decreases 1;
+{
+  return match (field) { Invalid => Field.Invalid, Value(part, after) => Field.Value(n + mult(part, scale), after), };
+}
+
+private fn append(data: String, field: Field, n: Int, scale: Int, groups: Int) -> Field effects {}
+  decreases 2 * groups + 44;
+  requires groups >= 1;
+{
+  return match (add_scaled(field, n, scale)) {
+    Invalid => Field.Invalid,
+    Value(total, after) => tail(data, after, total, 256 * scale, groups - 1),
+  };
+}
+
+private fn large(data: String, field: Field) -> Field effects {}
+  decreases 58;
+{
+  return match (field) { Invalid => Field.Invalid, Value(n, after) => tail(data, after, n, 4096, 6), };
+}
+
+fn u64(data: String, cursor: Int) -> Field effects {}
+  decreases 59;
+{
+  let selector = read(data, cursor, 2);
+  let kind = value(selector);
+  let after = next(selector);
+  return if (kind < 0) { Field.Invalid } else { if (kind == 0) { Field.Value(0, after) }
+    else { if (kind == 1) { add(read(data, after, 4), 1) }
+      else { if (kind == 2) { add(read(data, after, 8), 17) } else { large(data, read(data, after, 12)) } } } };
+}
+
+fn align(data: String, cursor: Int) -> Int effects {}
+  decreases 45;
+{
+  let padding = read(data, cursor, (8 - cursor % 8) % 8);
+  return if (value(padding) != 0) { -1 } else { next(padding) };
+}
+
+private fn sizes(data: String, cursor: Int, mask: Int, total: Int, left: Int) -> Int effects {}
+  decreases 2 * left + 60;
+  requires left >= 0;
+{
+  return if (mask == 0) { skip(data, cursor, total) }
+  else { if (left == 0 || mask < 0) { -1 }
+    else { if (mask % 2 == 0) { sizes(data, cursor, mask / 2, total, left - 1) }
+      else { size_field(data, u64(data, cursor), mask / 2, total, left) } } };
+}
+
+private fn size_field(data: String, field: Field, mask: Int, total: Int, left: Int) -> Int effects {}
+  decreases 2 * left + 59;
+  requires left >= 1;
+{
+  return match (field) {
+    Invalid => -1,
+    Value(length, after) => sizes(data, after, mask, total + length, left - 1),
+  };
+}
+
+fn extensions(data: String, cursor: Int) -> Int effects {}
+  decreases 189;
+{
+  let flags = u64(data, cursor);
+  return sizes(data, next(flags), value(flags), 0, 64);
+}
+
+fn skip_name(data: String, cursor: Int) -> Int effects {}
+  decreases 47;
+{
+  let length = u32(data, cursor, Choices.Four(0, 0, 4, 0, 5, 16, 10, 48));
+  return skip(data, next(length), 8 * value(length));
+}
+
+fn finite16(data: String, cursor: Int) -> Int effects {}
+  decreases 45;
+{
+  let field = read(data, cursor, 16);
+  let n = value(field);
+  return if (n < 0 || n / 1024 % 32 == 31) { -1 } else { n };
+}
+
+fn skip_finite(data: String, cursor: Int, left: Int) -> Int effects {}
+  decreases left + 45;
+  requires left >= 0;
+{
+  return if (left == 0) { skip(data, cursor, 0) }
+  else { if (finite16(data, cursor) < 0) { -1 } else { skip_finite(data, cursor + 16, left - 1) } };
+}

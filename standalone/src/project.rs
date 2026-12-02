@@ -664,6 +664,25 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("jxl") {
         names.insert("bmff");
+        names.insert("jxl_frame");
+        names.insert("jxl_toc");
+    }
+    if names.contains("jxl_frame") {
+        names.insert("jxl_metadata");
+        names.insert("jxl_filter");
+    }
+    if names.contains("jxl_metadata") {
+        names.insert("jxl_color");
+        names.insert("jxl_size");
+        names.insert("bytes");
+    }
+    if names.contains("jxl_color") || names.contains("jxl_filter") || names.contains("jxl_size") || names.contains("jxl_toc") {
+        names.insert("jxl_bits");
+    }
+    if names.contains("jxl_toc") {
+        names.insert("byteorder");
+    }
+    if names.contains("jxl_bits") {
         names.insert("zstd_bits");
     }
     if names.contains("bmff") {
@@ -955,6 +974,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             }
             "jpeg_read_bits" => Ok(include_bytes!("../../stdlib/jpeg_read_bits.amber").as_slice()),
             "jxl" => Ok(include_bytes!("../../stdlib/jxl.amber").as_slice()),
+            "jxl_bits" => Ok(include_bytes!("../../stdlib/jxl_bits.amber").as_slice()),
+            "jxl_color" => Ok(include_bytes!("../../stdlib/jxl_color.amber").as_slice()),
+            "jxl_filter" => Ok(include_bytes!("../../stdlib/jxl_filter.amber").as_slice()),
+            "jxl_frame" => Ok(include_bytes!("../../stdlib/jxl_frame.amber").as_slice()),
+            "jxl_metadata" => Ok(include_bytes!("../../stdlib/jxl_metadata.amber").as_slice()),
+            "jxl_size" => Ok(include_bytes!("../../stdlib/jxl_size.amber").as_slice()),
+            "jxl_toc" => Ok(include_bytes!("../../stdlib/jxl_toc.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),
             "hmac_sha256" => Ok(include_bytes!("../../stdlib/hmac_sha256.amber").as_slice()),
             "http" => Ok(include_bytes!("../../stdlib/http.amber").as_slice()),

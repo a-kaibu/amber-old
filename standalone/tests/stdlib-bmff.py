@@ -1509,6 +1509,79 @@ def jxl_tests(command):
     assert request(command, "jpeg_xl", coded[:2], size) == refused("Malformed")
 
 
+def jxl_frame_tests(command):
+    # VarDCT and Modular files encoded with libjxl. The multi-group VarDCT
+    # fixture crosses two 256-pixel group boundaries. Alpha is unassociated.
+    cases = (
+        ("long.jxl", 537, 7, [8, 0], 0, 13, b"", False, 20, (48, 202, 620, 432, 445, 32)),
+        ("jxl-modular-gray-16.jxl", 19, 17, [16, 0], 1, 13, b"", True, 16, (572,)),
+        ("jxl-modular-rgba.jxl", 23, 19, [8, 0], 0, 13, bytes((0, 8, 0, 0, 0)), True, 12, (994,)),
+        ("jxl-float-gray.jxl", 17, 9, [32, 8], 1, 8, b"", True, 16, (357,)),
+    )
+    for name, width, height, depth, space, transfer, extras, modular, start, sizes in cases:
+        data = (fixtures / name).read_bytes()
+        _, _, contents = ok(request(command, "jpeg_xl", data, len(data)), "Coded")
+        raw = binary(contents)
+        for wire in (data, raw, jxl_container(*jxl_parts(raw))):
+            w, h, header = ok(request(command, "jpeg_xl_metadata", wire, len(raw)), "Image")
+            assert (w, h) == (width, height)
+            sample, _, xyb, profile, display, _, channels, _ = header["values"]
+            assert sample == {"tag": "Sample", "values": depth}
+            assert xyb == (not modular)
+            assert profile["tag"] == "Enumerated"
+            assert profile["values"][0] == space
+            assert profile["values"][3] == {"tag": "Named", "values": [transfer]}
+            assert display["values"] == [1, "Unspecified", "Unspecified", "Still"]
+            assert binary(channels) == extras
+            fw, fh, description, coding, filters, directory, payload = ok(
+                request(command, "jpeg_xl_frame", wire, len(raw)), "Coded")
+            assert (fw, fh, description) == (width, height, header)
+            assert coding["tag"] == "Mode" and coding["values"][:4] == [modular, 0, int(modular), 1]
+            assert filters["tag"] == "Loops"
+            assert binary(payload) == raw
+            assert directory["tag"] == "Groups"
+            lengths, location, end = directory["values"]
+            assert binary(lengths) == b"".join(size.to_bytes(4, "little") for size in sizes)
+            assert (location, end) == (start, len(raw))
+        at = start
+        for index, size in enumerate(sizes):
+            packet = request(command, "jpeg_xl_group", raw, len(raw), index, size)
+            assert packet["tag"] == "Ok" and binary(packet["values"][0]) == raw[at:at + size]
+            assert request(command, "jpeg_xl_group", raw, len(raw), index, size - 1) == refused("OutputLimit")
+            at += size
+        assert request(command, "jpeg_xl_group", raw, len(raw), len(sizes), len(raw)) == refused("Malformed")
+        assert request(command, "jpeg_xl_metadata", raw, len(raw) - 1) == refused("OutputLimit")
+        assert request(command, "jpeg_xl_frame", raw[:-1], len(raw)) == refused("Malformed")
+
+    # A compact size header followed by intrinsic/preview sizes, animation
+    # timing, tone mapping and one length-delimited metadata extension.
+    fields = (
+        (1, 1), (2, 5), (1, 3),
+        (0, 1), (1, 1), (5, 3),
+        (1, 1), (1, 1), (3, 5), (0, 3), (1, 5),
+        (1, 1), (0, 1), (0, 2), (2, 6), (1, 3),
+        (1, 1), (0, 2), (0, 2), (1, 2), (5, 3), (1, 1),
+        (0, 1), (1, 2), (1, 1), (0, 2), (0, 1), (1, 1),
+        (15360, 16), (32768, 16), (1, 1), (14336, 16),
+        (1, 2), (0, 4), (1, 2), (2, 4), (5, 3),
+    )
+    encoded, length = 0, 0
+    for value, width in fields:
+        encoded |= value << length
+        length += width
+    raw = b"\xff\x0a" + encoded.to_bytes((length + 7) // 8, "little")
+    w, h, header = ok(request(command, "jpeg_xl_metadata", raw, len(raw)), "Image")
+    assert (w, h) == (24, 24)
+    assert header["values"][0] == {"tag": "Sample", "values": [10, 0]}
+    assert header["values"][4]["values"] == [6, {"tag": "Size", "values": [16, 32]},
+                                               {"tag": "Size", "values": [3, 3]},
+                                               {"tag": "Timed", "values": [100, 1, 5, True]}]
+    assert header["values"][5] == {"tag": "Levels", "values": [15360, 0, True, 14336]}
+    assert header["values"][-1] == 16 + length
+    assert request(command, "jpeg_xl_metadata", raw[:-1], len(raw)) == refused("Malformed")
+    assert request(command, "jpeg_xl_frame", raw, len(raw)) == refused("Unsupported")
+
+
 def visual_entry(codec=b"avc1", reference=1):
     base = bytes(6) + uint(reference, size=2) + bytes(16) + uint(32, 24, size=2) + bytes(50)
     config_tag = {b"avc1": b"avcC", b"avc3": b"avcC", b"hvc1": b"hvcC", b"hev1": b"hvcC",
@@ -1906,6 +1979,27 @@ fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   return jxl.codestream(input, limit);
 }
 
+fn jpeg_xl_metadata(input: String, limit: Int) -> Result<jxl.Metadata, jxl.Error> effects {}
+  requires limit >= 0;
+{
+  return jxl.metadata(input, limit);
+}
+
+fn jpeg_xl_frame(input: String, limit: Int) -> Result<jxl.Frame, jxl.Error> effects {}
+  requires limit >= 0;
+{
+  return jxl.first_frame(input, limit);
+}
+
+fn jpeg_xl_group(input: String, limit: Int, index: Int, group_limit: Int) -> Result<String, jxl.Error> effects {}
+  requires limit >= 0 && group_limit >= 0;
+{
+  return match (jxl.first_frame(input, limit)) {
+    Err(error) => Result::<String, jxl.Error>.Err(error),
+    Ok(frame) => jxl.group(frame, index, group_limit),
+  };
+}
+
 fn track(input: String, ordinal: Int) -> Result<mp4.Track, mp4.Error> effects {} {
   return mp4.video_track(input, ordinal);
 }
@@ -1951,6 +2045,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         intra_prediction_tests(command)
         cfl_tests(command)
         jxl_tests(command)
+        jxl_frame_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)
         fragment_field_tests(command)

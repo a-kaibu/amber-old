@@ -1,0 +1,112 @@
+module jxl_color layer stdlib;
+
+enum Point { XY(Int, Int) }
+enum White { Named(Int), Custom(Point) }
+enum Primaries { Unspecified, Named(Int), Custom(Point, Point, Point) }
+enum Transfer { Named(Int), Gamma(Int) }
+enum Profile { Enumerated(Int, White, Primaries, Transfer, Int), Embedded(Int) }
+enum Header { Found(Profile, Int), Invalid }
+enum Coordinate { Read(Point, Int), Invalid }
+
+fn srgb() -> Profile effects {}
+  decreases 0;
+{
+  return Profile.Enumerated(0, White.Named(1), Primaries.Named(1), Transfer.Named(13), 1);
+}
+
+private fn unpack(n: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (n % 2 == 0) { n / 2 } else { -(n / 2) - 1 };
+}
+
+private fn point(data: String, cursor: Int) -> Coordinate effects {}
+  decreases 47;
+{
+  let choices = jxl_bits.Choices.Four(19, 0, 19, 524288, 20, 1048576, 21, 2097152);
+  let x = jxl_bits.u32(data, cursor, choices);
+  let y = jxl_bits.u32(data, jxl_bits.next(x), choices);
+  return if (jxl_bits.next(y) < 0) { Coordinate.Invalid }
+  else { Coordinate.Read(Point.XY(unpack(jxl_bits.value(x)), unpack(jxl_bits.value(y))), jxl_bits.next(y)) };
+}
+
+private fn intent(data: String, cursor: Int, space: Int, white: White, primaries: Primaries, transfer: Transfer) -> Header effects {}
+  decreases 48;
+{
+  let encoded = jxl_bits.code(data, cursor);
+  let value = jxl_bits.value(encoded);
+  return if (value < 0 || value > 3) { Header.Invalid }
+  else { Header.Found(Profile.Enumerated(space, white, primaries, transfer, value), jxl_bits.next(encoded)) };
+}
+
+private fn curve(data: String, cursor: Int, space: Int, white: White, primaries: Primaries, gamma: Int) -> Header effects {}
+  decreases 49;
+{
+  let encoded = if (gamma == 1) { jxl_bits.read(data, cursor, 24) } else { jxl_bits.code(data, cursor) };
+  let value = jxl_bits.value(encoded);
+  return if (gamma == 1) {
+    if (value < 1221 || value > 10000000) { Header.Invalid }
+    else { intent(data, jxl_bits.next(encoded), space, white, primaries, Transfer.Gamma(value)) }
+  } else { if (value != 1 && value != 8 && value != 13 && value != 16 && value != 17 && value != 18) { Header.Invalid }
+    else { intent(data, jxl_bits.next(encoded), space, white, primaries, Transfer.Named(value)) } };
+}
+
+private fn transfer(data: String, cursor: Int, space: Int, white: White, primaries: Primaries) -> Header effects {}
+  decreases 50;
+{
+  let gamma = jxl_bits.read(data, cursor, 1);
+  return if (space == 2) { intent(data, cursor, space, white, primaries, Transfer.Gamma(3333333)) }
+  else { curve(data, jxl_bits.next(gamma), space, white, primaries, jxl_bits.value(gamma)) };
+}
+
+private fn custom_primaries(data: String, red: Coordinate, space: Int, white: White) -> Header effects {}
+  decreases 51;
+{
+  return match (red) {
+    Invalid => Header.Invalid,
+    Read(r, after) => match (point(data, after)) {
+      Invalid => Header.Invalid,
+      Read(g, following) => match (point(data, following)) {
+        Invalid => Header.Invalid,
+        Read(b, end) => transfer(data, end, space, white, Primaries.Custom(r, g, b)),
+      },
+    },
+  };
+}
+
+private fn primaries(data: String, cursor: Int, space: Int, white: White) -> Header effects {}
+  decreases 52;
+{
+  let field = jxl_bits.code(data, cursor);
+  let value = jxl_bits.value(field);
+  return if (space == 1 || space == 2) { transfer(data, cursor, space, white, Primaries.Unspecified) }
+  else { if (value == 2) { custom_primaries(data, point(data, jxl_bits.next(field)), space, white) }
+    else { if (value == 1 || value == 9 || value == 11) { transfer(data, jxl_bits.next(field), space, white, Primaries.Named(value)) }
+      else { Header.Invalid } } };
+}
+
+private fn white(data: String, cursor: Int, space: Int) -> Header effects {}
+  decreases 53;
+{
+  let field = jxl_bits.code(data, cursor);
+  let value = jxl_bits.value(field);
+  return if (space == 2) { primaries(data, cursor, space, White.Named(1)) }
+  else { if (value == 2) { match (point(data, jxl_bits.next(field))) {
+        Invalid => Header.Invalid,
+        Read(xy, after) => primaries(data, after, space, White.Custom(xy)),
+    } } else { if (value == 1 || value == 10 || value == 11) { primaries(data, jxl_bits.next(field), space, White.Named(value)) }
+      else { Header.Invalid } } };
+}
+
+fn read(data: String, cursor: Int) -> Header effects {}
+  decreases 54;
+{
+  let defaults = jxl_bits.read(data, cursor, 1);
+  let profile = jxl_bits.read(data, jxl_bits.next(defaults), 1);
+  let color_space = jxl_bits.code(data, jxl_bits.next(profile));
+  let space = jxl_bits.value(color_space);
+  return if (jxl_bits.value(defaults) == 1) { Header.Found(srgb(), jxl_bits.next(defaults)) }
+  else { if (space < 0 || space > 3) { Header.Invalid }
+    else { if (jxl_bits.value(profile) == 1) { Header.Found(Profile.Embedded(space), jxl_bits.next(color_space)) }
+      else { if (space == 3) { Header.Invalid } else { white(data, jxl_bits.next(color_space), space) } } } };
+}

@@ -1,0 +1,264 @@
+module jxl_frame layer stdlib;
+
+enum Coding { Mode(Bool, Int, Int, Int, Int, Int, Int) }
+enum Header { Found(Coding, jxl_filter.Settings, Int), Unsupported, Invalid }
+enum Start { At(Int), Unsupported, Invalid }
+
+private fn alignment(data: String, cursor: Int) -> Start effects {}
+  decreases 46;
+{
+  let after = jxl_bits.align(data, cursor);
+  return if (after < 0) { Start.Invalid } else { Start.At(after) };
+}
+
+private fn interpolation(data: String, cursor: Int) -> Start effects {}
+  decreases 327;
+{
+  let field = jxl_bits.read(data, cursor, 3);
+  let mask = jxl_bits.value(field);
+  let count = (mask % 2) * 15 + (mask / 2 % 2) * 55 + (mask / 4 % 2) * 210;
+  return if (mask < 0) { Start.Invalid }
+  else { alignment(data, jxl_bits.skip_finite(data, jxl_bits.next(field), count)) };
+}
+
+private fn matrix(data: String, cursor: Int, using_xyb: Bool) -> Start effects {}
+  decreases 328;
+{
+  let defaults = jxl_bits.read(data, cursor, 1);
+  let after = if (jxl_bits.value(defaults) == 1) { jxl_bits.next(defaults) } else { jxl_bits.skip_finite(data, jxl_bits.next(defaults), 16) };
+  return interpolation(data, if (using_xyb) { after } else { cursor });
+}
+
+fn start(data: String, metadata: jxl_metadata.Header) -> Start effects {}
+  decreases 330;
+{
+  return match (metadata) {
+    Invalid => Start.Invalid,
+    Image(depth, narrow, xyb, profile, display, tone, channels, cursor) => match (display) {
+      Layout(orientation, intrinsic, preview, animation) => match (preview) {
+        Size(w, h) => Start.Unsupported,
+        Unspecified => match (profile) {
+          Embedded(space) => Start.Unsupported,
+          Enumerated(space, white, primaries, transfer, intent) => first(data, cursor, xyb),
+        },
+      },
+    },
+  };
+}
+
+private fn first(data: String, cursor: Int, using_xyb: Bool) -> Start effects {}
+  decreases 329;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.next(flag) < 0) { Start.Invalid }
+  else { if (jxl_bits.value(flag) == 1) { alignment(data, jxl_bits.next(flag)) } else { matrix(data, jxl_bits.next(flag), using_xyb) } };
+}
+
+private fn last_passes(data: String, cursor: Int, left: Int, previous: Int, passes: Int) -> Int effects {}
+  decreases left + 47;
+  requires left >= 0;
+{
+  let field = jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 0, 0, 1, 0, 2, 3, 0));
+  let index = jxl_bits.value(field);
+  return if (left == 0) { cursor }
+  else { if (index <= previous || index >= passes) { -1 }
+    else { last_passes(data, jxl_bits.next(field), left - 1, index, passes) } };
+}
+
+private fn downsample(data: String, cursor: Int, left: Int, previous: Int) -> Int effects {}
+  decreases left + 45;
+  requires left >= 0;
+{
+  let field = jxl_bits.read(data, cursor, 2);
+  let level = jxl_bits.value(field);
+  return if (left == 0) { cursor }
+  else { if (level < 0 || level >= previous) { -1 }
+    else { downsample(data, jxl_bits.next(field), left - 1, level) } };
+}
+
+private fn progressive(data: String, cursor: Int, count: Int) -> jxl_bits.Field effects {}
+  decreases 52;
+{
+  let field = jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 0, 0, 1, 0, 2, 1, 3));
+  let levels = jxl_bits.value(field);
+  return if (levels < 0 || levels > 4 || levels > count) { jxl_bits.Field.Invalid }
+  else { pass_end(count, last_passes(data, downsample(data, jxl_bits.skip(data, jxl_bits.next(field), 2 * (count - 1)), levels, 4), levels, -1, count)) };
+}
+
+private fn pass_end(count: Int, after: Int) -> jxl_bits.Field effects {}
+  decreases 0;
+{
+  return if (after < 0) { jxl_bits.Field.Invalid } else { jxl_bits.Field.Value(count, after) };
+}
+
+private fn passes(data: String, cursor: Int) -> jxl_bits.Field effects {}
+  decreases 53;
+{
+  let field = jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 1, 0, 2, 0, 3, 3, 4));
+  let count = jxl_bits.value(field);
+  return if (count <= 1) { field } else { progressive(data, jxl_bits.next(field), count) };
+}
+
+private fn blending(data: String, cursor: Int, count: Int) -> Int effects {}
+  decreases count + 47;
+  requires count >= 0;
+{
+  let field = jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 0, 0, 1, 0, 2, 2, 3));
+  let mode = jxl_bits.value(field);
+  return if (count == 0) { cursor }
+  else { if (mode < 0 || mode > 4) { -1 }
+    else { if (mode != 0) { -2 } else { blending(data, jxl_bits.next(field), count - 1) } } };
+}
+
+private fn finish(data: String, filter: jxl_filter.Header, coding: Coding) -> Header effects {}
+  decreases 190;
+{
+  return match (filter) {
+    Invalid => Header.Invalid,
+    Found(settings, cursor) => resolved(coding, settings, jxl_bits.extensions(data, cursor)),
+  };
+}
+
+private fn resolved(coding: Coding, filter: jxl_filter.Settings, after: Int) -> Header effects {}
+  decreases 0;
+{
+  return if (after < 0) { Header.Invalid } else { Header.Found(coding, filter, after) };
+}
+
+private fn suffix(data: String, cursor: Int, coding: Coding, modular: Bool) -> Header effects {}
+  decreases 193;
+{
+  let last = jxl_bits.read(data, cursor, 1);
+  return if (cursor == -2) { Header.Unsupported }
+  else { if (jxl_bits.next(last) < 0) { Header.Invalid }
+    else { if (jxl_bits.value(last) == 0) { Header.Unsupported }
+      else { finish(data, jxl_filter.read(data, jxl_bits.skip_name(data, jxl_bits.next(last)), modular), coding) } } };
+}
+
+private fn full_frame(data: String, pass: jxl_bits.Field, count: Int, modular: Bool, flags: Int, transform: Int,
+  sampled: Int, group_shift: Int, quant: Int) -> Header effects {}
+  decreases 4145;
+  requires count >= 0 && count <= 4096;
+{
+  let crop = jxl_bits.read(data, jxl_bits.next(pass), 1);
+  return if (jxl_bits.next(crop) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(crop) == 1) { Header.Unsupported }
+    else { suffix(data, blending(data, jxl_bits.next(crop), count + 1),
+        Coding.Mode(modular, flags, transform, sampled, group_shift, jxl_bits.value(pass), quant), modular) } };
+}
+
+private fn factor(level: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (level == 0) { 1 }
+  else { if (level == 1) { 2 } else { if (level == 2) { 4 } else { if (level == 3) { 8 } else { 0 } } } };
+}
+
+private fn scale_extra(data: String, cursor: Int, channels: String, count: Int, index: Int, main: Int) -> Int effects {}
+  decreases count + 45;
+  requires count >= 0;
+{
+  let field = jxl_bits.read(data, cursor, 2);
+  let shift = match (jxl_metadata.channel(channels, index)) {
+    Invalid => 0,
+    Extra(kind, depth, distance, associated) => factor(distance),
+  };
+  let scale = mult(factor(jxl_bits.value(field)), shift);
+  return if (count == 0) { cursor }
+  else { if (scale < main || scale > 8 || scale < 1) { -1 }
+    else { scale_extra(data, jxl_bits.next(field), channels, count - 1, index + 1, main) } };
+}
+
+private fn limits(data: String, cursor: Int, count: Int, modular: Bool, flags: Int, transform: Int, sampled: Int) -> Header effects {}
+  decreases 4146;
+  requires count >= 0 && count <= 4096;
+{
+  let group = if (modular) { jxl_bits.read(data, cursor, 2) } else { jxl_bits.Field.Value(1, cursor) };
+  let quant = if (!modular && transform == 0) { jxl_bits.read(data, jxl_bits.next(group), 6) }
+  else { jxl_bits.Field.Value(18, jxl_bits.next(group)) };
+  return full_frame(data, passes(data, jxl_bits.next(quant)), count, modular, flags, transform, sampled, jxl_bits.value(group), jxl_bits.value(quant));
+}
+
+private fn upsample(data: String, cursor: Int, channels: String, modular: Bool, flags: Int, transform: Int) -> Header effects {}
+  decreases 4147;
+{
+  let count = jxl_metadata.channel_count(channels);
+  let field = jxl_bits.read(data, cursor, 2);
+  let sampled = factor(jxl_bits.value(field));
+  return if (count < 0 || count > 4096 || sampled < 1) { Header.Invalid }
+  else { if (transform == 2 || flags / 32 % 2 == 1) { Header.Unsupported }
+    else { limits(data, scale_extra(data, jxl_bits.next(field), channels, count, 0, sampled), count, modular, flags, transform, sampled) } };
+}
+
+private fn transform(data: String, field: jxl_bits.Field, modular: Bool, xyb: Bool, channels: String) -> Header effects {}
+  decreases 4148;
+{
+  let cursor = jxl_bits.next(field);
+  let alternate = if (xyb) { jxl_bits.Field.Value(0, cursor) } else { jxl_bits.read(data, cursor, 1) };
+  return if (jxl_bits.next(alternate) < 0) { Header.Invalid }
+  else { upsample(data, jxl_bits.next(alternate), channels, modular, jxl_bits.value(field), if (xyb) { 0 } else { 1 + jxl_bits.value(alternate) }) };
+}
+
+private fn layout(data: String, cursor: Int, xyb: Bool, channels: String) -> Header effects {}
+  decreases 4149;
+{
+  let kind = jxl_bits.read(data, cursor, 2);
+  let encoding = jxl_bits.read(data, jxl_bits.next(kind), 1);
+  return if (jxl_bits.next(encoding) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(kind) == 1 || jxl_bits.value(kind) == 2) { Header.Unsupported }
+    else { transform(data, jxl_bits.u64(data, jxl_bits.next(encoding)), jxl_bits.value(encoding) == 1, xyb, channels) } };
+}
+
+private fn regular(data: String, cursor: Int, xyb: Bool, channels: String) -> Header effects {}
+  decreases 4150;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.next(flag) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(flag) == 1) {
+      Header.Found(Coding.Mode(false, 0, if (xyb) { 0 } else { 1 }, 1, 1, 1, if (xyb) { 19 } else { 18 }),
+        jxl_filter.Settings.Loops(true, 2, true), jxl_bits.next(flag))
+    } else { layout(data, jxl_bits.next(flag), xyb, channels) } };
+}
+
+fn read(data: String, cursor: Int, metadata: jxl_metadata.Header) -> Header effects {}
+  decreases 4151;
+{
+  return match (metadata) {
+    Invalid => Header.Invalid,
+    Image(depth, narrow, xyb, color, display, tone, channels, end) => match (display) {
+      Layout(orientation, intrinsic, preview, animation) => match (animation) {
+        Still => regular(data, cursor, xyb, channels),
+        Timed(numerator, denominator, loops, timecodes) => Header.Unsupported,
+      },
+    },
+  };
+}
+
+private fn mult(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn divide_up(n: Int, stride: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (stride > 0) { (n + stride - 1) / stride } else { 0 };
+}
+
+fn groups(coding: Coding, width: Int, height: Int) -> Int effects {}
+  decreases 2;
+{
+  return match (coding) {
+    Mode(modular, flags, transform, sampled, shift, passes, quant) =>
+    count(divide_up(width, sampled), divide_up(height, sampled), 128 * factor(shift), passes),
+  };
+}
+
+private fn count(w: Int, h: Int, group: Int, passes: Int) -> Int effects {}
+  decreases 1;
+{
+  let ac = mult(divide_up(w, group), divide_up(h, group));
+  let dc = mult(divide_up(w, 8 * group), divide_up(h, 8 * group));
+  return if (ac == 1 && passes == 1) { 1 } else { 2 + dc + mult(ac, passes) };
+}

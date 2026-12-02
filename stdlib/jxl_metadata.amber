@@ -1,0 +1,256 @@
+module jxl_metadata layer stdlib;
+
+enum Depth { Sample(Int, Int) }
+enum Channel { Extra(Int, Depth, Int, Bool), Invalid }
+enum Dimensions { Size(Int, Int), Unspecified }
+enum Animation { Timed(Int, Int, Int, Bool), Still }
+enum Display { Layout(Int, Dimensions, Dimensions, Animation) }
+enum Tone { Levels(Int, Int, Bool, Int), Default }
+enum Header { Image(Depth, Bool, Bool, jxl_color.Profile, Display, Tone, String, Int), Invalid }
+enum Information { Shown(Display, Bool, Int), Invalid }
+enum Details { Found(Depth, Int), Invalid }
+enum ChannelField { Found(Channel, Int), Invalid }
+
+private fn depth_value(data: String, field: jxl_bits.Field, floating: Bool) -> Details effects {}
+  decreases 45;
+{
+  let bits = jxl_bits.value(field);
+  let after = jxl_bits.next(field);
+  let exp = jxl_bits.read(data, after, 4);
+  let exponent = 1 + jxl_bits.value(exp);
+  let mantissa = bits - exponent - 1;
+  return if (bits < 1) { Details.Invalid }
+  else { if (floating) {
+      if (exponent < 2 || exponent > 8 || mantissa < 2 || mantissa > 23) { Details.Invalid }
+      else { Details.Found(Depth.Sample(bits, exponent), jxl_bits.next(exp)) }
+    } else { if (bits > 31) { Details.Invalid } else { Details.Found(Depth.Sample(bits, 0), after) } } };
+}
+
+private fn depth(data: String, cursor: Int) -> Details effects {}
+  decreases 47;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  let floating = jxl_bits.value(flag) == 1;
+  return depth_value(data, jxl_bits.u32(data, jxl_bits.next(flag),
+      if (floating) { jxl_bits.Choices.Four(0, 32, 0, 16, 0, 24, 6, 1) } else { jxl_bits.Choices.Four(0, 8, 0, 10, 0, 12, 6, 1) }), floating);
+}
+
+private fn defaults() -> Display effects {}
+  decreases 0;
+{
+  return Display.Layout(1, Dimensions.Unspecified, Dimensions.Unspecified, Animation.Still);
+}
+
+private fn animation(data: String, cursor: Int, orientation: Int, intrinsic: Dimensions, preview: Dimensions) -> Information effects {}
+  decreases 47;
+{
+  let numerator = jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 100, 0, 1000, 10, 1, 30, 1));
+  let denominator = jxl_bits.u32(data, jxl_bits.next(numerator), jxl_bits.Choices.Four(0, 1, 0, 1001, 8, 1, 10, 1));
+  let loops = jxl_bits.u32(data, jxl_bits.next(denominator), jxl_bits.Choices.Four(0, 0, 3, 0, 16, 0, 32, 0));
+  let timecodes = jxl_bits.read(data, jxl_bits.next(loops), 1);
+  return if (jxl_bits.next(timecodes) < 0) { Information.Invalid }
+  else { Information.Shown(Display.Layout(orientation, intrinsic, preview, Animation.Timed(
+          jxl_bits.value(numerator), jxl_bits.value(denominator), jxl_bits.value(loops), jxl_bits.value(timecodes) == 1)), true, jxl_bits.next(timecodes)) };
+}
+
+private fn timing(data: String, cursor: Int, orientation: Int, intrinsic: Dimensions, preview: Dimensions) -> Information effects {}
+  decreases 48;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.value(flag) == 0) { Information.Shown(Display.Layout(orientation, intrinsic, preview, Animation.Still), true, jxl_bits.next(flag)) }
+  else { animation(data, jxl_bits.next(flag), orientation, intrinsic, preview) };
+}
+
+private fn preview(data: String, cursor: Int, orientation: Int, intrinsic: Dimensions) -> Information effects {}
+  decreases 51;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.value(flag) == 0) { timing(data, jxl_bits.next(flag), orientation, intrinsic, Dimensions.Unspecified) }
+  else { match (jxl_size.read(data, jxl_bits.next(flag), true)) {
+      Invalid => Information.Invalid,
+      Size(w, h, after) => timing(data, after, orientation, intrinsic, Dimensions.Size(w, h)),
+  } };
+}
+
+private fn display(data: String, cursor: Int) -> Information effects {}
+  decreases 52;
+{
+  let rotation = jxl_bits.read(data, cursor, 3);
+  let orientation = 1 + jxl_bits.value(rotation);
+  let flag = jxl_bits.read(data, jxl_bits.next(rotation), 1);
+  return if (jxl_bits.value(flag) == 0) { preview(data, jxl_bits.next(flag), orientation, Dimensions.Unspecified) }
+  else { match (jxl_size.read(data, jxl_bits.next(flag), false)) {
+      Invalid => Information.Invalid,
+      Size(w, h, after) => preview(data, after, orientation, Dimensions.Size(w, h)),
+  } };
+}
+
+private fn image_fields(data: String, cursor: Int) -> Information effects {}
+  decreases 53;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.next(flag) < 0) { Information.Invalid }
+  else { if (jxl_bits.value(flag) == 0) { Information.Shown(defaults(), false, jxl_bits.next(flag)) }
+    else { display(data, jxl_bits.next(flag)) } };
+}
+
+private fn extra_properties(data: String, cursor: Int, kind: Int, bits: Depth, shift: Int) -> ChannelField effects {}
+  decreases 47;
+{
+  let alpha = jxl_bits.read(data, cursor, 1);
+  let cfa = jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(0, 1, 2, 0, 4, 3, 8, 19));
+  return if (cursor < 0 || shift < 0 || shift > 3) { ChannelField.Invalid }
+  else { if (kind == 0) { checked_channel(Channel.Extra(kind, bits, shift, jxl_bits.value(alpha) == 1), jxl_bits.next(alpha)) }
+    else { if (kind == 2) { checked_channel(Channel.Extra(kind, bits, shift, false), spot(data, cursor)) }
+      else { if (kind == 5) { checked_channel(Channel.Extra(kind, bits, shift, false), jxl_bits.next(cfa)) }
+        else { ChannelField.Found(Channel.Extra(kind, bits, shift, false), cursor) } } } };
+}
+
+private fn checked_channel(channel: Channel, end: Int) -> ChannelField effects {}
+  decreases 0;
+{
+  return if (end < 0) { ChannelField.Invalid } else { ChannelField.Found(channel, end) };
+}
+
+private fn spot(data: String, cursor: Int) -> Int effects {}
+  decreases 46;
+{
+  return if (jxl_bits.finite16(data, cursor) < 0 || jxl_bits.finite16(data, cursor + 16) < 0
+    || jxl_bits.finite16(data, cursor + 32) < 0 || jxl_bits.finite16(data, cursor + 48) < 0) { -1 }
+  else { cursor + 64 };
+}
+
+private fn size_channel(data: String, info: Details, kind: Int) -> ChannelField effects {}
+  decreases 49;
+{
+  return match (info) {
+    Invalid => ChannelField.Invalid,
+    Found(bits, after) => sized_channel(data, jxl_bits.u32(data, after, jxl_bits.Choices.Four(0, 0, 0, 3, 0, 4, 3, 1)), kind, bits),
+  };
+}
+
+private fn sized_channel(data: String, shift: jxl_bits.Field, kind: Int, bits: Depth) -> ChannelField effects {}
+  decreases 48;
+{
+  return extra_properties(data, jxl_bits.skip_name(data, jxl_bits.next(shift)), kind, bits, jxl_bits.value(shift));
+}
+
+private fn extra_channel(data: String, cursor: Int) -> ChannelField effects {}
+  decreases 50;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  let encoded = jxl_bits.code(data, jxl_bits.next(flag));
+  let kind = jxl_bits.value(encoded);
+  return if (jxl_bits.value(flag) == 1) { ChannelField.Found(Channel.Extra(0, Depth.Sample(8, 0), 0, false), jxl_bits.next(flag)) }
+  else { if ((kind < 0 || kind > 6) && kind != 16) { ChannelField.Invalid }
+    else { size_channel(data, depth(data, jxl_bits.next(encoded)), kind) } };
+}
+
+private fn pack(channel: Channel) -> String effects {}
+  decreases 0;
+{
+  return match (channel) {
+    Invalid => "",
+    Extra(kind, bits, shift, associated) => match (bits) {
+      Sample(n, exponent) => bytes.from_byte(kind % 256) + bytes.from_byte(n % 256) + bytes.from_byte(exponent % 256)
+      + bytes.from_byte(shift % 256) + (if (associated) { "\x01" } else { "\x00" }),
+    },
+  };
+}
+
+fn channel(channels: String, index: Int) -> Channel effects {}
+  decreases 0;
+{
+  let first = 5 * index;
+  return if (first < 0 || first + 5 > text.length(channels)) { Channel.Invalid }
+  else { Channel.Extra(text.byte(channels, first), Depth.Sample(text.byte(channels, first + 1), text.byte(channels, first + 2)),
+      text.byte(channels, first + 3), text.byte(channels, first + 4) != 0) };
+}
+
+fn channel_count(channels: String) -> Int effects {}
+  decreases 0;
+{
+  return text.length(channels) / 5;
+}
+
+private fn finish(bits: Depth, narrow: Bool, using_xyb: Bool, color: jxl_color.Profile, info: Display, tone: Tone, channels: String, after: Int) -> Header effects {}
+  decreases 0;
+{
+  return if (after < 0) { Header.Invalid } else { Header.Image(bits, narrow, using_xyb, color, info, tone, channels, after) };
+}
+
+private fn tone(data: String, cursor: Int, bits: Depth, narrow: Bool, using_xyb: Bool, color: jxl_color.Profile, info: Display, channels: String) -> Header effects {}
+  decreases 190;
+{
+  let target = jxl_bits.finite16(data, cursor);
+  let min_bits = jxl_bits.finite16(data, cursor + 16);
+  let minimum = if (min_bits == 32768) { 0 } else { min_bits };
+  let relative = jxl_bits.read(data, cursor + 32, 1);
+  let low_bits = jxl_bits.finite16(data, cursor + 33);
+  let low = if (low_bits == 32768) { 0 } else { low_bits };
+  return if (target <= 0 || target >= 32768 || minimum < 0 || minimum > target || low < 0 || low >= 32768
+    || (jxl_bits.value(relative) == 1 && low > 15360)) { Header.Invalid }
+  else { finish(bits, narrow, using_xyb, color, info, Tone.Levels(target, minimum, jxl_bits.value(relative) == 1, low), channels,
+      jxl_bits.extensions(data, cursor + 49)) };
+}
+
+private fn after_color(data: String, header: jxl_color.Header, bits: Depth, narrow: Bool, using_xyb: Bool, info: Display, has_extra: Bool, channels: String) -> Header effects {}
+  decreases 191;
+{
+  return match (header) {
+    Invalid => Header.Invalid,
+    Found(color, after) => if (has_extra) { tone(data, after, bits, narrow, using_xyb, color, info, channels) }
+    else { finish(bits, narrow, using_xyb, color, info, Tone.Default, channels, jxl_bits.extensions(data, after)) },
+  };
+}
+
+private fn channels(data: String, cursor: Int, bits: Depth, narrow: Bool, info: Display, has_extra: Bool, packed: String, left: Int) -> Header effects {}
+  decreases 2 * left + 192;
+  requires left >= 0;
+{
+  let color_transform = jxl_bits.read(data, cursor, 1);
+  return if (left == 0) {
+    after_color(data, jxl_color.read(data, jxl_bits.next(color_transform)), bits, narrow, jxl_bits.value(color_transform) == 1, info, has_extra, packed)
+  } else { channel_tail(data, extra_channel(data, cursor), bits, narrow, info, has_extra, packed, left) };
+}
+
+private fn channel_tail(data: String, field: ChannelField, bits: Depth, narrow: Bool, info: Display, has_extra: Bool, packed: String, left: Int) -> Header effects {}
+  decreases 2 * left + 191;
+  requires left >= 1;
+{
+  return match (field) {
+    Invalid => Header.Invalid,
+    Found(extra, after) => channels(data, after, bits, narrow, info, has_extra, packed + pack(extra), left - 1),
+  };
+}
+
+private fn count_channels(data: String, info: Display, has_extra: Bool, details: Details) -> Header effects {}
+  decreases 8386;
+{
+  return match (details) {
+    Invalid => Header.Invalid,
+    Found(bits, after) => channels_start(data, info, has_extra, bits, jxl_bits.read(data, after, 1)),
+  };
+}
+
+private fn channels_start(data: String, info: Display, has_extra: Bool, bits: Depth, flag: jxl_bits.Field) -> Header effects {}
+  decreases 8385;
+{
+  let field = jxl_bits.u32(data, jxl_bits.next(flag), jxl_bits.Choices.Four(0, 0, 0, 1, 4, 2, 12, 1));
+  let count = jxl_bits.value(field);
+  return if (count < 0 || count > 4096) { Header.Invalid }
+  else { channels(data, jxl_bits.next(field), bits, jxl_bits.value(flag) == 1, info, has_extra, "", count) };
+}
+
+fn read(data: String, cursor: Int) -> Header effects {}
+  decreases 8387;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.next(flag) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(flag) == 1) {
+      Header.Image(Depth.Sample(8, 0), true, true, jxl_color.srgb(), defaults(), Tone.Default, "", jxl_bits.next(flag))
+    } else { match (image_fields(data, jxl_bits.next(flag))) {
+        Invalid => Header.Invalid,
+        Shown(info, has_extra, after) => count_channels(data, info, has_extra, depth(data, after)),
+  } } };
+}

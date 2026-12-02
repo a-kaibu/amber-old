@@ -1,0 +1,62 @@
+module jxl_toc layer stdlib;
+
+enum Directory { Groups(String, Int, Int), Invalid, Unsupported }
+enum Section { At(Int, Int), Missing }
+
+private fn finish(data: String, cursor: Int, sizes: String, total: Int) -> Directory effects {}
+  decreases 46;
+{
+  let aligned = jxl_bits.align(data, cursor);
+  return if (aligned < 0 || aligned / 8 + total > text.length(data)) { Directory.Invalid }
+  else { Directory.Groups(sizes, aligned / 8, aligned / 8 + total) };
+}
+
+private fn entries(data: String, cursor: Int, left: Int, sizes: String, total: Int) -> Directory effects {}
+  decreases 2 * left + 47;
+  requires left >= 0;
+{
+  return if (left == 0) { finish(data, cursor, sizes, total) }
+  else { entry(data, jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(10, 0, 14, 1024, 22, 17408, 30, 4211712)), left, sizes, total) };
+}
+
+private fn entry(data: String, field: jxl_bits.Field, left: Int, sizes: String, total: Int) -> Directory effects {}
+  decreases 2 * left + 46;
+  requires left >= 1;
+{
+  return match (field) {
+    Invalid => Directory.Invalid,
+    Value(size, after) => entries(data, after, left - 1, sizes + byteorder.encode_u32_le(size % 4294967296), total + size),
+  };
+}
+
+fn read(data: String, cursor: Int, count: Int) -> Directory effects {}
+  decreases 131120;
+{
+  let permuted = jxl_bits.read(data, cursor, 1);
+  let after = jxl_bits.align(data, jxl_bits.next(permuted));
+  return if (count < 1 || count > 65536 || jxl_bits.next(permuted) < 0) { Directory.Invalid }
+  else { if (jxl_bits.value(permuted) == 1) { Directory.Unsupported }
+    else { if (after < 0 || after + 12 * count > 8 * text.length(data)) { Directory.Invalid }
+      else { entries(data, after, count, "", 0) } } };
+}
+
+private fn locate(sizes: String, index: Int, left: Int, cursor: Int) -> Section effects {}
+  decreases left + 1;
+  requires left >= 0;
+{
+  let first = 4 * index;
+  let length = if (first < 0 || first + 4 > text.length(sizes)) { -1 } else { byteorder.decode_u32_le_at(sizes, first) };
+  return if (length < 0) { Section.Missing }
+  else { if (left == 0) { Section.At(cursor, length) } else { locate(sizes, index + 1, left - 1, cursor + length) } };
+}
+
+fn section(directory: Directory, index: Int) -> Section effects {}
+  decreases 65537;
+{
+  return match (directory) {
+    Invalid => Section.Missing,
+    Unsupported => Section.Missing,
+    Groups(sizes, start, end) => if (index < 0 || index >= 65536 || 4 * index + 4 > text.length(sizes)) { Section.Missing }
+    else { locate(sizes, 0, index, start) },
+  };
+}

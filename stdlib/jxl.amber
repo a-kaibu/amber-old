@@ -5,91 +5,14 @@ enum Image { Coded(Int, Int, String) }
 enum Payload { Stream(String), Malformed, Unsupported, OutputLimit }
 enum Parts { Awaiting, Joining(Int), Done }
 
-private fn bits(data: String, cursor: Int, count: Int) -> Option<Pair<Int, Int>> effects {}
-  decreases 42;
-{
-  return zstd_bits.forward(data, cursor, 8 * text.length(data), count);
-}
+enum Metadata { Image(Int, Int, jxl_metadata.Header) }
+enum Frame { Coded(Int, Int, jxl_metadata.Header, jxl_frame.Coding, jxl_filter.Settings, jxl_toc.Directory, String) }
 
-private fn digit_count(selector: Int) -> Int effects {}
-  decreases 0;
+private fn dimensions(data: String) -> jxl_size.Header effects {}
+  decreases 51;
 {
-  return if (selector == 0) { 9 }
-  else { if (selector == 1) { 13 }
-    else { if (selector == 2) { 18 } else { 30 } } };
-}
-
-private fn offset_dimension(data: String, cursor: Int, width: Int, scale: Int) -> Option<Pair<Int, Int>> effects {}
-  decreases 44;
-{
-  return match (bits(data, cursor, width)) {
-    Some(field) => match (field) { Both(value, next) => Option::<Pair<Int, Int>>.Some(Pair::<Int, Int>.Both(bmff.mul(scale, value + 1), next)), },
-    None => Option::<Pair<Int, Int>>.None,
-  };
-}
-
-private fn dimension(data: String, cursor: Int, small: Bool) -> Option<Pair<Int, Int>> effects {}
-  decreases 45;
-{
-  return if (small) { offset_dimension(data, cursor, 5, 8) }
-  else { match (bits(data, cursor, 2)) {
-      Some(field) => match (field) { Both(selector, next) => offset_dimension(data, next, digit_count(selector), 1), },
-      None => Option::<Pair<Int, Int>>.None,
-  } };
-}
-
-// JPEG XL SizeHeader ratio codes describe width divided by height.
-private fn aspect_width(height: Int, ratio: Int) -> Int effects {}
-  decreases 0;
-{
-  return if (ratio == 1) { height }
-  else { if (ratio == 2) { 6 * height / 5 }
-    else { if (ratio == 3) { 4 * height / 3 }
-      else { if (ratio == 4) { 3 * height / 2 }
-        else { if (ratio == 5) { 16 * height / 9 }
-          else { if (ratio == 6) { 5 * height / 4 }
-            else { if (ratio == 7) { 2 * height } else { 0 } } } } } } };
-}
-
-private fn size(data: String, width: Int, height: Int) -> Result<Image, Error> effects {}
-  decreases 0;
-{
-  return if (width <= 0 || height <= 0) { Result::<Image, Error>.Err(Error.Malformed) }
-  else { Result::<Image, Error>.Ok(Image.Coded(width, height, data)) };
-}
-
-private fn image_width(data: String, cursor: Int, small: Bool, height: Int, ratio: Int) -> Result<Image, Error> effects {}
-  decreases 46;
-{
-  return if (ratio != 0) { size(data, aspect_width(height, ratio), height) }
-  else { match (dimension(data, cursor, small)) {
-      Some(width) => match (width) { Both(value, next) => size(data, value, height), },
-      None => Result::<Image, Error>.Err(Error.Malformed),
-  } };
-}
-
-private fn image_height(data: String, cursor: Int, small: Bool) -> Result<Image, Error> effects {}
-  decreases 48;
-{
-  return match (dimension(data, cursor, small)) {
-    Some(height) => match (height) {
-      Both(value, next) => match (bits(data, next, 3)) {
-        Some(ratio) => match (ratio) { Both(code, following) => image_width(data, following, small, value, code), },
-        None => Result::<Image, Error>.Err(Error.Malformed),
-      },
-    },
-    None => Result::<Image, Error>.Err(Error.Malformed),
-  };
-}
-
-private fn dimensions(data: String) -> Result<Image, Error> effects {}
-  decreases 49;
-{
-  return if (text.length(data) < 2 || text.slice(data, 0, 2) != "\xff\x0a") { Result::<Image, Error>.Err(Error.Malformed) }
-  else { match (bits(data, 16, 1)) {
-      Some(mode) => match (mode) { Both(flag, next) => image_height(data, next, flag == 1), },
-      None => Result::<Image, Error>.Err(Error.Malformed),
-  } };
+  return if (text.length(data) < 2 || text.slice(data, 0, 2) != "\xff\x0a") { jxl_size.Header.Invalid }
+  else { jxl_size.read(data, 16, false) };
 }
 
 private fn append(data: String, first: Int, end: Int, parts: Parts, contents: String, limit: Int, minor: Int) -> Payload effects {}
@@ -184,22 +107,100 @@ private fn container(data: String, limit: Int) -> Payload effects {}
   } };
 }
 
-private fn wrapped(data: String, limit: Int) -> Result<Image, Error> effects {}
-  decreases text.length(data) + 50;
+private fn payload(data: String, limit: Int) -> Payload effects {}
 {
-  return match (container(data, limit)) {
-    Stream(value) => dimensions(value),
+  return if (text.length(data) >= 2 && text.slice(data, 0, 2) == "\xff\x0a") {
+    if (text.length(data) > limit) { Payload.OutputLimit } else { Payload.Stream(data) }
+  } else { container(data, limit) };
+}
+
+fn codestream(data: String, byte_limit: Int) -> Result<Image, Error> effects {}
+  requires byte_limit >= 0;
+{
+  return match (payload(data, byte_limit)) {
+    Stream(value) => match (dimensions(value)) {
+      Invalid => Result::<Image, Error>.Err(Error.Malformed),
+      Size(width, height, next) => Result::<Image, Error>.Ok(Image.Coded(width, height, value)),
+    },
     Malformed => Result::<Image, Error>.Err(Error.Malformed),
     Unsupported => Result::<Image, Error>.Err(Error.Unsupported),
     OutputLimit => Result::<Image, Error>.Err(Error.OutputLimit),
   };
 }
 
-fn codestream(data: String, byte_limit: Int) -> Result<Image, Error> effects {}
+private fn describe(header: jxl_metadata.Header, width: Int, height: Int) -> Result<Metadata, Error> effects {}
+  decreases 0;
+{
+  return match (header) {
+    Invalid => Result::<Metadata, Error>.Err(Error.Malformed),
+    Image(depth, narrow, xyb, color, display, tone, channels, next) =>
+    Result::<Metadata, Error>.Ok(Metadata.Image(width, height, header)),
+  };
+}
+
+fn metadata(data: String, byte_limit: Int) -> Result<Metadata, Error> effects {}
   requires byte_limit >= 0;
 {
-  return if (text.length(data) >= 2 && text.slice(data, 0, 2) == "\xff\x0a") {
-    if (text.length(data) > byte_limit) { Result::<Image, Error>.Err(Error.OutputLimit) }
-    else { dimensions(data) }
-  } else { wrapped(data, byte_limit) };
+  return match (payload(data, byte_limit)) {
+    Stream(value) => match (dimensions(value)) {
+      Invalid => Result::<Metadata, Error>.Err(Error.Malformed),
+      Size(w, h, cursor) => describe(jxl_metadata.read(value, cursor), w, h),
+    },
+    Malformed => Result::<Metadata, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Metadata, Error>.Err(Error.Unsupported),
+    OutputLimit => Result::<Metadata, Error>.Err(Error.OutputLimit),
+  };
+}
+
+private fn sections(data: String, width: Int, height: Int, metadata: jxl_metadata.Header, frame: jxl_frame.Header) -> Result<Frame, Error> effects {}
+  decreases 131121;
+{
+  return match (frame) {
+    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
+    Found(coding, filter, after) => match (jxl_toc.read(data, after, jxl_frame.groups(coding, width, height))) {
+      Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+      Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
+      Groups(sizes, start, end) => if (end != text.length(data)) { Result::<Frame, Error>.Err(Error.Malformed) }
+      else { Result::<Frame, Error>.Ok(Frame.Coded(width, height, metadata, coding, filter, jxl_toc.Directory.Groups(sizes, start, end), data)) },
+    },
+  };
+}
+
+private fn frame(data: String, width: Int, height: Int, metadata: jxl_metadata.Header) -> Result<Frame, Error> effects {}
+  decreases 131122;
+{
+  return match (jxl_frame.start(data, metadata)) {
+    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
+    At(cursor) => sections(data, width, height, metadata, jxl_frame.read(data, cursor, metadata)),
+  };
+}
+
+fn first_frame(data: String, byte_limit: Int) -> Result<Frame, Error> effects {}
+  requires byte_limit >= 0;
+{
+  return match (payload(data, byte_limit)) {
+    Stream(value) => match (dimensions(value)) {
+      Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+      Size(w, h, cursor) => frame(value, w, h, jxl_metadata.read(value, cursor)),
+    },
+    Malformed => Result::<Frame, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
+    OutputLimit => Result::<Frame, Error>.Err(Error.OutputLimit),
+  };
+}
+
+fn group(frame: Frame, index: Int, byte_limit: Int) -> Result<String, Error> effects {}
+  decreases 65538;
+  requires byte_limit >= 0;
+{
+  return match (frame) {
+    Coded(w, h, metadata, coding, filter, directory, data) => match (jxl_toc.section(directory, index)) {
+      Missing => Result::<String, Error>.Err(Error.Malformed),
+      At(first, size) => if (size < 0 || first < 0 || first + size > text.length(data)) { Result::<String, Error>.Err(Error.Malformed) }
+      else { if (size > byte_limit) { Result::<String, Error>.Err(Error.OutputLimit) }
+        else { Result::<String, Error>.Ok(text.slice(data, first, first + size)) } },
+    },
+  };
 }

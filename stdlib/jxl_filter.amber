@@ -1,0 +1,58 @@
+module jxl_filter layer stdlib;
+
+enum Settings { Loops(Bool, Int, Bool), Invalid }
+enum Header { Found(Settings, Int), Invalid }
+
+private fn custom(data: String, cursor: Int, count: Int) -> Int effects {}
+  decreases count + 46;
+  requires count >= 0;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.value(flag) == 1) { jxl_bits.skip_finite(data, jxl_bits.next(flag), count) }
+  else { jxl_bits.next(flag) };
+}
+
+private fn weights(data: String, cursor: Int, modular: Bool) -> Int effects {}
+  decreases 56;
+{
+  let sharp = if (modular) { cursor } else { custom(data, cursor, 8) };
+  let channel = custom(data, sharp, 5);
+  let sigma = custom(data, channel, if (modular) { 3 } else { 4 });
+  let modular_sigma = jxl_bits.finite16(data, sigma);
+  return if (modular) {
+    if (modular_sigma < 1 || modular_sigma >= 32768) { -1 } else { sigma + 16 }
+  } else { sigma };
+}
+
+private fn finish(filter: Settings, cursor: Int) -> Header effects {}
+  decreases 0;
+{
+  return if (cursor < 0) { Header.Invalid } else { Header.Found(filter, cursor) };
+}
+
+private fn epf(data: String, cursor: Int, modular: Bool, gab: Bool) -> Header effects {}
+  decreases 190;
+{
+  let field = jxl_bits.read(data, cursor, 2);
+  let iterations = jxl_bits.value(field);
+  let after = if (iterations > 0) { weights(data, jxl_bits.next(field), modular) } else { jxl_bits.next(field) };
+  return finish(Settings.Loops(gab, iterations, false), jxl_bits.extensions(data, after));
+}
+
+private fn nondefault(data: String, cursor: Int, modular: Bool) -> Header effects {}
+  decreases 191;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  let gab = jxl_bits.value(flag) == 1;
+  let after = if (gab) { custom(data, jxl_bits.next(flag), 6) } else { jxl_bits.next(flag) };
+  return epf(data, after, modular, gab);
+}
+
+fn read(data: String, cursor: Int, modular: Bool) -> Header effects {}
+  decreases 192;
+{
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (jxl_bits.next(flag) < 0) { Header.Invalid }
+  else { if (jxl_bits.value(flag) == 1) { Header.Found(Settings.Loops(true, 2, true), jxl_bits.next(flag)) }
+    else { nondefault(data, jxl_bits.next(flag), modular) } };
+}
