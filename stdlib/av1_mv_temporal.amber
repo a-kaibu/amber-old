@@ -1,0 +1,121 @@
+module av1_mv_temporal layer stdlib;
+
+enum View { Frame(av1_mv_field.Field, av1_mv_scan.Bounds, String, Int, Int) }
+enum ResultStack { Samples(av1_mv_candidates.Stack, Bool) }
+
+private fn different(a: av1_mv_candidates.Vector, b: av1_mv_candidates.Vector) -> Bool effects {}
+  decreases 0;
+{
+  return match (a) {
+    At(ar, ac) => match (b) {
+      At(br, bc) => ar - br <= -16 || ar - br >= 16 || ac - bc <= -16 || ac - bc >= 16,
+    },
+  };
+}
+
+private fn projected(hints: String, reference: Int, order: Int, period: Int, base: av1_mv_candidates.Vector,
+  denominator: Int, precision: av1_mv.Precision) -> av1_mv_candidates.Vector effects {}
+  decreases 3;
+{
+  return av1_mv_neighbor.limit_precision(av1_mv_projection.scale(base,
+      av1_mv_projection.relative(order, text.byte(hints, reference - 1), period), denominator), precision);
+}
+
+private fn accept(stack: ResultStack, target: av1_mv_neighbor.Target, vectors: av1_mv_candidates.Pair, origin: Bool) -> ResultStack effects {}
+  decreases 13;
+{
+  return match (stack) {
+    Samples(entries, zero) => match (target) {
+      References(first, second, globals, warp0, warp1, precision) => match (globals) {
+        Motion(ga, gb) => match (vectors) {
+          Motion(a, b) => ResultStack.Samples(av1_mv_candidates.add(entries, vectors, 2),
+            if (origin) { different(a, ga) || (second != 0 && different(b, gb)) } else { zero }),
+        },
+      },
+    },
+  };
+}
+
+private fn take(view: View, target: av1_mv_neighbor.Target, col: Int, row: Int, origin: Bool, stack: ResultStack) -> ResultStack effects {}
+  decreases 14;
+{
+  return match (view) {
+    Frame(field, bounds, hints, order, period) => match (target) {
+      References(first, second, globals, warp0, warp1, precision) => match (stack) {
+        Samples(entries, zero) => match (av1_mv_field.get(field, col / 2, row / 2)) {
+          Missing => ResultStack.Samples(entries, origin || zero),
+          Motion(denominator, vector) => accept(stack, target,
+            av1_mv_candidates.Pair.Motion(projected(hints, first, order, period, vector, denominator, precision),
+              if (second == 0) { av1_mv_candidates.Vector.At(0, 0) }
+              else { projected(hints, second, order, period, vector, denominator, precision) }), origin),
+        },
+      },
+    },
+  };
+}
+
+private fn visit(view: View, target: av1_mv_neighbor.Target, col: Int, row: Int, origin: Bool, stack: ResultStack) -> ResultStack effects {}
+  decreases 15;
+{
+  return match (view) {
+    Frame(field, bounds, hints, order, period) => match (av1_mv_scan.point(2 * (col / 2) + 1, 2 * (row / 2) + 1, bounds)) {
+      Outside => stack,
+      Cell(x, y) => take(view, target, x, y, origin, stack),
+    },
+  };
+}
+
+private fn scan(view: View, target: av1_mv_neighbor.Target, block: av1_mv_scan.Region, dx: Int, dy: Int,
+  left: Int, stack: ResultStack) -> ResultStack effects {}
+  decreases 2 * left + 16;
+  requires left >= 0;
+{
+  return if (left == 0) { stack }
+  else { match (block) {
+      Block(col, row, width, height) => if (dy >= 16 || dy >= height) { stack }
+      else { next(view, target, block, dx, dy, left - 1,
+          visit(view, target, col + dx, row + dy, dx == 0 && dy == 0, stack)) },
+  } };
+}
+
+private fn next(view: View, target: av1_mv_neighbor.Target, block: av1_mv_scan.Region, dx: Int, dy: Int,
+  left: Int, stack: ResultStack) -> ResultStack effects {}
+  decreases 2 * left + 17;
+  requires left >= 0;
+{
+  return match (block) {
+    Block(col, row, width, height) => if (dx + (if (width >= 16) { 4 } else { 2 }) >= width
+      || dx + (if (width >= 16) { 4 } else { 2 }) >= 16) {
+      scan(view, target, block, 0, dy + (if (height >= 16) { 4 } else { 2 }), left, stack)
+    } else { scan(view, target, block, dx + (if (width >= 16) { 4 } else { 2 }), dy, left, stack) },
+  };
+}
+
+private fn extension(view: View, target: av1_mv_neighbor.Target, col: Int, row: Int, dx: Int, dy: Int,
+  stack: ResultStack) -> ResultStack effects {}
+  decreases 16;
+{
+  let x = col % 16 + dx;
+  let y = row % 16 + dy;
+  return if (x < 0 || x >= 16 || y < 0 || y >= 16) { stack }
+  else { visit(view, target, col + dx, row + dy, false, stack) };
+}
+
+private fn extended(view: View, target: av1_mv_neighbor.Target, block: av1_mv_scan.Region, samples: ResultStack)
+-> ResultStack effects {}
+  decreases 17;
+{
+  return match (block) {
+    Block(col, row, width, height) => if (width < 2 || width >= 16 || height < 2 || height >= 16) { samples }
+    else { extension(view, target, col, row, width, height - 2,
+        extension(view, target, col, row, width, height,
+          extension(view, target, col, row, -2, height, samples))) },
+  };
+}
+
+fn gather(view: View, target: av1_mv_neighbor.Target, block: av1_mv_scan.Region, close: av1_mv_candidates.Stack)
+-> ResultStack effects {}
+  decreases 146;
+{
+  return extended(view, target, block, scan(view, target, block, 0, 0, 64, ResultStack.Samples(close, false)));
+}

@@ -1,0 +1,80 @@
+module av1_mv_projection layer stdlib;
+
+enum Position { Cell(Int, Int), Outside }
+enum Source { Motion(Int, av1_mv_candidates.Vector), Missing }
+
+private fn clip(value: Int, minimum: Int, maximum: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < minimum) { minimum } else { if (value > maximum) { maximum } else { value } };
+}
+
+fn relative(left: Int, right: Int, period: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (period < 2) { 0 } else { (left - right + period / 2) % period - period / 2 };
+}
+
+private fn multiply(component: Int, numerator: Int, factor: Int) -> Int effects {}
+  decreases 1;
+{
+  let fixed = component * numerator * factor;
+  let scaled = if (fixed < 0) { -((-fixed + 8192) / 16384) } else { (fixed + 8192) / 16384 };
+  return clip(scaled, -16383, 16383);
+}
+
+fn scale(vector: av1_mv_candidates.Vector, numerator: Int, denominator: Int) -> av1_mv_candidates.Vector effects {}
+  decreases 2;
+{
+  let distance = clip(numerator, -31, 31);
+  let divisor = clip(denominator, 0, 31);
+  return if (divisor < 1) { av1_mv_candidates.Vector.At(0, 0) }
+  else { match (vector) {
+      At(row, col) => av1_mv_candidates.Vector.At(multiply(row, distance, 16384 / divisor), multiply(col, distance, 16384 / divisor)),
+  } };
+}
+
+private fn offset(component: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (component < 0) { -((-component) / 64) } else { component / 64 };
+}
+
+private fn coordinate(origin: Int, displacement: Int, direction: Int, limit: Int, margin: Int) -> Int effects {}
+  decreases 1;
+{
+  let group = 8 * (origin / 8);
+  let position = origin + direction * offset(displacement);
+  return if (position < 0 || position >= limit || position < group - margin || position >= group + 8 + margin) { -1 }
+  else { position };
+}
+
+private fn locate(x: Int, y: Int, width: Int, height: Int, direction: Int, projected: av1_mv_candidates.Vector) -> Position effects {}
+  decreases 3;
+{
+  return match (projected) {
+    At(row, col) => cell(x, y, width, height, direction, row, col),
+  };
+}
+
+private fn cell(x: Int, y: Int, width: Int, height: Int, direction: Int, row: Int, col: Int) -> Position effects {}
+  decreases 2;
+{
+  let pos_x = coordinate(x, col, direction, width, 8);
+  let pos_y = coordinate(y, row, direction, height, 0);
+  return if (pos_x < 0 || pos_y < 0) { Position.Outside } else { Position.Cell(pos_x, pos_y) };
+}
+
+// Coordinates are in 8x8 luma cells. Distance is from the current frame to
+// the source frame; denominator is how far back the saved motion referenced.
+fn destination(x: Int, y: Int, width: Int, height: Int, direction: Int, distance: Int, source: Source) -> Position effects {}
+  decreases 4;
+{
+  return if (x < 0 || y < 0 || x >= width || y >= height || (direction != -1 && direction != 1)
+    || distance < -31 || distance > 31) { Position.Outside }
+  else { match (source) {
+      Missing => Position.Outside,
+      Motion(denominator, vector) => if (denominator < 1 || denominator > 31) { Position.Outside }
+      else { locate(x, y, width, height, direction, scale(vector, distance * direction, denominator)) },
+  } };
+}

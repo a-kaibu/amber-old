@@ -1,0 +1,209 @@
+module av1_mv_estimate layer stdlib;
+
+enum Saved { Frame(Int, String, av1_mv_field.Field), Missing }
+enum References { Sources(Saved, Saved, Saved, Saved, Saved) }
+enum Picture { Order(Int, Int, Int, Int, String) }
+enum Projection { Source(Int, Int, Int, String, av1_mv_field.Field), Skip }
+enum Plan { Passes(Projection, Projection, Projection, Projection, Projection) }
+enum Patch { Area(Int, Int, Int, Int) }
+
+private fn min(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn present(projection: Projection) -> Int effects {}
+  decreases 0;
+{
+  return match (projection) {
+    Skip => 0,
+    Source(direction, order, distance, hints, field) => 1,
+  };
+}
+
+private fn eligible(saved: Saved, width: Int, height: Int, source: Int, current: Int, period: Int, direction: Int) -> Projection effects {}
+  decreases 1;
+{
+  return match (saved) {
+    Missing => Projection.Skip,
+    Frame(kind, hints, field) => match (field) {
+      Grid(cols, rows, data) => if (cols != width || rows != height || (kind != 1 && kind != 3) || text.length(hints) != 7) { Projection.Skip }
+      else { Projection.Source(direction, source, av1_mv_projection.relative(source, current, period), hints, field) },
+      Grouped(cols, rows, data) => Projection.Skip,
+      Invalid => Projection.Skip,
+    },
+  };
+}
+
+private fn use_last(saved: Saved, golden_hint: Int) -> Bool effects {}
+  decreases 0;
+{
+  return match (saved) {
+    Missing => false,
+    Frame(kind, hints, field) => text.length(hints) == 7 && text.byte(hints, 6) != golden_hint,
+  };
+}
+
+private fn future(saved: Saved, width: Int, height: Int, source: Int, order: Int, period: Int, stamp: Int) -> Projection effects {}
+  decreases 2;
+{
+  return if (stamp < 0 || av1_mv_projection.relative(source, order, period) <= 0) { Projection.Skip }
+  else { eligible(saved, width, height, source, order, period, 1) };
+}
+
+private fn schedule(refs: References, width: Int, height: Int, current: Int, period: Int, hints: String) -> Plan effects {}
+  decreases 4;
+{
+  let golden = text.byte(hints, 3);
+  return match (refs) {
+    Sources(last, last2, backward, alt2, alt) => passes(last, last2, backward, alt2, alt, width, height, current, period, hints, golden),
+  };
+}
+
+private fn passes(last: Saved, last2: Saved, backward: Saved, alt2: Saved, alt: Saved,
+  width: Int, height: Int, current: Int, period: Int, hints: String, golden: Int) -> Plan effects {}
+  decreases 3;
+{
+  let a = if (use_last(last, golden)) { eligible(last, width, height, text.byte(hints, 0), current, period, -1) } else { Projection.Skip };
+  let b = future(backward, width, height, text.byte(hints, 4), current, period, 1);
+  let c = future(alt2, width, height, text.byte(hints, 5), current, period, 1);
+  let stamp = 1 - present(b) - present(c);
+  let d = future(alt, width, height, text.byte(hints, 6), current, period, stamp);
+  let e = if (stamp - present(d) >= 0) { eligible(last2, width, height, text.byte(hints, 1), current, period, -1) } else { Projection.Skip };
+  return Plan.Passes(a, b, c, d, e);
+}
+
+private fn deposit(field: av1_mv_field.Field, area: Patch, position: av1_mv_projection.Position,
+  denominator: Int, vector: av1_mv_candidates.Vector) -> av1_mv_field.Field effects {}
+  decreases 21;
+{
+  return match (position) {
+    Outside => field,
+    Cell(x, y) => match (area) {
+      Area(first_x, first_y, cols, rows) => if (x < first_x || x >= first_x + 8 || y < first_y || y >= first_y + 8) { field }
+      else { av1_mv_field.put(field, x - first_x, y - first_y, av1_mv_field.Sample.Motion(denominator, vector)) },
+    },
+  };
+}
+
+private fn sample(field: av1_mv_field.Field, area: Patch, motion: av1_mv_field.Sample,
+  hints: String, order: Int, period: Int, distance: Int, direction: Int, x: Int, y: Int) -> av1_mv_field.Field effects {}
+  decreases 23;
+{
+  return match (motion) {
+    Missing => field,
+    Motion(reference, vector) => match (area) {
+      Area(first_x, first_y, cols, rows) => if (reference < 1 || reference > 7) { field }
+      else { projected(field, area, direction, distance, x, y, cols, rows,
+          av1_mv_projection.relative(order, text.byte(hints, reference - 1), period), vector) },
+    },
+  };
+}
+
+private fn projected(field: av1_mv_field.Field, area: Patch, direction: Int, distance: Int,
+  x: Int, y: Int, cols: Int, rows: Int, denominator: Int, vector: av1_mv_candidates.Vector) -> av1_mv_field.Field effects {}
+  decreases 22;
+{
+  return deposit(field, area, av1_mv_projection.destination(x, y, cols, rows, direction, distance,
+      av1_mv_projection.Source.Motion(denominator, vector)), denominator, vector);
+}
+
+// A projection stays in the source 64-pixel row band and can reach only the
+// matching horizontal group or one of its neighbors. Assemble each group in
+// source scan order to preserve which motion wins when two samples overlap.
+private fn walk(projection: Projection, area: Patch, period: Int, field: av1_mv_field.Field,
+  x: Int, y: Int, start: Int, end: Int, bottom: Int, left: Int) -> av1_mv_field.Field effects {}
+  decreases left + 25;
+  requires left >= 0;
+{
+  return if (left == 0 || y >= bottom) { field }
+  else { match (projection) {
+      Skip => field,
+      Source(direction, order, distance, hints, source) =>
+      walk(projection, area, period,
+        sample(field, area, av1_mv_field.get(source, x, y), hints, order, period, distance, direction, x, y),
+        if (x + 1 >= end) { start } else { x + 1 }, if (x + 1 >= end) { y + 1 } else { y },
+        start, end, bottom, left - 1),
+  } };
+}
+
+private fn apply(field: av1_mv_field.Field, projection: Projection, area: Patch, period: Int) -> av1_mv_field.Field effects {}
+  decreases 219;
+{
+  return match (area) {
+    Area(first_x, first_y, cols, rows) => match (projection) {
+      Skip => field,
+      Source(direction, order, distance, hints, source) => if (distance < -31 || distance > 31) { field }
+      else { band(field, projection, area, period, first_x, first_y, cols, rows) },
+    },
+  };
+}
+
+private fn band(field: av1_mv_field.Field, projection: Projection, area: Patch, period: Int, first_x: Int, first_y: Int, cols: Int, rows: Int)
+-> av1_mv_field.Field effects {}
+  decreases 218;
+{
+  let start = if (first_x < 8) { 0 } else { first_x - 8 };
+  return walk(projection, area, period, field, start, first_y, start, min(cols, first_x + 16), min(rows, first_y + 8), 192);
+}
+
+private fn group(plan: Plan, area: Patch, period: Int) -> av1_mv_field.Field effects {}
+  decreases 220;
+{
+  let field = av1_mv_field.open(8, 8, 64);
+  return match (plan) {
+    Passes(a, b, c, d, e) => apply(apply(apply(apply(apply(field, a, area, period), b, area, period), c, area, period),
+        d, area, period), e, area, period),
+  };
+}
+
+private fn groups(plan: Plan, cols: Int, rows: Int, pitch: Int, period: Int, index: Int, count: Int) -> Option<String> effects {}
+  decreases count + 221;
+  requires pitch > 0 && count > 0;
+{
+  return if (count == 1) { match (group(plan, Patch.Area(8 * (index % pitch), 8 * (index / pitch), cols, rows), period)) {
+      Grid(width, height, patch) => Option::<String>.Some(patch),
+      Grouped(width, height, patch) => Option::<String>.None,
+      Invalid => Option::<String>.None,
+  } }
+  else { match (groups(plan, cols, rows, pitch, period, index, count / 2)) {
+      None => Option::<String>.None,
+      Some(front) => match (groups(plan, cols, rows, pitch, period, index + count / 2, count - count / 2)) {
+        None => Option::<String>.None,
+        Some(back) => Option::<String>.Some(front + back),
+      },
+  } };
+}
+
+private fn assemble(plan: Plan, cols: Int, rows: Int, period: Int, limit: Int) -> av1_mv_field.Field effects {}
+  decreases limit + 222;
+  requires limit >= 0;
+{
+  let pitch = (cols + 7) / 8;
+  let count = product(pitch, (rows + 7) / 8);
+  return if (pitch < 1 || count < 1 || count > limit) { av1_mv_field.Field.Invalid }
+  else { match (groups(plan, cols, rows, pitch, period, 0, count)) {
+      None => av1_mv_field.Field.Invalid,
+      Some(data) => av1_mv_field.Field.Grouped(cols, rows, data),
+  } };
+}
+
+// Hints and sources refer to the current frame's mapped reference buffers.
+// Frame dimensions and the budget are measured in 8x8 luma cells.
+fn estimate(picture: Picture, refs: References, limit: Int) -> av1_mv_field.Field effects {}
+  decreases limit + 223;
+  requires limit >= 0;
+{
+  return match (picture) {
+    Order(cols, rows, current, period, hints) => if (cols < 1 || rows < 1 || cols > 8192 || rows > 8192
+      || product(cols, rows) > limit || period < 2 || period > 256 || text.length(hints) != 7) { av1_mv_field.Field.Invalid }
+    else { assemble(schedule(refs, cols, rows, current, period, hints), cols, rows, period, limit) },
+  };
+}

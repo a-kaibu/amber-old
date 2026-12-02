@@ -1,0 +1,108 @@
+module av1_mv_history layer stdlib;
+
+enum Slot { Stored(Int, av1_mv_estimate.Saved), Missing }
+enum History { Slots(Slot, Slot, Slot, Slot, Slot, Slot, Slot, Slot), Invalid }
+enum Mapping { Mapped(av1_mv_estimate.References, String), Missing }
+enum Prepared { Ready(av1_mv_spatial.Temporal, String), Invalid }
+
+fn start() -> History effects {}
+  decreases 0;
+{
+  let missing = Slot.Missing;
+  return History.Slots(missing, missing, missing, missing, missing, missing, missing, missing);
+}
+
+private fn refreshed(mask: Int, divisor: Int, current: Slot, previous: Slot) -> Slot effects {}
+  decreases 0;
+  requires divisor > 0;
+{
+  return if (mask / divisor % 2 == 1) { current } else { previous };
+}
+
+fn save(history: History, mask: Int, order: Int, frame: av1_mv_estimate.Saved) -> History effects {}
+  decreases 1;
+{
+  let slot = Slot.Stored(order, frame);
+  return if (order < 0 || order > 255 || mask < 0 || mask > 255) { History.Invalid }
+  else { match (history) {
+      Invalid => History.Invalid,
+      Slots(a, b, c, d, e, f, g, h) => History.Slots(
+        refreshed(mask, 1, slot, a), refreshed(mask, 2, slot, b), refreshed(mask, 4, slot, c), refreshed(mask, 8, slot, d),
+        refreshed(mask, 16, slot, e), refreshed(mask, 32, slot, f), refreshed(mask, 64, slot, g), refreshed(mask, 128, slot, h)),
+  } };
+}
+
+fn lookup(history: History, index: Int) -> Slot effects {}
+  decreases 0;
+{
+  return match (history) {
+    Invalid => Slot.Missing,
+    Slots(a, b, c, d, e, f, g, h) => if (index < 4) {
+      if (index < 2) { if (index == 0) { a } else { if (index == 1) { b } else { Slot.Missing } } }
+      else { if (index == 2) { c } else { d } }
+    } else { if (index < 6) { if (index == 4) { e } else { f } }
+      else { if (index == 6) { g } else { if (index == 7) { h } else { Slot.Missing } } } },
+  };
+}
+
+private fn saved(slot: Slot) -> av1_mv_estimate.Saved effects {}
+  decreases 0;
+{
+  return match (slot) {
+    Missing => av1_mv_estimate.Saved.Missing,
+    Stored(order, frame) => frame,
+  };
+}
+
+private fn hints(history: History, slots: String, index: Int) -> Option<String> effects {}
+  decreases 7 - index;
+  requires 0 <= index && index <= 7 && text.length(slots) == 7;
+{
+  return if (index == 7) { Option::<String>.Some("") }
+  else { match (lookup(history, text.byte(slots, index))) {
+      Missing => Option::<String>.None,
+      Stored(order, frame) => match (hints(history, slots, index + 1)) {
+        None => Option::<String>.None,
+        Some(rest) => Option::<String>.Some(bytes.from_byte(order % 256) + rest),
+      },
+  } };
+}
+
+fn map(history: History, slots: String) -> Mapping effects {}
+  decreases 8;
+{
+  return if (text.length(slots) != 7) { Mapping.Missing }
+  else { match (hints(history, slots, 0)) {
+      None => Mapping.Missing,
+      Some(orders) => Mapping.Mapped(av1_mv_estimate.References.Sources(
+          saved(lookup(history, text.byte(slots, 0))), saved(lookup(history, text.byte(slots, 1))),
+          saved(lookup(history, text.byte(slots, 4))), saved(lookup(history, text.byte(slots, 5))),
+          saved(lookup(history, text.byte(slots, 6)))), orders),
+  } };
+}
+
+private fn prepared(field: av1_mv_field.Field, orders: String, period: Int, current: Int) -> Prepared effects {}
+  decreases 9;
+{
+  return match (field) {
+    Invalid => Prepared.Invalid,
+    Grid(cols, rows, data) => Prepared.Invalid,
+    Grouped(cols, rows, data) => match (av1_mv_global.sign_bias(orders, period, current)) {
+      None => Prepared.Invalid,
+      Some(signs) => Prepared.Ready(av1_mv_spatial.Temporal.Projected(field, orders, current, period), signs),
+    },
+  };
+}
+
+// The slot mapping is supplied by the parsed picture header. The dimensions
+// and memory limit refer to 8x8 luma cells.
+fn project(history: History, slots: String, cols: Int, rows: Int, current: Int, period: Int, limit: Int) -> Prepared effects {}
+  decreases limit + 224;
+  requires limit >= 0;
+{
+  return match (map(history, slots)) {
+    Missing => Prepared.Invalid,
+    Mapped(refs, orders) => prepared(av1_mv_estimate.estimate(av1_mv_estimate.Picture.Order(cols, rows, current, period, orders),
+        refs, limit), orders, period, current),
+  };
+}

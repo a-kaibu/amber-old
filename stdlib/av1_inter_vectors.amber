@@ -33,11 +33,12 @@ private fn assign(motion: av1_inter_motion.Parsed, entries: String, target: av1_
 }
 
 private fn resolved(refs: av1_ref_choice.Parsed, models: av1_inter_motion.Models, update: Bool, selection: av1_inter_motion.Selection,
-  scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, target: av1_mv_neighbor.Target, signs: String, precision: av1_mv.Precision)
+  scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, target: av1_mv_neighbor.Target, signs: String, precision: av1_mv.Precision,
+  temporal: av1_mv_spatial.Temporal)
 -> Block effects {}
-  decreases 59;
+  decreases 151;
 {
-  return match (av1_mv_spatial.find(scene, region, target, signs)) {
+  return match (av1_mv_spatial.find_with(scene, region, target, signs, temporal)) {
     Invalid => Block.Invalid,
     Candidates(entries, contexts) => assign(av1_inter_motion.selected(refs, models, update, selection, contexts, precision),
       entries, target, scene, region),
@@ -45,30 +46,36 @@ private fn resolved(refs: av1_ref_choice.Parsed, models: av1_inter_motion.Models
 }
 
 private fn referenced(refs: av1_ref_choice.Parsed, models: av1_inter_motion.Models, update: Bool, selection: av1_inter_motion.Selection,
-  scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, frame: Frame) -> Block effects {}
-  decreases 60;
+  scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, frame: Frame, temporal: av1_mv_spatial.Temporal) -> Block effects {}
+  decreases 152;
 {
   return match (frame) {
     Models(global, signs, precision) => match (refs) {
       Invalid => Block.Invalid,
       Refs(first, second, decoder, bank) => match (av1_mv_global.target(global, first, second, region, precision)) {
         None => Block.Invalid,
-        Some(target) => resolved(refs, models, update, selection, scene, region, target, signs, precision),
+        Some(target) => resolved(refs, models, update, selection, scene, region, target, signs, precision, temporal),
       },
     },
   };
 }
 
-// For frames without temporal motion-vector prediction, decode one inter
-// block and store its vectors for the next blocks in raster order.
-fn read_spatial(decoder: av1_entropy.Decoder, models: av1_inter_motion.Models, update: Bool, selection: av1_inter_motion.Selection,
-  scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, frame: Frame) -> Block effects {}
-  decreases 61;
+// Decode one inter block and store its vectors for the next blocks in raster order.
+fn read(decoder: av1_entropy.Decoder, models: av1_inter_motion.Models, update: Bool, selection: av1_inter_motion.Selection,
+  scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, frame: Frame, temporal: av1_mv_spatial.Temporal) -> Block effects {}
+  decreases 153;
 {
   return match (region) {
     Block(col, row, width, height) => referenced(av1_inter_motion.references(decoder, models, update, selection,
         av1_mv_neighbor.references(av1_mv_spatial.neighbor_at(scene, col, row - 1)),
         av1_mv_neighbor.references(av1_mv_spatial.neighbor_at(scene, col - 1, row))),
-      models, update, selection, scene, region, frame),
+      models, update, selection, scene, region, frame, temporal),
   };
+}
+
+fn read_spatial(decoder: av1_entropy.Decoder, models: av1_inter_motion.Models, update: Bool, selection: av1_inter_motion.Selection,
+  scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, frame: Frame) -> Block effects {}
+  decreases 154;
+{
+  return read(decoder, models, update, selection, scene, region, frame, av1_mv_spatial.Temporal.Disabled);
 }

@@ -548,10 +548,30 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_mv_global");
         names.insert("av1_mv_spatial");
     }
+    if names.contains("av1_mv_history") {
+        names.insert("av1_mv_estimate");
+        names.insert("av1_mv_global");
+        names.insert("av1_mv_spatial");
+    }
     if names.contains("av1_mv_spatial") {
         names.insert("av1_inter_mode");
         names.insert("av1_mv_extra");
         names.insert("av1_mv_grid");
+        names.insert("av1_mv_temporal");
+    }
+    if names.contains("av1_mv_temporal") {
+        names.insert("av1_mv_field");
+        names.insert("av1_mv_neighbor");
+    }
+    if names.contains("av1_mv_estimate") {
+        names.insert("av1_mv_field");
+    }
+    if names.contains("av1_mv_field") {
+        names.insert("av1_mv_projection");
+        names.insert("av1_mv_scan");
+    }
+    if names.contains("av1_mv_projection") {
+        names.insert("av1_mv_candidates");
     }
     if names.contains("av1_mv_extra") {
         names.insert("av1_mv_grid");
@@ -1259,12 +1279,17 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_mv" => Ok(include_bytes!("../../stdlib/av1_mv.amber").as_slice()),
             "av1_mv_assign" => Ok(include_bytes!("../../stdlib/av1_mv_assign.amber").as_slice()),
             "av1_mv_candidates" => Ok(include_bytes!("../../stdlib/av1_mv_candidates.amber").as_slice()),
+            "av1_mv_estimate" => Ok(include_bytes!("../../stdlib/av1_mv_estimate.amber").as_slice()),
             "av1_mv_extra" => Ok(include_bytes!("../../stdlib/av1_mv_extra.amber").as_slice()),
+            "av1_mv_field" => Ok(include_bytes!("../../stdlib/av1_mv_field.amber").as_slice()),
             "av1_mv_global" => Ok(include_bytes!("../../stdlib/av1_mv_global.amber").as_slice()),
             "av1_mv_grid" => Ok(include_bytes!("../../stdlib/av1_mv_grid.amber").as_slice()),
+            "av1_mv_history" => Ok(include_bytes!("../../stdlib/av1_mv_history.amber").as_slice()),
             "av1_mv_neighbor" => Ok(include_bytes!("../../stdlib/av1_mv_neighbor.amber").as_slice()),
+            "av1_mv_projection" => Ok(include_bytes!("../../stdlib/av1_mv_projection.amber").as_slice()),
             "av1_mv_scan" => Ok(include_bytes!("../../stdlib/av1_mv_scan.amber").as_slice()),
             "av1_mv_spatial" => Ok(include_bytes!("../../stdlib/av1_mv_spatial.amber").as_slice()),
+            "av1_mv_temporal" => Ok(include_bytes!("../../stdlib/av1_mv_temporal.amber").as_slice()),
             "av1_ref_choice" => Ok(include_bytes!("../../stdlib/av1_ref_choice.amber").as_slice()),
             "av1_tile" => Ok(include_bytes!("../../stdlib/av1_tile.amber").as_slice()),
             "av1_tile_begin" => Ok(include_bytes!("../../stdlib/av1_tile_begin.amber").as_slice()),

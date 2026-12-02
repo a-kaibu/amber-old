@@ -2175,6 +2175,260 @@ def spatial_motion_tests(command):
     video_first_motion_tests(command, "av1-video-translating.obu", 3, 3, vectors=True)
 
 
+def relative_hint(left, right, period):
+    return (left - right + period // 2) % period - period // 2
+
+
+def project_motion(vector, numerator, denominator):
+    factor = max(-31, min(numerator, 31)) * (16384 // denominator)
+    def scale(component):
+        scaled = (abs(component * factor) + 8192) // 16384
+        return (-1 if component * factor < 0 else 1) * min(16383, scaled)
+    return tuple(scale(component) for component in vector)
+
+
+def temporal_field(width, height, cells):
+    data = bytearray(5 * width * height)
+    for (col, row), (reference, vector) in cells.items():
+        struct.pack_into(">B2h", data, 5 * (row * width + col), reference, *vector)
+    return variant("Grid", width, height, {"bytes": data.hex()})
+
+
+def field_cells(field):
+    kind = field["tag"]
+    width, height, content = field["values"]
+    data = binary(content)
+    pitch = (width + 7) // 8
+    assert len(data) == (320 * pitch * ((height + 7) // 8) if kind == "Grouped" else 5 * width * height)
+    cells = {}
+    for row in range(height):
+        for col in range(width):
+            if kind == "Grouped":
+                byte = 320 * (pitch * (row // 8) + col // 8) + 5 * (8 * (row % 8) + col % 8)
+            else:
+                byte = 5 * (row * width + col)
+            offset, dy, dx = struct.unpack_from(">B2h", data, byte)
+            if offset:
+                cells[col, row] = offset, (dy, dx)
+    return cells
+
+
+def reference_field(width, height, order, period, hints, sources):
+    last, last2, backward, alt2, alt = sources
+    expected = {}
+
+    def build(source, slot, sign):
+        if source is None:
+            return 0
+        kind, original, cols, rows, cells = source
+        if kind not in (1, 3) or (cols, rows) != (width, height):
+            return 0
+        source_hint = hints[slot]
+        distance = relative_hint(source_hint, order, period)
+        if abs(distance) <= 31:
+            for y in range(rows):
+                for x in range(cols):
+                    if (x, y) not in cells:
+                        continue
+                    ref, vector = cells[x, y]
+                    offset = relative_hint(source_hint, original[ref - 1], period)
+                    if not 1 <= offset <= 31:
+                        continue
+                    dy, dx = project_motion(vector, sign * distance, offset)
+                    col = x + sign * (-1 if dx < 0 else 1) * (abs(dx) // 64)
+                    row = y + sign * (-1 if dy < 0 else 1) * (abs(dy) // 64)
+                    if (0 <= col < width and 0 <= row < height and row // 8 == y // 8
+                        and (x // 8 - 1) * 8 <= col < (x // 8 + 2) * 8):
+                        expected[col, row] = (offset, vector)
+        return 1
+
+    if last and last[1][6] != hints[3]:
+        build(last, 0, -1)
+    stamp = 1
+    for src, slot in ((backward, 4), (alt2, 5), (alt, 6)):
+        if stamp >= 0 and relative_hint(hints[slot], order, period) > 0:
+            stamp -= build(src, slot, 1)
+    if stamp >= 0:
+        build(last2, 1, -1)
+    return expected
+
+
+def saved_motion(source):
+    if source is None:
+        return "Missing"
+    kind, hints, width, height, cells = source
+    return variant("Frame", kind, {"bytes": hints.hex()}, temporal_field(width, height, cells))
+
+
+def temporal_projection_tests(command):
+    width, height, order, period = 19, 11, 31, 128
+    hints = bytes((29, 28, 27, 26, 33, 35, 37))
+
+    def src(hint, cells, kind=1, cols=width, rows=height):
+        return kind, bytes([hint - 1] * 7), cols, rows, cells
+
+    last = src(29, {(8, 5): (1, (0, 64)), (12, 10): (1, (64, -32)), (15, 2): (1, (0, 0))})
+    last2 = src(28, {(5, 5): (1, (0, 0)), (18, 8): (1, (0, 0))})
+    bwd = src(33, {(8, 5): (1, (0, -64)), (17, 9): (1, (-64, 0))})
+    alt2 = src(35, {(8, 5): (1, (0, -32)), (6, 5): (1, (0, 0))})
+    alt = src(37, {(6, 5): (1, (0, 0)), (13, 3): (1, (0, 0))})
+    no_last = (last[0], last[1][:6] + bytes((26,)), *last[2:])
+    bad_shape = src(35, {}, cols=width - 1)
+    blank = src(33, {})
+    intra = src(37, {(13, 3): (1, (0, 0))}, kind=2)
+    cases = ((last, last2, bwd, alt2, alt), (last, last2, bwd, bad_shape, intra),
+             (no_last, last2, blank, None, alt), (last, last2, None, None, None))
+    for sources in cases:
+        expected = reference_field(width, height, order, period, hints, sources)
+        value = variant("Sources", *map(saved_motion, sources))
+        field = request(command, "motion_estimate", hints, width, height, order, period, value, width * height)
+        assert field["tag"] == "Grouped" and field_cells(field) == expected
+        assert request(command, "motion_estimate", hints, width, height, order, period, value, width * height - 1) == "Invalid"
+
+    # Temporal samples extend the nearest stack before the far spatial scan.
+    block = variant("Block", 6, 6, 2, 2)
+    scene = motion_scene(16, 16, ((6, 5, motion_cell(1, 17, -10, 14)), (7, 3, motion_cell(1, 14, 50, -50))))
+    target = variant("References", 1, 0, motion_pair((0, 0)), False, False, "Eighth")
+    orders = {"bytes": bytes((19, 18, 17, 16, 22, 23, 24)).hex()}
+    cells = {(2, 4): (1, (50, -50)), (4, 4): (1, (16, 1))}
+    for origin in (False, True):
+        if origin:
+            cells[3, 3] = (1, (-10, 14))
+        packed = variant("Grouped", *temporal_field(8, 8, cells)["values"])
+        temporal = variant("Projected", packed, orders, 20, 128)
+        entries, contexts = request(command, "mv_temporal_stack", b"", scene, block, target, "\0" * 7, temporal)["values"]
+        assert list(struct.iter_unpack(">4hH", binary(entries))) == [
+            (-10, 14, 0, 0, 642 + 2 * origin), (50, -50, 0, 0, 6), (16, 1, 0, 0, 2),
+        ]
+        assert contexts == variant("Motion", 2, int(not origin), 3, 3, "\1\2\0", 3)
+
+
+def temporal_video_tests(command):
+    # libaom, one 64x64 coding block per frame, moving luma texture, CDF
+    # updates off, no global motion, and use_ref_frame_mvs on inter frames.
+    content = (fixtures / "av1-video-temporal.obu").read_bytes()
+    black = temporal_field(8, 8, {})
+    history = variant("Slots", *(["Missing"] * 8))
+    prior = [None] * 8
+    offset = coded = used = 0
+    vectors = set()
+    while offset < len(content):
+        obu = offset
+        kind, _, _, start, offset, _ = request(command, "obu", content, offset)["values"]
+        if kind == 1:
+            video, = request(command, "open_video", content[start:offset])["values"]
+            sequence = video["values"][0]["values"][0]
+            period = 1 << sequence["values"][-2]["values"][6]
+        if kind not in (3, 6):
+            continue
+        picture, video, _ = ok(request(command, "video_picture", content, video, obu), "Read")
+        header, tail, _, tile_count, directory = picture["values"]
+        control, _, prediction, _, layout, _, slot_map, _, _ = header["values"]
+        display, tools, references, _ = control["values"]
+        frame_type, order = display["values"][0], tools["values"][-1]
+        assert tile_count == 1 and tools["values"][0]
+        if frame_type == 0:
+            mask = references["values"][0]
+            saved = (0, bytes(7), 8, 8, {})
+            saved_value = saved_motion(saved)
+        else:
+            assert frame_type == 1 and prediction["values"][3]
+            assert tail["values"][0]["values"][0]["values"][0] == "Disabled"
+            assert tail["values"][1]["values"][2] == "None" and tail["values"][3]["values"][:2] == [False, False]
+            mask = references["values"][1]
+            slots = binary(slot_map)
+            hints = bytes(prior[slot][0] for slot in slots)
+            sources = tuple(prior[slots[index]][1] for index in (0, 1, 4, 5, 6))
+            field = reference_field(8, 8, order, period, hints, sources)
+            temporal, signs = request(command, "motion_prepare", slots, history, 8, 8, order, period, 64)["values"]
+            assert temporal["tag"] == "Projected" and binary(temporal["values"][1]) == hints
+            assert field_cells(temporal["values"][0]) == field
+
+            first, end = struct.unpack("<QQ", binary(directory))
+            bits, state = av1_range_start(content[first:end])
+
+            def pull(cdf):
+                nonlocal state
+                value, state, _ = reference_symbol(bits, state, [*cdf, 32768, 0], False)
+                return value
+
+            assert pull((20137, 21547, 23078, 29566, 29837, 30261, 30524, 30892, 31724)) == 0
+            block = request(command, "first_video_tile", content, directory, layout, 16, False)
+            assert block["values"][:4] == [0, 0, 16, 16] and decoder_state(block["values"][4]) == state
+            skip = pull((31671,))
+            cdef = tail["values"][1]["values"][1]["values"][1]
+            if not skip:
+                for _ in range(cdef):
+                    pull((16384,))
+            assert pull((806,)) == 1
+            flags = request(command, "video_block_flags", b"", block["values"][4], False, cdef)
+            assert flags["values"][0] and decoder_state(flags["values"][1]) == state
+
+            ref_pull, finish = reference_bank(bits, state, reference_probabilities(), False)
+            reference, second = reference_pair(ref_pull, False, None, None)
+            state, _ = finish()
+            assert second == 0 and prediction["values"][0]
+            globals = binary(tail["values"][4])
+            global_vector = reference_global(globals, reference, (0, 0, 16, 16), "Eighth")
+            weights = {}
+            zero = True
+            for y in (0, 2, 4, 6):
+                for x in (0, 2, 4, 6):
+                    if (x, y) not in field:
+                        continue
+                    denominator, vector = field[x, y]
+                    predicted = project_motion(vector, relative_hint(order, hints[reference - 1], period), denominator)
+                    if x == y == 0:
+                        zero = any(abs(a - b) >= 16 for a, b in zip(predicted, global_vector, strict=True))
+                    if predicted in weights or len(weights) < 8:
+                        weights[predicted] = weights.get(predicted, 0) + 2
+            candidates = sorted(weights, key=lambda vector: -weights[vector])
+            if pull((24035,)) == 0:
+                mode = 17
+            elif pull((1054 if zero else 2175,)) == 0:
+                mode = 16
+            else:
+                mode = 14 + pull((23974,))
+            index = int(mode == 15)
+            if mode in (15, 17):
+                end_index = min(index + 2, len(candidates) - 1)
+                while index < end_index and pull((18945,)):
+                    index += 1
+            predicted = global_vector
+            if mode != 16 and index < len(candidates):
+                predicted = candidates[index]
+                used += predicted != (0, 0)
+            if mode == 17:
+                delta, state = motion_delta(bits, state, "Eighth", False, {})
+                predicted = tuple(a + b for a, b in zip(predicted, delta["values"], strict=True))
+
+            region = variant("Block", 0, 0, 16, 16)
+            result = request(command, "temporal_block", b"", flags["values"][1], variant("Coded", False), motion_scene(16, 16),
+                             region, variant("Models", tail["values"][4], signs, "Eighth"), temporal)
+            assert result["tag"] == "Decoded", result
+            assert result["values"][:5] == [reference, 0, mode, index, motion_pair(predicted)]
+            assert decoder_state(result["values"][5]) == state
+            recorded = request(command, "motion_save_field", hints, black, region, reference, 0, motion_pair(predicted), order, period)
+            expected = {(x, y): (reference, predicted) for x in range(8) for y in range(8)}
+            if relative_hint(hints[reference - 1], order, period) >= 0 or any(abs(n) > 4095 for n in predicted):
+                expected = {}
+            assert field_cells(recorded) == expected
+            saved = (1, hints, 8, 8, expected)
+            saved_value = variant("Frame", 1, {"bytes": hints.hex()}, recorded)
+            coded += 1
+            vectors.add(predicted)
+        history = request(command, "motion_save_history", b"", history, mask, order, saved_value)
+        for slot in range(8):
+            if mask & (1 << slot):
+                prior[slot] = (order, saved)
+    assert (coded, used, vectors) == (6, 4, {(16, -16)})
+
+
+def temporal_motion_tests(command):
+    temporal_projection_tests(command)
+    temporal_video_tests(command)
+
+
 def inter_prediction_tests(command):
     # AV1 block-inter equations evaluated independently for all four filters,
     # edge extension, scaled strides, small blocks and signed compound samples.
@@ -2862,7 +3116,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_vectors","av1_inter_prediction","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_vectors","av1_inter_prediction","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -3169,7 +3423,7 @@ private fn first_block_motion(refs: av1_ref_choice.Parsed, models: av1_inter_mot
 
 fn mv_stack(data: String, scene: av1_mv_spatial.Scene, block: av1_mv_scan.Region, target: av1_mv_neighbor.Target,
   signs: String) -> av1_mv_spatial.Located effects {}
-  decreases 53;
+  decreases 152;
 {
   return av1_mv_spatial.find(scene, block, target, signs);
 }
@@ -3188,9 +3442,54 @@ fn reference_signs(data: String, period: Int, current: Int) -> Option<String> ef
 
 fn vector_block(data: String, decoder: av1_entropy.Decoder, update: Bool, selection: av1_inter_motion.Selection,
   scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, frame: av1_inter_vectors.Frame) -> av1_inter_vectors.Block effects {}
-  decreases 62;
+  decreases 155;
 {
   return av1_inter_vectors.read_spatial(decoder, av1_inter_motion.defaults(), update, selection, scene, region, frame);
+}
+
+fn motion_estimate(hints: String, cols: Int, rows: Int, order: Int, period: Int, sources: av1_mv_estimate.References, limit: Int)
+  -> av1_mv_field.Field effects {}
+  decreases limit + 224;
+  requires limit >= 0;
+{
+  return av1_mv_estimate.estimate(av1_mv_estimate.Picture.Order(cols, rows, order, period, hints), sources, limit);
+}
+
+fn mv_temporal_stack(data: String, scene: av1_mv_spatial.Scene, block: av1_mv_scan.Region, target: av1_mv_neighbor.Target,
+  signs: String, temporal: av1_mv_spatial.Temporal) -> av1_mv_spatial.Located effects {}
+  decreases 151;
+{
+  return av1_mv_spatial.find_with(scene, block, target, signs, temporal);
+}
+
+fn motion_save_field(hints: String, field: av1_mv_field.Field, block: av1_mv_scan.Region, first: Int, second: Int,
+  vectors: av1_mv_candidates.Pair, order: Int, period: Int) -> av1_mv_field.Field effects {}
+  decreases 21;
+{
+  return av1_mv_field.save(field, block, first, second, vectors, hints, order, period);
+}
+
+fn motion_save_history(data: String, history: av1_mv_history.History, mask: Int, order: Int, saved: av1_mv_estimate.Saved)
+  -> av1_mv_history.History effects {}
+  decreases 2;
+{
+  return av1_mv_history.save(history, mask, order, saved);
+}
+
+fn motion_prepare(slots: String, history: av1_mv_history.History, cols: Int, rows: Int, current: Int, period: Int, limit: Int)
+  -> av1_mv_history.Prepared effects {}
+  decreases limit + 225;
+  requires limit >= 0;
+{
+  return av1_mv_history.project(history, slots, cols, rows, current, period, limit);
+}
+
+fn temporal_block(data: String, decoder: av1_entropy.Decoder, selection: av1_inter_motion.Selection,
+  scene: av1_mv_spatial.Scene, region: av1_mv_scan.Region, frame: av1_inter_vectors.Frame, temporal: av1_mv_spatial.Temporal)
+  -> av1_inter_vectors.Block effects {}
+  decreases 154;
+{
+  return av1_inter_vectors.read(decoder, av1_inter_motion.defaults(), false, selection, scene, region, frame, temporal);
 }
 
 fn inter_prediction(data: String, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int,
@@ -3292,6 +3591,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         video_picture_tests(command)
         video_motion_tests(command)
         spatial_motion_tests(command)
+        temporal_motion_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

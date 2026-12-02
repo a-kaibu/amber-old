@@ -1,9 +1,10 @@
 module av1_mv_spatial layer stdlib;
 
 enum Scene { Frame(av1_mv_grid.Grid, av1_mv_scan.Bounds, Int, Int) }
+enum Temporal { Disabled, Projected(av1_mv_field.Field, String, Int, Int) }
 enum Located { Candidates(String, av1_inter_mode.Contexts), Invalid }
 enum Hits { Scan(av1_mv_candidates.Stack, Bool, Bool) }
-enum Search { Block(Scene, av1_mv_scan.Region, av1_mv_neighbor.Target, String) }
+enum Search { Block(Scene, av1_mv_scan.Region, av1_mv_neighbor.Target, String, Temporal) }
 
 private fn visit(hits: Hits, target: av1_mv_neighbor.Target, neighbor: av1_mv_neighbor.Neighbor, weight: Int) -> Hits effects {}
   decreases 13;
@@ -43,7 +44,7 @@ private fn line(search: Search, axis: av1_mv_scan.Axis, delta: Int, hits: Hits) 
   decreases 47;
 {
   return match (search) {
-    Block(scene, region, target, signs) => match (scene) {
+    Block(scene, region, target, signs, temporal) => match (scene) {
       Frame(grid, bounds, cols, rows) => walk(grid, bounds, av1_mv_scan.start(region, axis, delta, cols, rows), target, hits, 16),
     },
   };
@@ -79,7 +80,7 @@ private fn point(search: Search, col: Int, row: Int, hits: Hits) -> Hits effects
   decreases 14;
 {
   return match (search) {
-    Block(scene, region, target, signs) => visit(hits, target, neighbor_at(scene, col, row), 4),
+    Block(scene, region, target, signs, temporal) => visit(hits, target, neighbor_at(scene, col, row), 4),
   };
 }
 
@@ -101,23 +102,24 @@ private fn close_stack(hits: Hits) -> Hits effects {}
   return match (hits) { Scan(stack, found, new_match) => Hits.Scan(av1_mv_candidates.mark_close(stack), false, new_match) };
 }
 
-private fn contexts(entries: String, compound: Bool, limits: av1_mv_candidates.Limits, close: Int, total: Int, new_match: Bool) -> Located effects {}
+private fn contexts(entries: String, compound: Bool, limits: av1_mv_candidates.Limits, close: Int, total: Int, new_match: Bool, zero: Bool)
+-> Located effects {}
   decreases 15;
 {
   return match (av1_mv_candidates.finish(entries, limits, compound)) {
     Invalid => Located.Invalid,
-    Ready(records, priorities) => match (av1_inter_mode.contexts(close, total, new_match, false, priorities)) {
+    Ready(records, priorities) => match (av1_inter_mode.contexts(close, total, new_match, zero, priorities)) {
       None => Located.Invalid,
       Some(context) => Located.Candidates(records, context),
     },
   };
 }
 
-private fn complete(search: Search, close: Int, total: Int, new_match: Bool, hits: Hits) -> Located effects {}
+private fn complete(search: Search, close: Int, total: Int, new_match: Bool, hits: Hits, zero: Bool) -> Located effects {}
   decreases 49;
 {
   return match (search) {
-    Block(scene, region, target, signs) => match (scene) {
+    Block(scene, region, target, signs, temporal) => match (scene) {
       Frame(grid, bounds, cols, rows) => match (region) {
         Block(col, row, width, height) => match (target) {
           References(first, second, globals, warp0, warp1, precision) => match (hits) {
@@ -127,7 +129,7 @@ private fn complete(search: Search, close: Int, total: Int, new_match: Bool, hit
                 None => Located.Invalid,
                 Some(ready) => contexts(ready, second != 0,
                   av1_mv_candidates.Limits.Axes(-32 * (row + height) - 128, 32 * (rows - row) + 128,
-                    -32 * (col + width) - 128, 32 * (cols - col) + 128), close, total, new_match),
+                    -32 * (col + width) - 128, 32 * (cols - col) + 128), close, total, new_match, zero),
               },
             },
           },
@@ -137,11 +139,11 @@ private fn complete(search: Search, close: Int, total: Int, new_match: Bool, hit
   };
 }
 
-private fn further(search: Search, col: Int, row: Int, width: Int, height: Int, near_above: Bool, near_left: Bool,
-  immediate: Hits) -> Located effects {}
+private fn distant(search: Search, col: Int, row: Int, width: Int, height: Int, near_above: Bool, near_left: Bool,
+  immediate: Hits, stack: av1_mv_candidates.Stack, zero: Bool) -> Located effects {}
   decreases 50;
 {
-  let diagonal = point(search, col - 1, row - 1, close_stack(immediate));
+  let diagonal = point(search, col - 1, row - 1, Hits.Scan(stack, false, false));
   let above = line(search, av1_mv_scan.Axis.Across, -3, diagonal);
   let left = line(search, av1_mv_scan.Axis.Down, -3, reset(above));
   let upper = if (height > 1) { line(search, av1_mv_scan.Axis.Across, -5, reset(left)) } else { reset(left) };
@@ -150,12 +152,37 @@ private fn further(search: Search, col: Int, row: Int, width: Int, height: Int, 
   let total = (if (near_above || has_match(above) || has_match(upper)) { 1 } else { 0 })
   + (if (near_left || has_match(left) || has_match(outer)) { 1 } else { 0 });
   return match (immediate) {
-    Scan(stack, found, new_match) => complete(search, close, total, new_match, outer),
+    Scan(entries, found, new_match) => complete(search, close, total, new_match, outer, zero),
+  };
+}
+
+private fn projection(search: Search, closed: Hits) -> av1_mv_temporal.ResultStack effects {}
+  decreases 147;
+{
+  return match (search) {
+    Block(scene, region, target, signs, temporal) => match (closed) {
+      Scan(stack, found, fresh) => match (temporal) {
+        Disabled => av1_mv_temporal.ResultStack.Samples(stack, false),
+        Projected(field, hints, order, period) => match (scene) {
+          Frame(grid, bounds, cols, rows) => av1_mv_temporal.gather(
+            av1_mv_temporal.View.Frame(field, bounds, hints, order, period), target, region, stack),
+        },
+      },
+    },
+  };
+}
+
+private fn further(search: Search, col: Int, row: Int, width: Int, height: Int, near_above: Bool, near_left: Bool,
+  immediate: Hits) -> Located effects {}
+  decreases 148;
+{
+  return match (projection(search, close_stack(immediate))) {
+    Samples(entries, zero) => distant(search, col, row, width, height, near_above, near_left, immediate, entries, zero),
   };
 }
 
 private fn nearest(search: Search, col: Int, row: Int, width: Int, height: Int) -> Located effects {}
-  decreases 51;
+  decreases 149;
 {
   let above = line(search, av1_mv_scan.Axis.Across, -1, Hits.Scan(av1_mv_candidates.open(), false, false));
   let left = line(search, av1_mv_scan.Axis.Down, -1, reset(above));
@@ -163,17 +190,36 @@ private fn nearest(search: Search, col: Int, row: Int, width: Int, height: Int) 
   return further(search, col, row, width, height, has_match(above) || has_match(right), has_match(left), right);
 }
 
-fn find(scene: Scene, region: av1_mv_scan.Region, target: av1_mv_neighbor.Target, signs: String) -> Located effects {}
-  decreases 52;
+private fn valid(temporal: Temporal, cols: Int, rows: Int) -> Bool effects {}
+  decreases 0;
+{
+  return match (temporal) {
+    Disabled => true,
+    Projected(field, hints, order, period) => match (field) {
+      Invalid => false,
+      Grid(width, height, data) => false,
+      Grouped(width, height, data) => 2 * width == cols && 2 * height == rows && text.length(hints) == 7 && period >= 2 && period <= 256,
+    },
+  };
+}
+
+fn find_with(scene: Scene, region: av1_mv_scan.Region, target: av1_mv_neighbor.Target, signs: String, temporal: Temporal) -> Located effects {}
+  decreases 150;
 {
   return match (scene) {
     Frame(grid, bounds, cols, rows) => match (region) {
       Block(col, row, width, height) => match (bounds) {
         Tile(left, top, right, bottom) => if (left < 0 || top < 0 || right > cols || bottom > rows
           || col < left || col >= right || row < top || row >= bottom
-          || width < 1 || width > 32 || height < 1 || height > 32 || text.length(signs) != 7) { Located.Invalid }
-        else { nearest(Search.Block(scene, region, target, signs), col, row, width, height) },
+          || width < 1 || width > 32 || height < 1 || height > 32 || text.length(signs) != 7 || !valid(temporal, cols, rows)) { Located.Invalid }
+        else { nearest(Search.Block(scene, region, target, signs, temporal), col, row, width, height) },
       },
     },
   };
+}
+
+fn find(scene: Scene, region: av1_mv_scan.Region, target: av1_mv_neighbor.Target, signs: String) -> Located effects {}
+  decreases 151;
+{
+  return find_with(scene, region, target, signs, Temporal.Disabled);
 }

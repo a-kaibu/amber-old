@@ -1,0 +1,140 @@
+module av1_mv_field layer stdlib;
+
+// One record per 8x8 luma cell. The first byte is a reference identifier
+// in saved fields or a positive frame distance in projected fields.
+enum Field { Grid(Int, Int, String), Grouped(Int, Int, String), Invalid }
+enum Sample { Motion(Int, av1_mv_candidates.Vector), Missing }
+
+private fn area(width: Int, height: Int) -> Int effects {}
+  decreases 0;
+{
+  return width * height;
+}
+
+private fn repeat(value: String, count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { value }
+    else { repeat(value, count / 2) + repeat(value, count - count / 2) } };
+}
+
+fn open(width: Int, height: Int, limit: Int) -> Field effects {}
+  decreases limit + 1;
+  requires limit >= 0;
+{
+  let count = area(width, height);
+  return if (width < 1 || height < 1 || count < 1 || count > limit) { Field.Invalid }
+  else { Field.Grid(width, height, repeat("\x00\x00\x00\x00\x00", count)) };
+}
+
+private fn decode(data: String, offset: Int) -> Sample effects {}
+  decreases 3;
+{
+  let weight = text.byte(data, offset);
+  return if (offset < 0 || offset + 5 > text.length(data) || weight == 0) { Sample.Missing }
+  else { match (av1_mv_candidates.vector_at(data, offset + 1)) {
+      None => Sample.Missing,
+      Some(vector) => Sample.Motion(weight, vector),
+  } };
+}
+
+private fn grouped_offset(width: Int, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  return 320 * (area(y / 8, (width + 7) / 8) + x / 8) + 40 * (y % 8) + 5 * (x % 8);
+}
+
+fn get(field: Field, x: Int, y: Int) -> Sample effects {}
+  decreases 4;
+{
+  return match (field) {
+    Invalid => Sample.Missing,
+    Grid(width, height, data) => if (x < 0 || y < 0 || x >= width || y >= height) { Sample.Missing }
+    else { decode(data, 5 * (area(y, width) + x)) },
+    Grouped(width, height, data) => if (x < 0 || y < 0 || x >= width || y >= height) { Sample.Missing }
+    else { decode(data, grouped_offset(width, x, y)) },
+  };
+}
+
+private fn row(data: String, stride: Int, x: Int, y: Int, values: String) -> String effects {}
+  decreases 1;
+{
+  let offset = 5 * (area(y, stride) + x);
+  let end = offset + text.length(values);
+  return if (offset < 0 || end > text.length(data)) { "" }
+  else { text.slice(data, 0, offset) + values + text.slice(data, end, text.length(data)) };
+}
+
+private fn rows(data: String, stride: Int, x: Int, y: Int, values: String, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0 || text.length(data) == 0) { data }
+  else { rows(row(data, stride, x, y, values), stride, x, y + 1, values, count - 1) };
+}
+
+private fn filled(field: Field, x: Int, y: Int, wide: Int, high: Int, value: String) -> Field effects {}
+  decreases 18;
+{
+  return if (wide == 0 || high == 0) { field }
+  else { match (field) {
+      Invalid => Field.Invalid,
+      Grouped(width, height, data) => Field.Invalid,
+      Grid(width, height, data) => if (x < 0 || y < 0 || x >= width || y >= height || wide < 0 || wide > 16 || high < 0 || high > 16) { Field.Invalid }
+      else { Field.Grid(width, height, rows(data, width, x, y, repeat(value, if (x + wide > width) { width - x } else { wide }),
+            if (y + high > height) { height - y } else { high })) },
+  } };
+}
+
+private fn pack(field: Field, x: Int, y: Int, wide: Int, high: Int, sample: Sample) -> Field effects {}
+  decreases 19;
+{
+  return match (sample) {
+    Missing => filled(field, x, y, wide, high, "\x00\x00\x00\x00\x00"),
+    Motion(index, vector) => if (index < 1 || index > 31) { Field.Invalid }
+    else { match (av1_mv_candidates.pack_vector(vector)) {
+        None => Field.Invalid,
+        Some(value) => filled(field, x, y, wide, high, bytes.from_byte(index) + value),
+    } },
+  };
+}
+
+fn put(field: Field, x8: Int, y8: Int, sample: Sample) -> Field effects {}
+  decreases 20;
+{
+  return pack(field, x8, y8, 1, 1, sample);
+}
+
+private fn past(vector: av1_mv_candidates.Vector, reference: Int, hints: String, current: Int, period: Int) -> Sample effects {}
+  decreases 1;
+{
+  return match (vector) {
+    At(row, col) => if (reference < 1 || reference > 7 || text.length(hints) != 7 || row < -4095 || row > 4095 || col < -4095 || col > 4095
+      || av1_mv_projection.relative(text.byte(hints, reference - 1), current, period) >= 0) { Sample.Missing }
+    else { Sample.Motion(reference, vector) },
+  };
+}
+
+private fn choose(first: Int, second: Int, vectors: av1_mv_candidates.Pair, hints: String, current: Int, period: Int) -> Sample effects {}
+  decreases 2;
+{
+  return match (vectors) {
+    Motion(a, b) => match (past(b, second, hints, current, period)) {
+      Missing => past(a, first, hints, current, period),
+      Motion(reference, vector) => Sample.Motion(reference, vector),
+    },
+  };
+}
+
+// Save only the odd coordinates of the original 4x4 motion grid.
+fn save(field: Field, region: av1_mv_scan.Region, first: Int, second: Int, vectors: av1_mv_candidates.Pair, hints: String,
+  current: Int, period: Int) -> Field effects {}
+  decreases 20;
+{
+  return match (region) {
+    Block(col, row, width, height) => if (col < 0 || row < 0 || width < 1 || height < 1 || width > 32 || height > 32) { Field.Invalid }
+    else { pack(field, col / 2, row / 2, (col + width) / 2 - col / 2, (row + height) / 2 - row / 2,
+        choose(first, second, vectors, hints, current, period)) },
+  };
+}
