@@ -41,7 +41,8 @@ private fn geometry(w: Int, h: Int, mode: Int, size: Int, xscale: Int, yscale: I
   return Geometry.Plane(mode, size, xscale, yscale, count(w, size), count(h, size), offset);
 }
 
-fn open(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool) -> Context effects {}
+fn with_models(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool,
+  cdf: av1_restoration_unit.Models) -> Context effects {}
   decreases 2;
 {
   let cw = if (sx) { (w + 1) / 2 } else { w };
@@ -54,8 +55,14 @@ fn open(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx
     Units(ymode, umode, vmode, luma, chroma) => Context.Tile(x, y, geometry(w, h, ymode, luma, 4, 4, 0),
       geometry(cw, ch, umode, chroma, xscale, yscale, plane_count(w, h, luma, ymode)),
       geometry(cw, ch, vmode, chroma, xscale, yscale, plane_count(w, h, luma, ymode) + plane_count(cw, ch, chroma, umode)),
-      av1_restoration_unit.defaults(), initial, initial, initial, ""),
+      av1_restoration_unit.reset_counts(cdf), initial, initial, initial, ""),
   };
+}
+
+fn open(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool) -> Context effects {}
+  decreases 3;
+{
+  return with_models(restoration, w, h, x, y, sx, sy, av1_restoration_unit.defaults());
 }
 
 private fn encode(unit: av1_restoration_unit.Unit) -> String effects {}
@@ -137,6 +144,15 @@ fn records(context: Context) -> String effects {}
   return match (context) {
     Off => "",
     Tile(x, y, luma, u, v, models, py, pu, pv, packed) => packed,
+  };
+}
+
+fn models(context: Context, prior: av1_restoration_unit.Models) -> av1_restoration_unit.Models effects {}
+  decreases 0;
+{
+  return match (context) {
+    Off => prior,
+    Tile(x, y, luma, u, v, cdf, py, pu, pv, packed) => cdf,
   };
 }
 

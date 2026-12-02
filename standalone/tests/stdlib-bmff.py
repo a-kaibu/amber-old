@@ -2966,18 +2966,19 @@ def local_warp_tests(command):
     assert actual == expected and actual["tag"] == "Samples"
 
 
-def av1_video_fixture(stem, w, h, sx, sy):
+def av1_video_fixture(stem, w, h, sx, sy, depth=8):
     stream = (fixtures / (stem + ".obu")).read_bytes()
     raw = zlib.decompress((fixtures / (stem + ".z")).read_bytes())
-    ysize = w * h
-    uvsize = ((w + sx) >> sx) * ((h + sy) >> sy)
+    sample_width = 1 if depth == 8 else 2
+    ysize = sample_width * w * h
+    uvsize = sample_width * ((w + sx) >> sx) * ((h + sy) >> sy)
     stride = ysize + 2 * uvsize
     assert len(raw) == 5 * stride
     frames = []
     for offset in range(0, len(raw), stride):
         next_u = offset + ysize
         next_v = next_u + uvsize
-        frames.append(tuple(sample_bytes(p) for p in (
+        frames.append(tuple(sample_bytes(p) if depth == 8 else p for p in (
             raw[offset:next_u], raw[next_u:next_v], raw[next_v:offset+stride],
         )))
     return stream, frames
@@ -3096,24 +3097,28 @@ def inter_tile_tests(command):
                        mixed_orders=(1, 2, 3, 4))
 
 
-def inter_frame_fixture(command, stem, w, h, tiles, deblocks, cdef_indices):
-    stream, frames = av1_video_fixture(stem, w, h, True, True)
+def inter_frame_fixture(command, stem, w, h, tiles, deblocks, cdef_indices, restoration=(), depth=8, subsampling=(True, True)):
+    sx, sy = subsampling
+    stream, frames = av1_video_fixture(stem, w, h, sx, sy, depth)
     observed = []
     observed_deblocks = []
     observed_cdef = []
+    observed_restoration = []
     for order, sequence, picture, hints, refs, model_qindex, _, _ in inter_inputs(
-            command, stream, frames, w, h, (True, True)):
+            command, stream, frames, w, h, subsampling):
         _, coding, _, count, _ = picture["values"]
         assert count == tiles
-        loop, cdef, _, _ = coding["values"][1]["values"]
+        loop, cdef, units, _ = coding["values"][1]["values"]
         if any(loop["values"][:4]):
             observed_deblocks.append(order)
         if cdef["values"][1] > 0:
             observed_cdef.append(order)
+        if units != "None":
+            observed_restoration.append((order, *units["values"]))
         args = sequence, picture, {"bytes": hints.hex()}, refs, model_qindex
         decoded = request(command, "inter_frame_pixels", stream, *args, w * h)
         assert decoded["tag"] == "Pixels", (stem, order, decoded)
-        assert decoded["values"][:6] == [w, h, 8, False, True, True]
+        assert decoded["values"][:6] == [w, h, depth, False, sx, sy]
         samples, _, blocks = decoded["values"][6:]
         assert blocks > 0 and tuple(map(binary, samples["values"])) == frames[order], (stem, order)
         if order == 1:
@@ -3122,14 +3127,30 @@ def inter_frame_fixture(command, stem, w, h, tiles, deblocks, cdef_indices):
     assert observed == [1, 2, 3, 4]
     assert observed_deblocks == list(deblocks)
     assert observed_cdef == list(cdef_indices)
+    assert observed_restoration == list(restoration)
 
 
 def inter_frame_tests(command):
-    # Filtered output becomes the next reference. Compare with dav1d after both stages.
+    # Compare reference pixels with dav1d after all active in-loop filters.
     inter_frame_fixture(command, "av1-video-deblocked", 128, 64, 1, (1, 2, 3, 4), ())
     inter_frame_fixture(command, "av1-video-cdef", 128, 64, 1, (), (4,))
     inter_frame_fixture(command, "av1-video-loop-filter-grid", 128, 128, 4, (1, 2, 3, 4), (4,))
     inter_frame_fixture(command, "av1-video-loop-filter-odd", 119, 61, 1, (1, 2, 3, 4), ())
+    inter_frame_fixture(command, "av1-video-restoration-wiener", 128, 64, 1, (1, 2, 3, 4), (4,),
+                        ((3, 0, 2, 0, 256, 256), (4, 2, 0, 0, 256, 256)))
+    # One luma restoration unit covers all four tiles.
+    inter_frame_fixture(command, "av1-video-restoration-grid", 128, 128, 4, (1, 2, 3, 4), (4,),
+                        ((1, 2, 0, 0, 256, 256), (4, 2, 0, 0, 256, 256)))
+    inter_frame_fixture(command, "av1-video-restoration-sgr", 128, 96, 1, (), (4,),
+                        tuple((order, 3, 0, 0, 256, 256) for order in (1, 2, 3, 4)))
+    # A second luma unit starts at the superblock boundary at x=256.
+    inter_frame_fixture(command, "av1-video-restoration-sgr-units", 389, 131, 1, (1, 2, 3, 4), (1, 2, 3, 4),
+                        ((1, 3, 3, 3, 256, 256), (2, 0, 3, 3, 256, 256),
+                         (3, 0, 3, 3, 256, 256), (4, 0, 3, 3, 256, 256)))
+    inter_frame_fixture(command, "av1-video-restoration-422-10", 135, 141, 1, (1, 2, 3, 4), (1, 2, 3, 4),
+                        ((1, 3, 3, 0, 256, 256), (2, 0, 3, 3, 256, 256),
+                         (3, 0, 3, 3, 256, 256), (4, 0, 3, 3, 256, 256)),
+                        depth=10, subsampling=(True, False))
 
 
 def inter_prediction_tests(command):

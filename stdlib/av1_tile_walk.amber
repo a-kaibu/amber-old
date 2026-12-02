@@ -4,6 +4,8 @@ enum Bounds { Region(Int, Int, Int, Int), Invalid }
 enum Cursor { Pending(Int, Int, Int, Int, Int, Bool, av1_partition_context.Context, av1_blocks.Cursor), Invalid }
 enum Step { Leaf(Int, Int, Int, Int, av1_entropy.Decoder, Cursor), End(String), Invalid }
 
+enum Event { Start(Int, Int, Int, Bool, Cursor), Leaf(Int, Int, Int, Int, av1_entropy.Decoder, Cursor), End(String), Invalid }
+
 private fn tile_count(cols: Int, rows: Int) -> Int effects {}
   decreases 0;
 {
@@ -61,28 +63,40 @@ private fn leaf(step: av1_blocks.Step, cols: Int, rows: Int, sb: Int, col: Int, 
   };
 }
 
-private fn advance(decoder: av1_entropy.Decoder, cols: Int, rows: Int, sb: Int, col: Int, row: Int, update: Bool,
-  context: av1_partition_context.Context) -> Step effects {}
+private fn advance(cursor: Cursor, decoder: av1_entropy.Decoder) -> Step effects {}
   decreases 166;
 {
-  return match (begin(cols, rows, sb, col, row, update, context)) {
+  return match (cursor) {
     Invalid => Step.Invalid,
     Pending(w, h, size, x, y, adapt, edges, queue) => leaf(av1_blocks.next(queue, decoder), w, h, size, x, y, adapt, edges),
   };
 }
 
-private fn step(decoded: av1_blocks.Step, decoder: av1_entropy.Decoder, cols: Int, rows: Int, sb: Int, col: Int, row: Int,
-  update: Bool, context: av1_partition_context.Context) -> Step effects {}
-  decreases 167;
+private fn boundary(decoded: av1_blocks.Step, cols: Int, rows: Int, sb: Int, col: Int, row: Int, update: Bool,
+  context: av1_partition_context.Context) -> Event effects {}
+  decreases 36;
 {
   let wrap = col + sb >= cols;
   let next_row = if (wrap) { row + sb } else { row };
+  let next_col = if (wrap) { 0 } else { col + sb };
   return match (decoded) {
-    Invalid => Step.Invalid,
-    Block(x, y, w, h, next, queue) => leaf(decoded, cols, rows, sb, col, row, update, context),
-    End(above, side, model) => if (next_row >= rows) { Step.End(model) }
-    else { advance(decoder, cols, rows, sb, if (wrap) { 0 } else { col + sb }, next_row, update,
-        av1_partition_context.update(context, sb, col, above, side, model)) },
+    Invalid => Event.Invalid,
+    Block(x, y, w, h, next, queue) => Event.Leaf(col + x, row + y, w, h, next,
+      Cursor.Pending(cols, rows, sb, col, row, update, context, queue)),
+    End(above, side, model) => if (next_row >= rows) { Event.End(model) }
+    else { Event.Start(next_col, next_row, sb, update, begin(cols, rows, sb, next_col, next_row, update,
+          av1_partition_context.update(context, sb, col, above, side, model))) },
+  };
+}
+
+// The tile caller reads any superblock prefix before requesting its first partition.
+fn event(cursor: Cursor, decoder: av1_entropy.Decoder) -> Event effects {}
+  decreases 166;
+{
+  return match (cursor) {
+    Invalid => Event.Invalid,
+    Pending(cols, rows, sb, col, row, update, context, queue) =>
+    boundary(av1_blocks.next(queue, decoder), cols, rows, sb, col, row, update, context),
   };
 }
 
@@ -90,9 +104,10 @@ private fn step(decoded: av1_blocks.Step, decoder: av1_entropy.Decoder, cols: In
 fn next(cursor: Cursor, decoder: av1_entropy.Decoder) -> Step effects {}
   decreases 168;
 {
-  return match (cursor) {
+  return match (event(cursor, decoder)) {
     Invalid => Step.Invalid,
-    Pending(cols, rows, sb, col, row, update, context, queue) =>
-    step(av1_blocks.next(queue, decoder), decoder, cols, rows, sb, col, row, update, context),
+    End(model) => Step.End(model),
+    Leaf(x, y, w, h, after, pending) => Step.Leaf(x, y, w, h, after, pending),
+    Start(x, y, sb, update, pending) => advance(pending, decoder),
   };
 }

@@ -435,6 +435,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_inter_frame_pixels") {
         names.insert("av1_inter_tile");
+        names.insert("av1_frame_restoration");
     }
     if names.contains("av1_inter_tile") {
         names.insert("av1_inter_block_header");
@@ -445,6 +446,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_inter_reconstruct");
         names.insert("av1_inter_tile_edges");
         names.insert("av1_inter_tile_filter");
+        names.insert("av1_restoration_grid");
         names.insert("av1_tile_group");
         names.insert("av1_tile_walk");
     }
@@ -483,8 +485,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_color_block");
         names.insert("av1_frame_filters");
         names.insert("av1_partition_context");
-        names.insert("av1_restoration_plane");
+        names.insert("av1_frame_restoration");
         names.insert("av1_tile_raster");
+    }
+    if names.contains("av1_frame_restoration") {
+        names.insert("av1_frame_filters");
+        names.insert("av1_restoration_plane");
     }
     if names.contains("av1_restoration_plane") {
         names.insert("av1_restoration_grid");
@@ -1327,6 +1333,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_frame" => Ok(include_bytes!("../../stdlib/av1_frame.amber").as_slice()),
             "av1_frame_control" => Ok(include_bytes!("../../stdlib/av1_frame_control.amber").as_slice()),
             "av1_frame_filters" => Ok(include_bytes!("../../stdlib/av1_frame_filters.amber").as_slice()),
+            "av1_frame_restoration" => {
+                Ok(include_bytes!("../../stdlib/av1_frame_restoration.amber").as_slice())
+            }
             "av1_frame_size" => Ok(include_bytes!("../../stdlib/av1_frame_size.amber").as_slice()),
             "av1_global_motion" => Ok(include_bytes!("../../stdlib/av1_global_motion.amber").as_slice()),
             "av1_grain" => Ok(include_bytes!("../../stdlib/av1_grain.amber").as_slice()),

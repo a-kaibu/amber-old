@@ -5,7 +5,7 @@ enum Step { Read(av1_entropy.Decoder, State), Invalid }
 enum Region { Block(Int, Int, Int, Int) }
 enum Block { Intra(Int, Int), Inter(String, Int, Int) }
 enum Subsampling { Planes(Bool, Bool) }
-enum Metadata { Maps(av1_filter_grid.Cells, av1_filter_grid.ModeCells) }
+enum Metadata { Maps(av1_filter_grid.Cells, av1_filter_grid.ModeCells, String) }
 
 fn open(bits: Int, cols: Int, rows: Int, cw: Int, ch: Int, budget: Int) -> State effects {}
   decreases budget + 3;
@@ -58,11 +58,11 @@ fn record(working: State, region: Region, kind: Block, skip: Bool, uv: av1_chrom
   };
 }
 
-fn maps(working: State) -> Metadata effects {}
+fn maps(working: State, restoration: String) -> Metadata effects {}
   decreases 1;
 {
   return match (working) {
-    Off => Metadata.Maps(av1_filter_grid.Cells.Empty, av1_filter_grid.ModeCells.Empty),
-    Collect(bits, grid, modes) => Metadata.Maps(av1_filter_grid.cells(grid), av1_filter_grid.mode_cells(modes)),
+    Off => Metadata.Maps(av1_filter_grid.Cells.Empty, av1_filter_grid.ModeCells.Empty, restoration),
+    Collect(bits, grid, modes) => Metadata.Maps(av1_filter_grid.cells(grid), av1_filter_grid.mode_cells(modes), restoration),
   };
 }

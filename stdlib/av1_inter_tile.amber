@@ -7,13 +7,13 @@ enum Motion { Settings(av1_inter_vectors.Frame, av1_inter_tail.Frame, av1_mv_spa
 enum Frame { Settings(Format, Residual, Motion) }
 enum Reference { Picture(Int, Int, av1_inter_reconstruct.Samples), Missing }
 enum References { Slots(Reference, Reference, Reference, Reference, Reference, Reference, Reference) }
-enum Models { Banks(String, String, av1_inter_motion.Models, av1_inter_tail.Models, String, av1_coeff_stream.Models, IntraBanks) }
+enum Models { Banks(String, String, av1_inter_motion.Models, av1_inter_tail.Models, String, av1_coeff_stream.Models, av1_restoration_unit.Models, IntraBanks) }
 enum IntraBanks { Tables(String, String) }
 enum Error { Invalid, Unsupported, OutputLimit }
 enum ResultTile { Pixels(av1_inter_reconstruct.Samples, av1_entropy.Decoder, Models, Int), Failed(Error) }
 enum Raster { Area(Int, Int, Int, Int, Bool, Bool, Bool) }
 enum PaddedTile { Pixels(av1_inter_reconstruct.Samples, Raster, av1_inter_tile_filter.Metadata, av1_entropy.Decoder, Models, Int), Failed(Error) }
-enum TileData { Ready(Surfaces, Raster, av1_entropy.Decoder, Models, Int), Failed(Error) }
+enum TileData { Ready(Surfaces, Raster, String, av1_entropy.Decoder, Models, Int), Failed(Error) }
 
 enum Area { Tile(Int, Int, Int, Int, Int) }
 enum Leaf { Block(Int, Int, Int, Int) }
@@ -27,7 +27,8 @@ enum Prediction {
 }
 enum ChromaParts { Region(Int, Int, Int, Int, Int, Int, Bool, Bool) }
 enum Predicted { Samples(av1_inter_reconstruct.Samples), Failed(Error) }
-enum Plan { Tile(Frame, av1_tiles.Layout, String, Int, Int), Failed(Error) }
+enum Plan { Tile(Frame, av1_tiles.Layout, String, Int, Int, av1_filters.Restoration), Failed(Error) }
+enum Superblock { At(Int, Int, Int, Bool) }
 
 private fn minimum(a: Int, b: Int) -> Int effects {}
   decreases 0;
@@ -51,7 +52,7 @@ fn defaults(qindex: Int) -> Models effects {}
   decreases 425;
 {
   return Models.Banks(av1_partition.defaults(), av1_inter_block_header.defaults(), av1_inter_motion.defaults(),
-    av1_inter_tail.defaults(), av1_inter_tx.defaults(), av1_coeff_stream.video_defaults(qindex), IntraBanks.Tables(av1_intra.inter_defaults(), av1_transform.defaults()));
+    av1_inter_tail.defaults(), av1_inter_tx.defaults(), av1_coeff_stream.video_defaults(qindex), av1_restoration_unit.defaults(), IntraBanks.Tables(av1_intra.inter_defaults(), av1_transform.defaults()));
 }
 
 private fn reference(refs: References, slot: Int) -> Reference effects {}
@@ -278,8 +279,8 @@ private fn commit(rebuilt: av1_inter_reconstruct.ResultBlock, leaf: Leaf, format
     Pixels(pixels, grid, kinds, decoder, tx, coefficients, contexts) => match (working) {
       Failed(error) => working,
       Current(prior, models, old_c, edges, scene, surfaces) => match (models) {
-        Banks(partitions, flags, motion, tools, old_tx, old_coeff, intra_bank) => match (leaf) {
-          Block(x, y, w, h) => State.Current(decoder, Models.Banks(partitions, flags, motion, tools, tx, coefficients, intra_bank), contexts,
+        Banks(partitions, flags, motion, tools, old_tx, old_coeff, restoration_cdf, intra_bank) => match (leaf) {
+          Block(x, y, w, h) => State.Current(decoder, Models.Banks(partitions, flags, motion, tools, tx, coefficients, restoration_cdf, intra_bank), contexts,
             av1_inter_tile_edges.record_uv(
               av1_inter_tile_edges.record(edges, av1_inter_tile_edges.Block.Shape(x, y, w, h), grid, neighbor, skip_mode, skip),
               local_chroma(format, leaf), 0),
@@ -300,7 +301,7 @@ private fn residual(pixels: Predicted, leaf: Leaf, format: Format, coding: Resid
     Samples(predicted) => match (working) {
       Failed(error) => working,
       Current(decoder, models, contexts, edges, scene, surfaces) => match (models) {
-        Banks(partitions, flags, motion, tools, tx, coefficients, intra_bank) => match (leaf) {
+        Banks(partitions, flags, motion, tools, tx, coefficients, restoration_cdf, intra_bank) => match (leaf) {
           Block(x, y, w, h) => match (coding) {
             Settings(quant, mode, reduced, lossless, update, intra_tools) => match (quant) {
               Values(qindex, deltas, matrices) => match (format) {
@@ -340,7 +341,7 @@ private fn reconstruct(parsed: av1_inter_tail.Spatial, decoded: av1_inter_vector
       Decoded(first, second, mode, index, vectors, before, motion_models, scene) => match (working) {
         Failed(error) => working,
         Current(old, models, contexts, edges, prev_scene, surfaces) => match (models) {
-          Banks(partitions, flags, previous_motion, tail, tx, coefficients, intra_bank) => match (frame) {
+          Banks(partitions, flags, previous_motion, tail, tx, coefficients, restoration_cdf, intra_bank) => match (frame) {
             Settings(format, coding, motion) => match (motion) {
               Settings(mv, tail_frame, temporal, compound, pair) => match (area) {
                 Tile(left, top, cols, rows, sb) => match (leaf) {
@@ -351,7 +352,7 @@ private fn reconstruct(parsed: av1_inter_tail.Spatial, decoded: av1_inter_vector
                       Some(updated) => residual(prediction(Prediction.Sources(reference(refs, first), reference(refs, second), vectors, tools,
                             av1_inter_pixels.spatial_frame(decoded, tail_frame, fit), distance(tail_frame, first, second)),
                           format, left + x, top + y, w, h, updated, refs), leaf, format, coding,
-                        State.Current(decoder, Models.Banks(partitions, flags, motion_models, tail_models, tx, coefficients, intra_bank),
+                        State.Current(decoder, Models.Banks(partitions, flags, motion_models, tail_models, tx, coefficients, restoration_cdf, intra_bank),
                           contexts, edges, updated, surfaces), neighbor, skip_mode, skip, first, mode),
                     },
                   },
@@ -442,9 +443,9 @@ private fn commit_intra(step: av1_inter_intra.Step, flags: String, leaf: Leaf, u
       Ready(decoder, coefficients, surfaces) => match (working) {
         Failed(error) => working,
         Current(old, models, context, edges, scene, prior_surfaces) => match (models) {
-          Banks(partitions, old_flags, motion, tail, tx, old_coeff, intra_bank) => match (leaf) {
+          Banks(partitions, old_flags, motion, tail, tx, old_coeff, restoration_cdf, intra_bank) => match (leaf) {
             Block(x, y, w, h) => intra_scene(decoder,
-              Models.Banks(partitions, flags, motion, tail, tx, coefficients, IntraBanks.Tables(modes, depths)),
+              Models.Banks(partitions, flags, motion, tail, tx, coefficients, restoration_cdf, IntraBanks.Tables(modes, depths)),
               av1_inter_tile_edges.record_uv(av1_inter_tile_edges.record_intra(edges, av1_inter_tile_edges.Block.Shape(x, y, w, h),
                   tw, th, y_mode, skip), uv, uv_mode), scene, surfaces, region, record_filter(prior_surfaces, leaf, format,
                 av1_inter_tile_filter.Block.Intra(tw, th), skip)),
@@ -462,7 +463,7 @@ private fn intra_block(decoder: av1_entropy.Decoder, flags: String, leaf: Leaf, 
   return match (working) {
     Failed(error) => working,
     Current(old, models, contexts, edges, scene, surfaces) => match (models) {
-      Banks(partitions, old_flags, motion, tail, tx, coefficients, intra_bank) => match (intra_bank) {
+      Banks(partitions, old_flags, motion, tail, tx, coefficients, restoration_cdf, intra_bank) => match (intra_bank) {
         Tables(modes, depths) => match (leaf) {
           Block(x, y, w, h) => match (region) {
             Block(col, row, span_x, span_y) => match (frame) {
@@ -506,14 +507,14 @@ private fn decoded(flag: av1_inter_block_header.Inter, leaf: Leaf, area: Area, f
     else { match (working) {
         Failed(error) => working,
         Current(old, models, contexts, existing, scene, surfaces) => match (models) {
-          Banks(partitions, skip_model, mv_model, tail, tx, coefficients, intra_bank) => match (frame) {
+          Banks(partitions, skip_model, mv_model, tail, tx, coefficients, restoration_cdf, intra_bank) => match (frame) {
             Settings(format, coding, motion) => match (coding) {
               Settings(quant, tx_mode, reduced, lossless, update, intra_tools) => match (motion) {
                 Settings(mv, tools, temporal, compound, pair) => match (leaf) {
                   Block(x, y, w, h) => read_tail(av1_inter_vectors.read(decoder, mv_model, update,
                       selection(compound && w >= 2 && h >= 2, pair, skip_mode), scene, region, mv, temporal),
                     tail, update, frame, tools, leaf, area, region, refs,
-                    State.Current(decoder, Models.Banks(partitions, flags, mv_model, tail, tx, coefficients, intra_bank), contexts, existing, scene, surfaces),
+                    State.Current(decoder, Models.Banks(partitions, flags, mv_model, tail, tx, coefficients, restoration_cdf, intra_bank), contexts, existing, scene, surfaces),
                     edges, skip_mode, skip),
                 },
               },
@@ -572,7 +573,7 @@ private fn coded(working: State, leaf: Leaf, area: Area, frame: Frame, refs: Ref
   return match (working) {
     Failed(error) => working,
     Current(decoder, models, contexts, edges, scene, surfaces) => match (models) {
-      Banks(partitions, skip_model, mv, tail, tx, coefficients, intra_bank) => match (leaf) {
+      Banks(partitions, skip_model, mv, tail, tx, coefficients, restoration_cdf, intra_bank) => match (leaf) {
         Block(x, y, w, h) => match (av1_inter_tile_edges.header(edges, x, y)) {
           Invalid => State.Failed(Error.Invalid),
           Context(skip_mode, skip, inter, neighbors) => match (frame) {
@@ -627,7 +628,7 @@ private fn pixels(plane: av1_pixel_plane.Plane, w: Int, h: Int) -> av1_pixel_pla
 }
 
 private fn outputs(y: av1_pixel_plane.Output, u: av1_pixel_plane.Output, v: av1_pixel_plane.Output, decoder: av1_entropy.Decoder,
-  models: Models, blocks: Int, raster: Raster, filters: av1_inter_tile_filter.State) -> PaddedTile effects {}
+  models: Models, blocks: Int, raster: Raster, filters: av1_inter_tile_filter.State, records: String) -> PaddedTile effects {}
   decreases 2;
 {
   return match (y) {
@@ -636,7 +637,7 @@ private fn outputs(y: av1_pixel_plane.Output, u: av1_pixel_plane.Output, v: av1_
       Invalid => PaddedTile.Failed(Error.Invalid),
       Pixels(upper) => match (v) {
         Invalid => PaddedTile.Failed(Error.Invalid),
-        Pixels(lower) => PaddedTile.Pixels(av1_inter_reconstruct.Samples.Planes(luma, upper, lower), raster, av1_inter_tile_filter.maps(filters),
+        Pixels(lower) => PaddedTile.Pixels(av1_inter_reconstruct.Samples.Planes(luma, upper, lower), raster, av1_inter_tile_filter.maps(filters, records),
           decoder, models, blocks),
       },
     },
@@ -644,7 +645,7 @@ private fn outputs(y: av1_pixel_plane.Output, u: av1_pixel_plane.Output, v: av1_
 }
 
 private fn finish(surfaces: Surfaces, partitions: String, decoder: av1_entropy.Decoder, models: Models, blocks: Int, format: Format,
-  area: Area, length: Int) -> TileData effects {}
+  area: Area, length: Int, restoration: av1_restoration_grid.Context) -> TileData effects {}
   decreases 131078 + 8 * length;
   requires length >= 0;
 {
@@ -652,23 +653,24 @@ private fn finish(surfaces: Surfaces, partitions: String, decoder: av1_entropy.D
   else { match (format) {
       Picture(w, h, depth, mono, sx, sy) => match (area) {
         Tile(left, top, cols, rows, sb) => match (models) {
-          Banks(old, flags, motion, tail, tx, coefficients, intra_bank) => TileData.Ready(surfaces,
+          Banks(old, flags, motion, tail, tx, coefficients, restoration_cdf, intra_bank) => TileData.Ready(surfaces,
             Raster.Area(4 * cols, 4 * rows, minimum(4 * cols, w - 4 * left), minimum(4 * rows, h - 4 * top), mono, sx, sy),
-            decoder, Models.Banks(partitions, flags, motion, tail, tx, coefficients, intra_bank), blocks),
+            av1_restoration_grid.records(restoration), decoder, Models.Banks(partitions, flags, motion, tail, tx, coefficients,
+              av1_restoration_grid.models(restoration, restoration_cdf), intra_bank), blocks),
         },
       },
   } };
 }
 
 private fn extract(surfaces: Surfaces, raster: Raster, decoder: av1_entropy.Decoder, models: Models, blocks: Int,
-  mono: Bool, sx: Bool, sy: Bool, width: Int, height: Int) -> PaddedTile effects {}
+  mono: Bool, sx: Bool, sy: Bool, width: Int, height: Int, records: String) -> PaddedTile effects {}
   decreases 131077;
 {
   return match (surfaces) {
     Planes(y, u, v, filters) => outputs(pixels(y, width, height),
       if (mono) { av1_pixel_plane.Output.Pixels("") } else { pixels(u, sub(width, sx), sub(height, sy)) },
       if (mono) { av1_pixel_plane.Output.Pixels("") } else { pixels(v, sub(width, sx), sub(height, sy)) },
-      decoder, models, blocks, raster, filters),
+      decoder, models, blocks, raster, filters, records),
   };
 }
 
@@ -677,9 +679,9 @@ private fn output(tile: TileData, padded: Bool) -> PaddedTile effects {}
 {
   return match (tile) {
     Failed(error) => PaddedTile.Failed(error),
-    Ready(surfaces, raster, decoder, models, blocks) => match (raster) {
+    Ready(surfaces, raster, records, decoder, models, blocks) => match (raster) {
       Area(pw, ph, w, h, mono, sx, sy) => extract(surfaces, raster, decoder, models, blocks, mono, sx, sy,
-        if (padded) { pw } else { w }, if (padded) { ph } else { h }),
+        if (padded) { pw } else { w }, if (padded) { ph } else { h }, records),
     },
   };
 }
@@ -693,25 +695,43 @@ private fn visible(tile: PaddedTile) -> ResultTile effects {}
   };
 }
 
-private fn walk(cursor: av1_tile_walk.Cursor, working: State, area: Area, frame: Frame, refs: References, left: Int, count: Int, length: Int)
--> TileData effects {}
-  decreases left + 655366 + 8 * length;
+private fn walk(cursor: av1_tile_walk.Cursor, working: State, area: Area, frame: Frame, refs: References, left: Int, count: Int, length: Int,
+  restoration: av1_restoration_grid.Context) -> TileData effects {}
+  decreases 2 * left + 655365 + 8 * length;
   requires left >= 0 && length >= 0;
 {
   return match (working) {
     Failed(error) => TileData.Failed(error),
-    Current(decoder, models, context, edges, scene, surfaces) => match (av1_tile_walk.next(cursor, decoder)) {
+    Current(decoder, models, context, edges, scene, surfaces) => match (av1_tile_walk.event(cursor, decoder)) {
       Invalid => TileData.Failed(Error.Invalid),
       End(partitions) => match (frame) {
-        Settings(format, coding, motion) => finish(surfaces, partitions, decoder, models, count, format, area, length),
+        Settings(format, coding, motion) => finish(surfaces, partitions, decoder, models, count, format, area, length, restoration),
       },
+      Start(x, y, sb, update, queue) => if (left == 0) { TileData.Failed(Error.Invalid) }
+      else { prefix(queue, working, area, frame, refs, left - 1, count, length, restoration, Superblock.At(x, y, sb, update)) },
       Leaf(x, y, w, h, next, queue) => if (left == 0) { TileData.Failed(Error.Invalid) }
-      else { walk(queue, one(next, working, Leaf.Block(x, y, w, h), area, frame, refs), area, frame, refs, left - 1, count + 1, length) },
+      else { walk(queue, one(next, working, Leaf.Block(x, y, w, h), area, frame, refs), area, frame, refs, left - 1, count + 1, length, restoration) },
     },
   };
 }
 
-private fn initial(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, cells: Int, filter_bits: Int)
+private fn prefix(cursor: av1_tile_walk.Cursor, working: State, area: Area, frame: Frame, refs: References, left: Int, count: Int, length: Int,
+  restoration: av1_restoration_grid.Context, sb: Superblock) -> TileData effects {}
+  decreases 2 * left + 655366 + 8 * length;
+  requires left >= 0 && length >= 0;
+{
+  return match (working) {
+    Failed(error) => TileData.Failed(error),
+    Current(decoder, models, context, edges, scene, surfaces) => match (sb) {
+      At(x, y, size, update) => match (av1_restoration_grid.read(decoder, restoration, x, y, size, update)) {
+        Invalid => TileData.Failed(Error.Invalid),
+        Read(next, lr) => walk(cursor, State.Current(next, models, context, edges, scene, surfaces), area, frame, refs, left, count, length, lr),
+      },
+    },
+  };
+}
+
+private fn initial(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, cells: Int, filter_bits: Int, restoration: av1_filters.Restoration)
 -> TileData effects {}
   decreases 64 * limit + 655367 + 8 * text.length(data);
   requires limit >= 0 && 0 <= cells && cells <= 4 * limit;
@@ -721,8 +741,8 @@ private fn initial(data: String, frame: Frame, area: Area, refs: References, mod
       Picture(w, h, depth, mono, sx, sy) => match (coding) {
         Settings(quant, mode, reduced, lossless, update, intra_tools) => match (area) {
           Tile(left, top, cols, rows, sb) => match (models) {
-            Banks(partitions, flags, mv, tail, tx, coefficients, intra_bank) =>
-            walk(av1_tile_walk.open(cols, rows, sb, partitions, update),
+            Banks(partitions, flags, mv, tail, tx, coefficients, restoration_cdf, intra_bank) =>
+            prefix(av1_tile_walk.open(cols, rows, sb, partitions, update),
               State.Current(av1_entropy.open(data), models,
                 av1_inter_reconstruct.Contexts.Planes(av1_coeff_context.open(cols, rows), av1_coeff_context.open(sub(cols, sx), sub(rows, sy)),
                   av1_coeff_context.open(sub(cols, sx), sub(rows, sy))),
@@ -733,7 +753,8 @@ private fn initial(data: String, frame: Frame, area: Area, refs: References, mod
                   else { av1_pixel_plane.open(sub(4 * cols, sx), sub(4 * rows, sy), 16 * cells) },
                   av1_inter_tile_filter.open(filter_bits, cols, rows, if (mono) { 0 } else { sub(cols, sx) },
                     if (mono) { 0 } else { sub(rows, sy) }, cells))),
-              area, frame, refs, cells, 0, text.length(data)),
+              area, frame, refs, 2 * cells, 0, text.length(data),
+              av1_restoration_grid.with_models(restoration, w, h, left, top, sx, sy, restoration_cdf), Superblock.At(0, 0, sb, update)),
           },
         },
       },
@@ -741,7 +762,7 @@ private fn initial(data: String, frame: Frame, area: Area, refs: References, mod
   };
 }
 
-private fn sized(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, width: Int, height: Int, filter_bits: Int)
+private fn sized(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, width: Int, height: Int, filter_bits: Int, restoration: av1_filters.Restoration)
 -> TileData effects {}
   decreases 64 * limit + 655369 + 8 * text.length(data);
   requires limit >= 0;
@@ -751,7 +772,7 @@ private fn sized(data: String, frame: Frame, area: Area, refs: References, model
     if (left < 0 || top < 0 || cols < 1 || rows < 1 || !aligned(left, sb) || !aligned(top, sb)
       || left + cols > 2 * ((width + 7) / 8) || top + rows > 2 * ((height + 7) / 8)) { TileData.Failed(Error.Invalid) }
     else { bounded(data, frame, area, refs, models, limit,
-        minimum(4 * cols, width - 4 * left), minimum(4 * rows, height - 4 * top), product(cols, rows), filter_bits) },
+        minimum(4 * cols, width - 4 * left), minimum(4 * rows, height - 4 * top), product(cols, rows), filter_bits, restoration) },
   };
 }
 
@@ -761,19 +782,19 @@ private fn aligned(position: Int, sb: Int) -> Bool effects {}
   return if (sb == 16) { position % 16 == 0 } else { sb == 32 && position % 32 == 0 };
 }
 
-private fn bounded(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, w: Int, h: Int, cells: Int, filter_bits: Int)
+private fn bounded(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, w: Int, h: Int, cells: Int, filter_bits: Int, restoration: av1_filters.Restoration)
 -> TileData effects {}
   decreases 64 * limit + 655368 + 8 * text.length(data);
   requires limit >= 0;
 {
   return if (w < 1 || h < 1 || cells < 1 || text.length(data) == 0) { TileData.Failed(Error.Invalid) }
   else { if (product(w, h) > limit || cells > 4 * limit) { TileData.Failed(Error.OutputLimit) }
-    else { initial(data, frame, area, refs, models, limit, cells, filter_bits) } };
+    else { initial(data, frame, area, refs, models, limit, cells, filter_bits, restoration) } };
 }
 
 // Decode one tile of inter blocks to unfiltered planes. Caller supplies
 // reference pictures and the CDF snapshot selected by the frame header.
-private fn decode_tile(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, filter_bits: Int) -> TileData effects {}
+private fn decode_tile(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, filter_bits: Int, restoration: av1_filters.Restoration) -> TileData effects {}
   decreases 64 * limit + 655370 + 8 * text.length(data);
   requires limit >= 0;
 {
@@ -781,7 +802,7 @@ private fn decode_tile(data: String, frame: Frame, area: Area, refs: References,
     Settings(format, coding, motion) => match (format) {
       Picture(w, h, depth, mono, sx, sy) => if (w < 1 || w > 65536 || h < 1 || h > 65536 || (depth != 8 && depth != 10 && depth != 12)) {
         TileData.Failed(Error.Invalid)
-      } else { sized(data, frame, area, refs, models, limit, w, h, filter_bits) },
+      } else { sized(data, frame, area, refs, models, limit, w, h, filter_bits, restoration) },
     },
   };
 }
@@ -790,7 +811,7 @@ fn decode(data: String, frame: Frame, area: Area, refs: References, models: Mode
   decreases 64 * limit + 655371 + 8 * text.length(data);
   requires limit >= 0;
 {
-  return visible(output(decode_tile(data, frame, area, refs, models, limit, -2), false));
+  return visible(output(decode_tile(data, frame, area, refs, models, limit, -2, av1_filters.Restoration.None), false));
 }
 
 private fn signs(hints: String, order: Int, period: Int, index: Int, left: Int) -> String effects {}
@@ -804,14 +825,14 @@ private fn signs(hints: String, order: Int, period: Int, index: Int, left: Int) 
 
 private fn settings(format: Format, quant: av1_quant.Parameters, mode: Int, reduced: Bool, lossless: Bool, update: Bool, intra_tools: IntraTools,
   tail: av1_inter_tail.Frame, precision: av1_mv.Precision, temporal: av1_mv_spatial.Temporal, compound: Bool, pair: av1_skip_mode.Pair,
-  layout: av1_tiles.Layout, directory: String, size: Int, filter_bits: Int) -> Plan effects {}
+  layout: av1_tiles.Layout, directory: String, size: Int, filter_bits: Int, restoration: av1_filters.Restoration) -> Plan effects {}
   decreases 9;
 {
   return match (tail) {
     Tools(intra, motion, mix, filters, header) => match (header) {
       References(global, hints, order, period) => Plan.Tile(Frame.Settings(format, Residual.Settings(quant, mode, reduced, lossless, update, intra_tools),
           Motion.Settings(av1_inter_vectors.Frame.Models(global, signs(hints, order, period, 0, 7), precision), tail, temporal, compound, pair)),
-        layout, directory, size, filter_bits),
+        layout, directory, size, filter_bits, restoration),
     },
   };
 }
@@ -836,11 +857,11 @@ private fn block_tools(coding: av1_video_picture.Coding, format: Format, quant: 
           Steps(q, lf, multi) => match (filters) {
             Invalid => Plan.Failed(Error.Invalid),
             Filters(loop, directional, restoration, final) =>
-            if (map != av1_segments.Map.Disabled || q != 0 || lf != 0 || restoration != av1_filters.Restoration.None) { Plan.Failed(Error.Unsupported) }
+            if (map != av1_segments.Map.Disabled || q != 0 || lf != 0) { Plan.Failed(Error.Unsupported) }
             else { match (transform) {
                 Mode(mode, reduced) => match (motion) {
                   Prediction(compound, skip, pair, warp) => settings(format, quant, mode, reduced, lossless, update, intra_tools, tail, precision,
-                    temporal, compound, if (skip) { pair } else { av1_skip_mode.Pair.None }, layout, directory, sb, filter_bits(loop, directional)),
+                    temporal, compound, if (skip) { pair } else { av1_skip_mode.Pair.None }, layout, directory, sb, filter_bits(loop, directional), restoration),
                 },
             } },
           },
@@ -869,6 +890,17 @@ private fn frame_options(control: av1_frame_control.Frame, coding: av1_video_pic
   };
 }
 
+private fn restores(coding: av1_video_picture.Coding) -> Bool effects {}
+  decreases 0;
+{
+  return match (coding) {
+    Tail(segments, filters, transform, motion, globals, end) => match (filters) {
+      Invalid => false,
+      Filters(loop, directional, restoration, final) => restoration != av1_filters.Restoration.None,
+    },
+  };
+}
+
 private fn picture_options(sequence: av1_sequence.Header, header: av1_video_header.Header, coding: av1_video_picture.Coding,
   tail: av1_inter_tail.Frame, temporal: av1_mv_spatial.Temporal, directory: String) -> Plan effects {}
   decreases 12;
@@ -881,7 +913,7 @@ private fn picture_options(sequence: av1_sequence.Header, header: av1_video_head
           Coded(control, raster, prediction, freeze, layout, quant, slots, start, end) => match (raster) {
             Raster(w, h, upscaled, render_w, render_h, denominator) => match (prediction) {
               Intra(copy) => Plan.Failed(Error.Unsupported),
-              Inter(high, filter, switchable, reuse) => if (reuse && temporal == av1_mv_spatial.Temporal.Disabled) { Plan.Failed(Error.Unsupported) }
+              Inter(high, filter, switchable, reuse) => if ((reuse && temporal == av1_mv_spatial.Temporal.Disabled) || (denominator != 8 && restores(coding))) { Plan.Failed(Error.Unsupported) }
               else { frame_options(control, coding, Format.Picture(w, h, depth, mono, sx, sy), quant, high, tail, temporal, layout,
                   directory, if (intra >= 4) { 32 } else { 16 }, intra % 2 == 1, intra / 2 % 2 == 1) },
             },
@@ -905,7 +937,7 @@ private fn config(sequence: av1_sequence.Header, picture: av1_video_picture.Pict
 }
 
 private fn locate(data: String, bytes: av1_tile_group.Span, frame: Frame, bounds: av1_tile_walk.Bounds, sb: Int,
-  refs: References, models: Models, limit: Int, filter_bits: Int) -> TileData effects {}
+  refs: References, models: Models, limit: Int, filter_bits: Int, restoration: av1_filters.Restoration) -> TileData effects {}
   decreases 64 * limit + 655371 + 8 * text.length(data);
   requires limit >= 0;
 {
@@ -916,7 +948,7 @@ private fn locate(data: String, bytes: av1_tile_group.Span, frame: Frame, bounds
     else { match (bounds) {
         Invalid => TileData.Failed(Error.Invalid),
         Region(x, y, right, bottom) => decode_tile(text.slice(data, first, end), frame, Area.Tile(x, y, right - x, bottom - y, sb),
-          refs, models, limit, filter_bits),
+          refs, models, limit, filter_bits, restoration),
     } },
   };
 }
@@ -927,8 +959,8 @@ private fn using(plan: Plan, data: String, ordinal: Int, refs: References, model
 {
   return match (plan) {
     Failed(error) => TileData.Failed(error),
-    Tile(frame, layout, directory, sb, filter_bits) => locate(data, av1_tile_group.find(data, directory, ordinal), frame,
-      av1_tile_walk.bounds(layout, ordinal), sb, refs, models, limit, filter_bits),
+    Tile(frame, layout, directory, sb, filter_bits, restoration) => locate(data, av1_tile_group.find(data, directory, ordinal), frame,
+      av1_tile_walk.bounds(layout, ordinal), sb, refs, models, limit, filter_bits, restoration),
   };
 }
 

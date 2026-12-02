@@ -495,74 +495,6 @@ private fn finish_filtered(planes: av1_cdef_plane.Planes, w: Int, h: Int, depth:
   };
 }
 
-private fn restored_planes(y: av1_restoration_plane.Plane, u: av1_restoration_plane.Plane, v: av1_restoration_plane.Plane) -> av1_cdef_plane.Planes effects {}
-  decreases 0;
-{
-  return match (y) {
-    Invalid => av1_cdef_plane.Planes.Invalid,
-    Pixels(py) => match (u) {
-      Invalid => av1_cdef_plane.Planes.Invalid,
-      Pixels(pu) => match (v) {
-        Invalid => av1_cdef_plane.Planes.Invalid,
-        Pixels(pv) => av1_cdef_plane.Planes.Pixels(py, pu, pv),
-      },
-    },
-  };
-}
-
-private fn apply_restoration(stages: av1_frame_filters.Stages, units: String, format: av1_cdef_plane.Format, restoration: av1_filters.Restoration) -> av1_cdef_plane.Planes effects {}
-  decreases 68059;
-{
-  return match (stages) {
-    Invalid => av1_cdef_plane.Planes.Invalid,
-    Prepared(before, after) => match (restoration) {
-      None => after,
-      Units(ymode, umode, vmode, luma, chroma) => match (before) {
-        Invalid => av1_cdef_plane.Planes.Invalid,
-        Pixels(py, pu, pv) => match (after) {
-          Invalid => av1_cdef_plane.Planes.Invalid,
-          Pixels(ay, au, av) => match (format) {
-            Raster(w, h, depth, mono, sx, sy) =>
-            restore_samples(Planes.Samples(py, pu, pv), Planes.Samples(ay, au, av), units, w, h, depth, sx, sy, ymode, umode, vmode, luma, chroma),
-          },
-        },
-      },
-    },
-  };
-}
-
-private fn restore_samples(pre: Planes, post: Planes, units: String, w: Int, h: Int, depth: Int, sx: Bool, sy: Bool,
-  ymode: Int, umode: Int, vmode: Int, luma: Int, chroma: Int) -> av1_cdef_plane.Planes effects {}
-  decreases 68058;
-{
-  let cw = chroma_size(w, sx);
-  let ch = chroma_size(h, sy);
-  let nc = av1_restoration_grid.plane_count(w, h, luma, ymode);
-  return match (pre) {
-    Samples(py, pu, pv) => match (post) {
-      Samples(ay, au, av) => restored_planes(av1_restoration_plane.filter(py, ay, units, w, h, false, depth, ymode, luma, 0),
-        av1_restoration_plane.filter(pu, au, units, cw, ch, sy, depth, umode, chroma, nc),
-        av1_restoration_plane.filter(pv, av, units, cw, ch, sy, depth, vmode, chroma, nc + av1_restoration_grid.plane_count(cw, ch, chroma, umode))),
-    },
-  };
-}
-
-private fn restore(stages: av1_frame_filters.Stages, records: String, format: av1_cdef_plane.Format, restoration: av1_filters.Restoration) -> av1_cdef_plane.Planes effects {}
-  decreases 6291458;
-{
-  return match (restoration) {
-    None => apply_restoration(stages, "", format, restoration),
-    Units(ymode, umode, vmode, luma, chroma) => match (format) {
-      Raster(w, h, depth, mono, sx, sy) => match (av1_restoration_grid.pack(records, av1_restoration_grid.plane_count(w, h, luma, ymode)
-          + av1_restoration_grid.plane_count(chroma_size(w, sx), chroma_size(h, sy), chroma, umode)
-          + av1_restoration_grid.plane_count(chroma_size(w, sx), chroma_size(h, sy), chroma, vmode))) {
-        Invalid => av1_cdef_plane.Planes.Invalid,
-        Packed(units) => apply_restoration(stages, units, format, restoration),
-      },
-    },
-  };
-}
-
 private fn filter_raster(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, cells: av1_filter_grid.Cells,
   operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration, records: String) -> av1_cdef_plane.Planes effects {}
   decreases 268435506;
@@ -570,7 +502,7 @@ private fn filter_raster(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.F
   return match (restoration) {
     None => av1_frame_filters.filter(planes, format, w, h, cells, operation),
     Units(y, u, v, luma, chroma) => match (format) {
-      Raster(pw, ph, depth, mono, sx, sy) => restore(av1_frame_filters.prepare(planes, format, w, h, cells, operation),
+      Raster(pw, ph, depth, mono, sx, sy) => av1_frame_restoration.apply(av1_frame_filters.prepare(planes, format, w, h, cells, operation),
         records, av1_cdef_plane.Format.Raster(w, h, depth, mono, sx, sy), restoration),
     },
   };
@@ -771,7 +703,7 @@ private fn restoration_plan(tools: Tools) -> av1_filters.Restoration effects {}
 }
 
 private fn tile_restoration(grid: Grid, tools: Tools, x: Int, y: Int) -> av1_restoration_grid.Context effects {}
-  decreases 3;
+  decreases 4;
 {
   return match (grid) {
     Bounds(w, h, cols, rows, xs, ys) => match (tools) {

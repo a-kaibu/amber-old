@@ -1,10 +1,10 @@
 module av1_inter_frame_pixels layer stdlib;
 
 enum Frame { Pixels(Int, Int, Int, Bool, Bool, Bool, av1_inter_reconstruct.Samples, av1_inter_tile.Models, Int), Failed(av1_inter_tile.Error) }
-enum Shape { Raster(Int, Int, Int, Int, Int, Bool, Bool, Bool, av1_frame_filters.Plan) }
+enum Shape { Raster(Int, Int, Int, Int, Int, Bool, Bool, Bool, av1_frame_filters.Plan, av1_filters.Restoration) }
 enum Source { Picture(av1_sequence.Header, av1_video_picture.Picture, String, av1_mv_spatial.Temporal, av1_inter_tile.References, av1_inter_tile.Models) }
-enum Band { Row(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band, av1_filter_grid.Bands, av1_filter_grid.ModeBands) }
-enum Image { Collected(av1_cdef_plane.Planes, av1_filter_grid.Cells, av1_filter_grid.ModeCells) }
+enum Band { Row(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band, av1_filter_grid.Bands, av1_filter_grid.ModeBands, String) }
+enum Image { Collected(av1_cdef_plane.Planes, av1_filter_grid.Cells, av1_filter_grid.ModeCells, String) }
 
 private fn product(a: Int, b: Int) -> Int effects {}
   decreases 0;
@@ -22,7 +22,7 @@ private fn empty() -> Band effects {}
   decreases 1;
 {
   return Band.Row(av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty,
-    av1_filter_grid.empty(), av1_filter_grid.empty_modes());
+    av1_filter_grid.empty(), av1_filter_grid.empty_modes(), "");
 }
 
 private fn append(band: Band, tile: av1_inter_reconstruct.Samples, metadata: av1_inter_tile_filter.Metadata, w: Int, h: Int,
@@ -30,11 +30,11 @@ private fn append(band: Band, tile: av1_inter_reconstruct.Samples, metadata: av1
   decreases 65540;
 {
   return match (band) {
-    Row(a, b, c, geometry, prediction) => match (tile) {
+    Row(a, b, c, geometry, prediction, prior) => match (tile) {
       Planes(y, u, v) => match (metadata) {
-        Maps(cells, modes) => Band.Row(av1_tile_raster.append(a, y, w, h),
+        Maps(cells, modes, records) => Band.Row(av1_tile_raster.append(a, y, w, h),
           if (mono) { b } else { av1_tile_raster.append(b, u, cw, ch) }, if (mono) { c } else { av1_tile_raster.append(c, v, cw, ch) },
-          av1_filter_grid.append(geometry, cells, w, h, cw, ch, mono), av1_filter_grid.append_modes(prediction, modes, w, h, cw, ch, mono)),
+          av1_filter_grid.append(geometry, cells, w, h, cw, ch, mono), av1_filter_grid.append_modes(prediction, modes, w, h, cw, ch, mono), prior + records),
       },
     },
   };
@@ -72,10 +72,10 @@ private fn close(image: Image, band: Band, width: Int, cw: Int, mono: Bool, acti
   decreases 2;
 {
   return match (band) {
-    Row(y, u, v, cells, modes) => match (image) {
-      Collected(planes, prior, old) => Image.Collected(below(planes, plane(y, width), plane(u, cw), plane(v, cw)),
+    Row(y, u, v, cells, modes, records) => match (image) {
+      Collected(planes, prior, old, units) => Image.Collected(below(planes, plane(y, width), plane(u, cw), plane(v, cw)),
         av1_filter_grid.join(prior, av1_filter_grid.close(cells, width, cw, mono, active)),
-        av1_filter_grid.join_modes(old, av1_filter_grid.close_modes(modes, width, cw, mono, active))),
+        av1_filter_grid.join_modes(old, av1_filter_grid.close_modes(modes, width, cw, mono, active)), units + records),
     },
   };
 }
@@ -90,13 +90,26 @@ private fn output(planes: av1_cdef_plane.Planes, w: Int, h: Int, depth: Int, mon
   };
 }
 
+private fn filtered(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, visible: av1_cdef_plane.Format, w: Int, h: Int,
+  cells: av1_filter_grid.Cells, modes: av1_filter_grid.ModeCells, operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration,
+  records: String) -> av1_cdef_plane.Planes effects {}
+  decreases 268435507;
+{
+  return match (restoration) {
+    None => av1_frame_filters.filter_inter(planes, format, w, h, cells, modes, operation),
+    Units(y, u, v, luma, chroma) => av1_frame_restoration.apply(av1_frame_filters.prepare_inter(planes, format, w, h, cells, modes, operation),
+      records, visible, restoration),
+  };
+}
+
 private fn finish(image: Image, shape: Shape, models: av1_inter_tile.Models, blocks: Int) -> Frame effects {}
-  decreases 268435505;
+  decreases 268435508;
 {
   return match (shape) {
-    Raster(w, h, pw, ph, depth, mono, sx, sy, operation) => match (image) {
-      Collected(planes, cells, modes) => output(av1_frame_filters.filter_inter(planes,
-          av1_cdef_plane.Format.Raster(pw, ph, depth, mono, sx, sy), w, h, cells, modes, operation),
+    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration) => match (image) {
+      Collected(planes, cells, modes, records) => output(filtered(planes,
+          av1_cdef_plane.Format.Raster(pw, ph, depth, mono, sx, sy), av1_cdef_plane.Format.Raster(w, h, depth, mono, sx, sy),
+          w, h, cells, modes, operation, restoration, records),
         w, h, depth, mono, sx, sy, models, blocks),
     },
   };
@@ -106,7 +119,7 @@ private fn add_row(image: Image, band: Band, shape: Shape) -> Image effects {}
   decreases 3;
 {
   return match (shape) {
-    Raster(w, h, pw, ph, depth, mono, sx, sy, operation) => close(image, band, pw, if (mono) { 0 } else { sub(pw, sx) }, mono,
+    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration) => close(image, band, pw, if (mono) { 0 } else { sub(pw, sx) }, mono,
       av1_frame_filters.active(operation)),
   };
 }
@@ -164,7 +177,7 @@ private fn assemble(data: String, source: Source, shape: Shape, columns: Int, ro
   return if (columns < 1 || rows < 1 || count < 1 || count > 4096 || product(columns, rows) != count) {
     Frame.Failed(av1_inter_tile.Error.Invalid)
   } else { scan(data, source, shape, Image.Collected(av1_cdef_plane.Planes.Pixels("", "", ""), av1_filter_grid.Cells.Empty,
-        av1_filter_grid.ModeCells.Empty), empty(), columns, 0, count, context, models, 0, limit) };
+        av1_filter_grid.ModeCells.Empty, ""), empty(), columns, 0, count, context, models, 0, limit) };
 }
 
 private fn sized(data: String, source: Source, sequence: av1_sequence.Header, size: av1_frame_size.Size, layout: av1_tiles.Layout,
@@ -183,7 +196,7 @@ private fn sized(data: String, source: Source, sequence: av1_sequence.Header, si
                   Tail(segments, filters, transform, motion, globals, end) => match (filters) {
                     Invalid => Frame.Failed(av1_inter_tile.Error.Invalid),
                     Filters(loop, directional, restoration, final) => assemble(data, source,
-                      Shape.Raster(w, h, 8 * ((w + 7) / 8), 8 * ((h + 7) / 8), depth, mono, sx, sy, av1_frame_filters.plan(loop, directional)),
+                      Shape.Raster(w, h, 8 * ((w + 7) / 8), 8 * ((h + 7) / 8), depth, mono, sx, sy, av1_frame_filters.plan(loop, directional), restoration),
                       cols, rows, count, if (frozen) { -1 } else { context }, models, limit),
                   },
                 },

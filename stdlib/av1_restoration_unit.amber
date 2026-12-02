@@ -12,6 +12,15 @@ fn defaults() -> Models effects {}
   return Models.Tables("\x2d\x32\x80\x00\x00\x00", "\x41\xd7\x80\x00\x00\x00", "\x24\xc5\x58\x35\x80\x00\x00\x00");
 }
 
+fn reset_counts(cdf: Models) -> Models effects {}
+  decreases 0;
+{
+  return match (cdf) {
+    Tables(wiener, sgr, mixed) => if (text.length(wiener) != 6 || text.length(sgr) != 6 || text.length(mixed) != 8) { cdf }
+    else { Models.Tables(text.slice(wiener, 0, 4) + "\x00\x00", text.slice(sgr, 0, 4) + "\x00\x00", text.slice(mixed, 0, 6) + "\x00\x00") },
+  };
+}
+
 fn predictors() -> Predictors effects {}
   decreases 0;
 {
