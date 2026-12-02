@@ -2,7 +2,7 @@ module av1_coeff layer stdlib;
 
 enum Step { Flags(Bool, av1_entropy.Decoder, String), Invalid }
 
-private fn group(base: Int) -> Int effects {}
+fn quantizer_group(base: Int) -> Int effects {}
   decreases 0;
 {
   return if (base <= 20) { 0 } else { if (base <= 60) { 1 } else { if (base <= 120) { 2 } else { 3 } } };
@@ -12,7 +12,7 @@ fn defaults(base: Int) -> String effects {}
   decreases 1;
 {
   let tables = av1_coeff_tables.defaults();
-  let start = 390 * group(base);
+  let start = 390 * quantizer_group(base);
   return if (base < 0 || base > 255 || start < 0 || start + 390 > text.length(tables)) { "" }
   else { text.slice(tables, start, start + 390) };
 }
@@ -46,10 +46,17 @@ private fn decode(decoder: av1_entropy.Decoder, model: String, first: Int, updat
   } };
 }
 
+fn transform_context(transform: Int) -> Int effects {}
+  decreases 0;
+{
+  let sizes = "\x00\x01\x02\x03\x04\x01\x01\x02\x02\x03\x03\x04\x04\x01\x01\x02\x02\x03\x03";
+  return if (transform < 0 || transform >= 19) { -1 } else { text.byte(sizes, transform) };
+}
+
 fn all_zero(decoder: av1_entropy.Decoder, model: String, transform: Int, context: Int, update: Bool) -> Step effects {}
   decreases 40;
 {
-  let sizes = "\x00\x01\x02\x03\x04\x01\x01\x02\x02\x03\x03\x04\x04\x01\x01\x02\x02\x03\x03";
-  return if (transform < 0 || transform >= 19 || context < 0 || context >= 13 || text.length(model) != 390) { Step.Invalid }
-  else { decode(decoder, model, 78 * text.byte(sizes, transform) + 6 * context, update) };
+  let group = transform_context(transform);
+  return if (group < 0 || context < 0 || context >= 13 || text.length(model) != 390) { Step.Invalid }
+  else { decode(decoder, model, 78 * group + 6 * context, update) };
 }

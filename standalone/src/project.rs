@@ -442,7 +442,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_blocks");
         names.insert("av1_intra");
         names.insert("av1_picture");
-        names.insert("av1_transform");
+        names.insert("av1_residual");
     }
     if names.contains("av1_picture") {
         names.insert("av1_frame");
@@ -477,6 +477,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_partition") {
         names.insert("av1_entropy");
+    }
+    if names.contains("av1_residual") {
+        names.insert("av1_coeff");
+        names.insert("av1_residual_tables");
+        names.insert("av1_transform");
     }
     if names.contains("av1_transform") || names.contains("av1_coeff") {
         names.insert("av1_entropy");
@@ -723,6 +728,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_partition" => Ok(include_bytes!("../../stdlib/av1_partition.amber").as_slice()),
             "av1_picture" => Ok(include_bytes!("../../stdlib/av1_picture.amber").as_slice()),
             "av1_quant" => Ok(include_bytes!("../../stdlib/av1_quant.amber").as_slice()),
+            "av1_residual" => Ok(include_bytes!("../../stdlib/av1_residual.amber").as_slice()),
+            "av1_residual_tables" => Ok(include_bytes!("../../stdlib/av1_residual_tables.amber").as_slice()),
             "av1_segments" => Ok(include_bytes!("../../stdlib/av1_segments.amber").as_slice()),
             "av1_sequence" => Ok(include_bytes!("../../stdlib/av1_sequence.amber").as_slice()),
             "av1_tile" => Ok(include_bytes!("../../stdlib/av1_tile.amber").as_slice()),

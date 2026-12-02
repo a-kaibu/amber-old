@@ -14,9 +14,9 @@ environment = {**os.environ, "PATH": ""}
 fixtures = Path(__file__).resolve().with_name("bmff-fixtures")
 
 
-def invoke(command, *arguments, request=None):
+def invoke(command, *arguments, request=None, timeout=360):
     command = [*command, *map(str, arguments)]
-    outcome = subprocess.run(command, input=request, capture_output=True, env=environment, timeout=360)
+    outcome = subprocess.run(command, input=request, capture_output=True, env=environment, timeout=timeout)
     assert outcome.returncode == 0, (command, outcome.returncode, outcome.stderr, outcome.stdout[:300])
     return outcome.stdout
 
@@ -874,6 +874,114 @@ def first_transform_tests(command):
     assert binary(actual["values"][2]) == packed[:offset] + uint(*updated, size=2) + packed[offset + 6:]
 
 
+def model_symbol(source, state, model, offset, width, update):
+    cdf = [int.from_bytes(model[i:i + 2], "big") for i in range(offset, offset + width, 2)]
+    code, state, updated = reference_symbol(source, state, cdf, update)
+    return code, state, model[:offset] + uint(*updated, size=2) + model[offset + width:]
+
+
+def reference_residual_type(source, state, model, tx, prediction, filtered, q, reduced, update):
+    w, h = TRANSFORM_DIMENSIONS[tx]
+    if max(w, h) >= 8 or q == 0:
+        return 0, state, model
+    context = min(w, h).bit_length() - 1
+    direction = prediction if filtered < 0 else (0, 1, 2, 6, 0)[filtered]
+    short = reduced or context == 2
+    row = context * 13 + direction
+    size = 12 if short else 16
+    first = 416 + 12 * row if short else 16 * row
+    code, state, model = model_symbol(source, state, model, first, size, update)
+    kind = (9, 0, 3, 1, 2)[code] if short else (9, 0, 10, 11, 3, 1, 2)[code]
+    return kind, state, model
+
+
+def reference_residual_end(source, state, model, tx, kind, chroma, update):
+    w, h = TRANSFORM_DIMENSIONS[tx]
+    group = min(w, 8).bit_length() + min(h, 8).bit_length() - 2
+    square = (w.bit_length() + h.bit_length() - 1) // 2
+    first = (0, 48, 104, 168, 240, 320, 364)[group]
+    width = 12 + 2 * group
+    row = int(chroma) * 2 + (kind >= 10) if group < 5 else int(chroma)
+    value, state, model = model_symbol(source, state, model, first + row * width, width, update)
+    pt = value + 1
+    if pt <= 2:
+        return pt, state, model
+    offset = 412 + 6 * (18 * square + 9 * int(chroma) + pt - 3)
+    top, state, model = model_symbol(source, state, model, offset, 6, update)
+    extra = top
+    for _ in range(pt - 3):
+        bit, state, _ = reference_symbol(source, state, [16384, 32768, 0], False)
+        extra = 2 * extra + bit
+    return (1 << (pt - 2)) + 1 + extra, state, model
+
+
+def assert_residual_symbol(result, expected, tile):
+    assert result["tag"] == "Value", result
+    value, decoder, tables = result["values"]
+    assert value == expected[0] and state_values(decoder, tile) == expected[1]
+    assert binary(tables) == expected[2]
+
+
+def residual_tests(command):
+    initial_type = request(command, "residual_type_defaults", b"")
+    type_model = binary(initial_type)
+    assert len(type_model) == 884
+    initial_end = [request(command, "residual_end_defaults", b"", q) for q in (20, 60, 120, 255)]
+    assert all(len(binary(v)) == 952 for v in initial_end)
+    count_extra = 0
+    for tx in range(19):
+        for case in range(4):
+            tile = hashlib.shake_128(b"av1 residual" + bytes((tx, case))).digest(64)
+            source = entropy_bits(tile)
+            initial = (32768, 32767 ^ int(source[:15], 2), 15)
+            decoder = variant("State", {"bytes": tile.hex()}, *initial)
+            direction, filtered = (tx + case) % 13, (-1, 3, 2, -1)[case]
+            q, reduced, update = (20, 60, 120, 0)[case], bool(case % 2), case != 0
+            expected = reference_residual_type(source, initial, type_model, tx, direction, filtered, q, reduced, update)
+            result = request(command, "residual_type", b"", decoder, initial_type, tx, direction, filtered, q, reduced, update)
+            assert_residual_symbol(result, expected, tile)
+            kind, chroma = (10 if case == 1 else 0), case >= 2
+            end_model = binary(initial_end[case])
+            expected = reference_residual_end(source, initial, end_model, tx, kind, chroma, update)
+            result = request(command, "residual_end", b"", decoder, initial_end[case], tx, kind, chroma, update)
+            assert_residual_symbol(result, expected, tile)
+            count_extra += expected[0] > 2
+    assert count_extra > 8
+
+
+def first_residual_tests(command):
+    raw = (fixtures / "testsrc.avif").read_bytes()[289:]
+    picture = request(command, "picture", raw)["values"][0]
+    _, _, decoder, cursor = ok(request(command, "tile_start", raw, picture, 0, len(raw)), "Superblock")
+    _, _, w, h, decoder, _ = request(command, "block_next", b"", cursor, decoder)["values"]
+    mode = request(command, "intra_first", raw, picture, decoder, w, h)
+    transform = request(command, "transform_first", b"", picture, mode, w, h)
+    dims, decoder, _ = transform["values"]
+    tx, tw, th = dims["values"]
+    tile = raw[20:]
+    source = entropy_bits(tile)
+    initial = state_values(decoder, tile)
+    skip_model = binary(request(command, "coefficient_defaults", b"", 152))
+    flag, state, skip_model = model_symbol(source, initial, skip_model, 6 * ((w, h) != (tw, th)), 6, True)
+    assert flag == 0 and tx == 0
+    _, _, prediction, _, _ = mode["values"]
+    y, _, _, _, _, _, filtered = prediction["values"]
+    type_model = binary(request(command, "residual_type_defaults", b""))
+    end_model = binary(request(command, "residual_end_defaults", b"", 152))
+    kind, state, type_model = reference_residual_type(source, state, type_model, tx, y, filtered, 152, False, True)
+    end, state, end_model = reference_residual_end(source, state, end_model, tx, kind, False, True)
+    actual = request(command, "residual_first", b"", picture, mode, transform, w, h)
+    assert actual["tag"] == "Coefficients"
+    got_type, got_end, next_decoder, skip_cdf, type_cdf, end_cdf = actual["values"]
+    assert (kind, end) == (0, 5)
+    assert (got_type, got_end) == (kind, end)
+    assert state_values(next_decoder, tile) == state
+    assert tuple(map(binary, (skip_cdf, type_cdf, end_cdf))) == (skip_model, type_model, end_model)
+    skipped = variant("Mode", True, *mode["values"][1:])
+    empty = request(command, "residual_first", b"", picture, skipped, transform, w, h)
+    assert empty["tag"] == "Coefficients" and empty["values"][:3] == [0, 0, decoder]
+
+
 def jxl_container(*contents, minor=0, brand=b"jxl "):
     return box(b"JXL ", b"\x0d\x0a\x87\x0a") + box(b"ftyp", brand + uint(minor) + brand) + b"".join(contents)
 
@@ -1219,6 +1327,21 @@ fn coefficient_skip(input: String, decoder: av1_entropy.Decoder, model: String, 
   return av1_coeff.all_zero(decoder, model, transform, context, update);
 }
 
+fn residual_type_defaults(data: String) -> String effects {} { return av1_residual.transform_defaults(); }
+fn residual_end_defaults(data: String, q: Int) -> String effects {} { return av1_residual.end_defaults(q); }
+
+fn residual_type(data: String, decoder: av1_entropy.Decoder, model: String, size: Int, y: Int, filter: Int, q: Int, reduced: Bool, update: Bool) -> av1_residual.Symbol effects {} {
+  return av1_residual.intra_type(decoder, model, size, y, filter, q, reduced, update);
+}
+
+fn residual_end(data: String, decoder: av1_entropy.Decoder, model: String, size: Int, kind: Int, chroma: Bool, update: Bool) -> av1_residual.Symbol effects {} {
+  return av1_residual.read_end(decoder, model, size, kind, chroma, update);
+}
+
+fn residual_first(data: String, picture: av1_picture.Picture, mode: av1_intra.ResultMode, transform: av1_transform.Step, width: Int, height: Int) -> av1_residual.Header effects {} {
+  return av1_tile.residual_first(picture, mode, transform, width, height);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -1241,7 +1364,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
     invoke([amber], "build", project, "--cache", cache, "--aot", "--target", target, "-o", native)
     invoke([wasmtime, "run", "--dir", ".", component],
            "build", project.as_posix(), "--cache", cache.as_posix(),
-           "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix())
+           "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix(), timeout=600)
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         avif_tests(command)
         av1_tests(command)
@@ -1256,6 +1379,8 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         first_intra_tests(command)
         transform_tests(command)
         first_transform_tests(command)
+        residual_tests(command)
+        first_residual_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

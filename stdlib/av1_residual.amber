@@ -1,0 +1,169 @@
+module av1_residual layer stdlib;
+
+enum Symbol { Value(Int, av1_entropy.Decoder, String), Invalid }
+enum Header { Coefficients(Int, Int, av1_entropy.Decoder, String, String, String), Invalid }
+
+fn transform_defaults() -> String effects {}
+  decreases 1;
+{
+  return av1_residual_tables.transforms();
+}
+
+fn end_defaults(base: Int) -> String effects {}
+  decreases 1;
+{
+  let data = av1_residual_tables.end_positions();
+  let start = 952 * av1_coeff.quantizer_group(base);
+  return if (base < 0 || base > 255 || start < 0 || start + 952 > text.length(data)) { "" }
+  else { text.slice(data, start, start + 952) };
+}
+
+private fn read(decoder: av1_entropy.Decoder, model: String, first: Int, width: Int, update: Bool) -> Symbol effects {}
+  decreases 39;
+{
+  let end = first + width;
+  return if (first < 0 || width < 1 || end > text.length(model)) { Symbol.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(model, first, end), update)) {
+      Invalid => Symbol.Invalid,
+      Read(value, next, cdf) => Symbol.Value(value, next,
+        if (update) { text.slice(model, 0, first) + cdf + text.slice(model, end, text.length(model)) } else { model }),
+  } };
+}
+
+private fn interpret(value: Int, decoder: av1_entropy.Decoder, model: String, order: String) -> Symbol effects {}
+  decreases 0;
+{
+  return if (value < 0 || value >= text.length(order)) { Symbol.Invalid }
+  else { Symbol.Value(text.byte(order, value), decoder, model) };
+}
+
+private fn transform_set(decoder: av1_entropy.Decoder, model: String, context: Int, direction: Int, reduced: Bool, update: Bool) -> Symbol effects {}
+  decreases 40;
+{
+  let small = reduced || context == 2;
+  let width = if (small) { 12 } else { 16 };
+  let first = if (small) { 416 + 12 * (13 * context + direction) } else { 16 * (13 * context + direction) };
+  return match (read(decoder, model, first, width, update)) {
+    Invalid => Symbol.Invalid,
+    Value(code, next, tables) => interpret(code, next, tables,
+      if (small) { "\x09\x00\x03\x01\x02" } else { "\x09\x00\x0a\x0b\x03\x01\x02" }),
+  };
+}
+
+private fn transform_type(decoder: av1_entropy.Decoder, model: String, width: Int, height: Int,
+  y_mode: Int, filter: Int, quantizer: Int, reduced: Bool, update: Bool) -> Symbol effects {}
+  decreases 41;
+{
+  let filter_modes = "\x00\x01\x02\x06\x00";
+  return if (filter < -1 || filter > 4 || y_mode < 0 || y_mode >= 13 || quantizer < 0 || quantizer > 255
+    || text.length(model) != 884) { Symbol.Invalid }
+  else { if (quantizer == 0 || width >= 8 || height >= 8) { Symbol.Value(0, decoder, model) }
+    else { transform_set(decoder, model, if (width >= 4 && height >= 4) { 2 } else { if (width >= 2 && height >= 2) { 1 } else { 0 } },
+        if (filter < 0) { y_mode } else { text.byte(filter_modes, filter) }, reduced, update) } };
+}
+
+fn intra_type(decoder: av1_entropy.Decoder, model: String, transform: Int, y_mode: Int, filter: Int,
+  quantizer: Int, reduced: Bool, update: Bool) -> Symbol effects {}
+  decreases 42;
+{
+  return match (av1_transform.size(transform)) {
+    Invalid => Symbol.Invalid,
+    Dimensions(id, width, height) => transform_type(decoder, model, width, height, y_mode, filter, quantizer, reduced, update),
+  };
+}
+
+private fn power(n: Int) -> Int effects {}
+  decreases n;
+  requires n >= 0;
+{
+  return if (n == 0) { 1 } else { 2 * power(n - 1) };
+}
+
+private fn clipped_log(n: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (n <= 1) { 0 } else { if (n == 2) { 1 } else { if (n == 4) { 2 } else { 3 } } };
+}
+
+private fn length_result(count: Int, capacity: Int, decoder: av1_entropy.Decoder, model: String) -> Symbol effects {}
+  decreases 0;
+{
+  return if (count < 1 || count > capacity) { Symbol.Invalid } else { Symbol.Value(count, decoder, model) };
+}
+
+private fn suffix(decoder: av1_entropy.Decoder, model: String, leading: Int, bits: Int, capacity: Int) -> Symbol effects {}
+  decreases 73;
+{
+  let unit = if (bits >= 0 && bits <= 8) { power(bits) } else { 0 };
+  return if (unit == 0) { Symbol.Invalid }
+  else { match (av1_entropy.literal(decoder, bits)) {
+      Invalid => Symbol.Invalid,
+      Read(lower, next) => length_result(2 * unit + 1 + (if (leading == 1) { unit } else { 0 }) + lower, capacity, next, model),
+  } };
+}
+
+private fn expand(decoder: av1_entropy.Decoder, model: String, pt: Int, tx_context: Int, plane: Int, capacity: Int, update: Bool) -> Symbol effects {}
+  decreases 74;
+{
+  return if (pt <= 2) { length_result(pt, capacity, decoder, model) }
+  else { if (pt > 11 || tx_context < 0 || tx_context > 4) { Symbol.Invalid }
+    else { match (read(decoder, model, 412 + 6 * (18 * tx_context + 9 * plane + pt - 3), 6, update)) {
+        Invalid => Symbol.Invalid,
+        Value(high, next, tables) => suffix(next, tables, high, pt - 3, capacity),
+  } } };
+}
+
+private fn point(decoder: av1_entropy.Decoder, model: String, group: Int, tx_context: Int, kind: Int, chroma: Bool, update: Bool) -> Symbol effects {}
+  decreases 75;
+{
+  let offsets = "\x00\x00\x00\x30\x00\x68\x00\xa8\x00\xf0\x01\x40\x01\x6c";
+  let plane = if (chroma) { 1 } else { 0 };
+  let context = if (kind >= 10) { 1 } else { 0 };
+  let row = if (group < 5) { 2 * plane + context } else { plane };
+  let width = 12 + 2 * group;
+  return if (group < 0 || group > 6 || text.length(model) != 952) { Symbol.Invalid }
+  else { match (read(decoder, model, byteorder.decode_u16_be_at(offsets, 2 * group) + row * width, width, update)) {
+      Invalid => Symbol.Invalid,
+      Value(value, next, tables) => expand(next, tables, value + 1, tx_context, plane, 16 * power(group), update),
+  } };
+}
+
+fn read_end(decoder: av1_entropy.Decoder, model: String, transform: Int, kind: Int, chroma: Bool, update: Bool) -> Symbol effects {}
+  decreases 76;
+{
+  return if (transform < 0 || transform >= 19 || kind < 0 || kind > 15) { Symbol.Invalid }
+  else { match (av1_transform.size(transform)) {
+      Invalid => Symbol.Invalid,
+      Dimensions(id, width, height) =>
+      point(decoder, model, clipped_log(width) + clipped_log(height), av1_coeff.transform_context(transform), kind, chroma, update),
+  } };
+}
+
+private fn nonzero(kind: Int, decoder: av1_entropy.Decoder, transform: Int, skip_model: String, type_model: String, end_model: String,
+  update: Bool) -> Header effects {}
+  decreases 77;
+{
+  return match (read_end(decoder, end_model, transform, kind, false, update)) {
+    Invalid => Header.Invalid,
+    Value(count, next, tables) => Header.Coefficients(kind, count, next, skip_model, type_model, tables),
+  };
+}
+
+fn first_luma(decoder: av1_entropy.Decoder, transform: Int, whole: Bool, skip: Bool, quantizer: Int, y_mode: Int, filter: Int,
+  reduced: Bool, update: Bool) -> Header effects {}
+  decreases 78;
+{
+  let skip_model = av1_coeff.defaults(quantizer);
+  let type_model = transform_defaults();
+  let end_model = end_defaults(quantizer);
+  return if (transform < 0 || transform >= 19 || quantizer < 0 || quantizer > 255) { Header.Invalid }
+  else { if (skip) { Header.Coefficients(0, 0, decoder, skip_model, type_model, end_model) }
+    else { match (av1_coeff.all_zero(decoder, skip_model, transform, av1_coeff.luma_context(whole, 0, 0), update)) {
+        Invalid => Header.Invalid,
+        Flags(zero, next, updated) => if (zero) { Header.Coefficients(0, 0, next, updated, type_model, end_model) }
+        else { match (intra_type(next, type_model, transform, y_mode, filter, quantizer, reduced, update)) {
+            Invalid => Header.Invalid,
+            Value(kind, following, types) => nonzero(kind, following, transform, updated, types, end_model, update),
+        } },
+  } } };
+}

@@ -183,3 +183,52 @@ fn transform_first(picture: av1_picture.Picture, mode: av1_intra.ResultMode, wid
     Key(header, count, directory) => first_transform(mode, header, av1_transform.block(width, height)),
   };
 }
+
+private fn residual(config: av1_frame.Complete, mode: av1_intra.ResultMode, tx: av1_transform.Size, decoder: av1_entropy.Decoder,
+  width: Int, height: Int) -> av1_residual.Header effects {}
+  decreases 80;
+{
+  return match (mode) {
+    Invalid => av1_residual.Header.Invalid,
+    Unsupported => av1_residual.Header.Invalid,
+    Mode(skip, cdef_idx, prediction, earlier, intra_model) => match (tx) {
+      Invalid => av1_residual.Header.Invalid,
+      Dimensions(id, w, h) => match (config) {
+        Key(quantized, loop, cdef, restoration, transform, grain, position) =>
+        residual_config(quantized, transform, prediction, decoder, id, w == width && h == height, skip),
+      },
+    },
+  };
+}
+
+private fn residual_config(quantized: av1_frame.Quantized, transform: av1_frame.Transform, prediction: av1_intra.Prediction,
+  decoder: av1_entropy.Decoder, size: Int, whole: Bool, skip: Bool) -> av1_residual.Header effects {}
+  decreases 79;
+{
+  return match (quantized) {
+    Key(prefix, quantizer, segments, all_lossless) => match (prefix) {
+      Key(dimensions, coding, layout, position) => match (coding) {
+        Tools(id, hint, disable, end_update, screen, intrabc) => match (quantizer) {
+          Values(base, deltas, matrix) => match (transform) {
+            Mode(tx_mode, reduced) => match (prediction) {
+              Planes(y, ya, u, ua, cfl_u, cfl_v, filter) =>
+              av1_residual.first_luma(decoder, size, whole, skip, base, y, filter, reduced, !disable),
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+fn residual_first(picture: av1_picture.Picture, mode: av1_intra.ResultMode, transform: av1_transform.Step,
+  width: Int, height: Int) -> av1_residual.Header effects {}
+  decreases 81;
+{
+  return match (transform) {
+    Invalid => av1_residual.Header.Invalid,
+    Selected(size, decoder, model) => match (picture) {
+      Key(header, count, directory) => residual(header, mode, size, decoder, width, height),
+    },
+  };
+}
