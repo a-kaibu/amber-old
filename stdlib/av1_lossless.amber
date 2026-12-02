@@ -80,11 +80,14 @@ private fn decode_block(tail: av1_blocks.Cursor, decoded: av1_color_block.Cursor
   };
 }
 
-private fn block_shape(w: Int, h: Int, uv: av1_chroma_layout.Block) -> av1_intra.Block effects {}
+private fn block_shape(w: Int, h: Int, uv: av1_chroma_layout.Block, profile: Profile) -> av1_intra.Block effects {}
   decreases 0;
 {
   return match (uv) {
-    Region(x, y, cw, ch) => av1_intra.Block.Shape(w, h, true, cw == 1 && ch == 1),
+    Region(x, y, cw, ch) => match (profile) {
+      Reversible => av1_intra.Block.Shape(w, h, true, cw == 1 && ch == 1),
+      Quantized(params, base, mode, reduced) => av1_intra.Block.Shape(w, h, true, w <= 8 && h <= 8),
+    },
     None => av1_intra.Block.Shape(w, h, false, false),
     Invalid => av1_intra.Block.Shape(0, 0, false, false),
   };
@@ -118,7 +121,7 @@ private fn entropy_block(tail: av1_blocks.Cursor, decoded: av1_color_block.Curso
     Ready(decoder, coeff_models, surfaces) => match (modes) {
       Strips(model, above, left, uv_above, uv_left, transforms) => match (tools) {
         Settings(depth, mono, subx, suby, edges, filter, screen, update, profile) => match (
-          av1_intra.read(decoder, model, block_shape(w, h, uv),
+          av1_intra.read(decoder, model, block_shape(w, h, uv, profile),
             av1_intra.Neighbors.Context(top / 16 + side / 16, top % 16, side % 16, 0),
             av1_intra.Tools.Settings(screen, filter, -1), update)) {
           Invalid => Walk.Invalid,
@@ -602,7 +605,7 @@ private fn lossy(data: String, picture: av1_picture.Picture, sequence: av1_seque
     Steps(delta_q, delta_lf, multi) => if (!allowed || delta_q != 0 || delta_lf != 0) { Setup.Unsupported }
     else { match (q) {
         Values(base, deltas, matrix) => match (transform) {
-          Mode(tx_mode, reduced) => settings(data, picture, sequence, header, limit, true, Profile.Quantized(q, base, tx_mode, reduced)),
+          Mode(tx_mode, reduced) => settings(data, picture, sequence, header, limit, false, Profile.Quantized(q, base, tx_mode, reduced)),
         },
     } },
   };

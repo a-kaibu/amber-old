@@ -1324,21 +1324,32 @@ def lossless_color_tests(command):
 
 def lossy_image_tests(command):
     # libaom still images with in-loop filters disabled. The hashes cover all
-    # luma samples decoded by dav1d, packed as unsigned 16-bit little-endian.
+    # Y, U and V samples decoded by dav1d, packed as unsigned 16-bit little-endian.
     cases = (
-        ("mono-lossy-multitile.avif", 129, 131, 8, "16e65d8b9c80dfd565289f473a98bf3065cbeb0c92e5908f54490f24f7a74f39"),
-        ("mono-lossy-4x4.avif", 17, 19, 8, "4ac1eca70c41d8d6d6a32af2409b24fd52ec52a28280b87bb7751e16492a5ea1"),
-        ("mono10-lossy.avif", 23, 17, 10, "7740c50ba0d0f25f1fd49fbadd72555913486f32560d03a62e269de8eca01416"),
-        ("mono12-lossy.avif", 18, 21, 12, "8c8de50aa623548963b4dbdcf43d51ab59d063e888cfafc8fe7d26f6dd6e3929"),
+        ("mono-lossy-multitile.avif", 129, 131, 8, True, True, True, "16e65d8b9c80dfd565289f473a98bf3065cbeb0c92e5908f54490f24f7a74f39"),
+        ("mono-lossy-4x4.avif", 17, 19, 8, True, True, True, "4ac1eca70c41d8d6d6a32af2409b24fd52ec52a28280b87bb7751e16492a5ea1"),
+        ("mono10-lossy.avif", 23, 17, 10, True, True, True, "7740c50ba0d0f25f1fd49fbadd72555913486f32560d03a62e269de8eca01416"),
+        ("mono12-lossy.avif", 18, 21, 12, True, True, True, "8c8de50aa623548963b4dbdcf43d51ab59d063e888cfafc8fe7d26f6dd6e3929"),
+        ("color420-lossy-multitile.avif", 129, 131, 8, False, True, True, "7caa924d610f7db94b5c251fb6dfac89f46b71040888f8a672ba2592036dd52c"),
+        ("color420-lossy-odd.avif", 19, 15, 8, False, True, True, "a32b7e4771edd3380232864863454192bdd7b839487a84635aad37023e27ba4f"),
+        ("color420-lossy-4x4.avif", 11, 9, 8, False, True, True, "5c165060a3720abb65d7d485d6efc4e1eb77105d2b99c25564ff0da0b058bc63"),
+        ("color422-lossy.avif", 19, 15, 8, False, True, False, "6abe6f33780ef96654b9993add049fcf53456c8f3f277ea9e8f2d9baed8bc14a"),
+        ("color444-lossy.avif", 16, 16, 8, False, False, False, "9a634d7b5493c59a419643cb57464a350197242dae207ffbbe080fed805b6e01"),
+        ("color420-10-lossy.avif", 19, 19, 10, False, True, True, "87fd7e1bab280cdd87292aefdde20bbe312a4ef5b8329e4550d01eefdb5c3e4a"),
+        ("color444-12-lossy.avif", 17, 15, 12, False, False, False, "1cc78afffa62beda674b2b82ed48de8f1fac754b19d1cc0a88c8a5c32532ba6b"),
     )
-    for name, w, h, depth, expected in cases:
+    for name, w, h, depth, mono, subx, suby, expected in cases:
         data = (fixtures / name).read_bytes()
         result = request(command, "decode_image", data, w * h)
         assert isinstance(result, dict) and result["tag"] == "Pixels", (name, result)
-        assert result["values"][:6] == [w, h, depth, True, True, True]
-        y, u, v = map(binary, result["values"][6]["values"])
-        assert (len(y), u, v) == (2 * w * h, b"", b"")
-        assert hashlib.sha256(y).hexdigest() == expected, name
+        assert result["values"][:6] == [w, h, depth, mono, subx, suby]
+        planes = result["values"][6]
+        assert planes["tag"] == "Samples"
+        y, u, v = map(binary, planes["values"])
+        cw, ch = (w + subx) // (1 + subx), (h + suby) // (1 + suby)
+        chroma = 0 if mono else 2 * cw * ch
+        assert (len(y), len(u), len(v)) == (2 * w * h, chroma, chroma)
+        assert hashlib.sha256(y + u + v).hexdigest() == expected, name
         assert request(command, "decode_image", data, w * h - 1) == "OutputLimit"
         assert request(command, "decode_image", data[:-1], w * h) == "Invalid"
         assert request(command, "lossless_color", data, w * h) == "Unsupported"
