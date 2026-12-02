@@ -306,12 +306,45 @@ def verify_prediction(command):
     assert {4, 5, 6, 7, 8, 9} <= seen and layouts == {0, 1, 2, 3}
 
 
+def verify_playback(command):
+    # Both FFmpeg's VP8 decoder and libvpx produce these cropped YUV planes.
+    manifest = json.loads((fixtures / "playback.json").read_text())
+    decoder = "Empty"
+    assert request(command, "play", b"", decoder, 0) == refused("Malformed")
+    for name, reference in manifest.items():
+        hidden = name == "profile-hidden.ivf"
+        container = (fixtures / ("profile-0.ivf" if hidden else name)).read_bytes()
+        width, height = struct.unpack_from("<HH", container, 12)
+        limit = width * height
+        chroma = ((width + 1) // 2) * ((height + 1) // 2)
+        offset = 32
+        for index, digest in enumerate(reference):
+            size = struct.unpack_from("<I", container, offset)[0]
+            data = container[offset + 12:offset + 12 + size]
+            offset += 12 + size
+            if hidden and index == 1:
+                data = bytes([data[0] & ~16]) + data[1:]
+            if index == 0:
+                assert request(command, "play", data, decoder, limit - 1) == refused("OutputLimit")
+            if index == 1:
+                assert request(command, "play", data, "Empty", limit) == refused("Malformed")
+                assert request(command, "play", data, decoder, limit - 1) == refused("OutputLimit")
+            show, image, decoder = ok(request(command, "play", data, decoder, limit), "Decoded")["values"]
+            assert image["tag"] == "Yuv420" and image["values"][:2] == [width, height], (name, index)
+            y, u, v = map(binary, image["values"][2:])
+            assert (len(y), len(u), len(v)) == (limit, chroma, chroma), (name, index)
+            assert show is (digest is not None), (name, index)
+            assert hashlib.sha256(y + u + v).hexdigest() == (
+                manifest["profile-0.ivf"][index] if digest is None else digest), (name, index)
+        assert offset == len(container), name
+
+
 with tempfile.TemporaryDirectory(prefix="stdlib-vp8-", dir="build") as scratch:
     work = Path(scratch).resolve().relative_to(Path.cwd())
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["webp_vp8","vp8_pixels","vp8_inter_blocks"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["webp_vp8","vp8_video"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "video.amber").write_text("""module video layer app;
 
@@ -378,6 +411,12 @@ fn inter_blocks(data: String, header: vp8_inter.Header, width: Int, height: Int,
   return vp8_inter_blocks.decode(data, header, width, height, previous, limit);
 }
 
+fn play(data: String, decoder: vp8_video.Decoder, limit: Int) -> Result<vp8_video.Step, vp8_blocks.Error> effects {}
+  requires limit >= 0;
+{
+  return vp8_video.decode(data, decoder, limit);
+}
+
 fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
   return match (vp8.keyframe(data)) {
     Ok(header) => match (header) {
@@ -399,5 +438,6 @@ fn token_range(data: String, part: Int) -> Option<vp8.Extent> effects {} {
         verify_pixels(command)
         verify_inter(command)
         verify_prediction(command)
+        verify_playback(command)
 
-print("Amber VP8 keyframe pixels and interframe headers, prediction modes, motion vectors and coefficients match reference fixtures")
+print("Amber VP8 keyframes, interframe syntax and the reconstructed video match reference fixtures")

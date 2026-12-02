@@ -35,7 +35,6 @@ private fn tokens(data: String, width: Int, height: Int, header: vp8_inter.Heade
 fn decode(data: String, header: vp8_inter.Header, width: Int, height: Int, previous: String,
   pixel_limit: Int) -> Result<Picture, vp8_blocks.Error> effects {}
   decreases 4307;
-  requires pixel_limit >= 0;
 {
   return if (width < 1 || width > 16383 || height < 1 || height > 16383) { Result::<Picture, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed) }
   else { if (area(width, height) > pixel_limit) { Result::<Picture, vp8_blocks.Error>.Err(vp8_blocks.Error.OutputLimit) }

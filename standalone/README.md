@@ -488,9 +488,11 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `vp8_inter_blocks` を指定すると、`vp8_inter_blocks.decode(data, header, width, height, previous, pixel_limit)` で差分フレームの予測モード、動きベクトル、量子化済み残差係数を取得できます。寸法は直前のキーフレームから、`previous` は前フレームのセグメント ID から取得します。キーフレームのセグメント ID は `vp8_inter_modes.key_segments(modes)` で抽出でき、差分フレームの ID は `Picture.Prepared(blocks, segments)` に含まれます。
 
-各マクロブロックのモードレコードは 88 バイトです。先頭の 20 バイトは `vp8_blocks` と同じ配置で、差分予測の輝度モード番号 5〜9 は NEARESTMV・NEARMV・ZEROMV・NEWMV・SPLITMV の順です。続いて参照番号（0 は intra、1 は last、2 は golden、3 は alternate）、分割形状（16×8、8×16、8×8、4×4 の順で 0〜3、それ以外は 255）、参照境界の補正が必要かを示すフラグ、予約バイトが並びます。残りの 64 バイトは 16 個の動きベクトルで、縦・横の符号付き 16 ビット値をリトルエンディアンで格納します。残差レコードはキーフレームと同じ 800 バイトです。動き補償と差分フレームの画素復元は今後の対応です。 [RFC 6386 §13、§16–§18](https://www.rfc-editor.org/rfc/rfc6386)
+各マクロブロックのモードレコードは 88 バイトです。先頭の 20 バイトは `vp8_blocks` と同じ配置で、差分予測の輝度モード番号 5〜9 は NEARESTMV・NEARMV・ZEROMV・NEWMV・SPLITMV の順です。続いて参照番号（0 は intra、1 は last、2 は golden、3 は alternate）、分割形状（16×8、8×16、8×8、4×4 の順で 0〜3、それ以外は 255）、参照境界の補正が必要かを示すフラグ、予約バイトが並びます。残りの 64 バイトは 16 個の動きベクトルで、縦・横の符号付き 16 ビット値をリトルエンディアンで格納します。残差レコードはキーフレームと同じ 800 バイトです。[RFC 6386 §13、§16–§18](https://www.rfc-editor.org/rfc/rfc6386)
 
-`stdlib` に `webp_vp8` を指定すると、`webp_vp8.keyframe(data)` は非可逆 WebP の静止画から `Image.Coded(offset, size, header)` を返します。透明度付き静止画も VP8 ヘッダーを取得でき、拡張キャンバスの寸法を照合します。ヘッダー内の位置は VP8 ペイロードの先頭を基準にします。取り出したペイロードから `vp8_pixels.decode` で YUV を取得できます。RGBA と透明度を含む静止画の復号には `webp.decode` を使います。VP8 動画の差分フレームは今後の対応です。 [WebP RIFF コンテナ仕様](https://developers.google.com/speed/webp/docs/riff_container)
+`stdlib` に `vp8_video` を指定すると、`vp8_video.decode(data, decoder, pixel_limit)` で VP8 動画を 1 フレームずつ復号できます。最初に `Decoder.Empty` を渡し、以降は `Step.Decoded(show, image, next_decoder)` の `next_decoder` を引き継ぎます。入力はコンテナから取り出した VP8 ペイロードの復号順です。画像は行順の 8 ビット YUV 4:2:0 で、`show` が偽のフレームも参照バッファを更新します。キーフレームでは寸法と参照バッファを初期化します。差分フレームではサブピクセル補間、残差の合成、ループフィルターを適用します。 [RFC 6386 §9、§15–§18](https://www.rfc-editor.org/rfc/rfc6386)
+
+`stdlib` に `webp_vp8` を指定すると、`webp_vp8.keyframe(data)` は非可逆 WebP の静止画から `Image.Coded(offset, size, header)` を返します。透明度付き静止画も VP8 ヘッダーを取得でき、拡張キャンバスの寸法を照合します。ヘッダー内の位置は VP8 ペイロードの先頭を基準にします。取り出したペイロードから `vp8_pixels.decode` で YUV を取得できます。RGBA と透明度を含む静止画の復号には `webp.decode` を使います。[WebP RIFF コンテナ仕様](https://developers.google.com/speed/webp/docs/riff_container)
 
 `stdlib` に `avif` を指定すると、`avif.primary(data, byte_limit)` は静止画の主画像項目を読み、`Image.Coded(item_id, width, height, configuration, bytes)` を返します。`configuration` は `av1C` のペイロードで、`bytes` は `mdat` または `idat` 内の区間を項目の順に連結した AV1 データです。`width` と `height` は `ispe` の寸法です。上限は連結した AV1 データのバイト数に適用します。対象はファイル内に AV1 ビットストリームを持つ単一の主画像です。画素への復号、表示変換、補助画像の合成、グリッド画像、画像シーケンスは今後の対応です。 [AVIF 仕様](https://aomediacodec.github.io/av1-avif/)
 

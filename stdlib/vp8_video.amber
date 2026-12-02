@@ -1,0 +1,114 @@
+module vp8_video layer stdlib;
+
+enum Decoder { Empty, Active(Int, Int, vp8_inter.Context, String, vp8_inter.Buffers) }
+enum Step { Decoded(Bool, vp8_pixels.Image, Decoder) }
+
+private fn err(error: vp8.Error) -> vp8_blocks.Error effects {}
+  decreases 0;
+{
+  return match (error) { Unsupported => vp8_blocks.Error.Unsupported, Malformed => vp8_blocks.Error.Malformed };
+}
+
+private fn presented(show: Bool, decoder: Decoder, image: Result<vp8_pixels.Image, vp8_blocks.Error>) -> Result<Step, vp8_blocks.Error> effects {}
+  decreases 0;
+{
+  return match (image) {
+    Err(error) => Result::<Step, vp8_blocks.Error>.Err(error),
+    Ok(output) => Result::<Step, vp8_blocks.Error>.Ok(Step.Decoded(show, output, decoder)),
+  };
+}
+
+private fn initial(show: Bool, modes: String, context: vp8_inter.Context,
+  surface: Result<vp8_pixels.Surface, vp8_blocks.Error>) -> Result<Step, vp8_blocks.Error> effects {}
+  decreases 20971523;
+{
+  return match (surface) {
+    Err(error) => Result::<Step, vp8_blocks.Error>.Err(error),
+    Ok(padded) => match (padded) {
+      Padded(width, height, pixels) => if (text.length(modes) > 20971520) { Result::<Step, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed) }
+      else { presented(show, Decoder.Active(width, height, context, vp8_inter_modes.key_segments(modes),
+            vp8_inter.Buffers.Frames(pixels, pixels, pixels)), vp8_pixels.view(padded)) },
+    },
+  };
+}
+
+private fn key_blocks(show: Bool, context: vp8_inter.Context, q: vp8_control.Quantizer, segment: vp8_control.Segment,
+  filter: vp8_control.Filter, blocks: Result<vp8_blocks.Prepared, vp8_blocks.Error>) -> Result<Step, vp8_blocks.Error> effects {}
+  decreases 20971524;
+{
+  return match (blocks) {
+    Err(error) => Result::<Step, vp8_blocks.Error>.Err(error),
+    Ok(decoded) => match (decoded) {
+      Data(frame, flags) => match (frame) {
+        Coded(width, height, cols, rows, modes, coefficients) => initial(show, modes, context,
+          vp8_pixels.surface(decoded, q, segment, filter, true, vp8_pixels.Source.Intra)),
+      },
+    },
+  };
+}
+
+private fn key(data: String, limit: Int, header: Result<vp8.Keyframe, vp8.Error>) -> Result<Step, vp8_blocks.Error> effects {}
+  decreases 20971525;
+  requires limit >= 0;
+{
+  return match (header) {
+    Err(error) => Result::<Step, vp8_blocks.Error>.Err(err(error)),
+    Ok(frame) => match (frame) {
+      Frame(w, h, version, xs, ys, show, end, parts, coding) => match (coding) {
+        Header(clamp, segment, filter, q, refresh, probs, skip, reader) => key_blocks(show, vp8_inter.start(frame), q, segment, filter,
+          vp8_blocks.prepare(data, frame, limit)),
+      },
+    },
+  };
+}
+
+private fn updated(show: Bool, context: vp8_inter.Context, segments: String, buffers: vp8_inter.Buffers, policy: vp8_inter.References,
+  surface: Result<vp8_pixels.Surface, vp8_blocks.Error>) -> Result<Step, vp8_blocks.Error> effects {}
+  decreases 18442;
+{
+  return match (surface) {
+    Err(error) => Result::<Step, vp8_blocks.Error>.Err(error),
+    Ok(padded) => match (padded) {
+      Padded(w, h, pixels) => presented(show, Decoder.Active(w, h, context, segments, vp8_inter.update(buffers, pixels, policy)), vp8_pixels.view(padded)),
+    },
+  };
+}
+
+private fn inter_blocks(header: vp8_inter.Header, buffers: vp8_inter.Buffers,
+  blocks: Result<vp8_inter_blocks.Picture, vp8_blocks.Error>) -> Result<Step, vp8_blocks.Error> effects {}
+  decreases 18443;
+{
+  return match (blocks) {
+    Err(error) => Result::<Step, vp8_blocks.Error>.Err(error),
+    Ok(picture) => match (picture) {
+      Prepared(decoded, segments) => match (header) {
+        Frame(version, show, end, parts, config, refs, modes, context, reader) => match (config) {
+          Settings(segment, filter, q) => updated(show, context, segments, buffers, refs,
+            vp8_pixels.surface(decoded, q, segment, filter, true, vp8_pixels.Source.Inter(version, buffers))),
+        },
+      },
+    },
+  };
+}
+
+private fn inter(data: String, width: Int, height: Int, segments: String, buffers: vp8_inter.Buffers, limit: Int,
+  header: Result<vp8_inter.Header, vp8.Error>) -> Result<Step, vp8_blocks.Error> effects {}
+  decreases 18444;
+{
+  return match (header) {
+    Err(error) => Result::<Step, vp8_blocks.Error>.Err(err(error)),
+    Ok(parsed) => inter_blocks(parsed, buffers, vp8_inter_blocks.decode(data, parsed, width, height, segments, limit)),
+  };
+}
+
+fn decode(data: String, decoder: Decoder, pixel_limit: Int) -> Result<Step, vp8_blocks.Error> effects {}
+  decreases 20971526;
+  requires pixel_limit >= 0;
+{
+  return if (text.length(data) < 3) { Result::<Step, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed) }
+  else { if (text.byte(data, 0) % 2 == 0) { key(data, pixel_limit, vp8.keyframe(data)) }
+    else { match (decoder) {
+        Empty => Result::<Step, vp8_blocks.Error>.Err(vp8_blocks.Error.Malformed),
+        Active(width, height, context, segments, buffers) => inter(data, width, height, segments, buffers, pixel_limit, vp8_inter.header(data, context)),
+  } } };
+}

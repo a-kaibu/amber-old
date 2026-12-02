@@ -299,10 +299,23 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("vp8_predict");
         names.insert("webp_math");
     }
+    if names.contains("vp8_video") {
+        names.insert("vp8_pixels");
+        names.insert("vp8_inter_blocks");
+    }
     if names.contains("vp8_pixels") {
         names.insert("vp8_blocks");
         names.insert("vp8_filter");
         names.insert("vp8_tile");
+        names.insert("vp8_inter");
+        names.insert("vp8_compensate");
+    }
+    if names.contains("vp8_compensate") {
+        names.insert("vp8_subpixel");
+        names.insert("vp8_tile");
+    }
+    if names.contains("vp8_subpixel") {
+        names.insert("vp8_predict");
     }
     if names.contains("vp8_inter_blocks") {
         names.insert("vp8_blocks");
@@ -729,6 +742,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "vp8" => Ok(include_bytes!("../../stdlib/vp8.amber").as_slice()),
             "vp8_blocks" => Ok(include_bytes!("../../stdlib/vp8_blocks.amber").as_slice()),
             "vp8_bool" => Ok(include_bytes!("../../stdlib/vp8_bool.amber").as_slice()),
+            "vp8_compensate" => Ok(include_bytes!("../../stdlib/vp8_compensate.amber").as_slice()),
             "vp8_control" => Ok(include_bytes!("../../stdlib/vp8_control.amber").as_slice()),
             "vp8_filter" => Ok(include_bytes!("../../stdlib/vp8_filter.amber").as_slice()),
             "vp8_filter_edge" => Ok(include_bytes!("../../stdlib/vp8_filter_edge.amber").as_slice()),
@@ -743,9 +757,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "vp8_predict" => Ok(include_bytes!("../../stdlib/vp8_predict.amber").as_slice()),
             "vp8_prob" => Ok(include_bytes!("../../stdlib/vp8_prob.amber").as_slice()),
             "vp8_residual" => Ok(include_bytes!("../../stdlib/vp8_residual.amber").as_slice()),
+            "vp8_subpixel" => Ok(include_bytes!("../../stdlib/vp8_subpixel.amber").as_slice()),
             "vp8_tile" => Ok(include_bytes!("../../stdlib/vp8_tile.amber").as_slice()),
             "vp8_token" => Ok(include_bytes!("../../stdlib/vp8_token.amber").as_slice()),
             "vp8_tree" => Ok(include_bytes!("../../stdlib/vp8_tree.amber").as_slice()),
+            "vp8_video" => Ok(include_bytes!("../../stdlib/vp8_video.amber").as_slice()),
             "webp" => Ok(include_bytes!("../../stdlib/webp.amber").as_slice()),
             "webp_alpha" => Ok(include_bytes!("../../stdlib/webp_alpha.amber").as_slice()),
             "webp_animation" => Ok(include_bytes!("../../stdlib/webp_animation.amber").as_slice()),

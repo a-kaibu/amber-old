@@ -1,6 +1,6 @@
 module vp8_filter layer stdlib;
 
-enum Grid { Layout(String, String, String, Int, vp8_control.Segment, vp8_control.Filter) }
+enum Grid { Layout(String, String, String, Int, Int, vp8_control.Segment, vp8_control.Filter) }
 enum Neighbors { Blocks(String, String, String) }
 enum Columns { Completed(String, String, String) }
 enum Rows { Completed(String, String) }
@@ -64,10 +64,10 @@ private fn chroma(neighbors: Neighbors) -> Neighbors effects {}
   };
 }
 
-private fn apply(neighbors: Neighbors, simple: Bool, level: Int, sharpness: Int, internal: Bool) -> Neighbors effects {}
+private fn apply(neighbors: Neighbors, simple: Bool, level: Int, sharpness: Int, internal: Bool, inter: Bool) -> Neighbors effects {}
   decreases 16;
 {
-  let limit = vp8_filter_edge.limits(simple, level, sharpness);
+  let limit = vp8_filter_edge.limits_for(simple, level, sharpness, inter);
   return match (neighbors) {
     Blocks(left, above, current) => join_channels(plane(left, above, current, 0, true, internal, limit),
       if (simple) { chroma(neighbors) } else { join_channels(plane(left, above, current, 256, false, internal, limit),
@@ -75,32 +75,34 @@ private fn apply(neighbors: Neighbors, simple: Bool, level: Int, sharpness: Int,
   };
 }
 
-private fn filter_level(base: Int, segment: vp8_control.Segment, id: Int, deltas: String, subblocks: Bool) -> Int effects {}
+private fn filter_level(base: Int, segment: vp8_control.Segment, id: Int, deltas: String, reference: Int, mode: Int) -> Int effects {}
   decreases 2;
 {
-  let reference_delta = vp8_predict.sample(deltas, 0, 128) - 128;
-  let mode_delta = if (subblocks) { vp8_predict.sample(deltas, 4, 128) - 128 } else { 0 };
+  let reference_delta = vp8_predict.sample(deltas, reference, 128) - 128;
+  let slot = if (reference == 0) { if (mode == 4) { 4 } else { -1 } } else { if (mode == 7) { 5 } else { if (mode == 9) { 7 } else { 6 } } };
+  let mode_delta = vp8_predict.sample(deltas, slot, 128) - 128;
   return clamp_level(segment_level(base, segment, id) + reference_delta + mode_delta);
 }
 
-private fn when_enabled(neighbors: Neighbors, simple: Bool, level: Int, sharpness: Int, subdivisions: Bool) -> Neighbors effects {}
+private fn when_enabled(neighbors: Neighbors, simple: Bool, level: Int, sharpness: Int, subdivisions: Bool, inter: Bool) -> Neighbors effects {}
   decreases 17;
 {
   return if (level == 0) { neighbors }
-  else { apply(neighbors, simple, level, sharpness, subdivisions) };
+  else { apply(neighbors, simple, level, sharpness, subdivisions, inter) };
 }
 
 private fn block_filter(neighbors: Neighbors, filter: vp8_control.Filter, segment: vp8_control.Segment,
-  modes: String, flags: String, index: Int) -> Neighbors effects {}
+  modes: String, flags: String, index: Int, stride: Int) -> Neighbors effects {}
   decreases 18;
 {
-  let first = 20 * index;
+  let first = product(stride, index);
   let id = vp8_predict.sample(modes, first, 0);
-  let subblocks = vp8_predict.sample(modes, first + 2, 0) == 4;
-  let subdivisions = subblocks || vp8_predict.sample(flags, index, 0) != 0;
+  let mode = vp8_predict.sample(modes, first + 2, 0);
+  let reference = if (stride == 88) { vp8_predict.sample(modes, first + 20, 0) } else { 0 };
+  let subdivisions = mode == 4 || mode == 9 || vp8_predict.sample(flags, index, 0) != 0;
   return match (filter) {
     Setup(simple, base, sharpness, deltas) => when_enabled(neighbors, simple,
-      filter_level(base, segment, id, deltas, subblocks), sharpness, subdivisions),
+      filter_level(base, segment, id, deltas, reference, mode), sharpness, subdivisions, stride == 88),
   };
 }
 
@@ -111,20 +113,20 @@ private fn completed(neighbors: Neighbors) -> Columns effects {}
 }
 
 private fn filter_at(tiles: String, modes: String, flags: String, segment: vp8_control.Segment,
-  filter: vp8_control.Filter, index: Int, column: Int, above: String, left: String) -> Columns effects {}
+  filter: vp8_control.Filter, index: Int, stride: Int, column: Int, above: String, left: String) -> Columns effects {}
   decreases 19;
 {
   let neighbors = Neighbors.Blocks(left, vp8_filter_edge.span(above, 384 * column, 384),
     vp8_filter_edge.span(tiles, 384 * index, 384));
-  return completed(block_filter(neighbors, filter, segment, modes, flags, index));
+  return completed(block_filter(neighbors, filter, segment, modes, flags, index, stride));
 }
 
 private fn block(grid: Grid, row: Int, column: Int, above: String, left: String) -> Columns effects {}
   decreases 20;
 {
   return match (grid) {
-    Layout(tiles, modes, flags, width, segment, filter) =>
-    filter_at(tiles, modes, flags, segment, filter, product(row, width) + column, column, above, left),
+    Layout(tiles, modes, flags, width, stride, segment, filter) =>
+    filter_at(tiles, modes, flags, segment, filter, product(row, width) + column, stride, column, above, left),
   };
 }
 
@@ -185,15 +187,23 @@ private fn rows(grid: Grid, width: Int, row: Int, count: Int, above: String) -> 
   else { more_rows(grid, width, row + half, count - half, rows(grid, width, row, half, above)) };
 }
 
-fn keyframe(tiles: String, modes: String, flags: String, width: Int, height: Int,
+fn frame(tiles: String, modes: String, flags: String, width: Int, height: Int, stride: Int,
   segment: vp8_control.Segment, filter: vp8_control.Filter) -> String effects {}
   decreases 4121;
   requires 1 <= width && width <= 1024 && 1 <= height && height <= 1024;
 {
   return match (filter) {
     Setup(simple, level, sharpness, deltas) => if (level == 0) { tiles }
-    else { match (rows(Grid.Layout(tiles, modes, flags, width, segment, filter), width, 0, height, "")) {
+    else { match (rows(Grid.Layout(tiles, modes, flags, width, stride, segment, filter), width, 0, height, "")) {
         Completed(previous, last) => previous + last,
     } },
   };
+}
+
+fn keyframe(tiles: String, modes: String, flags: String, width: Int, height: Int,
+  segment: vp8_control.Segment, filter: vp8_control.Filter) -> String effects {}
+  decreases 4122;
+  requires 1 <= width && width <= 1024 && 1 <= height && height <= 1024;
+{
+  return frame(tiles, modes, flags, width, height, 20, segment, filter);
 }

@@ -1,0 +1,134 @@
+module vp8_subpixel layer stdlib;
+
+enum Plane { Samples(String, Int, Int, Int, Int) }
+enum Kernel { Point, Linear(Int), Six(Int, Int, Int, Int, Int, Int) }
+
+private fn product(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+private fn clamp(position: Int, limit: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (position < 0) { 0 } else { if (position >= limit) { limit - 1 } else { position } };
+}
+
+// Reference planes stay in the same padded macroblock layout as the intra decoder.
+private fn sample(data: String, columns: Int, size: Int, offset: Int, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  let tile = if (size == 16) { product(y / 16, columns) + x / 16 } else { product(y / 8, columns) + x / 8 };
+  let block = if (size == 16) { 4 * (y % 16 / 4) + x % 16 / 4 } else { 2 * (y % 8 / 4) + x % 8 / 4 };
+  return vp8_predict.sample(data, 384 * tile + offset + 16 * block + 4 * (y % 4) + x % 4, 0);
+}
+
+private fn pixel(plane: Plane, x: Int, y: Int) -> Int effects {}
+  decreases 2;
+{
+  return match (plane) {
+    Samples(data, cols, rows, size, offset) => if (size == 8 || size == 16) {
+      sample(data, cols, size, offset, clamp(x, product(cols, size)), clamp(y, product(rows, size)))
+    } else { 0 },
+  };
+}
+
+private fn weights(phase: Int, bilinear: Bool) -> Kernel effects {}
+  decreases 3;
+{
+  return if (phase == 0) { Kernel.Point }
+  else { if (bilinear) { Kernel.Linear(16 * phase) } else { taps(6 * phase) } };
+}
+
+private fn weight(position: Int) -> Int effects {}
+  decreases 1;
+{
+  return vp8_predict.sample("\x10\x10\x90\x10\x10\x10\x10\x0a\x8b\x1c\x0f\x10\x12\x05\x7c\x34\x08\x11\x10\x07\x6d\x42\x0a\x10\x13\x00\x5d\x5d\x00\x13\x10\x0a\x42\x6d\x07\x10\x11\x08\x34\x7c\x05\x12\x10\x0f\x1c\x8b\x0a\x10", position, 16) - 16;
+}
+
+private fn taps(start: Int) -> Kernel effects {}
+  decreases 2;
+{
+  return Kernel.Six(weight(start), weight(start + 1), weight(start + 2), weight(start + 3), weight(start + 4), weight(start + 5));
+}
+
+private fn blend(a: Int, b: Int, fraction: Int) -> Int effects {}
+  decreases 1;
+{
+  return (product(a, 128 - fraction) + product(b, fraction) + 64) / 128;
+}
+
+private fn six(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, wa: Int, wb: Int, wc: Int, wd: Int, we: Int, wf: Int) -> Index<256> effects {}
+  decreases 1;
+{
+  return vp8_predict.clip((product(a, wa) + product(b, wb) + product(c, wc)
+      + product(d, wd) + product(e, we) + product(f, wf) + 64) / 128);
+}
+
+private fn horizontal(plane: Plane, x: Int, y: Int, kernel: Kernel) -> String effects {}
+  decreases 3;
+{
+  return bytes.from_byte(vp8_predict.clip(match (kernel) {
+        Point => pixel(plane, x, y),
+        Linear(fraction) => blend(pixel(plane, x, y), pixel(plane, x + 1, y), fraction),
+        Six(a, b, c, d, e, f) => six(pixel(plane, x - 2, y), pixel(plane, x - 1, y), pixel(plane, x, y), pixel(plane, x + 1, y),
+          pixel(plane, x + 2, y), pixel(plane, x + 3, y), a, b, c, d, e, f),
+  }));
+}
+
+private fn line(plane: Plane, x: Int, y: Int, kernel: Kernel) -> String effects {}
+  decreases 4;
+{
+  return horizontal(plane, x, y, kernel) + horizontal(plane, x + 1, y, kernel)
+  + horizontal(plane, x + 2, y, kernel) + horizontal(plane, x + 3, y, kernel);
+}
+
+private fn band(plane: Plane, x: Int, y: Int, kernel: Kernel, count: Int) -> String effects {}
+  decreases count + 5;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { line(plane, x, y, kernel) + band(plane, x, y + 1, kernel, count - 1) };
+}
+
+private fn vertical(samples: String, position: Int, kernel: Kernel) -> Int effects {}
+  decreases 2;
+{
+  return match (kernel) {
+    Point => vp8_predict.sample(samples, position, 0),
+    Linear(fraction) => blend(vp8_predict.sample(samples, position, 0), vp8_predict.sample(samples, position + 4, 0), fraction),
+    Six(a, b, c, d, e, f) => six(vp8_predict.sample(samples, position, 0), vp8_predict.sample(samples, position + 4, 0),
+      vp8_predict.sample(samples, position + 8, 0), vp8_predict.sample(samples, position + 12, 0),
+      vp8_predict.sample(samples, position + 16, 0), vp8_predict.sample(samples, position + 20, 0), a, b, c, d, e, f),
+  };
+}
+
+private fn next_pixel(samples: String, kernel: Kernel, residual: String, position: Int) -> String effects {}
+  decreases 3;
+{
+  return if (position < 0 || 2 * position + 2 > text.length(residual)) { "" }
+  else { bytes.from_byte(vp8_predict.clip(vertical(samples, position, kernel) + vp8_inverse.signed(residual, 2 * position))) };
+}
+
+private fn reconstruct(samples: String, kernel: Kernel, residual: String, position: Int) -> String effects {}
+  decreases 20 - position;
+  requires 0 <= position && position <= 16;
+{
+  return if (position == 16) { "" }
+  else { next_pixel(samples, kernel, residual, position) + reconstruct(samples, kernel, residual, position + 1) };
+}
+
+// The second pass reuses the rounded horizontal samples shared by adjacent output rows.
+private fn interpolate(plane: Plane, x: Int, y: Int, kx: Kernel, ky: Kernel, residual: String) -> String effects {}
+  decreases 21;
+{
+  let count = match (ky) { Point => 4, Linear(fraction) => 5, Six(a, b, c, d, e, f) => 9 };
+  let first = match (ky) { Point => y, Linear(fraction) => y, Six(a, b, c, d, e, f) => y - 2 };
+  return reconstruct(band(plane, x, first, kx, count), ky, residual, 0);
+}
+
+fn add(plane: Plane, x: Int, y: Int, dx: Int, dy: Int, bilinear: Bool, residual: String) -> String effects {}
+  decreases 23;
+{
+  return interpolate(plane, x + dx / 8, y + dy / 8, weights(dx % 8, bilinear), weights(dy % 8, bilinear), residual);
+}

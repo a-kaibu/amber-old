@@ -16,14 +16,20 @@ private fn signed_clip(value: Int) -> Int effects {}
   return if (value < -128) { -128 } else { if (value > 127) { 127 } else { value } };
 }
 
-fn limits(simple: Bool, level: Int, sharpness: Int) -> Limits effects {}
+fn limits_for(simple: Bool, level: Int, sharpness: Int, inter: Bool) -> Limits effects {}
   decreases 0;
 {
   let reduced = if (sharpness > 4) { level / 4 } else { if (sharpness > 0) { level / 2 } else { level } };
   let limited = if (sharpness > 0 && reduced > 9 - sharpness) { 9 - sharpness } else { reduced };
   let interior = if (limited < 1) { 1 } else { limited };
-  let variance = if (level >= 40) { 2 } else { if (level >= 15) { 1 } else { 0 } };
+  let variance = if (level >= 40) { if (inter) { 3 } else { 2 } } else { if (inter && level >= 20) { 2 } else { if (level >= 15) { 1 } else { 0 } } };
   return Limits.Values(simple, level, interior, variance);
+}
+
+fn limits(simple: Bool, level: Int, sharpness: Int) -> Limits effects {}
+  decreases 1;
+{
+  return limits_for(simple, level, sharpness, false);
 }
 
 private fn pixels(a: Int, b: Int, c: Int, d: Int) -> String effects {}

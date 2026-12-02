@@ -1,0 +1,108 @@
+module vp8_compensate layer stdlib;
+
+enum Region { Reference(String, Int, Int, Int, Int, Int, Int, Bool) }
+enum Tokens { Blocks(String, Int, Int, Int, String) }
+enum Vectors { Packed(String, Bool, Bool) }
+
+private fn boundary(value: Int, left: Int, right: Int, scale: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (scale == 2) {
+    if (2 * value < left - 152) { (left - 128) / 2 } else { if (2 * value > right + 144) { (right + 128) / 2 } else { value } }
+  } else { if (value < left - 152) { left - 128 } else { if (value > right + 144) { right + 128 } else { value } } };
+}
+
+private fn mv(data: String, position: Int) -> Int effects {}
+  decreases 2;
+{
+  return if (position < 0 || position + 2 > text.length(data)) { 0 } else { vp8_inverse.signed(data, position) };
+}
+
+private fn rounded(value: Int, split: Bool) -> Int effects {}
+  decreases 0;
+{
+  let magnitude = if (value < 0) { -value } else { value };
+  let n = if (split) { (magnitude + 4) / 8 } else { (magnitude + 1) / 2 };
+  return if (value < 0) { -n } else { n };
+}
+
+private fn chroma(data: String, at_block: Int, axis: Int, split: Bool, full: Bool, low: Int, high: Int) -> Int effects {}
+  decreases 3;
+{
+  let first = 24 + 32 * (at_block / 2) + 8 * (at_block % 2) + axis;
+  let source = if (split) { mv(data, first) + mv(data, first + 4) + mv(data, first + 16) + mv(data, first + 20) }
+  else { boundary(mv(data, 24 + axis), low, high, 1) };
+  let value = rounded(source, split);
+  return boundary(if (full) { 8 * (value / 8) } else { value }, low, high, 2);
+}
+
+private fn component(motion: Vectors, block: Int, axis: Int, wide: Bool, low: Int, high: Int) -> Int effects {}
+  decreases 4;
+{
+  return match (motion) {
+    Packed(data, split, full) => if (wide) { boundary(mv(data, 24 + 4 * block + axis), low, high, 1) }
+    else { chroma(data, block, axis, split, full, low, high) },
+  };
+}
+
+private fn residual(tokens: Tokens, number: Int) -> String effects {}
+  decreases 6;
+{
+  return match (tokens) {
+    Blocks(data, begin, dc, ac, walsh) => if (begin + 32 * number < 0 || begin + 32 * number + 32 > text.length(data)) { "" }
+    else { if (walsh == "" || 2 * number < 0 || 2 * number + 2 > text.length(walsh)) {
+        vp8_inverse.block(data, begin + 32 * number, dc, ac, false, 0, false)
+      } else { vp8_inverse.block(data, begin + 32 * number, dc, ac, true, vp8_inverse.signed(walsh, 2 * number), false) } },
+  };
+}
+
+private fn block(region: Region, tokens: Tokens, motion: Vectors, number: Int) -> String effects {}
+  decreases 24;
+{
+  return match (region) {
+    Reference(pixels, columns, rows, x, y, size, offset, bilinear) => if (size != 8 && size != 16) { "" }
+    else { vp8_subpixel.add(vp8_subpixel.Plane.Samples(pixels, columns, rows, size, offset),
+        (if (size == 16) { 16 * x } else { 8 * x }) + 4 * ((if (size == 16) { number % 4 } else { number % 2 })),
+        (if (size == 16) { 16 * y } else { 8 * y }) + 4 * ((if (size == 16) { number / 4 } else { number / 2 })),
+        component(motion, number, 2, size == 16, -128 * x, 128 * (columns - x - 1)),
+        component(motion, number, 0, size == 16, -128 * y, 128 * (rows - y - 1)), bilinear, residual(tokens, number)) },
+  };
+}
+
+private fn blocks(region: Region, tokens: Tokens, motion: Vectors, position: Int, end: Int) -> String effects {}
+  decreases end - position + 25;
+  requires 0 <= position && position <= end;
+{
+  return if (position == end) { "" } else { block(region, tokens, motion, position) + blocks(region, tokens, motion, position + 1, end) };
+}
+
+private fn combined(y: String, u: String, v: String) -> vp8_tile.Tile effects {}
+  decreases 0;
+{
+  return if (text.length(y) != 256 || text.length(u) != 64 || text.length(v) != 64) { vp8_tile.Tile.Invalid }
+  else { vp8_tile.Tile.Pixels(y + u + v) };
+}
+
+private fn assemble(data: String, first: Int, record: String, source: String, cols: Int, rows: Int, x: Int, y: Int,
+  version: Int, factors: vp8_inverse.Factors) -> vp8_tile.Tile effects {}
+  decreases 42;
+  requires 0 <= first && first + 800 <= text.length(data) && text.length(record) == 88;
+{
+  let split = text.byte(record, 2) == 9;
+  let vectors = Vectors.Packed(record, split, version == 3);
+  return match (factors) {
+    Values(ydc, yac, y2dc, y2ac, uvdc, uvac) => combined(
+      blocks(Region.Reference(source, cols, rows, x, y, 16, 0, version != 0), Tokens.Blocks(data, first + 32, ydc, yac,
+          if (split) { "" } else { vp8_inverse.block(data, first, y2dc, y2ac, false, 0, true) }), vectors, 0, 16),
+      blocks(Region.Reference(source, cols, rows, x, y, 8, 256, version != 0), Tokens.Blocks(data, first + 544, uvdc, uvac, ""), vectors, 0, 4),
+      blocks(Region.Reference(source, cols, rows, x, y, 8, 320, version != 0), Tokens.Blocks(data, first + 672, uvdc, uvac, ""), vectors, 0, 4)),
+  };
+}
+
+fn recover(data: String, first: Int, record: String, source: String, cols: Int, rows: Int, x: Int, y: Int,
+  version: Int, q: vp8_control.Quantizer, segment: vp8_control.Segment) -> vp8_tile.Tile effects {}
+  decreases 43;
+{
+  return if (first < 0 || first + 800 > text.length(data) || text.length(record) != 88) { vp8_tile.Tile.Invalid }
+  else { assemble(data, first, record, source, cols, rows, x, y, version, vp8_inverse.factors(q, segment, text.byte(record, 0))) };
+}
