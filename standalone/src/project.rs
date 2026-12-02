@@ -681,6 +681,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_predict");
     }
     if names.contains("jxl_entropy") {
+        names.insert("jxl_lz77");
+        names.insert("jxl_window");
         names.insert("jxl_alias");
         names.insert("jxl_histogram");
         names.insert("jxl_huffman");
@@ -709,6 +711,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_hybrid");
         names.insert("jxl_samples");
         names.insert("bytes");
+    }
+    if names.contains("jxl_lz77") {
+        names.insert("jxl_bits");
+        names.insert("jxl_hybrid");
+    }
+    if names.contains("jxl_window") || names.contains("jxl_lz77") {
+        names.insert("jxl_samples");
     }
     if names.contains("jxl_samples") {
         names.insert("byteorder");
@@ -1029,6 +1038,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_histogram" => Ok(include_bytes!("../../stdlib/jxl_histogram.amber").as_slice()),
             "jxl_huffman" => Ok(include_bytes!("../../stdlib/jxl_huffman.amber").as_slice()),
             "jxl_hybrid" => Ok(include_bytes!("../../stdlib/jxl_hybrid.amber").as_slice()),
+            "jxl_lz77" => Ok(include_bytes!("../../stdlib/jxl_lz77.amber").as_slice()),
             "jxl_ma" => Ok(include_bytes!("../../stdlib/jxl_ma.amber").as_slice()),
             "jxl_metadata" => Ok(include_bytes!("../../stdlib/jxl_metadata.amber").as_slice()),
             "jxl_modular" => Ok(include_bytes!("../../stdlib/jxl_modular.amber").as_slice()),
@@ -1040,6 +1050,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_size" => Ok(include_bytes!("../../stdlib/jxl_size.amber").as_slice()),
             "jxl_toc" => Ok(include_bytes!("../../stdlib/jxl_toc.amber").as_slice()),
             "jxl_weighted" => Ok(include_bytes!("../../stdlib/jxl_weighted.amber").as_slice()),
+            "jxl_window" => Ok(include_bytes!("../../stdlib/jxl_window.amber").as_slice()),
             "hkdf_sha256" => Ok(include_bytes!("../../stdlib/hkdf_sha256.amber").as_slice()),
             "hmac_sha256" => Ok(include_bytes!("../../stdlib/hmac_sha256.amber").as_slice()),
             "http" => Ok(include_bytes!("../../stdlib/http.amber").as_slice()),

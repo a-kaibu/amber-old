@@ -1608,6 +1608,17 @@ def jxl_pixel_tests(command):
         ("jxl-ans-tree-96.jxl", 96, 5, 3, 8, "a2957f8274b67c59c4fee6f29ac1638979d264bc574545b6a2b1fe0fffbadff9"),
         ("jxl-coded-map.jxl", 16, 5, 3, 8, "762a5b4f37fe4297da1f2c9dabf343146f6bd8db5a489a0f285117dc78478d77"),
         ("jxl-coded-map-mtf.jxl", 16, 5, 3, 8, "762a5b4f37fe4297da1f2c9dabf343146f6bd8db5a489a0f285117dc78478d77"),
+        ("jxl-lz-clipped-runs.jxl", 61, 37, 1, 8, "41cc1313aab5084d4c5d4b3994026411892ed7b0a8568137bc042125c43e447a"),
+        # Huffman in alternating bars, ANS in the other LZ77 rasters.
+        ("jxl-lz-alternating-bars.jxl", 97, 10, 1, 8, "8e37ef815aa8c0e6fe81ea232657c494fb5ef03c6e032e395bc15ef672aadc68"),
+        ("jxl-lz-alternating-gradient.jxl", 64, 64, 1, 8, "337169e30cf0f0f28ab9c7db7e03c4ff82237bddaea2aa845c8cb0e4fd7be956"),
+        ("jxl-lz-noisy-repeats.jxl", 93, 57, 1, 8, "e6a8472271297916d3acc729e4359b95a239435cf7e1ecc073b744765ee12cd7"),
+        ("jxl-lz-color-tiles.jxl", 77, 29, 3, 8, "57506f82081eb02e2464a9fb14e68e94cfa37c4fc47b674c48bc15222e503187"),
+        ("jxl-lz-color-runs.jxl", 29, 23, 3, 8, "9cc42a72b0486167d5c683b262817873678915ec68adeb81164695bbe27eec9f"),
+        ("jxl-lz-random-repeat.jxl", 117, 127, 1, 8, "3977ddfea016aa1d3f5b754133086fe058a5f24ddd68c4f03df07e5d85e9b9cf"),
+        # Nested coded maps start with an empty history. The second match extends past the map.
+        ("jxl-lz-context.jxl", 4, 3, 1, 8, "4fbfdae7450398054538a8abb6b947b73341de1294bff8e15c263049158809fd"),
+        ("jxl-lz-context-trailing.jxl", 4, 3, 1, 8, "4fbfdae7450398054538a8abb6b947b73341de1294bff8e15c263049158809fd"),
     )
     for name, width, height, channels, depth, digest in cases:
         data = (fixtures / name).read_bytes()

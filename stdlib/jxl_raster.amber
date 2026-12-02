@@ -151,7 +151,7 @@ fn decode(data: String, cursor: Int, w: Int, h: Int, count: Int, tree: jxl_ma.Tr
 {
   return if (w < 1 || w > 1024 || h < 1 || h > 1024 || count < 1 || count > 4) { Reconstructed.Invalid }
   else { match (tree) {
-      Nodes(nodes, leaves, weighted) => planes(data, jxl_entropy.open(data, cursor, model), Plan.Decode(w, h, tree, model, params, weighted), w, h, 0, count, ""),
+      Nodes(nodes, leaves, weighted) => planes(data, jxl_entropy.open(data, cursor, model, w), Plan.Decode(w, h, tree, model, params, weighted), w, h, 0, count, ""),
   } };
 }
 

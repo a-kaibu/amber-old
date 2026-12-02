@@ -1,0 +1,108 @@
+module jxl_window layer stdlib;
+
+// A bank holds 256 complete 256-token blocks. Flush a partial block
+// only when full so overwriting a bank keeps its unread old blocks.
+enum Quad { Banks(String, String, String, String) }
+enum Banks { Groups(Quad, Quad, Quad, Quad) }
+enum Window { Words(Banks, String, Int) }
+
+private fn empty_quad() -> Quad effects {}
+  decreases 0;
+{
+  return Quad.Banks("", "", "", "");
+}
+
+fn empty() -> Window effects {}
+  decreases 1;
+{
+  let quad = empty_quad();
+  return Window.Words(Banks.Groups(quad, quad, quad, quad), "", 0);
+}
+
+fn length(window: Window) -> Int effects {}
+  decreases 0;
+{
+  return match (window) { Words(banks, tail, count) => count, };
+}
+
+private fn place(bank: String, offset: Int, data: String) -> String effects {}
+  decreases 0;
+{
+  return if (offset < 0 || offset > text.length(bank)) { bank }
+  else { if (offset == text.length(bank)) { bank + data }
+    else { if (offset + 1024 > text.length(bank)) { bank }
+      else { text.slice(bank, 0, offset) + data + text.slice(bank, offset + 1024, text.length(bank)) } } };
+}
+
+private fn replace(quad: Quad, slot: Int, offset: Int, data: String) -> Quad effects {}
+  decreases 1;
+{
+  return match (quad) {
+    Banks(a, b, c, d) => if (slot == 0) { Quad.Banks(place(a, offset, data), b, c, d) }
+    else { if (slot == 1) { Quad.Banks(a, place(b, offset, data), c, d) }
+      else { if (slot == 2) { Quad.Banks(a, b, place(c, offset, data), d) }
+        else { Quad.Banks(a, b, c, place(d, offset, data)) } } },
+  };
+}
+
+private fn save(banks: Banks, bank: Int, offset: Int, data: String) -> Banks effects {}
+  decreases 2;
+{
+  let group = bank / 4;
+  let slot = bank % 4;
+  return match (banks) {
+    Groups(a, b, c, d) => if (group == 0) { Banks.Groups(replace(a, slot, offset, data), b, c, d) }
+    else { if (group == 1) { Banks.Groups(a, replace(b, slot, offset, data), c, d) }
+      else { if (group == 2) { Banks.Groups(a, b, replace(c, slot, offset, data), d) }
+        else { Banks.Groups(a, b, c, replace(d, slot, offset, data)) } } },
+  };
+}
+
+private fn appended(banks: Banks, tail: String, count: Int) -> Window effects {}
+  decreases 3;
+{
+  return if (count % 256 == 255) {
+    Window.Words(save(banks, (count / 65536) % 16, 1024 * (count / 256 % 256), tail), "", count + 1)
+  } else { Window.Words(banks, tail, count + 1) };
+}
+
+fn push(window: Window, token: Int) -> Window effects {}
+  decreases 4;
+{
+  return match (window) {
+    Words(banks, tail, count) => appended(banks, tail + jxl_samples.word(token), count),
+  };
+}
+
+private fn group(banks: Banks, index: Int) -> Quad effects {}
+  decreases 0;
+{
+  return match (banks) {
+    Groups(a, b, c, d) => if (index == 0) { a } else { if (index == 1) { b } else { if (index == 2) { c } else { d } } },
+  };
+}
+
+private fn bank(quad: Quad, index: Int) -> String effects {}
+  decreases 0;
+{
+  return match (quad) {
+    Banks(a, b, c, d) => if (index == 0) { a } else { if (index == 1) { b } else { if (index == 2) { c } else { d } } },
+  };
+}
+
+private fn find(banks: Banks, index: Int) -> Int effects {}
+  decreases 2;
+{
+  let slot = (index / 65536) % 16;
+  return jxl_samples.unsigned(bank(group(banks, slot / 4), slot % 4), index % 65536);
+}
+
+fn read(window: Window, distance: Int) -> Int effects {}
+  decreases 3;
+{
+  return match (window) {
+    Words(banks, tail, count) => if (distance < 1 || distance > count || distance > 1048576) { 0 }
+    else { if (distance <= count % 256) { jxl_samples.unsigned(tail, count % 256 - distance) }
+      else { find(banks, count - distance) } },
+  };
+}

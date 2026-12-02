@@ -62,14 +62,14 @@ private fn finish(nodes: String, leaves: Int, weighted: Bool, cursor: Int) -> He
 }
 
 fn read(data: String, cursor: Int, limit: Int) -> Header effects {}
-  decreases 131378;
+  decreases 131388;
 {
   let remaining = jxl_samples.minimum(limit, 8191);
   return if (remaining < 1 || remaining > 8191) { Header.Invalid }
   else { match (jxl_entropy.read(data, cursor, 6)) {
       Invalid => Header.Invalid,
       Unsupported => Header.Unsupported,
-      Found(model, after) => verified(sample(data, jxl_entropy.open(data, after, model), model, 0, 1, "", false, 0, remaining)),
+      Found(model, after) => verified(sample(data, jxl_entropy.open(data, after, model, 0), model, 0, 1, "", false, 0, remaining)),
   } };
 }
 

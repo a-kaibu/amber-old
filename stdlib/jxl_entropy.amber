@@ -1,10 +1,12 @@
 module jxl_entropy layer stdlib;
 
-enum Model { Prefix(String, String, Book), Ans(String, String, Book) }
+enum Model { Prefix(String, String, Book, jxl_lz77.Parameters), Ans(String, String, Book, jxl_lz77.Parameters) }
 enum Book { Tables(String, String) }
 enum Section { At(String, Int, Int), Invalid }
 enum MapState { Collecting(String, String, String, Int, Int) }
-enum Stream { Position(Int, Int), Invalid }
+enum Stream { Position(Int, Int, History), Invalid }
+enum History { Off, Window(jxl_window.Window, Int, Int, Int) }
+enum Raw { Read(Int, Int, Int, jxl_hybrid.Config), Invalid }
 enum Token { Value(Int, Stream), Invalid }
 enum Header { Found(Model, Int), Unsupported, Invalid }
 enum Clusters { Map(String, Int, Int), Invalid }
@@ -41,7 +43,7 @@ private fn tables(data: String, cursor: Int, contexts: String, configs: String, 
   requires left >= 0;
 {
   let first = 4 * index;
-  return if (left == 0) { Header.Found(Model.Prefix(contexts, configs, records), cursor) }
+  return if (left == 0) { Header.Found(Model.Prefix(contexts, configs, records, jxl_lz77.Parameters.Disabled), cursor) }
   else { if (first < 0 || first + 4 > text.length(sizes)) { Header.Invalid }
     else { match (jxl_huffman.read(data, cursor, byteorder.decode_u32_le_at(sizes, first))) {
         Invalid => Header.Invalid,
@@ -63,7 +65,7 @@ private fn ans_tables(data: String, cursor: Int, contexts: String, configs: Stri
   decreases left + 818;
   requires left >= 0;
 {
-  return if (left == 0) { Header.Found(Model.Ans(contexts, configs, packed), cursor) }
+  return if (left == 0) { Header.Found(Model.Ans(contexts, configs, packed, jxl_lz77.Parameters.Disabled), cursor) }
   else { match (jxl_histogram.read(data, cursor, jxl_hybrid.power(exponent))) {
       Invalid => Header.Invalid,
       Counts(counts, after) => match (jxl_alias.build(counts, exponent)) {
@@ -86,7 +88,7 @@ private fn ans(data: String, bits: jxl_bits.Field, contexts: String, count: Int)
   };
 }
 
-private fn prefix(data: String, cursor: Int, contexts: String, count: Int) -> Header effects {}
+private fn codebook(data: String, cursor: Int, contexts: String, count: Int) -> Header effects {}
   decreases 131372;
   requires count >= 1 && count <= 256;
 {
@@ -128,7 +130,7 @@ private fn mapped(data: String, clusters: Clusters) -> Header effects {}
   return match (clusters) {
     Invalid => Header.Invalid,
     Map(contexts, count, next) => if (count < 1 || count > 256) { Header.Invalid }
-    else { prefix(data, next, contexts, count) },
+    else { codebook(data, next, contexts, count) },
   };
 }
 
@@ -156,7 +158,7 @@ private fn move_first(order: String, index: Int, id: Int) -> String effects {}
 }
 
 private fn decode_map(data: String, stream: Stream, model: Model, left: Int, map: MapState) -> Clusters effects {}
-  decreases 3 * left + 53;
+  decreases 3 * left + 70;
   requires left >= 0;
 {
   return if (left == 0) { checked_map(map, finish(stream)) }
@@ -173,7 +175,7 @@ private fn checked_map(map: MapState, cursor: Int) -> Clusters effects {}
 }
 
 private fn more_map(data: String, token: Token, model: Model, left: Int, map: MapState) -> Clusters effects {}
-  decreases 3 * left + 52;
+  decreases 3 * left + 69;
   requires left >= 1;
 {
   return match (token) {
@@ -191,7 +193,7 @@ private fn more_map(data: String, token: Token, model: Model, left: Int, map: Ma
 
 private fn push_map(data: String, rest: Stream, model: Model, left: Int, contexts: String, seen: String, order: String,
   highest: Int, distinct: Int, id: Int) -> Clusters effects {}
-  decreases 3 * left + 51;
+  decreases 3 * left + 68;
   requires left >= 1;
 {
   return if (id < 0 || id > 255 || id >= text.length(seen)) { Clusters.Invalid }
@@ -201,57 +203,77 @@ private fn push_map(data: String, rest: Stream, model: Model, left: Int, context
 
 private fn decoded_map(data: String, header: Header, contexts: Int, mtf: Bool) -> Header effects {}
   decreases 131374;
-  requires contexts >= 2 && contexts <= 4096;
+  requires contexts >= 2 && contexts <= 4097;
 {
   return match (header) {
     Invalid => Header.Invalid,
     Unsupported => Header.Unsupported,
-    Found(model, cursor) => mapped(data, decode_map(data, open(data, cursor, model), model, contexts,
+    Found(model, cursor) => mapped(data, decode_map(data, open(data, cursor, model, 0), model, contexts,
         MapState.Collecting("", deck(0, 256, false), if (mtf) { deck(0, 256, true) } else { "" }, 0, 0))),
   };
 }
 
-private fn coded_map(data: String, cursor: Int, contexts: Int) -> Header effects {}
-  decreases 131375;
-  requires contexts >= 2 && contexts <= 4096;
+private fn coded_map(data: String, cursor: Int, contexts: Int, nesting: Int) -> Header effects {}
+  decreases 4 * nesting + 131375;
+  requires contexts >= 2 && contexts <= 4097 && nesting >= 0;
 {
   let mtf = jxl_bits.read(data, cursor, 1);
-  let lz77 = jxl_bits.read(data, jxl_bits.next(mtf), 1);
-  return if (jxl_bits.value(lz77) < 0) { Header.Invalid }
-  else { if (jxl_bits.value(lz77) != 0) { Header.Unsupported }
-    else { decoded_map(data, prefix(data, jxl_bits.next(lz77), "\x00", 1), contexts, jxl_bits.value(mtf) == 1) } };
+  return if (nesting < 1 || jxl_bits.value(mtf) < 0) { Header.Invalid }
+  else { decoded_map(data, read_model(data, jxl_bits.next(mtf), 1, contexts > 2, nesting - 1), contexts, jxl_bits.value(mtf) == 1) };
 }
 
-private fn mapping(data: String, cursor: Int, contexts: Int) -> Header effects {}
-  decreases 131376;
-  requires contexts >= 2 && contexts <= 4096;
+private fn mapping(data: String, cursor: Int, contexts: Int, nesting: Int) -> Header effects {}
+  decreases 4 * nesting + 131376;
+  requires contexts >= 2 && contexts <= 4097 && nesting >= 0;
 {
   let simple = jxl_bits.read(data, cursor, 1);
   let width = jxl_bits.read(data, jxl_bits.next(simple), 2);
   return if (jxl_bits.value(simple) < 0) { Header.Invalid }
-  else { if (jxl_bits.value(simple) == 0) { coded_map(data, jxl_bits.next(simple), contexts) }
+  else { if (jxl_bits.value(simple) == 0) { coded_map(data, jxl_bits.next(simple), contexts, nesting) }
     else { mapped(data, context_map(data, jxl_bits.next(width), jxl_bits.value(width), contexts, "", 0, 0)) } };
 }
 
-fn read(data: String, cursor: Int, contexts: Int) -> Header effects {}
-  decreases 131377;
+private fn with_parameters(header: Header, params: jxl_lz77.Parameters) -> Header effects {}
+  decreases 0;
 {
-  let lz77 = jxl_bits.read(data, cursor, 1);
-  return if (contexts < 1 || contexts > 4096 || jxl_bits.value(lz77) < 0) { Header.Invalid }
-  else { if (jxl_bits.value(lz77) == 1) { Header.Unsupported }
-    else { if (contexts == 1) { prefix(data, jxl_bits.next(lz77), "\x00", 1) }
-      else { mapping(data, jxl_bits.next(lz77), contexts) } } };
+  return match (header) {
+    Invalid => Header.Invalid,
+    Unsupported => Header.Unsupported,
+    Found(model, cursor) => match (model) {
+      Prefix(contexts, configs, book, previous) => Header.Found(Model.Prefix(contexts, configs, book, params), cursor),
+      Ans(contexts, configs, book, previous) => Header.Found(Model.Ans(contexts, configs, book, params), cursor),
+    },
+  };
 }
 
-private fn expand(data: String, code: jxl_bits.Field, configs: String, first: Int) -> jxl_bits.Field effects {}
-  decreases 47;
+private fn parameters(data: String, header: jxl_lz77.Header, contexts: Int, allow_lz: Bool, nesting: Int) -> Header effects {}
+  decreases 4 * nesting + 131377;
+  requires contexts >= 1 && contexts <= 4096 && nesting >= 0;
 {
-  return if (first < 0 || first + 3 > text.length(configs)) { jxl_bits.Field.Invalid }
-  else { match (code) {
-      Invalid => jxl_bits.Field.Invalid,
-      Value(token, next) => jxl_hybrid.decode(data, next, jxl_hybrid.Config.Bits(
-          text.byte(configs, first), text.byte(configs, first + 1), text.byte(configs, first + 2)), token),
-  } };
+  return match (header) {
+    Invalid => Header.Invalid,
+    Found(params, cursor) => match (params) {
+      Disabled => if (contexts == 1) { codebook(data, cursor, "\x00", 1) }
+      else { mapping(data, cursor, contexts, nesting) },
+      Enabled(threshold, minimum, config) => if (!allow_lz) { Header.Invalid }
+      else { with_parameters(mapping(data, cursor, contexts + 1, nesting), params) },
+    },
+  };
+}
+
+// A coded map has one value context. If it uses LZ77, the extra distance
+// context creates a two-entry map, where another LZ77 layer is forbidden.
+private fn read_model(data: String, cursor: Int, contexts: Int, allow_lz: Bool, nesting: Int) -> Header effects {}
+  decreases 4 * nesting + 131378;
+  requires contexts >= 1 && contexts <= 4096 && nesting >= 0;
+{
+  return parameters(data, jxl_lz77.read(data, cursor), contexts, allow_lz, nesting);
+}
+
+fn read(data: String, cursor: Int, contexts: Int) -> Header effects {}
+  decreases 131387;
+{
+  return if (contexts < 1 || contexts > 4096) { Header.Invalid } else { read_model(data, cursor, contexts, true, 2) };
 }
 
 private fn section(book: Book, id: Int) -> Section effects {}
@@ -264,23 +286,44 @@ private fn section(book: Book, id: Int) -> Section effects {}
   };
 }
 
-private fn prefix_token(data: String, cursor: Int, coding: Int, configs: String, selected: Section, id: Int) -> Token effects {}
+private fn config_at(records: String, first: Int) -> jxl_hybrid.Config effects {}
+  decreases 0;
+  requires first >= 0 && first + 3 <= text.length(records);
+{
+  return jxl_hybrid.Config.Bits(text.byte(records, first), text.byte(records, first + 1), text.byte(records, first + 2));
+}
+
+private fn prefix_token(data: String, cursor: Int, coding: Int, selected: Section, config: jxl_hybrid.Config) -> Raw effects {}
   decreases 50;
 {
   return match (selected) {
-    Invalid => Token.Invalid,
-    At(bytes, first, size) => returned(expand(data, jxl_huffman.unpack(bytes, first, size, data, cursor), configs, 3 * id), coding),
+    Invalid => Raw.Invalid,
+    At(bytes, first, size) => match (jxl_huffman.unpack(bytes, first, size, data, cursor)) {
+      Invalid => Raw.Invalid,
+      Value(value, after) => Raw.Read(value, after, coding, config),
+    },
   };
 }
 
-fn open(data: String, cursor: Int, model: Model) -> Stream effects {}
+private fn history(params: jxl_lz77.Parameters, stride: Int) -> History effects {}
+  decreases 2;
+{
+  return match (params) {
+    Disabled => History.Off,
+    Enabled(threshold, length, config) => History.Window(jxl_window.empty(), stride, 0, 0),
+  };
+}
+
+fn open(data: String, cursor: Int, model: Model, stride: Int) -> Stream effects {}
   decreases 45;
 {
   return match (model) {
-    Prefix(contexts, configs, tables) => if (jxl_bits.skip(data, cursor, 0) < 0) { Stream.Invalid } else { Stream.Position(cursor, 1245184) },
-    Ans(contexts, configs, tables) => match (jxl_bits.read(data, cursor, 32)) {
+    Prefix(contexts, configs, tables, params) => if (jxl_bits.skip(data, cursor, 0) < 0) { Stream.Invalid }
+    else { Stream.Position(cursor, 1245184, history(params, stride)) },
+    Ans(contexts, configs, tables, params) => match (jxl_bits.read(data, cursor, 32)) {
       Invalid => Stream.Invalid,
-      Value(coding, after) => if (coding < 65536) { Stream.Invalid } else { Stream.Position(after, coding) },
+      Value(coding, after) => if (coding < 65536) { Stream.Invalid }
+      else { Stream.Position(after, coding, history(params, stride)) },
     },
   };
 }
@@ -300,46 +343,142 @@ fn value(token: Token) -> Int effects {}
 fn finish(stream: Stream) -> Int effects {}
   decreases 0;
 {
-  return match (stream) { Invalid => -1, Position(cursor, coding) => if (coding == 1245184) { cursor } else { -1 }, };
-}
-
-private fn returned(field: jxl_bits.Field, coding: Int) -> Token effects {}
-  decreases 0;
-{
-  return match (field) {
-    Invalid => Token.Invalid,
-    Value(n, cursor) => Token.Value(n, Stream.Position(cursor, coding)),
+  return match (stream) {
+    Invalid => -1,
+    Position(cursor, coding, history) => if (coding == 1245184) { cursor } else { -1 },
   };
 }
 
-private fn ans_token(data: String, cursor: Int, coding: Int, configs: String, selected: Section, id: Int) -> Token effects {}
+private fn ans_token(data: String, cursor: Int, coding: Int, selected: Section, config: jxl_hybrid.Config) -> Raw effects {}
   decreases 50;
 {
   return match (selected) {
-    Invalid => Token.Invalid,
+    Invalid => Raw.Invalid,
     At(bytes, first, size) => match (jxl_alias.encoded(data, cursor, bytes, first, size, coding)) {
-      Invalid => Token.Invalid,
-      Read(token, after, coding_value) => returned(expand(data, jxl_bits.Field.Value(token, after), configs, 3 * id), coding_value),
+      Invalid => Raw.Invalid,
+      Read(token, after, coding_value) => Raw.Read(token, after, coding_value, config),
     },
   };
 }
 
-private fn token(data: String, cursor: Int, coding: Int, model: Model, context: Int) -> Token effects {}
+private fn packed_token(data: String, cursor: Int, coding: Int, configs: String, tables: Book, id: Int, ans: Bool) -> Raw effects {}
   decreases 51;
 {
+  let first = 3 * id;
+  return if (first < 0 || first + 3 > text.length(configs)) { Raw.Invalid }
+  else { if (ans) { ans_token(data, cursor, coding, section(tables, id), config_at(configs, first)) }
+    else { prefix_token(data, cursor, coding, section(tables, id), config_at(configs, first)) } };
+}
+
+private fn raw_token(data: String, cursor: Int, coding: Int, model: Model, context: Int) -> Raw effects {}
+  decreases 52;
+{
   return match (model) {
-    Prefix(contexts, configs, tables) => if (context < 0 || context >= text.length(contexts)) { Token.Invalid }
-    else { prefix_token(data, cursor, coding, configs, section(tables, text.byte(contexts, context)), text.byte(contexts, context)) },
-    Ans(contexts, configs, tables) => if (context < 0 || context >= text.length(contexts)) { Token.Invalid }
-    else { ans_token(data, cursor, coding, configs, section(tables, text.byte(contexts, context)), text.byte(contexts, context)) },
+    Prefix(contexts, configs, tables, params) => if (context < 0 || context >= text.length(contexts)) { Raw.Invalid }
+    else { packed_token(data, cursor, coding, configs, tables, text.byte(contexts, context), false) },
+    Ans(contexts, configs, tables, params) => if (context < 0 || context >= text.length(contexts)) { Raw.Invalid }
+    else { packed_token(data, cursor, coding, configs, tables, text.byte(contexts, context), true) },
+  };
+}
+
+private fn distance_context(model: Model) -> Int effects {}
+  decreases 0;
+{
+  return match (model) {
+    Prefix(contexts, configs, tables, params) => text.length(contexts) - 1,
+    Ans(contexts, configs, tables, params) => text.length(contexts) - 1,
+  };
+}
+
+private fn returned(field: jxl_bits.Field, coding: Int, history: History) -> Token effects {}
+  decreases 5;
+{
+  return match (field) {
+    Invalid => Token.Invalid,
+    Value(n, cursor) => match (history) {
+      Off => Token.Value(n, Stream.Position(cursor, coding, history)),
+      Window(window, stride, pending, distance) =>
+      Token.Value(n, Stream.Position(cursor, coding, History.Window(jxl_window.push(window, n), stride, 0, 0))),
+    },
+  };
+}
+
+private fn copy_token(cursor: Int, coding: Int, window: jxl_window.Window, stride: Int, pending: Int, distance: Int) -> Token effects {}
+  decreases 5;
+  requires pending >= 1;
+{
+  let n = jxl_window.read(window, distance);
+  return Token.Value(n, Stream.Position(cursor, coding, History.Window(jxl_window.push(window, n), stride, pending - 1, distance)));
+}
+
+private fn start_copy(field: jxl_bits.Field, coding: Int, history: History, length: Int) -> Token effects {}
+  decreases 6;
+  requires length >= 1;
+{
+  return match (field) {
+    Invalid => Token.Invalid,
+    Value(code, cursor) => match (history) {
+      Off => Token.Invalid,
+      Window(window, stride, pending, distance) => copy_token(cursor, coding, window, stride, length,
+        jxl_lz77.distance(code, stride, jxl_window.length(window))),
+    },
+  };
+}
+
+private fn distance_token(data: String, raw: Raw, history: History, length: Int) -> Token effects {}
+  decreases 47;
+  requires length >= 1;
+{
+  return match (raw) {
+    Invalid => Token.Invalid,
+    Read(token, cursor, coding, config) => start_copy(jxl_hybrid.decode(data, cursor, config, token), coding, history, length),
+  };
+}
+
+private fn match_length(data: String, field: jxl_bits.Field, model: Model, coding: Int, history: History, minimum: Int) -> Token effects {}
+  decreases 53;
+{
+  return match (field) {
+    Invalid => Token.Invalid,
+    Value(size, cursor) => if (minimum < 1 || size + minimum < 1 || size + minimum > 4294967295) { Token.Invalid }
+    else { distance_token(data, raw_token(data, cursor, coding, model, distance_context(model)), history, size + minimum) },
+  };
+}
+
+private fn literal_or_copy(data: String, raw: Raw, model: Model, history: History, params: jxl_lz77.Parameters) -> Token effects {}
+  decreases 54;
+{
+  return match (raw) {
+    Invalid => Token.Invalid,
+    Read(token, cursor, coding, config) => match (params) {
+      Disabled => returned(jxl_hybrid.decode(data, cursor, config, token), coding, history),
+      Enabled(threshold, length, length_config) => if (token < threshold) {
+        returned(jxl_hybrid.decode(data, cursor, config, token), coding, history)
+      } else { match_length(data, jxl_hybrid.decode(data, cursor, length_config, token - threshold), model, coding, history, length) },
+    },
+  };
+}
+
+private fn next_token(data: String, cursor: Int, coding: Int, model: Model, context: Int, history: History) -> Token effects {}
+  decreases 55;
+{
+  return match (model) {
+    Prefix(contexts, configs, tables, params) =>
+    literal_or_copy(data, raw_token(data, cursor, coding, model, context), model, history, params),
+    Ans(contexts, configs, tables, params) =>
+    literal_or_copy(data, raw_token(data, cursor, coding, model, context), model, history, params),
   };
 }
 
 fn decode(data: String, stream: Stream, model: Model, context: Int) -> Token effects {}
-  decreases 52;
+  decreases 56;
 {
   return match (stream) {
     Invalid => Token.Invalid,
-    Position(cursor, coding) => token(data, cursor, coding, model, context),
+    Position(cursor, coding, history) => match (history) {
+      Off => next_token(data, cursor, coding, model, context, history),
+      Window(window, stride, pending, distance) => if (pending > 0) { copy_token(cursor, coding, window, stride, pending, distance) }
+      else { next_token(data, cursor, coding, model, context, history) },
+    },
   };
 }
