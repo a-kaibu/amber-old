@@ -2704,7 +2704,7 @@ def inter_luma_tests(command):
     assert cases == [(1, False), (2, True), (3, True), (4, True)]
 
 
-def inter_color_fixture(command, name, side, coded_vectors, adapt, sampling=(True, True)):
+def inter_color_fixture(command, name, side, coded_vectors, adapt, sampling=(True, True), warp_orders=()):
     # The streams were encoded by libaom with the three in-loop filters
     # disabled. The reference frames and expected YUV are dav1d's output.
     source = zlib.decompress((fixtures / (name + ".z")).read_bytes())
@@ -2722,18 +2722,23 @@ def inter_color_fixture(command, name, side, coded_vectors, adapt, sampling=(Tru
             (offset + ysize + uvsize, offset + stride),
         )))
     cases = []
+    warped = []
 
     def rebuild(command, hints, decoded, tools, after, picture, block, skip, update):
         header, coding, _, _, _ = picture["values"]
         control, geom, _, _, _, quant, _, _, _ = header["values"]
         order = control["values"][1]["values"][-1]
-        _, filters, tx, *_ = coding["values"]
+        _, filters, tx, _, global_motion, _ = coding["values"]
         assert geom["values"][:2] == [side, side]
         assert filters["values"][0]["values"][:4] == [0, 0, 0, 0]
         assert not any(binary(filters["values"][1]["values"][2])) and filters["values"][2] == "None"
-        first, second, _, _, vectors, decoder, _, _ = decoded["values"]
+        first, second, mode, _, vectors, decoder, _, _ = decoded["values"]
         assert second == 0 and tools["values"][:2] == ["Single", "Simple"]
         assert not skip and update == adapt
+        global_models = binary(global_motion)
+        integer = control["values"][1]["values"][2]
+        if mode == 16 and global_models and global_models[25 * (first - 1)] > 1 and not integer:
+            warped.append(order)
         previous = hints[first - 1]
         col, row, w, h = block["values"]
         assert [col, row, 4 * w, 4 * h] == [0, 0, side, side]
@@ -2742,9 +2747,9 @@ def inter_color_fixture(command, name, side, coded_vectors, adapt, sampling=(Tru
         for channel, ref in enumerate(frames[previous]):
             uv = channel > 0
             plane_width, plane_height = (cw, ch) if uv else (side, side)
-            result = request(command, "predict_inter_pixels", b"", variant("Plane", {"bytes": ref.hex()}, side, side), "Missing",
+            result = request(command, "predict_inter_frame_pixels", b"", variant("Plane", {"bytes": ref.hex()}, side, side), "Missing",
                              variant("Plane", side, side, 8, uv and sx, uv and sy), variant("Block", 0, 0, plane_width, plane_height),
-                             vectors, tools, variant("Order", 7, order, previous, 0))
+                             vectors, tools, variant("Order", 7, order, previous, 0), variant("Models", mode, global_motion, integer))
             assert result["tag"] == "Samples", result
             predictions.append(binary(result["values"][0]))
             contexts.append(variant("Strips", "\0" * (plane_width // 4), "\0" * (plane_height // 4)))
@@ -2769,6 +2774,7 @@ def inter_color_fixture(command, name, side, coded_vectors, adapt, sampling=(Tru
     video_first_motion_tests(command, name + ".obu", 4, coded_vectors, rebuild=rebuild)
     assert [order for order, _ in cases] == [1, 2, 3, 4]
     assert all(any(changes[channel] for _, changes in cases) for channel in range(3)), cases
+    assert tuple(warped) == warp_orders
 
 
 def inter_color_tests(command):
@@ -2806,6 +2812,58 @@ def inter_color_tests(command):
     inter_color_fixture(command, "av1-video-inter-color-128", 128, 4, adapt=True)
     inter_color_fixture(command, "av1-video-inter-color-422", 64, 4, adapt=True, sampling=(True, False))
     inter_color_fixture(command, "av1-video-inter-color-444", 64, 4, adapt=True, sampling=(False, False))
+
+
+def warp_tests(command):
+    # Q16 cases from the AV1 equations include clipped reference coordinates
+    # and output tiles that are smaller than 8x8 along both edges.
+    models = variant("Affine", -82000, -114700, 67456, -640, 640, 67456)
+    digests = (
+        (8, False, False, "877214130deb36ae6cef17415de7698132feeae54e802632f2297f03d107ae94",
+         "d0ec65ca90640772d996e92b8345206c4bce981c30ae246782d964ca82f37f3e"),
+        (10, True, False, "9a458ff47b56eaa6caa1180959567ff84a9ade32b1bcc1b325abf45bd503e3ec",
+         "abf28100193506f7ee2c167c27f9c6f70a2261c9c4dddb740367e96e5392c5ee"),
+        (12, True, True, "5f8c081a36202534c13814d9eb860d812d55043ff3d28915a0789d39550b5c84",
+         "028a1e3c90788ab84a5c3965b4c83838f209998ff9c6d8ba016926028ec5fbf8"),
+    )
+    for depth, sx, sy, single, compound in digests:
+        source = sample_bytes((37 * x * x + 29 * x * y + 71 * y + 3 * x) % (1 << depth) for y in range(17) for x in range(21))
+        for mixing, expected in ((False, single), (True, compound)):
+            prediction = request(command, "warp_samples", source, 21, 17, variant("At", 0, 0, 13, 11, depth, sx, sy, mixing), models)
+            assert prediction["tag"] == "Some", prediction
+            assert hashlib.sha256(binary(prediction["values"][0])).hexdigest() == expected
+
+    refs = bytearray(175)
+    struct.pack_into("<B6i", refs, 25, 2, -64000, 90400, 67104, -640, 640, 67104)
+    struct.pack_into("<B6i", refs, 100, 3, 61172, -34817, 64768, 1664, -896, 66624)
+    packed = {"bytes": refs.hex()}
+    left = variant("Plane", {"bytes": sample_bytes((23 * i * i + 79 * i + 456) % 4096 for i in range(1024)).hex()}, 32, 32)
+    right = variant("Plane", {"bytes": sample_bytes((13 * i * i + 67 * i + 3323) % 4096 for i in range(1024)).hex()}, 32, 32)
+    dest = variant("Plane", 32, 32, 12, False, False)
+    block = variant("Block", 9, 11, 16, 16)
+    vectors = motion_pair((0, 0), (0, 0))
+
+    def picture(frame, mixture="Average", current=dest, region=block):
+        tools = variant("Tools", variant("Compound", mixture), "Simple", 0, 0, variant("Inter", 2, 5, 0, 0, 0, 1))
+        result = request(command, "predict_inter_frame_pixels", b"", left, right, current, region, vectors, tools,
+                         variant("Order", 7, 3, 2, 13), frame)
+        assert result["tag"] == "Samples", result
+        return binary(result["values"][0])
+
+    affine = variant("Models", 24, packed, False)
+    assert hashlib.sha256(picture(affine)).hexdigest() == "c2e4b64964c1a25aef9189e30a0f7cd3cf3a1373bea8fc22d846d0d699999bf8"
+    assert hashlib.sha256(picture(affine, "Distance")).hexdigest() == "6e1b1d065dfa86e12c08dc5cfaf2a347b412de19357d3627453fd44996b82ce2"
+    assert picture(variant("Models", 24, packed, True)) == picture("Translation")
+    assert picture(variant("Models", 23, packed, False)) == picture("Translation")
+    smaller = variant("Block", 9, 11, 4, 16)
+    assert picture(affine, region=smaller) == picture("Translation", region=smaller)
+    resized = variant("Plane", 28, 32, 12, False, False)
+    assert picture(affine, current=resized) == picture("Translation", current=resized)
+    struct.pack_into("<i", refs, 25 + 13, 12000)
+    struct.pack_into("<i", refs, 100 + 13, 12000)
+    assert picture(variant("Models", 24, {"bytes": refs.hex()}, False)) == picture("Translation")
+
+    inter_color_fixture(command, "av1-video-inter-global-warp", 128, 0, adapt=True, warp_orders=(1, 4))
 
 
 def inter_prediction_tests(command):
@@ -3887,9 +3945,24 @@ fn inter_tools(data: String, decoded: av1_inter_vectors.Block, update: Bool, fra
 fn predict_inter_pixels(data: String, left: av1_inter_pixels.Reference, right: av1_inter_pixels.Reference, current: av1_inter_pixels.Destination,
   region: av1_inter_pixels.Region, vectors: av1_mv_candidates.Pair, prediction: av1_inter_tail.Prediction,
   distance: av1_inter_pixels.Distance) -> av1_inter_pixels.ResultPixels effects {}
-  decreases 34066;
+  decreases 34069;
 {
   return av1_inter_pixels.predict(left, right, current, region, vectors, prediction, distance);
+}
+
+fn predict_inter_frame_pixels(data: String, left: av1_inter_pixels.Reference, right: av1_inter_pixels.Reference,
+  current: av1_inter_pixels.Destination, region: av1_inter_pixels.Region, vectors: av1_mv_candidates.Pair,
+  prediction: av1_inter_tail.Prediction, distance: av1_inter_pixels.Distance, frame: av1_inter_pixels.Frame)
+-> av1_inter_pixels.ResultPixels effects {}
+  decreases 34068;
+{
+  return av1_inter_pixels.predict_frame(left, right, current, region, vectors, prediction, distance, frame);
+}
+
+fn warp_samples(data: String, width: Int, height: Int, block: av1_warp.Block, model: av1_warp.Matrix) -> Option<String> effects {}
+  decreases 393;
+{
+  return av1_warp.predict(data, width, height, block, av1_warp.prepare(model));
 }
 
 fn inter_tx_units(data: String, window: av1_inter_tx.Window, lossless: Bool) -> av1_inter_tx.Units effects {}
@@ -4031,6 +4104,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         inter_tools_tests(command)
         inter_luma_tests(command)
         inter_color_tests(command)
+        warp_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

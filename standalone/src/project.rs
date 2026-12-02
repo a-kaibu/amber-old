@@ -558,6 +558,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_inter_pixels") {
         names.insert("av1_inter_prediction");
         names.insert("av1_inter_tail");
+        names.insert("av1_warp");
+    }
+    if names.contains("av1_warp") {
+        names.insert("av1_warp_tables");
+        names.insert("byteorder");
     }
     if names.contains("av1_inter_tx") || names.contains("av1_inter_type") {
         names.insert("av1_transform");
@@ -1354,6 +1359,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_video_history" => Ok(include_bytes!("../../stdlib/av1_video_history.amber").as_slice()),
             "av1_video_picture" => Ok(include_bytes!("../../stdlib/av1_video_picture.amber").as_slice()),
             "av1_video_tail" => Ok(include_bytes!("../../stdlib/av1_video_tail.amber").as_slice()),
+            "av1_warp" => Ok(include_bytes!("../../stdlib/av1_warp.amber").as_slice()),
+            "av1_warp_tables" => Ok(include_bytes!("../../stdlib/av1_warp_tables.amber").as_slice()),
             "av1_wiener" => Ok(include_bytes!("../../stdlib/av1_wiener.amber").as_slice()),
             "av1_wedge_index" => Ok(include_bytes!("../../stdlib/av1_wedge_index.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),

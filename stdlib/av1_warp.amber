@@ -1,0 +1,262 @@
+module av1_warp layer stdlib;
+
+// Offsets and linear coefficients in signed Q16, in AV1 model order.
+enum Matrix { Affine(Int, Int, Int, Int, Int, Int) }
+enum Prepared { Model(Matrix, Int, Int, Int, Int), Invalid }
+enum Block { At(Int, Int, Int, Int, Int, Bool, Bool, Bool) }
+enum Plane { Source(String, Int, Int) }
+enum Horizontal { Filter(Plane, String, Int, Int, Int, Int, Int, Int) }
+enum Vertical { Filter(String, String, Int, Int, Int, Int) }
+enum Layout { Region(Plane, String, Block, Prepared) }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn word(data: String, first: Int) -> Int effects {}
+  decreases 0;
+{
+  return text.byte(data, first) + 256 * text.byte(data, first + 1);
+}
+
+private fn clip(low: Int, high: Int, value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < low) { low } else { if (value > high) { high } else { value } };
+}
+
+private fn magnitude(value: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { -value } else { value };
+}
+
+private fn symmetric(value: Int, divisor: Int) -> Int effects {}
+  decreases 0;
+  requires divisor >= 1;
+{
+  return if (value < 0) { -((-value + divisor / 2) / divisor) } else { (value + divisor / 2) / divisor };
+}
+
+private fn reduced(value: Int) -> Int effects {}
+  decreases 1;
+{
+  return 64 * symmetric(clip(-32768, 32767, value), 64);
+}
+
+private fn power_floor(value: Int, power: Int, left: Int) -> Int effects {}
+  decreases left;
+  requires left >= 0;
+{
+  return if (value <= 1 || left == 0) { power }
+  else { power_floor(value / 2, 2 * power, left - 1) };
+}
+
+private fn shear(model: Matrix, power: Int) -> Prepared effects {}
+  decreases 3;
+  requires power >= 1;
+{
+  return match (model) {
+    Affine(tx, ty, a, b, c, d) =>
+    checked(model, reduced(a - 65536), reduced(b), c, b, d, 16384 * power,
+      word(av1_warp_tables.divisors(), 2 * ((256 * (a - power) + power / 2) / power))),
+  };
+}
+
+private fn checked(model: Matrix, alpha: Int, beta: Int, c: Int, b: Int, d: Int, divisor: Int, factor: Int) -> Prepared effects {}
+  decreases 2;
+{
+  return if (divisor < 1 || factor < 1) { Prepared.Invalid }
+  else { validate(model, alpha, beta, reduced(symmetric(product(65536 * c, factor), divisor)),
+      reduced(d - symmetric(product(product(b, c), factor), divisor) - 65536)) };
+}
+
+private fn validate(model: Matrix, alpha: Int, beta: Int, gamma: Int, delta: Int) -> Prepared effects {}
+  decreases 1;
+{
+  return if (4 * magnitude(alpha) + 7 * magnitude(beta) >= 65536 || 4 * magnitude(gamma) + 4 * magnitude(delta) >= 65536) {
+    Prepared.Invalid
+  } else { Prepared.Model(model, alpha, beta, gamma, delta) };
+}
+
+// Invalid shear models fall back to normal inter prediction at the caller.
+fn prepare(model: Matrix) -> Prepared effects {}
+  decreases 32;
+{
+  return match (model) {
+    Affine(tx, ty, a, b, c, d) => normalized(model, power_floor(a, 1, 31)),
+  };
+}
+
+private fn normalized(model: Matrix, power: Int) -> Prepared effects {}
+  decreases 4;
+{
+  return match (model) {
+    Affine(tx, ty, a, b, c, d) => if (power < 1 || a < 1 || a >= 2147483648) { Prepared.Invalid }
+    else { shear(model, power) },
+  };
+}
+
+private fn coefficient(weights: String, pos: Int) -> Int effects {}
+  decreases 0;
+{
+  return (text.byte(weights, pos) + 128) % 256 - 128;
+}
+
+private fn reference(plane: Plane, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  return match (plane) {
+    Source(data, w, h) => word(data, 2 * (product(clip(0, h - 1, y), w) + clip(0, w - 1, x))),
+  };
+}
+
+private fn luma_sum(plane: Plane, weights: String, pos: Int, x: Int, y: Int, left: Int) -> Int effects {}
+  decreases left + 1;
+  requires left >= 0;
+{
+  return if (left == 0) { 0 }
+  else { product(coefficient(weights, pos), reference(plane, x, y)) + luma_sum(plane, weights, pos + 1, x + 1, y, left - 1) };
+}
+
+private fn horizontal_pixel(plan: Horizontal, col: Int, row: Int) -> String effects {}
+  decreases 10;
+{
+  return match (plan) {
+    Filter(plane, weights, x, y, frac, alpha, beta, divisor) => if (divisor < 1) { "" }
+    else { byteorder.encode_u32_le(((luma_sum(plane, weights, 8 * (64 + (frac + product(alpha, col) + product(beta, row) + 512) / 1024),
+              x + col - 3, y + row, 8) + divisor / 2) / divisor) % 4294967296) },
+  };
+}
+
+private fn horizontal_pass(plan: Horizontal, first: Int, left: Int) -> String effects {}
+  decreases left + 10;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { horizontal_pixel(plan, first % 8 - 4, first / 8 - 7) }
+  else { horizontal_pass(plan, first, half) + horizontal_pass(plan, first + half, left - half) };
+}
+
+private fn filtered_sum(data: String, weights: String, pos: Int, first: Int, left: Int) -> Int effects {}
+  decreases left + 1;
+  requires left >= 0;
+{
+  return if (left == 0 || first < 0 || first + 4 > text.length(data)) { 0 }
+  else { product(coefficient(weights, pos), byteorder.decode_i32_le_at(data, first))
+    + filtered_sum(data, weights, pos + 1, first + 32, left - 1) };
+}
+
+private fn vertical_pixel(plan: Vertical, col: Int, row: Int) -> String effects {}
+  decreases 10;
+{
+  return match (plan) {
+    Filter(data, weights, frac, gamma, delta, divisor) => if (divisor < 1) { "" }
+    else { byteorder.encode_u32_le(((filtered_sum(data, weights, 8 * (64 + (frac + product(gamma, col) + product(delta, row) + 512) / 1024),
+              32 * (row + 4) + 4 * (col + 4), 8) + divisor / 2) / divisor) % 4294967296) },
+  };
+}
+
+private fn vertical_pass(plan: Vertical, first: Int, left: Int) -> String effects {}
+  decreases left + 10;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { vertical_pixel(plan, first % 8 - 4, first / 8 - 4) }
+  else { vertical_pass(plan, first, half) + vertical_pass(plan, first + half, left - half) };
+}
+
+private fn tile(plane: Plane, weights: String, x: Int, y: Int, alpha: Int, beta: Int, gamma: Int, delta: Int, depth: Int,
+  compound: Bool) -> String effects {}
+  decreases 131;
+{
+  let first = if (depth == 12) { 32 } else { 8 };
+  let second = if (compound) { 128 } else { if (depth == 12) { 512 } else { 2048 } };
+  let intermediate = horizontal_pass(Horizontal.Filter(plane, weights, x / 65536, y / 65536, x % 65536, alpha, beta, first), 0, 120);
+  return vertical_pass(Vertical.Filter(intermediate, weights, y % 65536, gamma, delta, second), 0, 64);
+}
+
+private fn project(layout: Layout, tile_x: Int, tile_y: Int) -> String effects {}
+  decreases 133;
+{
+  return match (layout) {
+    Region(plane, weights, block, prepared) => match (block) {
+      At(x, y, w, h, depth, sx, sy, compound) => project_center(plane, weights, prepared,
+        x + 8 * tile_x + 4, y + 8 * tile_y + 4, sx, sy, depth, compound),
+    },
+  };
+}
+
+private fn project_center(plane: Plane, weights: String, prepared: Prepared, x: Int, y: Int, sx: Bool, sy: Bool,
+  depth: Int, compound: Bool) -> String effects {}
+  decreases 132;
+{
+  let px = if (sx) { 2 * x } else { x };
+  let py = if (sy) { 2 * y } else { y };
+  return match (prepared) {
+    Invalid => "",
+    Model(matrix, alpha, beta, gamma, delta) => match (matrix) {
+      Affine(tx, ty, a, b, c, d) => tile(plane, weights,
+        (product(a, px) + product(b, py) + tx) / (if (sx) { 2 } else { 1 }),
+        (product(c, px) + product(d, py) + ty) / (if (sy) { 2 } else { 1 }),
+        alpha, beta, gamma, delta, depth, compound),
+    },
+  };
+}
+
+private fn tiles(layout: Layout, columns: Int, first: Int, left: Int) -> String effects {}
+  decreases left + 134;
+  requires left >= 1 && columns >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { project(layout, first % columns, first / columns) }
+  else { tiles(layout, columns, first, half) + tiles(layout, columns, first + half, left - half) };
+}
+
+private fn raster_row(data: String, remaining: Int, row: Int, tile_col: Int, columns: Int) -> String effects {}
+  decreases remaining;
+  requires remaining >= 1;
+{
+  let start = 256 * (product(row / 8, columns) + tile_col) + 32 * (row % 8);
+  let end = start + 4 * (if (remaining <= 8) { remaining } else { 8 });
+  return if (start < 0 || end > text.length(data)) { "" }
+  else { if (remaining <= 8) { text.slice(data, start, end) }
+    else { text.slice(data, start, end) + raster_row(data, remaining - 8, row, tile_col + 1, columns) } };
+}
+
+private fn raster(data: String, width: Int, columns: Int, row: Int, left: Int) -> String effects {}
+  decreases left + width;
+  requires width >= 1 && left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { raster_row(data, width, row, 0, columns) }
+  else { raster(data, width, columns, row, half) + raster(data, width, columns, row + half, left - half) };
+}
+
+private fn interpolate(layout: Layout, width: Int, height: Int, columns: Int, count: Int) -> Option<String> effects {}
+  decreases 391;
+{
+  return if (width < 1 || width > 128 || height < 1 || height > 128 || columns < 1 || count < 1 || count > 256) {
+    Option::<String>.None
+  } else { Option::<String>.Some(raster(tiles(layout, columns, 0, count), width, columns, 0, height)) };
+}
+
+// Source dimensions and region are expressed in plane samples. Both
+// high-precision output and compound rounding match av1_inter_prediction.
+fn predict(reference: String, width: Int, height: Int, block: Block, prepared: Prepared) -> Option<String> effects {}
+  decreases 392;
+{
+  let area = product(width, height);
+  return match (prepared) {
+    Invalid => Option::<String>.None,
+    Model(matrix, alpha, beta, gamma, delta) => match (block) {
+      At(x, y, w, h, depth, sx, sy, compound) =>
+      if (width < 1 || height < 1 || area < 1 || text.length(reference) != 2 * area
+        || x < 0 || y < 0 || (depth != 8 && depth != 10 && depth != 12)) { Option::<String>.None }
+      else { interpolate(Layout.Region(Plane.Source(reference, width, height), av1_warp_tables.filters(), block, prepared),
+          w, h, (w + 7) / 8, product((w + 7) / 8, (h + 7) / 8)) },
+    },
+  };
+}
