@@ -565,6 +565,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_entropy");
         names.insert("av1_intra_tables");
     }
+    if names.contains("av1_inter_prediction") {
+        names.insert("av1_subpel_filters");
+        names.insert("byteorder");
+    }
     if names.contains("av1_intra_predict") {
         names.insert("av1_filter_intra");
         names.insert("av1_intra_edges");
@@ -1107,6 +1111,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_frame" => Ok(include_bytes!("../../stdlib/av1_frame.amber").as_slice()),
             "av1_frame_filters" => Ok(include_bytes!("../../stdlib/av1_frame_filters.amber").as_slice()),
             "av1_grain" => Ok(include_bytes!("../../stdlib/av1_grain.amber").as_slice()),
+            "av1_inter_prediction" => Ok(include_bytes!("../../stdlib/av1_inter_prediction.amber").as_slice()),
             "av1_intra" => Ok(include_bytes!("../../stdlib/av1_intra.amber").as_slice()),
             "av1_intra_edges" => Ok(include_bytes!("../../stdlib/av1_intra_edges.amber").as_slice()),
             "av1_intra_predict" => Ok(include_bytes!("../../stdlib/av1_intra_predict.amber").as_slice()),
@@ -1138,6 +1143,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_sgr" => Ok(include_bytes!("../../stdlib/av1_sgr.amber").as_slice()),
             "av1_subexp" => Ok(include_bytes!("../../stdlib/av1_subexp.amber").as_slice()),
             "av1_sequence" => Ok(include_bytes!("../../stdlib/av1_sequence.amber").as_slice()),
+            "av1_subpel_filters" => Ok(include_bytes!("../../stdlib/av1_subpel_filters.amber").as_slice()),
             "av1_tile" => Ok(include_bytes!("../../stdlib/av1_tile.amber").as_slice()),
             "av1_tile_group" => Ok(include_bytes!("../../stdlib/av1_tile_group.amber").as_slice()),
             "av1_tile_raster" => Ok(include_bytes!("../../stdlib/av1_tile_raster.amber").as_slice()),

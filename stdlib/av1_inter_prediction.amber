@@ -1,0 +1,263 @@
+module av1_inter_prediction layer stdlib;
+
+enum Block { At(Int, Int, Int, Int, Int, Int, Int, Int, Int, Bool) }
+enum Axis { Motion(Int, Int, Int, Int, Bool) }
+enum Sampling { Grid(Int, Int) }
+enum Blend { Single, Average(String), Distance(String, Int, Int, Int, Int) }
+enum Plane { Source(String, Int, Int) }
+enum Prepared { Horizontal(Plane, Int, Int, Int, Int, Int, Int) }
+enum Intermediate { Rows(String, Int, Int, Int, Int, Int) }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn clip(value: Int, maximum: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { 0 } else { if (value > maximum) { maximum } else { value } };
+}
+
+private fn coefficient(weights: String, tap: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (tap < 0 || tap >= text.length(weights)) { 0 }
+  else { 2 * ((text.byte(weights, tap) + 128) % 256 - 128) };
+}
+
+private fn read_sample(data: String, offset: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (offset < 0 || offset + 2 > text.length(data)) { 0 }
+  else { text.byte(data, offset) + 256 * text.byte(data, offset + 1) };
+}
+
+private fn reference(plane: Plane, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  return match (plane) {
+    Source(data, w, h) => read_sample(data, 2 * (product(clip(y, h - 1), w) + clip(x, w - 1))),
+  };
+}
+
+private fn filter_type(filter: Int, size: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (size > 4 || filter == 3) { filter }
+  else { if (filter == 1) { 5 } else { 4 } };
+}
+
+private fn horizontal_sum(plane: Plane, coefficients: String, y: Int, x: Int, tap: Int, left: Int) -> Int effects {}
+  decreases left + 1;
+  requires left >= 0;
+{
+  let weight = coefficient(coefficients, tap);
+  return if (left == 0) { 0 }
+  else { product(weight, reference(plane, x, y)) + horizontal_sum(plane, coefficients, y, x + 1, tap + 1, left - 1) };
+}
+
+private fn horizontal(plan: Prepared, index: Int) -> String effects {}
+  decreases 11;
+{
+  return match (plan) {
+    Horizontal(plane, width, x, y, step, filter, divisor) => if (width < 1 || divisor < 1) { "" }
+    else { horizontal_sample(plane, x + product(index % width, step), y + index / width, filter, divisor) },
+  };
+}
+
+private fn horizontal_sample(plane: Plane, x: Int, y: Int, filter: Int, divisor: Int) -> String effects {}
+  decreases 10;
+  requires divisor >= 1;
+{
+  let sum = horizontal_sum(plane, av1_subpel_filters.taps(filter, x / 64 % 16), y, x / 1024 - 3, 0, 8);
+  return byteorder.encode_u32_le(((sum + divisor / 2) / divisor) % 4294967296);
+}
+
+private fn prepare(plan: Prepared, first: Int, left: Int) -> String effects {}
+  decreases left + 11;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { horizontal(plan, first) }
+  else { prepare(plan, first, half) + prepare(plan, first + half, left - half) };
+}
+
+private fn vertical_sum(data: String, coefficients: String, pos: Int, stride: Int, tap: Int, left: Int) -> Int effects {}
+  decreases left + 1;
+  requires left >= 0;
+{
+  let weight = coefficient(coefficients, tap);
+  return if (left == 0 || pos < 0 || pos + 4 > text.length(data)) { 0 }
+  else { product(weight, byteorder.decode_i32_le_at(data, pos)) + vertical_sum(data, coefficients, pos + stride, stride, tap + 1, left - 1) };
+}
+
+private fn vertical(plan: Intermediate, index: Int) -> String effects {}
+  decreases 11;
+{
+  return match (plan) {
+    Rows(data, width, position, step, filter, divisor) => if (width < 1 || divisor < 1) { "" }
+    else { vertical_sample(data, width, index % width, position + product(index / width, step), filter, divisor) },
+  };
+}
+
+private fn vertical_sample(data: String, width: Int, x: Int, y: Int, filter: Int, divisor: Int) -> String effects {}
+  decreases 10;
+  requires divisor >= 1;
+{
+  let sum = vertical_sum(data, av1_subpel_filters.taps(filter, y / 64 % 16), 4 * (product(y / 1024, width) + x), 4 * width, 0, 8);
+  return byteorder.encode_u32_le(((sum + divisor / 2) / divisor) % 4294967296);
+}
+
+private fn convolve(plan: Intermediate, first: Int, left: Int) -> String effects {}
+  decreases left + 11;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { vertical(plan, first) }
+  else { convolve(plan, first, half) + convolve(plan, first + half, left - half) };
+}
+
+private fn block(plane: Plane, x: Int, y: Int, w: Int, h: Int, dx: Int, dy: Int, hx: Int, hy: Int,
+  depth: Int, compound: Bool) -> Option<String> effects {}
+  decreases 34060;
+{
+  let samples = product(w, h);
+  let intermediate_rows = (product(h - 1, dy) + 1023) / 1024 + 8;
+  let intermediate_samples = product(w, intermediate_rows);
+  let horizontal_divisor = if (depth == 12) { 32 } else { 8 };
+  let vertical_divisor = if (compound) { 128 } else { if (depth == 12) { 512 } else { 2048 } };
+  return if (w < 1 || w > 128 || h < 1 || h > 128 || samples < 1 || samples > 16384
+    || dx < 1 || dx > 2048 || dy < 1 || dy > 2048 || hx < 0 || hx > 3 || hy < 0 || hy > 3
+    || (depth != 8 && depth != 10 && depth != 12) || intermediate_samples < 1 || intermediate_samples > 33792) {
+    Option::<String>.None
+  } else { Option::<String>.Some(convolve(Intermediate.Rows(prepare(
+            Prepared.Horizontal(plane, w, x, y / 1024 - 3, dx, filter_type(hx, w), horizontal_divisor), 0, intermediate_samples),
+          w, y % 1024, dy, filter_type(hy, h), vertical_divisor), 0, samples)) };
+}
+
+// Reference samples are unsigned little-endian 16-bit values. Coordinates
+// and steps are in Q10 plane samples. The signed i32 output retains extra
+// fractional bits for compound prediction.
+fn predict(reference: String, width: Int, height: Int, prediction: Block) -> Option<String> effects {}
+  decreases 34061;
+{
+  let area = product(width, height);
+  return if (width < 1 || height < 1 || area < 1 || text.length(reference) != 2 * area) { Option::<String>.None }
+  else { match (prediction) {
+      At(x, y, w, h, dx, dy, hx, hy, depth, compound) =>
+      block(Plane.Source(reference, width, height), x, y, w, h, dx, dy, hx, hy, depth, compound),
+  } };
+}
+
+private fn round_signed(n: Int, divisor: Int) -> Int effects {}
+  decreases 0;
+  requires divisor > 0;
+{
+  return if (n < 0) { -((-n + divisor / 2) / divisor) }
+  else { (n + divisor / 2) / divisor };
+}
+
+// Sizes are luma dimensions. The origin is in samples of the current plane
+// and motion is a clamped vector component in units of 1/8 luma sample.
+fn scale(axis: Axis) -> Option<Sampling> effects {}
+  decreases 2;
+{
+  return match (axis) {
+    Motion(current, reference, origin, motion, subsampled) =>
+    if (current < 1 || reference < 1 || reference > 2 * current || current > 16 * reference) {
+      Option::<Sampling>.None
+    } else { scaled_axis(current, reference, origin, motion, subsampled) },
+  };
+}
+
+private fn scaled_axis(current: Int, reference: Int, origin: Int, motion: Int, subsampled: Bool) -> Option<Sampling> effects {}
+  decreases 1;
+  requires current >= 1;
+{
+  let ratio = (16384 * reference + current / 2) / current;
+  let center = 16 * origin + (if (subsampled) { motion } else { 2 * motion }) + 8;
+  let source = round_signed(product(center, ratio) - 131072, 256) + 32;
+  return Option::<Sampling>.Some(Sampling.Grid(source, round_signed(ratio, 16)));
+}
+
+private fn distance(hint: Int, ideal: Int, period: Int) -> Int effects {}
+  decreases 1;
+  requires period >= 2;
+{
+  let diff = (hint - ideal + period / 2) % period - period / 2;
+  return clip(if (diff < 0) { -diff } else { diff }, 31);
+}
+
+private fn distance_weight(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  // Both reference orders use the same breakpoints after sorting the distances.
+  let near = if (a < b) { a } else { b };
+  let far = if (a < b) { b } else { a };
+  let heavy = if (near == 0) { 13 }
+  else { if (3 * near > 2 * far) { 9 }
+    else { if (5 * near > 2 * far) { 11 }
+      else { if (7 * near > 2 * far) { 12 } else { 13 } } } };
+  return if (b > a) { heavy } else { 16 - heavy };
+}
+
+private fn finish_pixel(a: String, b: String, first: Int, fwd: Int, back: Int, divisor: Int, maximum: Int) -> String effects {}
+  decreases 2;
+  requires 0 <= first && first + 4 <= text.length(a) && divisor >= 1;
+{
+  let p0 = byteorder.decode_i32_le_at(a, first);
+  let p1 = if (first + 4 <= text.length(b)) { byteorder.decode_i32_le_at(b, first) } else { 0 };
+  let sample = clip((product(fwd, p0) + product(back, p1) + divisor / 2) / divisor, maximum);
+  return bytes.from_byte(sample % 256) + bytes.from_byte(sample / 256 % 256);
+}
+
+private fn finish_pixels(a: String, b: String, first: Int, left: Int, fwd: Int, back: Int, divisor: Int, maximum: Int) -> String effects {}
+  decreases left + 2;
+  requires 0 <= first && 1 <= left && first + 4 * left <= text.length(a) && divisor >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { finish_pixel(a, b, first, fwd, back, divisor, maximum) }
+  else { finish_pixels(a, b, first, half, fwd, back, divisor, maximum)
+    + finish_pixels(a, b, first + 4 * half, left - half, fwd, back, divisor, maximum) };
+}
+
+private fn blend_distance(first: String, second: String, count: Int, post: Int, maximum: Int,
+  bits: Int, current: Int, forward: Int, backward: Int) -> Option<String> effects {}
+  decreases count + 4;
+  requires 1 <= count && 4 * count <= text.length(first) && post >= 1 && 1 <= bits && bits <= 8;
+{
+  let period = if (bits == 8) { 256 } else { text.byte("\x02\x04\x08\x10\x20\x40\x80", bits - 1) };
+  return if (period < 2) { Option::<String>.None }
+  else { blend_weighted(first, second, count, post, maximum,
+      distance_weight(distance(forward, current, period), distance(backward, current, period))) };
+}
+
+private fn blend_weighted(first: String, second: String, count: Int, post: Int, maximum: Int, weight: Int) -> Option<String> effects {}
+  decreases count + 3;
+  requires 1 <= count && 4 * count <= text.length(first) && post >= 1;
+{
+  return Option::<String>.Some(finish_pixels(first, second, 0, count, weight, 16 - weight, 16 * post, maximum));
+}
+
+// Prediction buffers are signed little-endian i32s. Compound buffers carry
+// four extra fractional bits (two at 12 bits). Output uses unsigned LE16.
+fn pixels(first: String, depth: Int, blend: Blend) -> Option<String> effects {}
+  decreases 16389;
+{
+  let length = text.length(first);
+  let count = length / 4;
+  let maximum = if (depth == 8) { 255 } else { if (depth == 10) { 1023 } else { 4095 } };
+  let post = if (depth == 12) { 4 } else { 16 };
+  return if (count < 1 || count > 16384 || length % 4 != 0
+    || (depth != 8 && depth != 10 && depth != 12)) { Option::<String>.None }
+  else { match (blend) {
+      Single => Option::<String>.Some(finish_pixels(first, "", 0, count, 1, 0, 1, maximum)),
+      Average(second) => if (text.length(second) != length) { Option::<String>.None }
+      else { Option::<String>.Some(finish_pixels(first, second, 0, count, 1, 1, 2 * post, maximum)) },
+      Distance(second, bits, current, forward, backward) =>
+      if (text.length(second) != length || bits < 1 || bits > 8) { Option::<String>.None }
+      else { blend_distance(first, second, count, post, maximum, bits, current, forward, backward) },
+  } };
+}

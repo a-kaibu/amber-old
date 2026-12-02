@@ -1448,6 +1448,73 @@ def intra_prediction_tests(command):
     assert hashlib.sha256(b"".join(filtered)).hexdigest() == "8e4218ebbaa5b4f6bfead6cfd25e5c9209e8b5aab7049232019dbff3c2256b8d"
 
 
+def inter_prediction_tests(command):
+    # AV1 block-inter equations evaluated independently for all four filters,
+    # edge extension, scaled strides, small blocks and signed compound samples.
+    cases = (
+        (32, 32, 9, 9, 1024, 1024, 0, 0, 8, False,
+         "ebf818f59cf4dc2e0c9d564953bb5b3d4c466d83d19e4d757cb67ce64d1e61bd"),
+        (-700, 355, 7, 6, 1090, 1200, 0, 1, 8, False,
+         "fa564610c2020b7b8d1639d43b78687759f4d806fdb5e79cb8ab352e5c849ce5"),
+        (3102, 6027, 7, 8, 1662, 1055, 2, 1, 8, False,
+         "c3936a5482e2c7de0c9ce40866fa287621fb9820647dbeec57c5ec48c3b0bada"),
+        (-580, -70, 5, 7, 1024, 1024, 3, 3, 8, False,
+         "d03e423cd423b7cfecee288b2a571cb64d1030e29c814b20ec0b2a1e77f12f0c"),
+        (1728, 704, 4, 4, 532, 2048, 0, 1, 10, False,
+         "f3a0b1f923530c4ee6ed930a1b438b33d563c15bf5ef9a726998d47984ddbe40"),
+        (1453, 800, 4, 3, 2048, 64, 2, 3, 12, False,
+         "f928ed7e044e18facdf1dd55e94f50dc134f94c1cb2c05f329670509a8dbe2a4"),
+        (3968, -670, 4, 6, 1024, 1024, 1, 2, 12, True,
+         "66db88feb0a87cbd8b7a2a07e79f7d9c6b518ec5890b4db0c2312fc31cbdfec7"),
+        (576, 880, 7, 4, 1024, 1024, 3, 1, 10, True,
+         "43ee8b847a4e225a7a8e077b772afcfe79a1ab1f7a384e4294f6a51d34ca78a5"),
+        (-300, -765, 8, 7, 1039, 677, 2, 2, 12, True,
+         "54bb0481a39242ee8208d7dfdc6acc65085f1765e838b81974a7c9f5921bd578"),
+        (17800, 12000, 4, 4, 544, 1730, 0, 0, 8, True,
+         "17444c63a843c0b608bdfa3ad032b2f65dd49641f3223b7c58014abb44222e95"),
+        (3200, 4700, 12, 11, 1744, 1483, 1, 2, 10, True,
+         "dcab9b2a20accdd1f296a0f4552fafc95e047ad83fcfc50300896251d2b68e9a"),
+        (16384, 12288, 2, 2, 2048, 2048, 3, 3, 12, True,
+         "a07bf1348ce2ac4a0c2c2c9f029438fe798f1949f66dd31eeeef959afc2a0033"),
+    )
+    for index, case in enumerate(cases):
+        x, y, w, h, dx, dy, hx, hy, depth, compound, expected = case
+        seed = hashlib.shake_128(b"av1 reference plane" + bytes((index,))).digest(2 * 17 * 13)
+        content = struct.pack("<221H", *(v & ((1 << depth) - 1) for v, in struct.iter_unpack("<H", seed)))
+        result = request(command, "inter_prediction", content, 17, 13, *case[:-1])
+        assert result["tag"] == "Some", result
+        samples = binary(result["values"][0])
+        assert len(samples) == 4 * w * h
+        assert hashlib.sha256(samples).hexdigest() == expected, (index, case)
+    assert request(command, "inter_prediction", b"", 0, 13, *cases[0][:-1]) == "None"
+    assert request(command, "inter_prediction", content, 17, 13, 0, 0, 129, 1, 1024, 1024, 0, 0, 12, False) == "None"
+
+    for args, expected in (
+        ((16, 16, 0, -1, False), [-96, 1024]),
+        ((17, 27, 9, -21, True), [12836, 1626]),
+        ((257, 17, 127, 166, False), [9564, 68]),
+        ((64, 129, 0, 0, False), None),
+    ):
+        wire = json.dumps({"function": "media.inter_scale", "args": args}).encode()
+        result = json.loads(invoke(command, request=wire))
+        assert result == ("None" if expected is None else variant("Some", variant("Grid", *expected)))
+
+    first = struct.pack("<6i", 100, -328, 2200, 5700, 9800, 26000)
+    second = {"bytes": struct.pack("<6i", 1500, -35, 30, -5000, 9899, 1000).hex()}
+    for depth, blend, expected in (
+        (8, "Single", (100, 0, 255, 255, 255, 255)),
+        (10, variant("Average", second), (50, 0, 70, 22, 616, 844)),
+        (12, variant("Distance", second, 8, 254, 1, 36), (91, 0, 448, 923, 2455, 4095)),
+        (8, variant("Distance", second, 8, 0, 0, 0), (77, 0, 27, 0, 255, 255)),
+        (10, variant("Distance", second, 3, 7, 2, 5), (66, 0, 44, 0, 617, 551)),
+    ):
+        result = request(command, "inter_pixels", first, depth, blend)
+        assert result["tag"] == "Some", result
+        assert struct.unpack("<6H", binary(result["values"][0])) == expected
+    assert request(command, "inter_pixels", first, 10, variant("Average", "")) == "None"
+    assert request(command, "inter_pixels", first, 9, "Single") == "None"
+
+
 def cfl_tests(command):
     # A 4:2:0 block with luma cropped on its right and bottom edges.
     lw, lh = 7, 6
@@ -2068,7 +2135,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_prediction","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -2290,6 +2357,19 @@ fn filtered_pixels(data: String, mode: Int, w: Int, h: Int, depth: Int, above: S
   return av1_intra_predict.filtered(mode, w, h, depth, above, left, corner);
 }
 
+fn inter_prediction(data: String, width: Int, height: Int, x: Int, y: Int, w: Int, h: Int,
+  dx: Int, dy: Int, hf: Int, vf: Int, depth: Int, compound: Bool) -> Option<String> effects {} {
+  return av1_inter_prediction.predict(data, width, height, av1_inter_prediction.Block.At(x, y, w, h, dx, dy, hf, vf, depth, compound));
+}
+
+fn inter_scale(current: Int, reference: Int, origin: Int, motion: Int, subsampled: Bool) -> Option<av1_inter_prediction.Sampling> effects {} {
+  return av1_inter_prediction.scale(av1_inter_prediction.Axis.Motion(current, reference, origin, motion, subsampled));
+}
+
+fn inter_pixels(data: String, depth: Int, blend: av1_inter_prediction.Blend) -> Option<String> effects {} {
+  return av1_inter_prediction.pixels(data, depth, blend);
+}
+
 fn cfl_pixels(data: String, chroma: String, lw: Int, lh: Int, w: Int, h: Int, sx: Bool, sy: Bool, alpha: Int, depth: Int) -> av1_cfl.Block effects {} {
   return av1_cfl.predict(data, chroma, lw, lh, w, h, sx, sy, alpha, depth);
 }
@@ -2371,6 +2451,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         restored_image_tests(command)
         intra_prediction_tests(command)
         cfl_tests(command)
+        inter_prediction_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)
