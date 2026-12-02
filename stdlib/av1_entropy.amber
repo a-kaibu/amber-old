@@ -1,0 +1,163 @@
+module av1_entropy layer stdlib;
+
+enum Decoder { State(String, Int, Int, Int), Invalid }
+enum Symbol { Read(Int, Decoder, String), Invalid }
+enum Literal { Read(Int, Decoder), Invalid }
+enum Interval { Chosen(Int, Int, Int), Invalid }
+
+private fn normalize(data: String, range: Int, code: Int, position: Int, remaining: Int) -> Decoder effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  let bit = av1_bits.bit(data, position);
+  return if (range >= 32768) { Decoder.State(data, range, code, position) }
+  else { if (range < 1 || remaining == 0 || position >= 8 * text.length(data) + 14) { Decoder.Invalid }
+    else { normalize(data, 2 * range, 2 * code + (if (bit == 1) { 0 } else { 1 }), position + 1, remaining - 1) } };
+}
+
+fn open(data: String) -> Decoder effects {}
+  decreases 17;
+{
+  return if (text.length(data) == 0) { Decoder.Invalid }
+  else { normalize(data, 1, 0, 0, 15) };
+}
+
+private fn scale(range: Int, probability: Int) -> Int effects {}
+  decreases 0;
+{
+  return (range / 256) * (probability / 64) / 2;
+}
+
+private fn select_interval(cdf: String, range: Int, code: Int, index: Int, count: Int, upper: Int) -> Interval effects {}
+  decreases 2 * (count - index) + 1;
+  requires 0 <= index && index <= count && 2 * count + 2 == text.length(cdf);
+{
+  return if (index == count) { Interval.Invalid }
+  else { choose(cdf, range, code, index, count, upper,
+      scale(range, 32768 - byteorder.decode_u16_be_at(cdf, 2 * index)) + 4 * (count - index - 1)) };
+}
+
+private fn choose(cdf: String, range: Int, code: Int, index: Int, count: Int, upper: Int, lower: Int) -> Interval effects {}
+  decreases 2 * (count - index);
+  requires 0 <= index && index < count && 2 * count + 2 == text.length(cdf);
+{
+  return if (lower < 0 || lower >= upper) { Interval.Invalid }
+  else { if (code >= lower) { Interval.Chosen(index, upper - lower, code - lower) }
+    else { select_interval(cdf, range, code, index + 1, count, lower) } };
+}
+
+private fn ascending(cdf: String, index: Int, end: Int, previous: Int) -> Bool effects {}
+  decreases end - index + 1;
+  requires 0 <= index && index <= end && 2 * end + 2 == text.length(cdf);
+{
+  let current = byteorder.decode_u16_be_at(cdf, 2 * index);
+  return if (index == end) { previous == 32768 && current <= 32 }
+  else { current >= previous && current <= 32768 && ascending(cdf, index + 1, end, current) };
+}
+
+private fn probability_word(value: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(value / 256 % 256) + bytes.from_byte(value % 256);
+}
+
+private fn adjusted(cdf: String, index: Int, count: Int, symbol: Int, divisor: Int, packed: String, observations: Int) -> String effects {}
+  decreases count - index + 1;
+  requires 0 <= index && index < count && 2 * count + 2 == text.length(cdf) && divisor > 0;
+{
+  let probability = byteorder.decode_u16_be_at(cdf, 2 * index);
+  let next = if (index < symbol) { probability - probability / divisor }
+  else { probability + (32768 - probability) / divisor };
+  return if (index == count - 1) { packed + "\x80\x00" + probability_word(observations) }
+  else { adjusted(cdf, index + 1, count, symbol, divisor, packed + probability_word(next), observations) };
+}
+
+private fn adapt(cdf: String, count: Int, symbol: Int) -> String effects {}
+  decreases 19;
+  requires 2 <= count && count <= 16 && 2 * count + 2 == text.length(cdf);
+{
+  let observations = byteorder.decode_u16_be_at(cdf, 2 * count);
+  let rate = (if (count == 2 || count == 3) { 4 } else { 5 })
+  + (if (observations > 15) { 1 } else { 0 }) + (if (observations > 31) { 1 } else { 0 });
+  return update_table(cdf, count, symbol, byteorder.decode_u16_be_at("\x00\x10\x00\x20\x00\x40\x00\x80", 2 * (rate - 4)),
+    if (observations < 32) { observations + 1 } else { observations });
+}
+
+private fn update_table(cdf: String, count: Int, symbol: Int, divisor: Int, observations: Int) -> String effects {}
+  decreases 18;
+  requires 2 <= count && count <= 16 && 2 * count + 2 == text.length(cdf);
+{
+  return if (divisor < 1) { cdf }
+  else { adjusted(cdf, 0, count, symbol, divisor, "", observations) };
+}
+
+private fn observed(decoder: Decoder, symbol: Int, cdf: String, count: Int, update: Bool) -> Symbol effects {}
+  decreases 20;
+  requires 2 <= count && count <= 16 && 2 * count + 2 == text.length(cdf);
+{
+  return match (decoder) {
+    Invalid => Symbol.Invalid,
+    State(data, range, code, position) => Symbol.Read(symbol, decoder, if (update) { adapt(cdf, count, symbol) } else { cdf }),
+  };
+}
+
+private fn decode(data: String, range: Int, code: Int, position: Int, cdf: String, count: Int, update: Bool) -> Symbol effects {}
+  decreases 37;
+  requires 2 <= count && count <= 16 && 2 * count + 2 == text.length(cdf);
+{
+  return match (select_interval(cdf, range, code, 0, count, range)) {
+    Invalid => Symbol.Invalid,
+    Chosen(symbol, span, value) => observed(normalize(data, span, value, position, 15), symbol, cdf, count, update),
+  };
+}
+
+fn symbol(decoder: Decoder, cdf: String, update: Bool) -> Symbol effects {}
+  decreases 38;
+{
+  let count = text.length(cdf) / 2 - 1;
+  return match (decoder) {
+    Invalid => Symbol.Invalid,
+    State(data, range, code, position) => if (count < 2 || count > 16 || 2 * count + 2 != text.length(cdf)
+      || !valid(data, range, code, position)) { Symbol.Invalid }
+    else { if (!ascending(cdf, 0, count, 0)) { Symbol.Invalid } else { decode(data, range, code, position, cdf, count, update) } },
+  };
+}
+
+private fn valid(data: String, range: Int, code: Int, position: Int) -> Bool effects {}
+  decreases 0;
+{
+  return position >= 15 && position <= 8 * text.length(data) + 14
+  && range >= 32768 && range <= 65535 && 0 <= code && code < range;
+}
+
+private fn collect(decoder: Decoder, remaining: Int, prefix: Int) -> Literal effects {}
+  decreases remaining + 39;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { Literal.Read(prefix, decoder) }
+  else { match (decoder) {
+      Invalid => Literal.Invalid,
+      State(data, range, code, position) => match (decode(data, range, code, position, "\x40\x00\x80\x00\x00\x00", 2, false)) {
+        Invalid => Literal.Invalid,
+        Read(bit, next, cdf) => collect(next, remaining - 1, 2 * prefix + bit),
+      },
+  } };
+}
+
+fn literal(decoder: Decoder, width: Int) -> Literal effects {}
+  decreases 72;
+{
+  return match (decoder) {
+    Invalid => Literal.Invalid,
+    State(data, range, code, position) => if (width < 0 || width > 32 || !valid(data, range, code, position)) { Literal.Invalid }
+    else { collect(decoder, width, 0) },
+  };
+}
+
+fn finish(decoder: Decoder) -> Bool effects {}
+{
+  return match (decoder) {
+    Invalid => false,
+    State(data, range, code, position) => valid(data, range, code, position) && av1_bits.trailing(data, position - 15),
+  };
+}

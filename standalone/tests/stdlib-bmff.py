@@ -457,6 +457,114 @@ def av1_tests(command):
     ]
 
 
+def entropy_bits(content):
+    return "".join(f"{byte:08b}" for byte in content)
+
+
+def reference_symbol(source, state, cdf, update):
+    # Section 8.2.6 uses a bulk XOR refill. The Amber implementation
+    # renormalizes one complemented bit at a time.
+    span, value, position = state
+    n = len(cdf) - 1
+    high = span
+    for symbol in range(n):
+        low = ((span >> 8) * ((32768 - cdf[symbol]) >> 6) >> 1) + 4 * (n - symbol - 1)
+        if value >= low:
+            break
+        high = low
+    span = high - low
+    extra = 16 - span.bit_length()
+    available = source[position:position + extra].ljust(extra, "0")
+    added = int(available or "0", 2)
+    state = span << extra, added ^ (((value - low + 1) << extra) - 1), position + extra
+    if update:
+        rate = 3 + (cdf[n] > 15) + (cdf[n] > 31) + min(n.bit_length() - 1, 2)
+        cdf = [p - (p >> rate) if i < symbol else p + ((32768 - p) >> rate)
+               for i, p in enumerate(cdf[:n - 1])] + [32768, min(cdf[n] + 1, 32)]
+    return symbol, state, cdf
+
+
+def state_values(result, content):
+    assert result["tag"] == "State", result
+    data, *state = result["values"]
+    assert binary(data) == content
+    return tuple(state)
+
+
+def entropy_tests(command):
+    assert request(command, "entropy_open", b"") == "Invalid"
+    for data, valid in ((b"\x80", True), (b"\x81", False), (b"\0", False), (b"\x80\0", True)):
+        state = request(command, "entropy_open", data)
+        assert state_values(state, data) == (32768, 32767 ^ int(entropy_bits(data)[:15].ljust(15, "0"), 2), 15)
+        assert request(command, "entropy_finish", b"", state) is valid
+    for data, valid in ((b"\x08", True), (b"\x09", False)):
+        state = request(command, "entropy_open", data)
+        value, state = request(command, "entropy_literal", b"", state, 4)["values"]
+        assert value == 0 and state_values(state, data)[2] == 19
+        assert request(command, "entropy_finish", b"", state) is valid
+    invalid_state = variant("State", "\0", 32767, 0, 15)
+    assert request(command, "entropy_literal", b"", invalid_state, 0) == "Invalid"
+    state = request(command, "entropy_open", b"\xff")
+    assert request(command, "entropy_literal", b"", state, 32) == "Invalid"
+    assert request(command, "entropy_literal", b"", state, -1) == "Invalid"
+    for cdf in (b"\0" * 5, uint(20000, 19000, 32768, 0, size=2), uint(20000, 30000, 0, size=2),
+                uint(19000, 32768, 33, size=2)):
+        assert request(command, "entropy_symbol", b"", state, {"bytes": cdf.hex()}, True) == "Invalid"
+
+    content = hashlib.shake_128(b"AV1 arithmetic decoder").digest(64)
+    source = entropy_bits(content)
+    initial = (32768, 32767 ^ int(source[:15], 2), 15)
+    reference = initial
+    decoder = request(command, "entropy_open", content)
+    assert state_values(decoder, content) == initial
+    for count, observations, repetitions in ((2, 14, 4), (3, 30, 5), (4, 0, 7), (16, 31, 5)):
+        cdf = [32768 * i // count for i in range(1, count + 1)] + [observations]
+        for i in range(repetitions):
+            update = i != 0
+            encoded = uint(*cdf, size=2)
+            expected, reference, cdf = reference_symbol(source, reference, cdf, update)
+            result = request(command, "entropy_symbol", b"", decoder, {"bytes": encoded.hex()}, update)
+            symbol, decoder, packed = result["values"]
+            assert result["tag"] == "Read" and symbol == expected
+            assert state_values(decoder, content) == reference
+            assert binary(packed) == uint(*cdf, size=2)
+
+    expected = 0
+    for _ in range(24):
+        bit, reference, _ = reference_symbol(source, reference, [16384, 32768, 0], False)
+        expected = 2 * expected + bit
+    value, decoder = request(command, "entropy_literal", b"", decoder, 24)["values"]
+    assert value == expected and state_values(decoder, content) == reference
+
+    # Read the first partition symbol of each real 64x64-root tile.
+    raw = (fixtures / "tiled.avif").read_bytes()[289:]
+    defaults = request(command, "partition_defaults", b"")
+    partition = [20137, 21547, 23078, 29566, 29837, 30261, 30524, 30892, 31724, 32768, 0]
+    model = binary(defaults)
+    assert len(model) == 376 and model[216:238] == uint(*partition, size=2)
+    for first, length in ((26, 583), (611, 437), (1050, 60), (1110, 568)):
+        tile = raw[first:first + length]
+        data = entropy_bits(tile)
+        initial = (32768, 32767 ^ int(data[:15], 2), 15)
+        decoder = request(command, "entropy_open", tile)
+        expected, state, adapted = reference_symbol(data, initial, partition, True)
+        result = request(command, "partition", b"", decoder, defaults, 64, 0, True, True, True)
+        symbol, next_decoder, packed = result["values"]
+        assert result["tag"] == "Partition" and symbol == expected
+        assert state_values(next_decoder, tile) == state
+        assert binary(packed) == model[:216] + uint(*adapted, size=2) + model[238:]
+
+        for right, indices in ((True, (2, 3, 5, 6, 7, 9)), (False, (1, 3, 4, 5, 6, 8))):
+            split = sum(partition[i] - partition[i - 1] for i in indices)
+            bit, state, _ = reference_symbol(data, initial, [32768 - split, 32768, 0], False)
+            choice = request(command, "partition", b"", decoder, defaults, 64, 0, right, not right, True)
+            assert choice["values"][0] == (3 if bit else 1 if right else 2)
+            assert state_values(choice["values"][1], tile) == state
+            assert binary(choice["values"][2]) == model
+        assert request(command, "partition", b"", decoder, defaults, 64, 0, False, False, True) == variant(
+            "Partition", 3, decoder, defaults)
+
+
 def jxl_container(*contents, minor=0, brand=b"jxl "):
     return box(b"JXL ", b"\x0d\x0a\x87\x0a") + box(b"ftyp", brand + uint(minor) + brand) + b"".join(contents)
 
@@ -663,7 +771,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif","av1_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif","av1_picture","av1_partition","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -732,6 +840,30 @@ fn tile(input: String, picture: av1_picture.Picture, ordinal: Int, limit: Int) -
   return av1_picture.tile(input, picture, ordinal, limit);
 }
 
+fn entropy_open(data: String) -> av1_entropy.Decoder effects {} {
+  return av1_entropy.open(data);
+}
+
+fn entropy_symbol(data: String, decoder: av1_entropy.Decoder, cdf: String, update: Bool) -> av1_entropy.Symbol effects {} {
+  return av1_entropy.symbol(decoder, cdf, update);
+}
+
+fn entropy_literal(data: String, decoder: av1_entropy.Decoder, width: Int) -> av1_entropy.Literal effects {} {
+  return av1_entropy.literal(decoder, width);
+}
+
+fn entropy_finish(data: String, decoder: av1_entropy.Decoder) -> Bool effects {} {
+  return av1_entropy.finish(decoder);
+}
+
+fn partition_defaults(data: String) -> String effects {} {
+  return av1_partition.defaults();
+}
+
+fn partition(data: String, decoder: av1_entropy.Decoder, model: String, width: Int, context: Int, right: Bool, bottom: Bool, update: Bool) -> av1_partition.Choice effects {} {
+  return av1_partition.read(decoder, model, width, context, right, bottom, update);
+}
+
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
   requires limit >= 0;
 {
@@ -762,6 +894,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         quantization_tests(command)
         filter_tests(command)
         tile_group_tests(command)
+        entropy_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

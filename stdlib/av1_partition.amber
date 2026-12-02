@@ -1,0 +1,99 @@
+module av1_partition layer stdlib;
+
+enum Choice { Partition(Int, av1_entropy.Decoder, String), Invalid }
+enum Row { Slot(Int, Int), Invalid }
+
+// Default partition CDFs from AV1 section 9.4, in block-width order.
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x4a\xbc\x63\xa6\x76\xb8\x80\x00\x00\x00"
+  + "\x36\x68\x4d\x8f\x6f\x7c\x80\x00\x00\x00"
+  + "\x30\xea\x5c\x7f\x6f\xd5\x80\x00\x00\x00"
+  + "\x26\xa8\x49\x5f\x64\xfd\x80\x00\x00\x00"
+  + "\x3c\xed\x51\xc1\x5f\xfb\x68\x52\x6c\x10\x70\x95\x73\xa1\x77\x6b\x7c\x9e\x80\x00\x00\x00"
+  + "\x1e\xf5\x2b\x23\x41\x91\x57\xc6\x5d\xa3\x61\xd3\x68\x1b\x70\x1d\x74\x8a\x80\x00\x00\x00"
+  + "\x15\x26\x33\xd5\x3b\x07\x50\x08\x57\x58\x5f\xb4\x63\xc1\x66\xe0\x7d\x75\x80\x00\x00\x00"
+  + "\x0a\x66\x18\xda\x21\xa6\x51\x7c\x5a\x0d\x60\xca\x67\x44\x6c\xb5\x79\xc3\x80\x00\x00\x00"
+  + "\x48\x1e\x51\xb8\x5a\x54\x6b\xff\x6e\x43\x71\x79\x73\x4f\x75\xe2\x7b\x38\x80\x00\x00\x00"
+  + "\x1e\x09\x23\x64\x2f\x18\x61\xa0\x64\x3c\x66\x46\x69\x47\x6d\x89\x71\x7c\x80\x00\x00\x00"
+  + "\x17\x7f\x23\x31\x27\x4e\x5f\xe0\x63\x41\x67\xb1\x69\xbf\x6b\x86\x7d\x2f\x80\x00\x00\x00"
+  + "\x05\x72\x08\xa0\x0a\xec\x6f\xc6\x71\x85\x73\x1a\x74\x90\x75\xe9\x7c\x9b\x80\x00\x00\x00"
+  + "\x4e\xa9\x54\x2b\x5a\x26\x73\x7e\x74\x8d\x76\x35\x77\x3c\x78\xac\x7b\xec\x80\x00\x00\x00"
+  + "\x1a\x4c\x1d\x42\x25\x19\x6d\x28\x6e\x5a\x6f\x63\x71\x29\x73\xbe\x75\x98\x80\x00\x00\x00"
+  + "\x17\x39\x1d\xef\x20\x9c\x70\x0b\x71\xbd\x74\x35\x75\x70\x76\x5a\x7d\xee\x80\x00\x00\x00"
+  + "\x03\x66\x04\xbc\x05\xcf\x79\xde\x7a\xa2\x7b\x56\x7b\xff\x7c\x89\x7e\x4c\x80\x00\x00\x00"
+  + "\x6c\xfb\x6e\x3b\x6f\x71\x7e\xe4\x7f\x1b\x7f\x6b\x7f\x7f\x80\x00\x00\x00"
+  + "\x19\xcf\x1b\x4e\x20\x4c\x7d\x3c\x7d\xdb\x7e\x52\x7e\x73\x80\x00\x00\x00"
+  + "\x15\x35\x1a\x14\x1b\xd2\x7d\x1b\x7d\xe3\x7f\x13\x7f\x46\x80\x00\x00\x00"
+  + "\x02\xc7\x03\xc6\x04\x94\x7e\xc0\x7f\x1a\x7f\x69\x7f\x98\x80\x00\x00\x00";
+}
+
+private fn row(width: Int, context: Int) -> Row effects {}
+  decreases 0;
+{
+  return if (width == 8) { Row.Slot(10 * context, 10) }
+  else { if (width == 16) { Row.Slot(40 + 22 * context, 22) }
+    else { if (width == 32) { Row.Slot(128 + 22 * context, 22) }
+      else { if (width == 64) { Row.Slot(216 + 22 * context, 22) }
+        else { if (width == 128) { Row.Slot(304 + 18 * context, 18) } else { Row.Invalid } } } } };
+}
+
+private fn mass(cdf: String, symbol: Int) -> Int effects {}
+  decreases 1;
+  requires 1 <= symbol && 2 * symbol + 2 <= text.length(cdf);
+{
+  return byteorder.decode_u16_be_at(cdf, 2 * symbol) - byteorder.decode_u16_be_at(cdf, 2 * symbol - 2);
+}
+
+private fn split_mass(cdf: String, right: Bool) -> Int effects {}
+  decreases 2;
+  requires text.length(cdf) == 18 || text.length(cdf) == 22;
+{
+  return if (right) { mass(cdf, 2) + mass(cdf, 3) + mass(cdf, 5) + mass(cdf, 6) + mass(cdf, 7)
+    + (if (text.length(cdf) == 22) { mass(cdf, 9) } else { 0 }) }
+  else { mass(cdf, 1) + mass(cdf, 3) + mass(cdf, 4) + mass(cdf, 5) + mass(cdf, 6)
+    + (if (text.length(cdf) == 22) { mass(cdf, 8) } else { 0 }) };
+}
+
+private fn clipped(decoder: av1_entropy.Decoder, model: String, cutoff: Int, right: Bool) -> Choice effects {}
+  decreases 39;
+{
+  return if (cutoff < 0 || cutoff > 32768) { Choice.Invalid }
+  else { match (av1_entropy.symbol(decoder, bytes.from_byte(cutoff / 256 % 256) + bytes.from_byte(cutoff % 256)
+        + "\x80\x00\x00\x00", false)) {
+      Invalid => Choice.Invalid,
+      Read(symbol, next, cdf) => Choice.Partition(if (symbol == 1) { 3 } else { if (right) { 1 } else { 2 } }, next, model),
+  } };
+}
+
+private fn decode(decoder: av1_entropy.Decoder, model: String, first: Int, end: Int, right: Bool, bottom: Bool, update: Bool) -> Choice effects {}
+  decreases 40;
+  requires 0 <= first && first <= end && end <= text.length(model);
+{
+  let cdf = text.slice(model, first, end);
+  return if (right && bottom) {
+    match (av1_entropy.symbol(decoder, cdf, update)) {
+      Invalid => Choice.Invalid,
+      Read(symbol, next, updated) => Choice.Partition(symbol, next,
+        if (update) { text.slice(model, 0, first) + updated + text.slice(model, end, text.length(model)) } else { model }),
+    }
+  } else { if (end - first != 18 && end - first != 22) { Choice.Invalid }
+    else { clipped(decoder, model, 32768 - split_mass(cdf, right), right) } };
+}
+
+fn read(decoder: av1_entropy.Decoder, model: String, width: Int, context: Int, right: Bool, bottom: Bool, update: Bool) -> Choice effects {}
+  decreases 41;
+{
+  return match (decoder) {
+    Invalid => Choice.Invalid,
+    State(data, range, code, position) => if (context < 0 || context > 3 || text.length(model) != 376) { Choice.Invalid }
+    else { if (width == 4) { Choice.Partition(0, decoder, model) }
+      else { match (row(width, context)) {
+          Invalid => Choice.Invalid,
+          Slot(first, size) => if (first < 0 || size < 1 || first + size > text.length(model)) { Choice.Invalid }
+          else { if (!right && !bottom) { Choice.Partition(3, decoder, model) }
+            else { decode(decoder, model, first, first + size, right, bottom, update) } },
+    } } },
+  };
+}

@@ -510,6 +510,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `av1_picture` を指定すると、`av1_picture.open(bytes)` が最初の表示キーフレームの圧縮タイルの境界を検査し、`Picture.Key(header, count, directory)` を返します。フレーム OBU に内包するグループと、フレームヘッダー OBU に続く複数のタイルグループに対応します。範囲が連続し、全タイルがそろうことを確認します。`av1_picture.tile(bytes, picture, ordinal, byte_limit)` に同じ入力と 0 始まりの番号を渡すと、指定タイルの圧縮データを取得できます。上限は取得するタイルのバイト数に適用されます。`directory` は各タイルの開始・終了オフセットをそれぞれリトルエンディアン 8 バイトで保持します。 [AV1 タイルグループ OBU](https://aomediacodec.github.io/av1-spec/#tile-group-obu-semantics)
 
+`av1_entropy.open(tile_bytes)` はタイルの算術復号を初期化します。`symbol(decoder, cdf, update)` は復号したシンボル、次の復号状態、次の CDF を返します。CDF は累積値と観測回数を並べたビッグエンディアン 16 ビットの列で、最後の累積値は32768です。`literal(decoder, width)` は等確率のビットを復号し、`finish(decoder)` は末尾マーカーとパディングを検査します。 [AV1 算術復号](https://aomediacodec.github.io/av1-spec/#parsing-process-for-symbol-decoder)
+
+`stdlib` に `av1_partition` を指定すると、`defaults()` がタイル開始時のブロック分割 CDF を返します。`read(decoder, model, width, context, right, bottom, update)` は、4〜128画素の正方形ブロックで分割種別と次の状態を返します。`right` と `bottom` はブロックの右半分と下半分がタイル内に始まるかを表します。コンテキストの導出と分割木の走査は呼び出し側が行います。 [AV1 ブロック分割](https://aomediacodec.github.io/av1-spec/#decode-partition-syntax)
+
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 
 `stdlib` に `webm` を指定すると、`webm.video_track(data, ordinal)` は VP8・VP9・AV1 の映像トラックについて `Track.Video(number, codec, width, height, timestamp_scale, default_duration, codec_delay, codec_private)` を返します。映像トラックの番号 `ordinal` は 0 から始まり、`number` はコンテナ内のトラック番号です。`timestamp_scale` はタイムスタンプ単位あたりのナノ秒で、`default_duration` と `codec_delay` もナノ秒です。
