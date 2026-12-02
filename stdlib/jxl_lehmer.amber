@@ -1,0 +1,202 @@
+module jxl_lehmer layer stdlib;
+
+// A sector holds sixteen blocks of 256 positions. Two count tables skip
+// complete sectors and blocks before selecting a live slot from its byte.
+enum Tree { Slots(String, String, String) }
+enum Choice { Found(Int, Int), Invalid }
+enum Selection { Taken(Int, Tree), Invalid }
+enum Order { Values(String, Tree), Invalid }
+
+private fn pair(n: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(n % 256) + bytes.from_byte((n / 256) % 256);
+}
+
+private fn count_at(data: String, index: Int) -> Int effects {}
+  decreases 0;
+{
+  let at_byte = 2 * index;
+  return if (at_byte < 0 || at_byte + 2 > text.length(data)) { 0 }
+  else { text.byte(data, at_byte) + 256 * text.byte(data, at_byte + 1) };
+}
+
+private fn replace(data: String, start: Int, count: Int, replacement: String) -> String effects {}
+  decreases 0;
+{
+  return if (start < 0 || count < 0 || start + count > text.length(data)) { data }
+  else { text.slice(data, 0, start) + replacement + text.slice(data, start + count, text.length(data)) };
+}
+
+private fn reduce(data: String, n: Int) -> String effects {}
+  decreases 1;
+{
+  return replace(data, 2 * n, 2, pair(count_at(data, n) - 1));
+}
+
+private fn counts(first: Int, left: Int, total: Int, unit: Int) -> String effects {}
+  decreases left;
+  requires left >= 0;
+{
+  let half = left / 2;
+  return if (left == 0) { "" }
+  else { if (left == 1) { pair(jxl_samples.clip(total - jxl_samples.mult(first, unit), 0, unit)) }
+    else { counts(first, half, total, unit) + counts(first + half, left - half, total, unit) } };
+}
+
+private fn masks(first: Int, left: Int, total: Int) -> String effects {}
+  decreases left + 33;
+  requires left >= 0;
+{
+  let half = left / 2;
+  return if (left == 0) { "" }
+  else { if (left == 1) { bytes.from_byte((jxl_hybrid.power(jxl_samples.clip(total - 8 * first, 0, 8)) - 1) % 256) }
+    else { masks(first, half, total) + masks(first + half, left - half, total) } };
+}
+
+private fn start(total: Int) -> Tree effects {}
+  decreases 8230;
+  requires total >= 1 && total <= 65536;
+{
+  return Tree.Slots(counts(0, 16, total, 4096), counts(0, 256, total, 256), masks(0, (total + 7) / 8, total));
+}
+
+private fn choose(counts: String, first: Int, left: Int, rank: Int) -> Choice effects {}
+  decreases left + 1;
+  requires left >= 0;
+{
+  let quantity = count_at(counts, first);
+  return if (left == 0 || rank < 0) { Choice.Invalid }
+  else { if (rank < quantity) { Choice.Found(first, rank) }
+    else { choose(counts, first + 1, left - 1, rank - quantity) } };
+}
+
+private fn popcount(mask: Int) -> Int effects {}
+  decreases 0;
+{
+  let table = "\x00\x01\x01\x02\x01\x02\x02\x03\x01\x02\x02\x03\x02\x03\x03\x04\x01\x02\x02\x03\x02\x03\x03\x04\x02\x03\x03\x04\x03\x04\x04\x05"
+  + "\x01\x02\x02\x03\x02\x03\x03\x04\x02\x03\x03\x04\x03\x04\x04\x05\x02\x03\x03\x04\x03\x04\x04\x05\x03\x04\x04\x05\x04\x05\x05\x06"
+  + "\x01\x02\x02\x03\x02\x03\x03\x04\x02\x03\x03\x04\x03\x04\x04\x05\x02\x03\x03\x04\x03\x04\x04\x05\x03\x04\x04\x05\x04\x05\x05\x06"
+  + "\x02\x03\x03\x04\x03\x04\x04\x05\x03\x04\x04\x05\x04\x05\x05\x06\x03\x04\x04\x05\x04\x05\x05\x06\x04\x05\x05\x06\x05\x06\x06\x07"
+  + "\x01\x02\x02\x03\x02\x03\x03\x04\x02\x03\x03\x04\x03\x04\x04\x05\x02\x03\x03\x04\x03\x04\x04\x05\x03\x04\x04\x05\x04\x05\x05\x06"
+  + "\x02\x03\x03\x04\x03\x04\x04\x05\x03\x04\x04\x05\x04\x05\x05\x06\x03\x04\x04\x05\x04\x05\x05\x06\x04\x05\x05\x06\x05\x06\x06\x07"
+  + "\x02\x03\x03\x04\x03\x04\x04\x05\x03\x04\x04\x05\x04\x05\x05\x06\x03\x04\x04\x05\x04\x05\x05\x06\x04\x05\x05\x06\x05\x06\x06\x07"
+  + "\x03\x04\x04\x05\x04\x05\x05\x06\x04\x05\x05\x06\x05\x06\x06\x07\x04\x05\x05\x06\x05\x06\x06\x07\x05\x06\x06\x07\x06\x07\x07\x08";
+  return text.byte(table, mask % 256);
+}
+
+private fn byte_choices(bits: String, cursor: Int, left: Int, rank: Int) -> Choice effects {}
+  decreases 2 * left + 1;
+  requires left >= 0;
+{
+  return if (left == 0 || rank < 0 || cursor < 0 || cursor >= text.length(bits)) { Choice.Invalid }
+  else { select_byte(bits, cursor, left, rank, popcount(text.byte(bits, cursor))) };
+}
+
+private fn select_byte(bits: String, cursor: Int, left: Int, rank: Int, quantity: Int) -> Choice effects {}
+  decreases 2 * left;
+  requires left >= 1;
+{
+  return if (rank < quantity) { Choice.Found(cursor, rank) }
+  else { byte_choices(bits, cursor + 1, left - 1, rank - quantity) };
+}
+
+private fn bit_choice(mask: Int, slot: Int, left: Int, rank: Int, value: Int) -> Choice effects {}
+  decreases left;
+  requires left >= 0;
+{
+  return if (left == 0 || rank < 0) { Choice.Invalid }
+  else { if (mask % 2 == 0) { bit_choice(mask / 2, slot + 1, left - 1, rank, 2 * value) }
+    else { if (rank == 0) { Choice.Found(slot, value) }
+      else { bit_choice(mask / 2, slot + 1, left - 1, rank - 1, 2 * value) } } };
+}
+
+private fn prune(selected: Choice, sectors: String, blocks: String, bits: String, sector: Int, block: Int, cursor: Int, mask: Int) -> Selection effects {}
+  decreases 2;
+{
+  return match (selected) {
+    Invalid => Selection.Invalid,
+    Found(slot, bit) => Selection.Taken(8 * cursor + slot,
+      Tree.Slots(reduce(sectors, sector), reduce(blocks, block), replace(bits, cursor, 1, bytes.from_byte((mask - bit) % 256)))),
+  };
+}
+
+private fn in_byte(selected: Choice, sectors: String, blocks: String, bits: String, sector: Int, block: Int) -> Selection effects {}
+  decreases 9;
+{
+  return match (selected) {
+    Invalid => Selection.Invalid,
+    Found(cursor, rank) => if (cursor < 0 || cursor >= text.length(bits)) { Selection.Invalid }
+    else { prune(bit_choice(text.byte(bits, cursor), 0, 8, rank, 1), sectors, blocks, bits, sector, block, cursor, text.byte(bits, cursor)) },
+  };
+}
+
+private fn in_block(selected: Choice, sectors: String, blocks: String, bits: String, sector: Int) -> Selection effects {}
+  decreases 67;
+{
+  return match (selected) {
+    Invalid => Selection.Invalid,
+    Found(block, rank) => in_byte(byte_choices(bits, 32 * block, 32, rank), sectors, blocks, bits, sector, block),
+  };
+}
+
+private fn in_sector(selected: Choice, sectors: String, blocks: String, bits: String) -> Selection effects {}
+  decreases 68;
+{
+  return match (selected) {
+    Invalid => Selection.Invalid,
+    Found(sector, rank) => in_block(choose(blocks, 16 * sector, 16, rank), sectors, blocks, bits, sector),
+  };
+}
+
+private fn take(tree: Tree, rank: Int) -> Selection effects {}
+  decreases 69;
+{
+  return match (tree) {
+    Slots(sectors, blocks, bits) => in_sector(choose(sectors, 0, 16, rank), sectors, blocks, bits),
+  };
+}
+
+private fn word(selected: Selection) -> Order effects {}
+  decreases 2;
+{
+  return match (selected) {
+    Invalid => Order.Invalid,
+    Taken(value, tree) => Order.Values(jxl_samples.word(value), tree),
+  };
+}
+
+private fn join(first: String, following: Order) -> Order effects {}
+  decreases 0;
+{
+  return match (following) {
+    Invalid => Order.Invalid,
+    Values(output, tree) => Order.Values(first + output, tree),
+  };
+}
+
+private fn build(digits: String, tree: Tree, index: Int, left: Int) -> Order effects {}
+  decreases 2 * left + 69;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { word(take(tree, jxl_samples.sample(digits, index))) }
+  else { join_order(digits, build(digits, tree, index, half), index + half, left - half) };
+}
+
+private fn join_order(digits: String, prefix: Order, index: Int, left: Int) -> Order effects {}
+  decreases 2 * left + 70;
+  requires left >= 1;
+{
+  return match (prefix) {
+    Invalid => Order.Invalid,
+    Values(output, tree) => join(output, build(digits, tree, index, left)),
+  };
+}
+
+fn decode(digits: String, count: Int) -> Order effects {}
+  decreases 131142;
+{
+  return if (count < 1 || count > 65536 || text.length(digits) % 4 != 0 || text.length(digits) > 4 * count) { Order.Invalid }
+  else { build(digits, start(count), 0, count) };
+}

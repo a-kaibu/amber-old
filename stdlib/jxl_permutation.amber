@@ -1,0 +1,91 @@
+module jxl_permutation layer stdlib;
+
+enum Header { Found(String, Int), Invalid }
+enum Digits { Found(String, Int, jxl_entropy.Stream), Invalid }
+
+private fn context(n: Int) -> Int effects {}
+  decreases 34;
+{
+  return jxl_samples.minimum(jxl_hybrid.width(n), 7);
+}
+
+private fn symbol(token: jxl_entropy.Token, remaining: Int) -> Digits effects {}
+  decreases 2;
+{
+  return match (token) {
+    Invalid => Digits.Invalid,
+    Value(n, stream) => if (n < 0 || n >= remaining) { Digits.Invalid }
+    else { Digits.Found(jxl_samples.word(n), n, stream) },
+  };
+}
+
+private fn digits(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream, last: Int, left: Int, remaining: Int) -> Digits effects {}
+  decreases 2 * left + 58;
+  requires left >= 0;
+{
+  let half = left / 2;
+  return if (left == 0) { Digits.Found("", last, stream) }
+  else { if (left == 1) { symbol(jxl_entropy.decode(data, stream, model, context(last)), remaining) }
+    else { rest(data, model, digits(data, model, stream, last, half, remaining), left - half, remaining - half) } };
+}
+
+private fn rest(data: String, model: jxl_entropy.Model, first: Digits, left: Int, remaining: Int) -> Digits effects {}
+  decreases 2 * left + 59;
+  requires left >= 1;
+{
+  return match (first) {
+    Invalid => Digits.Invalid,
+    Found(prefix, last, stream) => follow(prefix, digits(data, model, stream, last, left, remaining)),
+  };
+}
+
+private fn follow(prefix: String, suffix: Digits) -> Digits effects {}
+  decreases 0;
+{
+  return match (suffix) {
+    Invalid => Digits.Invalid,
+    Found(words, last, stream) => Digits.Found(prefix + words, last, stream),
+  };
+}
+
+private fn finished(values: Digits, count: Int) -> Header effects {}
+  decreases 131143;
+{
+  return match (values) {
+    Invalid => Header.Invalid,
+    Found(words, last, stream) => if (jxl_entropy.finish(stream) < 0) { Header.Invalid }
+    else { match (jxl_lehmer.decode(words, count)) {
+        Invalid => Header.Invalid,
+        Values(order, tree) => Header.Found(order, jxl_entropy.finish(stream)),
+    } },
+  };
+}
+
+private fn end(data: String, model: jxl_entropy.Model, token: jxl_entropy.Token, count: Int) -> Header effects {}
+  decreases 131144;
+  requires count >= 1 && count <= 65536;
+{
+  return match (token) {
+    Invalid => Header.Invalid,
+    Value(used, stream) => if (used < 0 || used > count) { Header.Invalid }
+    else { finished(digits(data, model, stream, 0, used, count), count) },
+  };
+}
+
+private fn opened(data: String, header: jxl_entropy.Header, count: Int) -> Header effects {}
+  decreases 131145;
+  requires count >= 1 && count <= 65536;
+{
+  return match (header) {
+    Invalid => Header.Invalid,
+    Unsupported => Header.Invalid,
+    Found(model, cursor) => end(data, model, jxl_entropy.decode(data, jxl_entropy.open(data, cursor, model, 0), model, context(count)), count),
+  };
+}
+
+fn read(data: String, cursor: Int, count: Int) -> Header effects {}
+  decreases 131388;
+{
+  return if (count < 1 || count > 65536) { Header.Invalid }
+  else { opened(data, jxl_entropy.read(data, cursor, 8), count) };
+}

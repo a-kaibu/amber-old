@@ -1722,6 +1722,53 @@ def jxl_multigroup_tests(command):
     assert request(command, "jpeg_xl_decode", bytes(broken), len(raw), 173 * 11) == refused("Malformed")
 
 
+def jxl_scheduled_tests(command):
+    # Libjxl supplies byte-identical samples with scanline and center-first
+    # group storage. The two-pass frames split the Squeeze bands by shift.
+    cases = (
+        ("jxl-reordered-rgb-four-tiles-rct.jxl", 173, 147, 3, 8, 1, True, "40fe2c8df412ac8e6890a102577b8cd3fdb6856f80a7976c190b04edeaba4d42"),
+        ("jxl-reordered-gray-local-palettes.jxl", 179, 149, 1, 8, 1, True, "e58d531f407d4c8f6381c8d461581f434e68b1a2e68d335462c0cdfb37a3697a"),
+        ("jxl-reordered-rgb-native16.jxl", 131, 23, 3, 16, 1, True, "804aa85c00ee2f1bc83f203187147f58c1745f159dba68828fe993498d8410d1"),
+        ("jxl-reordered-rgb-squeeze-shifted-edge.jxl", 519, 263, 3, 8, 1, True, "03f8ac2ee357af6f5dc861b6a37b38ffbc8db6639ca547630d5ad2e797de91c2"),
+        ("jxl-progressive-rgb-four-tiles.jxl", 185, 137, 3, 8, 2, False, "921fa5549d0dd029ad52a0952465ad67da60d4fb1c60d21cd9b9c1347166df5d"),
+        ("jxl-progressive-rgb-shifted-edge.jxl", 519, 263, 3, 8, 2, False, "03f8ac2ee357af6f5dc861b6a37b38ffbc8db6639ca547630d5ad2e797de91c2"),
+        ("jxl-progressive-mono-empty-passes.jxl", 289, 25, 1, 8, 2, False, "6d3549f7f61bab17f0f14628fbd3e40d25f5a1065e9583616fea87df4869aa78"),
+        ("jxl-progressive-reordered-rgb.jxl", 185, 137, 3, 8, 2, True, "921fa5549d0dd029ad52a0952465ad67da60d4fb1c60d21cd9b9c1347166df5d"),
+        ("jxl-progressive-gray-single-tile.jxl", 33, 13, 1, 8, 2, False, "7407db0a4f7490e6bd36f7aab3bfd0855019c6fbd75aeb84448bd33b7903149b"),
+    )
+    for name, w, h, channels, depth, passes, reordered, digest in cases:
+        data = (fixtures / name).read_bytes()
+        frame = ok(request(command, "jpeg_xl_frame", data, len(data)), "Coded")
+        assert frame[:2] == [w, h] and frame[3]["values"][5] == passes, name
+        assert frame[5]["tag"] == ("Reordered" if reordered else "Groups"), name
+        result = ok(request(command, "jpeg_xl_decode", data, len(data), w * h), "Raster")
+        assert result[:4] == [w, h, channels, depth], name
+        samples = binary(result[4])
+        assert len(samples) == 2 * w * h * channels and hashlib.sha256(samples).hexdigest() == digest, name
+
+    def section(data, index):
+        decoded = request(command, "jpeg_xl_group", data, len(data), index, len(data))
+        assert decoded["tag"] == "Ok", (index, decoded)
+        return binary(decoded["values"][0])
+
+    for permuted, canonical, count in (
+        ("jxl-reordered-rgb-four-tiles-rct.jxl", "jxl-groups-rgb-four-tiles-rct.jxl", 7),
+        ("jxl-progressive-reordered-rgb.jxl", "jxl-progressive-rgb-four-tiles.jxl", 11),
+    ):
+        permuted_data = (fixtures / permuted).read_bytes()
+        canonical_data = (fixtures / canonical).read_bytes()
+        frame = ok(request(command, "jpeg_xl_frame", permuted_data, len(permuted_data)), "Coded")
+        order = binary(frame[5]["values"][0])
+        assert len(order) == 4 * count
+        assert order != b"".join(i.to_bytes(4, "little") for i in range(count))
+        for index in range(count):
+            assert section(permuted_data, index) == section(canonical_data, index), (permuted, index)
+        raw = binary(frame[6])
+        assert request(command, "jpeg_xl_group", raw, len(raw), count, len(raw)) == refused("Malformed")
+        assert request(command, "jpeg_xl_frame", raw[:-1], len(raw)) == refused("Malformed")
+        assert request(command, "jpeg_xl_frame", raw + b"\x00", len(raw) + 1) == refused("Malformed")
+
+
 def visual_entry(codec=b"avc1", reference=1):
     base = bytes(6) + uint(reference, size=2) + bytes(16) + uint(32, 24, size=2) + bytes(50)
     config_tag = {b"avc1": b"avcC", b"avc3": b"avcC", b"hvc1": b"hvcC", b"hev1": b"hvcC",
@@ -2194,6 +2241,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         jxl_frame_tests(command)
         jxl_pixel_tests(command)
         jxl_multigroup_tests(command)
+        jxl_scheduled_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)
         fragment_field_tests(command)

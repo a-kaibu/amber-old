@@ -1,7 +1,7 @@
 module jxl_multigroup layer stdlib;
 
 // The directory and Modular predictor use different indices for the same group.
-enum Grid { Geometry(Int, Int, Int, Int, Int) }
+enum Grid { Geometry(Int, Int, Int, Int, Int, String) }
 enum Scene { Image(jxl_modular.Shape, jxl_modular.Models, String, String, String, Int, Grid) }
 enum Section { Data(String), Invalid }
 
@@ -67,7 +67,7 @@ private fn finish(scene: Scene, ledger: jxl_group_records.Ledger) -> jxl_modular
 
 private fn groups(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger,
   index: Int, left: Int) -> jxl_modular.Image effects {}
-  decreases 5 * left + 5757491;
+  decreases 7 * left + 5757493;
   requires left >= 0;
 {
   return if (left == 0) { finish(scene, ledger) }
@@ -79,22 +79,36 @@ private fn groups(data: String, directory: jxl_toc.Directory, scene: Scene, ledg
 
 private fn place(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger, index: Int, left: Int,
   layout: String, prefix: Int, grid: Grid) -> jxl_modular.Image effects {}
-  decreases 5 * left + 5757490;
+  decreases 7 * left + 5757492;
   requires left >= 1;
 {
   return if (text.length(layout) > 65536) { jxl_modular.Image.Unsupported }
   else { match (grid) {
-      Geometry(w, h, side, dc, ac) =>
+      Geometry(w, h, side, dc, ac, schedule) =>
       if (index < dc) { section(data, directory, scene, ledger, index, left, 1 + index, 1 + dc + index,
           jxl_group_layout.project(layout, jxl_group_layout.tile(w, h, 8 * side, index), prefix, 3, 31)) }
-      else { section(data, directory, scene, ledger, index, left, 2 + index, 18 + 2 * dc + index,
-          jxl_group_layout.project(layout, jxl_group_layout.tile(w, h, side, index - dc), prefix, 0, 2)) },
+      else { if (ac < 1) { jxl_modular.Image.Invalid }
+        else { pass_group(data, directory, scene, ledger, index, left, layout, prefix, grid, ac, index - dc) } },
   } };
+}
+
+private fn pass_group(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger, index: Int, left: Int,
+  layout: String, prefix: Int, grid: Grid, ac: Int, slot: Int) -> jxl_modular.Image effects {}
+  decreases 7 * left + 5757491;
+  requires left >= 1 && ac >= 1 && text.length(layout) <= 65536;
+{
+  let first = 2 * (slot / ac);
+  return match (grid) {
+    Geometry(w, h, side, dc, count, schedule) => if (slot < 0 || first + 2 > text.length(schedule)) { jxl_modular.Image.Invalid }
+    else { section(data, directory, scene, ledger, index, left, 2 + index, 18 + 2 * dc + index,
+        jxl_group_layout.project(layout, jxl_group_layout.tile(w, h, side, slot % ac), prefix,
+          text.byte(schedule, first), text.byte(schedule, first + 1) - 1)) },
+  };
 }
 
 private fn section(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger, index: Int, left: Int,
   toc: Int, stream: Int, tile: jxl_group_layout.Group) -> jxl_modular.Image effects {}
-  decreases 5 * left + 5757489;
+  decreases 7 * left + 5757489;
   requires left >= 1;
 {
   return match (tile) {
@@ -105,7 +119,7 @@ private fn section(data: String, directory: jxl_toc.Directory, scene: Scene, led
 
 private fn decode_section(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger, index: Int, left: Int,
   section: Section, stream: Int, layout: String, positions: String) -> jxl_modular.Image effects {}
-  decreases 5 * left + 5757488;
+  decreases 7 * left + 5757488;
   requires left >= 1;
 {
   return match (section) {
@@ -121,7 +135,7 @@ private fn decode_section(data: String, directory: jxl_toc.Directory, scene: Sce
 
 private fn store_section(data: String, directory: jxl_toc.Directory, scene: Scene, ledger: jxl_group_records.Ledger, index: Int, left: Int,
   decoded: jxl_modular.Samples, layout: String, positions: String) -> jxl_modular.Image effects {}
-  decreases 5 * left + 5757487;
+  decreases 7 * left + 5757487;
   requires left >= 1;
 {
   return match (decoded) {
@@ -133,24 +147,31 @@ private fn store_section(data: String, directory: jxl_toc.Directory, scene: Scen
 }
 
 private fn begin_groups(data: String, directory: jxl_toc.Directory, global: jxl_modular.Global, shape: jxl_modular.Shape, grid: Grid) -> jxl_modular.Image effects {}
-  decreases 6085166;
+  decreases 6216240;
 {
   return match (global) {
     Invalid => jxl_modular.Image.Invalid,
     Unsupported => jxl_modular.Image.Unsupported,
     Decoded(models, layout, undo, params, samples, prefix) => match (grid) {
-      Geometry(w, h, side, dc, ac) => if (text.length(layout) > 65536 || prefix < 0 || 16 * prefix > text.length(layout)
-        || dc < 1 || ac < 1 || dc + ac > 65534) { jxl_modular.Image.Invalid }
-      else { if (jxl_layout.offset(layout, text.length(layout) / 16) > 18874368) { jxl_modular.Image.Unsupported }
-        else { groups(data, directory, Scene.Image(shape, models, layout, undo, params, prefix, grid),
-            jxl_group_records.append(jxl_group_records.empty(), samples, text.slice(layout, 0, 16 * prefix), jxl_group_layout.origin_places(0, prefix)),
-            0, dc + ac) } },
+      Geometry(w, h, side, dc, ac, schedule) => start_groups(data, directory, shape, grid, models, layout, undo, params, samples, prefix,
+        dc + jxl_samples.mult(ac, text.length(schedule) / 2)),
     },
   };
 }
 
+private fn start_groups(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, grid: Grid,
+  models: jxl_modular.Models, layout: String, undo: String, params: String, samples: String, prefix: Int, count: Int) -> jxl_modular.Image effects {}
+  decreases 6216239;
+{
+  return if (text.length(layout) > 65536 || prefix < 0 || 16 * prefix > text.length(layout) || count < 1 || count > 65534) { jxl_modular.Image.Invalid }
+  else { if (jxl_layout.offset(layout, text.length(layout) / 16) > 18874368) { jxl_modular.Image.Unsupported }
+    else { groups(data, directory, Scene.Image(shape, models, layout, undo, params, prefix, grid),
+        jxl_group_records.append(jxl_group_records.empty(), samples, text.slice(layout, 0, 16 * prefix), jxl_group_layout.origin_places(0, prefix)),
+        0, count) } };
+}
+
 private fn global_section(data: String, directory: jxl_toc.Directory, section: Section, shape: jxl_modular.Shape, grid: Grid, side: Int) -> jxl_modular.Image effects {}
-  decreases 6085167;
+  decreases 6216241;
 {
   return match (section) {
     Invalid => jxl_modular.Image.Invalid,
@@ -159,27 +180,35 @@ private fn global_section(data: String, directory: jxl_toc.Directory, section: S
 }
 
 private fn complete_directory(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, grid: Grid, section: Section) -> jxl_modular.Image effects {}
-  decreases 6085168;
+  decreases 6216242;
 {
   return match (section) {
     Invalid => jxl_modular.Image.Invalid,
     Data(ac_global) => match (grid) {
-      Geometry(w, h, side, dc, ac) => if (text.length(ac_global) != 0) { jxl_modular.Image.Invalid }
+      Geometry(w, h, side, dc, ac, schedule) => if (text.length(ac_global) != 0) { jxl_modular.Image.Invalid }
       else { global_section(data, directory, chunk(data, directory, 0), shape, grid, side) },
     },
   };
 }
 
 private fn directory_ok(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, grid: Grid) -> jxl_modular.Image effects {}
-  decreases 6085169;
+  decreases 6216244;
 {
   return match (directory) {
     Invalid => jxl_modular.Image.Invalid,
     Unsupported => jxl_modular.Image.Unsupported,
-    Groups(sizes, start, end) => match (grid) {
-      Geometry(w, h, side, dc, ac) => if (dc < 1 || ac < 2 || text.length(sizes) != 4 * (2 + dc + ac)) { jxl_modular.Image.Invalid }
-      else { complete_directory(data, directory, shape, grid, chunk(data, directory, 1 + dc)) },
-    },
+    Groups(sizes, start, end) => validated(data, directory, shape, grid),
+    Reordered(order, positions, start, end) => validated(data, directory, shape, grid),
+  };
+}
+
+private fn validated(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, grid: Grid) -> jxl_modular.Image effects {}
+  decreases 6216243;
+{
+  return match (grid) {
+    Geometry(w, h, side, dc, ac, schedule) => if (dc < 1 || ac < 1
+      || jxl_toc.count(directory) != 2 + dc + jxl_samples.mult(ac, text.length(schedule) / 2)) { jxl_modular.Image.Invalid }
+    else { complete_directory(data, directory, shape, grid, chunk(data, directory, 1 + dc)) },
   };
 }
 
@@ -190,11 +219,18 @@ private fn tile_count(w: Int, h: Int, side: Int) -> Int effects {}
   return jxl_samples.mult(1 + (w - 1) / side, 1 + (h - 1) / side);
 }
 
-fn decode(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, side: Int) -> jxl_modular.Image effects {}
-  decreases 6085170;
+fn decode_passes(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, side: Int, schedule: String) -> jxl_modular.Image effects {}
+  decreases 6216245;
 {
   return match (shape) {
-    Frame(w, h, channels, depth) => if (side < 1 || w < 1 || h < 1) { jxl_modular.Image.Invalid }
-    else { directory_ok(data, directory, shape, Grid.Geometry(w, h, side, tile_count(w, h, 8 * side), tile_count(w, h, side))) },
+    Frame(w, h, channels, depth) => if (side < 1 || w < 1 || h < 1 || text.length(schedule) < 2
+      || text.length(schedule) > 22 || text.length(schedule) % 2 != 0) { jxl_modular.Image.Invalid }
+    else { directory_ok(data, directory, shape, Grid.Geometry(w, h, side, tile_count(w, h, 8 * side), tile_count(w, h, side), schedule)) },
   };
+}
+
+fn decode(data: String, directory: jxl_toc.Directory, shape: jxl_modular.Shape, side: Int) -> jxl_modular.Image effects {}
+  decreases 6216246;
+{
+  return decode_passes(data, directory, shape, side, "\x00\x03");
 }

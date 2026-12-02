@@ -152,42 +152,73 @@ fn metadata(data: String, byte_limit: Int) -> Result<Metadata, Error> effects {}
   };
 }
 
-private fn sections(data: String, width: Int, height: Int, metadata: jxl_metadata.Header, frame: jxl_frame.Header) -> Result<Frame, Error> effects {}
-  decreases 131121;
+enum Parsed { Ready(Frame, String) }
+
+private fn packed_frame(data: String, width: Int, height: Int, metadata: jxl_metadata.Header,
+  coding: jxl_frame.Coding, filter: jxl_filter.Settings, directory: jxl_toc.Directory, schedule: String) -> Result<Parsed, Error> effects {}
+  decreases 1;
+{
+  return match (directory) {
+    Unsupported => Result::<Parsed, Error>.Err(Error.Unsupported),
+    Invalid => Result::<Parsed, Error>.Err(Error.Malformed),
+    Groups(sizes, start, end) => with_end(data, width, height, metadata, coding, filter, directory, schedule, end),
+    Reordered(order, positions, start, end) => with_end(data, width, height, metadata, coding, filter, directory, schedule, end),
+  };
+}
+
+private fn with_end(data: String, width: Int, height: Int, metadata: jxl_metadata.Header,
+  coding: jxl_frame.Coding, filter: jxl_filter.Settings, directory: jxl_toc.Directory, schedule: String, end: Int) -> Result<Parsed, Error> effects {}
+  decreases 0;
+{
+  return if (end != text.length(data)) { Result::<Parsed, Error>.Err(Error.Malformed) }
+  else { Result::<Parsed, Error>.Ok(Parsed.Ready(Frame.Coded(width, height, metadata, coding, filter, directory, data), schedule)) };
+}
+
+private fn sections(data: String, width: Int, height: Int, metadata: jxl_metadata.Header, frame: jxl_frame.Detailed) -> Result<Parsed, Error> effects {}
+  decreases 131390;
 {
   return match (frame) {
-    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
-    Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
-    Found(coding, filter, after) => match (jxl_toc.read(data, after, jxl_frame.groups(coding, width, height))) {
-      Invalid => Result::<Frame, Error>.Err(Error.Malformed),
-      Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
-      Groups(sizes, start, end) => if (end != text.length(data)) { Result::<Frame, Error>.Err(Error.Malformed) }
-      else { Result::<Frame, Error>.Ok(Frame.Coded(width, height, metadata, coding, filter, jxl_toc.Directory.Groups(sizes, start, end), data)) },
-    },
+    Invalid => Result::<Parsed, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Parsed, Error>.Err(Error.Unsupported),
+    Found(coding, filter, schedule, after) => packed_frame(data, width, height, metadata, coding, filter,
+      jxl_toc.read(data, after, jxl_frame.groups(coding, width, height)), schedule),
   };
 }
 
-private fn frame(data: String, width: Int, height: Int, metadata: jxl_metadata.Header) -> Result<Frame, Error> effects {}
-  decreases 131122;
+private fn frame(data: String, width: Int, height: Int, metadata: jxl_metadata.Header) -> Result<Parsed, Error> effects {}
+  decreases 131391;
 {
   return match (jxl_frame.start(data, metadata)) {
-    Invalid => Result::<Frame, Error>.Err(Error.Malformed),
-    Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
-    At(cursor) => sections(data, width, height, metadata, jxl_frame.read(data, cursor, metadata)),
+    Invalid => Result::<Parsed, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Parsed, Error>.Err(Error.Unsupported),
+    At(cursor) => sections(data, width, height, metadata, jxl_frame.read_scheduled(data, cursor, metadata)),
   };
 }
 
-fn first_frame(data: String, byte_limit: Int) -> Result<Frame, Error> effects {}
+private fn parsed_frame(data: String, byte_limit: Int) -> Result<Parsed, Error> effects {}
+  decreases text.length(data) + 131392;
   requires byte_limit >= 0;
 {
   return match (payload(data, byte_limit)) {
     Stream(value) => match (dimensions(value)) {
-      Invalid => Result::<Frame, Error>.Err(Error.Malformed),
+      Invalid => Result::<Parsed, Error>.Err(Error.Malformed),
       Size(w, h, cursor) => frame(value, w, h, jxl_metadata.read(value, cursor)),
     },
-    Malformed => Result::<Frame, Error>.Err(Error.Malformed),
-    Unsupported => Result::<Frame, Error>.Err(Error.Unsupported),
-    OutputLimit => Result::<Frame, Error>.Err(Error.OutputLimit),
+    Malformed => Result::<Parsed, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Parsed, Error>.Err(Error.Unsupported),
+    OutputLimit => Result::<Parsed, Error>.Err(Error.OutputLimit),
+  };
+}
+
+fn first_frame(data: String, byte_limit: Int) -> Result<Frame, Error> effects {}
+  decreases text.length(data) + 131393;
+  requires byte_limit >= 0;
+{
+  return match (parsed_frame(data, byte_limit)) {
+    Err(error) => Result::<Frame, Error>.Err(error),
+    Ok(parsed) => match (parsed) {
+      Ready(frame, schedule) => Result::<Frame, Error>.Ok(frame),
+    },
   };
 }
 
@@ -244,8 +275,8 @@ private fn alpha_channels(data: String, metadata: jxl_metadata.Header, extras: S
   } } };
 }
 
-private fn decoded(frame: Frame, w: Int, h: Int, space: Int, alpha: Int, depth: Int) -> Result<Pixels, Error> effects {}
-  decreases 6085171;
+private fn decoded(frame: Frame, w: Int, h: Int, space: Int, alpha: Int, depth: Int, schedule: String) -> Result<Pixels, Error> effects {}
+  decreases 6216246;
 {
   let channels = alpha + (if (space == 1) { 1 } else { 3 });
   return if (space < 0 || space > 1 || alpha < 0 || depth < 1 || depth > 16) { Result::<Pixels, Error>.Err(Error.Unsupported) }
@@ -253,14 +284,14 @@ private fn decoded(frame: Frame, w: Int, h: Int, space: Int, alpha: Int, depth: 
       Coded(width, height, metadata, coding, filter, directory, data) => match (coding) {
         Mode(modular, flags, transform, sampled, shift, passes, quantization) =>
         if (jxl_frame.groups(coding, w, h) == 1) { single_pixels(group(frame, 0, text.length(data)), w, h, channels, depth) }
-        else { modular_pixels(jxl_multigroup.decode(data, directory, jxl_modular.Shape.Frame(w, h, channels, depth),
-              128 * jxl_hybrid.power(shift)), w, h, channels, depth) },
+        else { modular_pixels(jxl_multigroup.decode_passes(data, directory, jxl_modular.Shape.Frame(w, h, channels, depth),
+              128 * jxl_hybrid.power(shift), schedule), w, h, channels, depth) },
       },
   } };
 }
 
-private fn original(frame: Frame, data: String, metadata: jxl_metadata.Header, w: Int, h: Int) -> Result<Pixels, Error> effects {}
-  decreases 6085172;
+private fn original(frame: Frame, data: String, metadata: jxl_metadata.Header, w: Int, h: Int, schedule: String) -> Result<Pixels, Error> effects {}
+  decreases 6216247;
 {
   return match (metadata) {
     Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
@@ -269,26 +300,26 @@ private fn original(frame: Frame, data: String, metadata: jxl_metadata.Header, w
       else { match (color) {
           Embedded(space) => Result::<Pixels, Error>.Err(Error.Unsupported),
           Enumerated(space, white, primaries, transfer, intent) => decoded(
-            frame, w, h, space, alpha_channels(data, metadata, extras, depth), depth),
+            frame, w, h, space, alpha_channels(data, metadata, extras, depth), depth, schedule),
       } },
     },
   };
 }
 
-private fn pixels(frame: Frame, limit: Int) -> Result<Pixels, Error> effects {}
-  decreases 6085173;
+private fn pixels(frame: Frame, limit: Int, schedule: String) -> Result<Pixels, Error> effects {}
+  decreases 6216248;
 {
   return match (frame) {
     Coded(w, h, metadata, coding, filter, directory, data) =>
     if (jxl_samples.mult(w, h) > limit) { Result::<Pixels, Error>.Err(Error.OutputLimit) }
     else { match (coding) {
         Mode(modular, flags, transform, sampled, shift, passes, quantization) =>
-        if (!modular || (flags != 0 && flags != 128) || transform != 1 || sampled != 1 || passes != 1
+        if (!modular || (flags != 0 && flags != 128) || transform != 1 || sampled != 1
           || w < 1 || w > 1024 || h < 1 || h > 1024) { Result::<Pixels, Error>.Err(Error.Unsupported) }
         else { match (filter) {
             Invalid => Result::<Pixels, Error>.Err(Error.Malformed),
             Loops(gaborish, epf, defaults) => if (gaborish || epf != 0) { Result::<Pixels, Error>.Err(Error.Unsupported) }
-            else { original(frame, data, metadata, w, h) },
+            else { original(frame, data, metadata, w, h, schedule) },
         } },
     } },
   };
@@ -297,8 +328,10 @@ private fn pixels(frame: Frame, limit: Int) -> Result<Pixels, Error> effects {}
 fn decode(data: String, byte_limit: Int, pixel_limit: Int) -> Result<Pixels, Error> effects {}
   requires byte_limit >= 0 && pixel_limit >= 0;
 {
-  return match (first_frame(data, byte_limit)) {
+  return match (parsed_frame(data, byte_limit)) {
     Err(error) => Result::<Pixels, Error>.Err(error),
-    Ok(frame) => pixels(frame, pixel_limit),
+    Ok(parsed) => match (parsed) {
+      Ready(frame, schedule) => pixels(frame, pixel_limit, schedule),
+    },
   };
 }

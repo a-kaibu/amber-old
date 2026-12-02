@@ -703,6 +703,18 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("jxl_entropy");
         names.insert("jxl_predict");
     }
+    if names.contains("jxl_toc") {
+        names.insert("jxl_permutation");
+    }
+    if names.contains("jxl_permutation") {
+        names.insert("jxl_entropy");
+        names.insert("jxl_lehmer");
+    }
+    if names.contains("jxl_lehmer") {
+        names.insert("jxl_hybrid");
+        names.insert("jxl_samples");
+        names.insert("bytes");
+    }
     if names.contains("jxl_entropy") {
         names.insert("jxl_lz77");
         names.insert("jxl_window");
@@ -763,6 +775,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("jxl_frame") {
         names.insert("jxl_metadata");
         names.insert("jxl_filter");
+        names.insert("jxl_passes");
+    }
+    if names.contains("jxl_passes") {
+        names.insert("jxl_bits");
+        names.insert("bytes");
     }
     if names.contains("jxl_metadata") {
         names.insert("jxl_color");
@@ -1080,12 +1097,15 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_huffman" => Ok(include_bytes!("../../stdlib/jxl_huffman.amber").as_slice()),
             "jxl_hybrid" => Ok(include_bytes!("../../stdlib/jxl_hybrid.amber").as_slice()),
             "jxl_layout" => Ok(include_bytes!("../../stdlib/jxl_layout.amber").as_slice()),
+            "jxl_lehmer" => Ok(include_bytes!("../../stdlib/jxl_lehmer.amber").as_slice()),
             "jxl_lz77" => Ok(include_bytes!("../../stdlib/jxl_lz77.amber").as_slice()),
             "jxl_ma" => Ok(include_bytes!("../../stdlib/jxl_ma.amber").as_slice()),
             "jxl_metadata" => Ok(include_bytes!("../../stdlib/jxl_metadata.amber").as_slice()),
             "jxl_modular" => Ok(include_bytes!("../../stdlib/jxl_modular.amber").as_slice()),
             "jxl_multigroup" => Ok(include_bytes!("../../stdlib/jxl_multigroup.amber").as_slice()),
             "jxl_palette" => Ok(include_bytes!("../../stdlib/jxl_palette.amber").as_slice()),
+            "jxl_passes" => Ok(include_bytes!("../../stdlib/jxl_passes.amber").as_slice()),
+            "jxl_permutation" => Ok(include_bytes!("../../stdlib/jxl_permutation.amber").as_slice()),
             "jxl_predict" => Ok(include_bytes!("../../stdlib/jxl_predict.amber").as_slice()),
             "jxl_prefix" => Ok(include_bytes!("../../stdlib/jxl_prefix.amber").as_slice()),
             "jxl_raster" => Ok(include_bytes!("../../stdlib/jxl_raster.amber").as_slice()),

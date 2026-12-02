@@ -1,6 +1,8 @@
 module jxl_toc layer stdlib;
 
-enum Directory { Groups(String, Int, Int), Invalid, Unsupported }
+enum Directory { Groups(String, Int, Int), Reordered(String, String, Int, Int), Invalid, Unsupported }
+enum Sizes { Found(String, Int, Int), Invalid }
+enum Locations { Packed(String, Int) }
 enum Section { At(Int, Int), Missing }
 
 private fn finish(data: String, cursor: Int, sizes: String, total: Int) -> Directory effects {}
@@ -11,33 +13,157 @@ private fn finish(data: String, cursor: Int, sizes: String, total: Int) -> Direc
   else { Directory.Groups(sizes, aligned / 8, aligned / 8 + total) };
 }
 
-private fn entries(data: String, cursor: Int, left: Int, sizes: String, total: Int) -> Directory effects {}
-  decreases 2 * left + 47;
-  requires left >= 0;
-{
-  return if (left == 0) { finish(data, cursor, sizes, total) }
-  else { entry(data, jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(10, 0, 14, 1024, 22, 17408, 30, 4211712)), left, sizes, total) };
-}
-
-private fn entry(data: String, field: jxl_bits.Field, left: Int, sizes: String, total: Int) -> Directory effects {}
-  decreases 2 * left + 46;
-  requires left >= 1;
+private fn length(field: jxl_bits.Field) -> Sizes effects {}
+  decreases 1;
 {
   return match (field) {
+    Invalid => Sizes.Invalid,
+    Value(size, cursor) => Sizes.Found(byteorder.encode_u32_le(size % 4294967296), cursor, size),
+  };
+}
+
+private fn entries(data: String, cursor: Int, count: Int) -> Sizes effects {}
+  decreases 2 * count + 47;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { length(jxl_bits.u32(data, cursor, jxl_bits.Choices.Four(10, 0, 14, 1024, 22, 17408, 30, 4211712))) }
+  else { more(data, entries(data, cursor, half), count - half) };
+}
+
+private fn more(data: String, prefix: Sizes, count: Int) -> Sizes effects {}
+  decreases 2 * count + 48;
+  requires count >= 1;
+{
+  return match (prefix) {
+    Invalid => Sizes.Invalid,
+    Found(first, cursor, total) => append(first, total, entries(data, cursor, count)),
+  };
+}
+
+private fn append(first: String, total: Int, suffix: Sizes) -> Sizes effects {}
+  decreases 0;
+{
+  return match (suffix) {
+    Invalid => Sizes.Invalid,
+    Found(sizes, cursor, size) => Sizes.Found(first + sizes, cursor, total + size),
+  };
+}
+
+private fn directory(data: String, lengths: Sizes) -> Directory effects {}
+  decreases 47;
+{
+  return match (lengths) {
     Invalid => Directory.Invalid,
-    Value(size, after) => entries(data, after, left - 1, sizes + byteorder.encode_u32_le(size % 4294967296), total + size),
+    Found(sizes, cursor, total) => finish(data, cursor, sizes, total),
+  };
+}
+
+private fn sizes_after(data: String, cursor: Int, count: Int) -> Directory effects {}
+  decreases 131120;
+  requires count >= 1 && count <= 65536;
+{
+  let start = jxl_bits.align(data, cursor);
+  return if (start < 0 || start + 12 * count > 8 * text.length(data)) { Directory.Invalid }
+  else { directory(data, entries(data, start, count)) };
+}
+
+private fn indexes(sizes: String, first: Int, count: Int, offset: Int) -> Locations effects {}
+  decreases 2 * count + 3;
+  requires count >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { location(jxl_samples.unsigned(sizes, first), offset) }
+  else { continuation(sizes, first + half, count - half, indexes(sizes, first, half, offset)) };
+}
+
+private fn location(n: Int, offset: Int) -> Locations effects {}
+  decreases 2;
+{
+  return Locations.Packed(byteorder.encode_u64_le(offset % 18446744073709551616) + jxl_samples.word(n), offset + n);
+}
+
+private fn continuation(sizes: String, first: Int, count: Int, prefix: Locations) -> Locations effects {}
+  decreases 2 * count + 4;
+  requires count >= 1;
+{
+  return match (prefix) {
+    Packed(bytes, offset) => join(bytes, indexes(sizes, first, count, offset)),
+  };
+}
+
+private fn join(prefix: String, suffix: Locations) -> Locations effects {}
+  decreases 0;
+{
+  return match (suffix) {
+    Packed(bytes, offset) => Locations.Packed(prefix + bytes, offset),
+  };
+}
+
+private fn reordered(order: String, physical: Locations, start: Int, end: Int) -> Directory effects {}
+  decreases 0;
+{
+  return match (physical) {
+    Packed(positions, offset) => Directory.Reordered(order, positions, start, end),
+  };
+}
+
+private fn order_table(directory: Directory, order: String) -> Directory effects {}
+  decreases 131076;
+{
+  let count = text.length(order) / 4;
+  return match (directory) {
+    Invalid => Directory.Invalid,
+    Unsupported => Directory.Unsupported,
+    Reordered(previous, physical, start, end) => Directory.Invalid,
+    Groups(sizes, start, end) => if (count < 1 || count > 65536 || text.length(order) != text.length(sizes)) { Directory.Invalid }
+    else { reordered(order, indexes(sizes, 0, count, 0), start, end) },
+  };
+}
+
+private fn permuted(data: String, header: jxl_permutation.Header, count: Int) -> Directory effects {}
+  decreases 131121;
+  requires count >= 1 && count <= 65536;
+{
+  return match (header) {
+    Invalid => Directory.Invalid,
+    Found(order, cursor) => order_table(sizes_after(data, cursor, count), order),
   };
 }
 
 fn read(data: String, cursor: Int, count: Int) -> Directory effects {}
-  decreases 131120;
+  decreases 131389;
 {
-  let permuted = jxl_bits.read(data, cursor, 1);
-  let after = jxl_bits.align(data, jxl_bits.next(permuted));
-  return if (count < 1 || count > 65536 || jxl_bits.next(permuted) < 0) { Directory.Invalid }
-  else { if (jxl_bits.value(permuted) == 1) { Directory.Unsupported }
-    else { if (after < 0 || after + 12 * count > 8 * text.length(data)) { Directory.Invalid }
-      else { entries(data, after, count, "", 0) } } };
+  let flag = jxl_bits.read(data, cursor, 1);
+  return if (count < 1 || count > 65536 || jxl_bits.value(flag) < 0) { Directory.Invalid }
+  else { if (jxl_bits.value(flag) == 0) { sizes_after(data, jxl_bits.next(flag), count) }
+    else { permuted(data, jxl_permutation.read(data, jxl_bits.next(flag), count), count) } };
+}
+
+fn count(directory: Directory) -> Int effects {}
+  decreases 0;
+{
+  return match (directory) {
+    Invalid => -1,
+    Unsupported => -1,
+    Groups(sizes, start, end) => text.length(sizes) / 4,
+    Reordered(order, positions, start, end) => text.length(order) / 4,
+  };
+}
+
+private fn physical(positions: String, slot: Int, start: Int, end: Int) -> Section effects {}
+  decreases 2;
+{
+  let at_byte = 12 * slot;
+  return if (slot < 0 || at_byte + 12 > text.length(positions)) { Section.Missing }
+  else { bounded(start + byteorder.decode_u64_le_at(positions, at_byte),
+      byteorder.decode_u32_le_at(positions, at_byte + 8), start, end) };
+}
+
+private fn bounded(at_byte: Int, size: Int, start: Int, end: Int) -> Section effects {}
+  decreases 0;
+{
+  return if (at_byte < start || at_byte + size > end) { Section.Missing } else { Section.At(at_byte, size) };
 }
 
 private fn locate(sizes: String, index: Int, left: Int, cursor: Int) -> Section effects {}
@@ -58,5 +184,7 @@ fn section(directory: Directory, index: Int) -> Section effects {}
     Unsupported => Section.Missing,
     Groups(sizes, start, end) => if (index < 0 || index >= 65536 || 4 * index + 4 > text.length(sizes)) { Section.Missing }
     else { locate(sizes, 0, index, start) },
+    Reordered(order, positions, start, end) => if (index < 0 || index >= text.length(order) / 4) { Section.Missing }
+    else { physical(positions, jxl_samples.unsigned(order, index), start, end) },
   };
 }
