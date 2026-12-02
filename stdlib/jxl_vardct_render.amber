@@ -155,8 +155,13 @@ private fn dequant(n: Int, matrix: jxl_vardct_matrix.Weights, x: Int, y: Int, no
 private fn scan_index(inverse: String, kind: Int, channel: Int, rank: Int) -> Int effects {}
   decreases 3;
 {
-  return if (kind == 0 && text.length(inverse) == 768 && rank >= 0 && rank < 64) {
-    jxl_samples.sample(inverse, 64 * channel + rank)
+  let mask = jxl_samples.sample(inverse, 0);
+  let normal = kind == 0 && mask % 2 == 1;
+  let special = ((kind >= 1 && kind <= 3) || (kind >= 12 && kind <= 17)) && mask >= 2;
+  // Both tables have three 64-coefficient channels after the leading mask.
+  let start = if (special && mask == 3) { 193 } else { 1 };
+  return if ((normal || special) && rank >= 0 && rank < 64) {
+    jxl_samples.sample(inverse, start + 64 * channel + rank)
   } else { rank };
 }
 
@@ -192,7 +197,7 @@ private fn frequency(dc: Planes, spectrum: Spectrum, shape: Shape, position: Int
 private fn coefficient(dc: Planes, spectrum: Spectrum, kind: Int, cols: Int, rows: Int, area: Int, x: Int, y: Int) -> Planes effects {}
   decreases 140;
 {
-  let transposed = cols <= rows && kind != 1 && kind != 2 && kind != 3 && kind != 12 && kind != 13;
+  let transposed = cols <= rows && kind != 1 && kind != 2 && kind != 3 && (kind < 12 || kind > 17);
   let wide = 8 * jxl_samples.maximum(cols, rows);
   let high = 8 * jxl_samples.minimum(cols, rows);
   let sx = if (transposed) { y } else { x };
@@ -229,7 +234,8 @@ private fn inverse(data: String, shape: Shape) -> Option<String> effects {}
     else { if (kind == 2) { jxl_vardct_special.dct2(data) }
       else { if (kind == 3) { jxl_vardct_special.dct4(data) }
         else { if (kind == 12 || kind == 13) { jxl_vardct_special.dct4x8(data, kind == 12) }
-          else { jxl_dct.inverse_block(data, 8 * width, 8 * height) } } } },
+          else { if (kind >= 14 && kind <= 17) { jxl_afv.inverse(data, kind - 14) }
+            else { jxl_dct.inverse_block(data, 8 * width, 8 * height) } } } } },
   };
 }
 
@@ -249,9 +255,8 @@ fn transform(data: String, inverse_scan: String, dc: Planes, first: Int, stride:
 {
   return match (shape) {
     Block(kind, cols, rows) => if (cols < 1 || cols > 32 || rows < 1 || rows > 32) { Planes.Invalid }
-    else { if (kind >= 14 && kind <= 17) { Planes.Unsupported }
-      else { transform_area(data, inverse_scan, dc, first, stride, shape, quant, kind, cols, rows,
-          jxl_samples.mult(64 * cols, rows)) } },
+    else { transform_area(data, inverse_scan, dc, first, stride, shape, quant, kind, cols, rows,
+        jxl_samples.mult(64 * cols, rows)) },
   };
 }
 

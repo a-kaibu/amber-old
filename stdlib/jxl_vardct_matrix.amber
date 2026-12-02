@@ -1,6 +1,6 @@
 module jxl_vardct_matrix layer stdlib;
 
-enum Weights { Radial(String, Int, Int, Int, Int, Int), Discrete(String, Int), Unsupported }
+enum Weights { Radial(String, Int, Int, Int, Int, Int), Discrete(String, Int), Table(String), Unsupported }
 
 // Standard dequantization bands in signed little-endian Q32 form.
 // The three channels are in XYB order. Identity and DCT2 use discrete weights.
@@ -109,11 +109,12 @@ fn standard(kind: Int, wide: Int, high: Int, plane: Int) -> Weights effects {}
   let data = bands(kind);
   let count = text.length(data) / 24;
   let values = channel(data, count, plane);
-  return if (count < 1 || text.length(values) == 0) { Weights.Unsupported }
-  else { if (kind == 1 || kind == 2) { Weights.Discrete(values, kind) }
-    else { if (kind == 3) { Weights.Radial(values, count, 4, 4, 2, 2) }
-      else { if (kind == 12 || kind == 13) { Weights.Radial(values, count, 8, 4, 1, 2) }
-        else { Weights.Radial(values, count, wide, high, 1, 1) } } } };
+  return if (kind >= 14 && kind <= 17) { Weights.Table(jxl_afv_weights.table(plane)) }
+  else { if (count < 1 || text.length(values) == 0) { Weights.Unsupported }
+    else { if (kind == 1 || kind == 2) { Weights.Discrete(values, kind) }
+      else { if (kind == 3) { Weights.Radial(values, count, 4, 4, 2, 2) }
+        else { if (kind == 12 || kind == 13) { Weights.Radial(values, count, 8, 4, 1, 2) }
+          else { Weights.Radial(values, count, wide, high, 1, 1) } } } } };
 }
 
 private fn discrete(data: String, kind: Int, x: Int, y: Int) -> Int effects {}
@@ -132,6 +133,8 @@ fn weight(matrix: Weights, x: Int, y: Int) -> Int effects {}
 {
   return match (matrix) {
     Unsupported => 0,
+    Table(data) => if (x < 0 || x > 7 || y < 0 || y > 7) { 0 }
+    else { jxl_dct.value(data, 8 * y + x) },
     Discrete(data, kind) => discrete(data, kind, x, y),
     Radial(bands, count, width, height, sx, sy) => if (sx < 1 || sy < 1) { 0 }
     else { jxl_vardct_weight.radial_weight(bands, count, width, height, x / sx, y / sy) },

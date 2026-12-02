@@ -1781,6 +1781,11 @@ def jxl_vardct_tests(command):
         ("gaborish", 64, 60, 3),
         ("cross-grid", 267, 259, 1),
         ("reordered", 270, 84, 3),
+        # The AFV fixtures exercise all four orientations and nonsymmetric 4x4 neighbors.
+        ("afv-corners", 40, 40, 1),
+        ("afv-asymmetric", 40, 40, 1),
+        ("afv-color", 40, 40, 3),
+        ("two-coefficient-orders", 112, 96, 1),
     )
     for name, width, height, channels in cases:
         base = fixtures / ("jxl-vardct-" + name)

@@ -78,3 +78,14 @@ fn inverse_dct8(data: String) -> String effects {}
 {
   return if (text.length(data) != 768) { "" } else { inverse_ranks(data, 0, 192) };
 }
+
+fn inverse_small(data: String) -> String effects {}
+  decreases 260;
+{
+  let mask = jxl_samples.sample(data, 0);
+  return if (text.length(data) == 772 && (mask == 1 || mask == 2)) {
+    jxl_samples.word(mask) + inverse_dct8(text.slice(data, 4, 772))
+  } else { if (text.length(data) == 1540 && mask == 3) {
+      jxl_samples.word(mask) + inverse_dct8(text.slice(data, 4, 772)) + inverse_dct8(text.slice(data, 772, 1540))
+    } else { "" } };
+}

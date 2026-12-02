@@ -56,57 +56,60 @@ private fn model_after(header: jxl_entropy.Header, orders: String) -> Header eff
   };
 }
 
-private fn after_scan(data: String, third: jxl_permutation.Scan, orders: String) -> Header effects {}
+private fn append_order(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream,
+  orders: String, left: Int) -> jxl_permutation.Scan effects {}
+  decreases 2 * left + 131389;
+  requires left >= 0;
+{
+  return if (left == 0) { jxl_permutation.Scan.Found(orders, stream) }
+  else { more_orders(data, model, jxl_permutation.dct8_scan(data, model, stream), orders, left) };
+}
+
+private fn more_orders(data: String, model: jxl_entropy.Model, decoded: jxl_permutation.Scan, orders: String,
+  left: Int) -> jxl_permutation.Scan effects {}
+  decreases 2 * left + 131388;
+  requires left >= 1;
+{
+  return match (decoded) {
+    Invalid => jxl_permutation.Scan.Invalid,
+    Found(order, stream) => append_order(data, model, stream, orders + order, left - 1),
+  };
+}
+
+private fn after_orders(data: String, decoded: jxl_permutation.Scan) -> Header effects {}
   decreases 131388;
 {
-  return match (third) {
+  return match (decoded) {
     Invalid => Header.Invalid,
-    Found(b, stream) => if (jxl_entropy.finish(stream) < 0) { Header.Invalid }
-    else { model_after(jxl_entropy.read(data, jxl_entropy.finish(stream), 7425), orders + b) },
+    Found(orders, stream) => if (jxl_entropy.finish(stream) < 0) { Header.Invalid }
+    else { model_after(jxl_entropy.read(data, jxl_entropy.finish(stream), 7425), orders) },
   };
 }
 
-private fn scan_b(data: String, model: jxl_entropy.Model, second: jxl_permutation.Scan, order: String) -> Header effects {}
-  decreases 131389;
-{
-  return match (second) {
-    Invalid => Header.Invalid,
-    Found(x, stream) => after_scan(data, jxl_permutation.dct8_scan(data, model, stream), order + x),
-  };
-}
-
-private fn scan_x(data: String, model: jxl_entropy.Model, first: jxl_permutation.Scan) -> Header effects {}
-  decreases 131390;
-{
-  return match (first) {
-    Invalid => Header.Invalid,
-    Found(y, stream) => scan_b(data, model, jxl_permutation.dct8_scan(data, model, stream), y),
-  };
-}
-
-private fn scans(data: String, header: jxl_entropy.Header) -> Header effects {}
-  decreases 131391;
+private fn scans(data: String, header: jxl_entropy.Header, mask: Int) -> Header effects {}
+  decreases 131403;
 {
   return match (header) {
     Invalid => Header.Invalid,
     Unsupported => Header.Unsupported,
-    Found(model, cursor) => scan_x(data, model, jxl_permutation.dct8_scan(data, model, jxl_entropy.open(data, cursor, model, 0))),
+    Found(model, cursor) => after_orders(data, append_order(data, model, jxl_entropy.open(data, cursor, model, 0),
+        jxl_samples.word(mask), if (mask == 3) { 6 } else { 3 })),
   };
 }
 
 private fn ac_models(data: String, scan: jxl_bits.Field) -> Header effects {}
-  decreases 131392;
+  decreases 131404;
 {
   return match (scan) {
     Invalid => Header.Invalid,
     Value(mask, cursor) => if (mask == 0) { model_after(jxl_entropy.read(data, cursor, 7425), "") }
-    else { if (mask != 1) { Header.Unsupported }
-      else { scans(data, jxl_entropy.read(data, cursor, 8)) } },
+    else { if (mask < 1 || mask > 3) { Header.Unsupported }
+      else { scans(data, jxl_entropy.read(data, cursor, 8), mask) } },
   };
 }
 
 fn header(data: String, cursor: Int, ac_groups: Int) -> Header effects {}
-  decreases 131393;
+  decreases 131405;
 {
   let defaults = jxl_bits.read(data, cursor, 1);
   let histograms = jxl_bits.read(data, jxl_bits.next(defaults), jxl_hybrid.width(ac_groups - 1));
