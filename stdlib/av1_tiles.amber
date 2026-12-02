@@ -1,0 +1,220 @@
+module av1_tiles layer stdlib;
+
+enum Layout { Grid(Int, Int, Int, Int, String, String, Int, Int, Bool) }
+enum Axis { Spans(Int, Int, String, Int), Invalid }
+enum Width { Choice(Int, Int), Invalid }
+enum Parsed { Tiles(Layout, Int), Invalid }
+enum Extents { Box(Int, Int, Int, Int, Int) }
+
+private fn maximum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+  ensures result >= a && result >= b;
+{
+  return if (a > b) { a } else { b };
+}
+
+private fn minimum(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn power(n: Int) -> Int effects {}
+  decreases n;
+  requires n >= 0;
+  ensures result > 0;
+{
+  return if (n == 0) { 1 } else { 2 * power(n - 1) };
+}
+
+private fn log2_bits(n: Int, remaining: Int) -> Int effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+  ensures result >= 0;
+{
+  return if (n <= 1 || remaining == 0) { 0 } else { 1 + log2_bits((n + 1) / 2, remaining - 1) };
+}
+
+private fn log2_ceil(n: Int) -> Int effects {}
+  decreases 22;
+  ensures result >= 0;
+{
+  return log2_bits(n, 20);
+}
+
+private fn pair(value: Int) -> String effects {}
+  decreases 0;
+{
+  return bytes.from_byte(value / 256 % 256) + bytes.from_byte(value % 256);
+}
+
+private fn scaled(value: Int, coefficient: Int) -> Int effects {}
+  decreases 0;
+{
+  return value * coefficient;
+}
+
+private fn choose(data: String, position: Int, bits: Int, split: Int) -> Width effects {}
+  decreases 35;
+{
+  let value = av1_bits.value(data, position, bits);
+  let extra = av1_bits.bit(data, position + bits);
+  return if (value < 0) { Width.Invalid }
+  else { if (value < split) { Width.Choice(value, position + bits) }
+    else { if (extra < 0) { Width.Invalid } else { Width.Choice(2 * value - split + extra, position + bits + 1) } } };
+}
+
+private fn nonsymmetric(data: String, position: Int, limit: Int, bits: Int) -> Width effects {}
+  decreases 36;
+{
+  return if (limit == 1) { Width.Choice(0, position) }
+  else { if (bits < 1 || bits > 11) { Width.Invalid }
+    else { choose(data, position, bits - 1, power(bits) - limit) } };
+}
+
+private fn explicit_axis(data: String, position: Int, units: Int, step: Int, ceiling: Int, start: Int,
+  mi: Int, count: Int, widest: Int, starts: String) -> Axis effects {}
+  decreases 102 - count;
+  requires 0 <= count && count <= 64 && units >= 0 && ceiling >= 1;
+{
+  let limit = minimum(units, ceiling);
+  return if (units == 0) { Axis.Spans(count, widest, starts + pair(mi), position) }
+  else { if (count == 64 || limit < 1 || limit > 1024) { Axis.Invalid }
+    else { match (nonsymmetric(data, position, limit, log2_ceil(limit))) {
+        Invalid => Axis.Invalid,
+        Choice(size_minus_one, end) => if (size_minus_one < 0 || size_minus_one >= units) { Axis.Invalid }
+        else { explicit_axis(data, end, units - size_minus_one - 1, step, ceiling,
+            start + scaled(size_minus_one + 1, step), mi, count + 1, maximum(widest, size_minus_one + 1), starts + pair(start)) },
+  } } };
+}
+
+private fn increment(data: String, position: Int, current: Int, limit: Int, remaining: Int) -> Width effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  let bit = av1_bits.bit(data, position);
+  return if (current >= limit) { Width.Choice(current, position) }
+  else { if (bit < 0 || remaining == 0) { Width.Invalid }
+    else { if (bit == 0) { Width.Choice(current, position + 1) }
+      else { increment(data, position + 1, current + 1, limit, remaining - 1) } } };
+}
+
+private fn regular_starts(start: Int, step: Int, mi: Int, remaining: Int, starts: String) -> String effects {}
+  decreases remaining + 1;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { starts + pair(mi) }
+  else { regular_starts(start + step, step, mi, remaining - 1, starts + pair(start)) };
+}
+
+private fn regular_axis(units: Int, mi: Int, step: Int, divisor: Int, position: Int) -> Axis effects {}
+  decreases 68;
+{
+  let span = if (divisor <= 0) { 0 } else { (units + divisor - 1) / divisor };
+  let count = if (span <= 0) { 0 } else { (units + span - 1) / span };
+  return if (count < 1 || count > 64) { Axis.Invalid }
+  else { Axis.Spans(count, span, regular_starts(0, scaled(step, span), mi, count, ""), position) };
+}
+
+private fn finish(data: String, cols: Axis, rows: Axis, col_bits: Int, row_bits: Int, uniform: Bool) -> Parsed effects {}
+  decreases 36;
+{
+  return match (cols) {
+    Invalid => Parsed.Invalid,
+    Spans(c, wc, xs, unused) => match (rows) {
+      Invalid => Parsed.Invalid,
+      Spans(r, wr, ys, first) => if (col_bits + row_bits == 0) { Parsed.Tiles(Layout.Grid(c, r, col_bits, row_bits, xs, ys, 0, 0, uniform), first) }
+      else { tile_sizes(data, c, r, xs, ys, first, col_bits, row_bits, uniform) },
+    },
+  };
+}
+
+private fn tile_sizes(data: String, cols: Int, rows: Int, xs: String, ys: String, position: Int,
+  col_bits: Int, row_bits: Int, uniform: Bool) -> Parsed effects {}
+  decreases 35;
+{
+  let bits = col_bits + row_bits;
+  let id = av1_bits.value(data, position, bits);
+  let size = av1_bits.value(data, position + bits, 2) + 1;
+  return if (id < 0 || id >= scaled(cols, rows) || size < 1) { Parsed.Invalid }
+  else { Parsed.Tiles(Layout.Grid(cols, rows, col_bits, row_bits, xs, ys, id, size, uniform), position + bits + 2) };
+}
+
+private fn regular(data: String, start: Int, grid: Extents, lower: Int, upper_col: Int, upper_row: Int, total: Int) -> Parsed effects {}
+  decreases 71;
+  requires 0 <= lower && lower <= upper_col && upper_col <= 6 && 0 <= upper_row && upper_row <= 6 && 0 <= total && total <= 12;
+{
+  return match (increment(data, start, lower, upper_col, 6)) {
+    Invalid => Parsed.Invalid,
+    Choice(cb, after_cols) => match (increment(data, after_cols, maximum(total - cb, 0), upper_row, 6)) {
+      Invalid => Parsed.Invalid,
+      Choice(rb, after_rows) => if (cb < 0 || cb > 6 || rb < 0 || rb > 6 || cb + rb < total) { Parsed.Invalid }
+      else { match (grid) {
+          Box(cols, rows, sx, sy, step) => finish(data, regular_axis(cols, sx, step, power(cb), after_cols),
+            regular_axis(rows, sy, step, power(rb), after_rows), cb, rb, true),
+      } },
+    },
+  };
+}
+
+private fn irregular_rows(data: String, grid: Extents, xs: Axis, minimum_log: Int) -> Parsed effects {}
+  decreases 105;
+{
+  return match (grid) {
+    Box(cols, rows, mi_x, mi_y, step) => match (xs) {
+      Invalid => Parsed.Invalid,
+      Spans(count, widest, prefix, after_cols) => if (count < 1 || widest < 1 || minimum_log < 0 || minimum_log > 12 || rows < 1) { Parsed.Invalid }
+      else { irregular_finish(data, xs, count, explicit_axis(data, after_cols, rows, step,
+            maximum((scaled(cols, rows) / power(if (minimum_log == 0) { 0 } else { minimum_log + 1 })) / widest, 1),
+            0, mi_y, 0, 0, "")) },
+    },
+  };
+}
+
+private fn irregular_finish(data: String, cols: Axis, count: Int, rows: Axis) -> Parsed effects {}
+  decreases 103;
+  requires count >= 1;
+{
+  return match (rows) {
+    Invalid => Parsed.Invalid,
+    Spans(r, widest, starts, end) => if (r < 1) { Parsed.Invalid }
+    else { finish(data, cols, rows, log2_ceil(count), log2_ceil(r), false) },
+  };
+}
+
+private fn read_grid(data: String, position: Int, grid: Extents, max_width: Int, max_area: Int) -> Parsed effects {}
+  decreases 108;
+  requires max_width >= 1 && max_area >= 1;
+{
+  let uniform = av1_bits.bit(data, position);
+  return match (grid) {
+    Box(cols, rows, mi_x, mi_y, step) => if (uniform < 0 || cols < 1 || rows < 1) { Parsed.Invalid }
+    else { select_grid(data, position + 1, grid, cols, rows, mi_x, step, uniform == 1, max_width,
+        log2_ceil((cols + max_width - 1) / max_width), log2_ceil((scaled(cols, rows) + max_area - 1) / max_area)) },
+  };
+}
+
+private fn select_grid(data: String, position: Int, grid: Extents, cols: Int, rows: Int, mi_x: Int, step: Int,
+  uniform: Bool, max_width: Int, lower: Int, area: Int) -> Parsed effects {}
+  decreases 107;
+  requires cols >= 1 && rows >= 1 && max_width >= 1;
+{
+  let upper_col = log2_ceil(minimum(cols, 64));
+  let upper_row = log2_ceil(minimum(rows, 64));
+  let total = maximum(lower, area);
+  return if (uniform) {
+    if (lower < 0 || lower > upper_col || upper_col > 6 || upper_row < 0 || upper_row > 6 || total < 0 || total > 12) { Parsed.Invalid }
+    else { regular(data, position, grid, lower, upper_col, upper_row, total) }
+  } else { irregular_rows(data, grid, explicit_axis(data, position, cols, step, max_width, 0, mi_x, 0, 0, ""), total) };
+}
+
+fn read(data: String, position: Int, width: Int, height: Int, large_blocks: Bool) -> Parsed effects {}
+  decreases 109;
+{
+  let step = if (large_blocks) { 32 } else { 16 };
+  let mi_x = 2 * ((width + 7) / 8);
+  let mi_y = 2 * ((height + 7) / 8);
+  return if (width < 1 || width > 65536 || height < 1 || height > 65536) { Parsed.Invalid }
+  else { read_grid(data, position, Extents.Box((mi_x + step - 1) / step, (mi_y + step - 1) / step, mi_x, mi_y, step),
+      if (large_blocks) { 32 } else { 64 }, if (large_blocks) { 576 } else { 2304 }) };
+}

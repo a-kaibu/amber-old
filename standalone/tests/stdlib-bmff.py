@@ -130,6 +130,70 @@ def reduced_sequence(profile, depth, mono, full_range, subsampled):
             variant("Channels", depth, mono, full_range, subsampled, subsampled, 0, 2, 2, 2, False)]
 
 
+def bitstream(fields):
+    bits = "".join(f"{value:0{width}b}" for value, width in fields)
+    bits += "0" * (-len(bits) % 8)
+    return int(bits, 2).to_bytes(len(bits) // 8, "big")
+
+
+def grid(cols, rows, cb, rb, x, y, update, size, regular):
+    return variant("Grid", cols, rows, cb, rb, uint(*x, size=2).decode(),
+                   uint(*y, size=2).decode(), update, size, regular)
+
+
+def frame_tests(command):
+    # FFmpeg trace_headers reports base_q_idx beginning four bits into the
+    # frame OBU payload. The same payload has one 64x64 superblock.
+    still = (fixtures / "testsrc.avif").read_bytes()[289:]
+    frame = ok(request(command, "key_frame", still), "Key")
+    assert frame == [variant("Raster", 32, 24, 32, 32, 24, 8), variant("Tools", 0, 0, False, True, False, False),
+                     grid(1, 1, 0, 0, [0, 8], [0, 6], 0, 0, True), 4]
+
+    # From the first AV1/WebM packet. Keep the prefix through the tile
+    # layout and adjust the OBU payload length to the retained bytes.
+    sequence = bytes.fromhex("0a0a0000000227ee6d7c8020")
+    payload = bytes.fromhex("1000b3")
+    frame = ok(request(command, "key_frame", sequence + bytes((50, len(payload))) + payload), "Key")
+    assert frame == [variant("Raster", 32, 24, 32, 32, 24, 8), variant("Tools", 0, 0, False, False, False, False),
+                     grid(1, 1, 0, 0, [0, 8], [0, 6], 0, 0, True), 17]
+    assert request(command, "key_frame", sequence) == refused("Missing")
+    assert request(command, "key_frame", sequence + b"\x32\x00") == refused("Malformed")
+    assert request(command, "key_frame", sequence + b"\x32\x01\x80") == refused("Unsupported")
+    assert request(command, "key_frame", sequence + b"\x32\x02\x10") == refused("Malformed")
+
+    # libaom -tiles 2x2. FFmpeg reports context-update tile 0 and
+    # two-byte tile sizes. The bottom row is one superblock shorter.
+    tiled = bytes.fromhex("0a07181dffefda00803203468600")
+    assert ok(request(command, "key_frame", tiled), "Key") == [
+        variant("Raster", 256, 192, 256, 256, 192, 8), variant("Tools", 0, 0, False, True, True, False),
+        grid(2, 2, 1, 1, [0, 32, 64], [0, 32, 48], 0, 2, True), 14,
+    ]
+
+    # Explicit layout with column widths [1, 3] and row height [3] in
+    # superblocks, using both branches of the nonsymmetric code.
+    fields = [(0, 1), (0, 2), (3, 2), (3, 2), (1, 1), (1, 2)]
+    expected = grid(2, 1, 1, 0, [0, 16, 64], [0, 48], 1, 2, False)
+    assert request(command, "tiles", bitstream(fields), 256, 192, False) == variant("Tiles", expected, 10)
+    assert request(command, "tiles", bitstream(fields)[:1], 256, 192, False) == "Invalid"
+    assert request(command, "tiles", b"\x80", 0, 192, False) == "Invalid"
+    fields = [(1, 1), (1, 1), (1, 1), (2, 2), (3, 2)]
+    expected = grid(2, 2, 1, 1, [0, 32, 64], [0, 32, 48], 2, 4, True)
+    assert request(command, "tiles", bitstream(fields), 256, 192, True) == variant("Tiles", expected, 7)
+    assert request(command, "tiles", b"\xf8", 192, 64, False) == "Invalid"
+
+    sequence_fields = [(0, 3), (1, 1), (1, 1), (0, 5), (7, 4), (7, 4),
+                       (127, 8), (127, 8), (3, 3), (4, 3), (0, 8), (1, 1)]
+    frame_fields = [(1, 1), (1, 1), (0, 1), (1, 1), (7, 3), (1, 1),
+                    (79, 16), (49, 16), (1, 1), (0, 1)]
+    sequence = bitstream(sequence_fields)
+    payload = bitstream(frame_fields)
+    coded = bytes((10, len(sequence))) + sequence + bytes((50, len(payload))) + payload
+    assert ok(request(command, "key_frame", coded), "Key") == [
+        variant("Raster", 64, 128, 128, 80, 50, 16), variant("Tools", 0, 0, True, True, True, False),
+        grid(1, 1, 0, 0, [0, 16], [0, 32], 0, 0, True), 42,
+    ]
+
+
 def av1_tests(command):
     # Sequence OBUs extracted from libaom AVIF images. FFmpeg trace_headers
     # supplies the profile, chroma and coding metadata independently.
@@ -171,15 +235,22 @@ def av1_tests(command):
         (0, 1), (0, 1), (1, 1), (9, 8), (16, 8), (9, 8), (1, 1), (2, 2), (1, 1), (1, 1),
         (1, 1),  # trailing one bit
     ]
-    bits = "".join(f"{value:0{width}b}" for value, width in fields)
-    bits += "0" * (-len(bits) % 8)
-    body = int(bits, 2).to_bytes(len(bits) // 8, "big")
+    body = bitstream(fields)
     result = ok(request(command, "sequence", bytes((10, len(body))) + body), "Sequence")
     assert result[:4] == [0, False, False, variant("Dimensions", 32, 24, 5, 5)]
     assert binary(result[4]) == bytes((0, 0, 8, 1, 8, 1, 1, 1, 1, 0, 0, 0))
     assert result[5:] == [variant("Clock", 1000, 30000, 3, 4, 100, 6, 7),
                           variant("Coding", 14, 3, 1, 3, 1, 2, 8, 5, True),
                           variant("Channels", 8, False, True, True, True, 2, 9, 16, 9, True)]
+    # A standalone Frame Header OBU inherits the decoder model and frame
+    # identifier width from the sequence and overrides the dimensions.
+    key = bitstream([(1, 4), (1, 1), (0, 1), (9, 10), (1, 1), (21, 8), (1, 1), (37, 6),
+                     (19, 5), (15, 5), (0, 1), (0, 1), (0, 1), (1, 1)])
+    coded = bytes((10, len(body))) + body + bytes((26, len(key))) + key
+    assert ok(request(command, "key_frame", coded), "Key") == [
+        variant("Raster", 20, 16, 20, 20, 16, 8), variant("Tools", 9, 21, True, True, True, False),
+        grid(1, 1, 0, 0, [0, 6], [0, 4], 0, 0, True), 46,
+    ]
 
 
 def jxl_container(*contents, minor=0, brand=b"jxl "):
@@ -388,7 +459,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif","av1_frame","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -409,6 +480,14 @@ fn sequence(input: String) -> Result<av1_sequence.Header, av1_sequence.Error> ef
 
 fn obu(input: String, offset: Int) -> av1_obu.Unit effects {} {
   return av1_obu.read(input, offset);
+}
+
+fn key_frame(input: String) -> Result<av1_frame.Header, av1_frame.Error> effects {} {
+  return av1_frame.read(input);
+}
+
+fn tiles(input: String, width: Int, height: Int, large: Bool) -> av1_tiles.Parsed effects {} {
+  return av1_tiles.read(input, 0, width, height, large);
 }
 
 fn jpeg_xl(input: String, limit: Int) -> Result<jxl.Image, jxl.Error> effects {}
@@ -437,6 +516,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         avif_tests(command)
         av1_tests(command)
+        frame_tests(command)
         jxl_tests(command)
         mp4_tests(command)
         fragment_mp4_tests(command)

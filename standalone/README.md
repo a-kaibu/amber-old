@@ -500,6 +500,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `av1_sequence` を指定すると、`av1_sequence.read(bytes)` は低オーバーヘッド形式の AV1 データから最初のシーケンスヘッダーを読み取ります。`av1_sequence.payload(bytes)` はシーケンスヘッダー OBU のペイロードを直接読み取ります。結果にはプロファイル、最大寸法、8・10・12 ビットの色形式、タイミング、オペレーティングポイント、符号化ツールの設定が含まれます。オペレーティングポイントの各エントリーは 6 バイトで、ID がビッグエンディアン 2 バイト、レベル、ティア、初期表示までのフレーム数（指定なしは 0）、デコーダーモデルの有無が各 1 バイトです。`av1_obu.read(bytes, offset)` は OBU の種別、時間・空間レイヤー ID、ペイロードの半開区間、サイズフィールドの有無を返します。 [AV1 ビットストリーム仕様](https://aomediacodec.github.io/av1-spec/) [AV1 ISOBMFF 仕様](https://aomediacodec.github.io/av1-isobmff/)
 
+`stdlib` に `av1_frame` を指定すると、`av1_frame.read(bytes)` はシーケンスに続く最初のフレーム OBU から、表示されるキーフレームのヘッダー前半を読み取ります。`av1_frame.key_payload(payload, sequence, temporal_id, spatial_id)` はフレームヘッダーのペイロードを直接受け取ります。`Header.Key(size, tools, tiles, next_bit)` の `next_bit` はペイロード先頭から量子化パラメーターまでのビット位置です。`Size.Raster(width, height, upscaled_width, render_width, render_height, superres_denominator)` で符号化寸法と表示寸法を取得できます。
+
+`Layout.Grid(columns, rows, column_bits, row_bits, column_starts, row_starts, context_update, size_bytes, uniform)` は均等配置と明示配置を扱います。行と列の境界は 4 画素単位の座標をビッグエンディアン 2 バイトずつ連結したもので、末尾の境界も含みます。単一タイルでは `size_bytes` が 0 です。画素復号と参照フレームを使うフレームの解析は今後の対応です。 [AV1 フレームヘッダーとタイル構文](https://aomediacodec.github.io/av1-spec/#uncompressed-header-syntax)
+
 `stdlib` に `jxl` を指定すると、`jxl.codestream(data, byte_limit)` は JPEG XL のサイズヘッダーを読み、`Image.Coded(width, height, bytes)` を返します。生のコードストリームと、単一の `jxlc` または番号順の `jxlp` に格納されたコンテナを扱います。上限は取り出したコードストリームのバイト数に適用します。コンテナの版1で番号順に並んでいない `jxlp` は `Unsupported` を返します。画像の向きや色などのメタデータ処理と画素への復号は今後の対応です。 [JPEG XL ファイル形式](https://www.iso.org/standard/91379.html) [JPEG XL 形式の概要](https://github.com/libjxl/libjxl/blob/main/doc/format_overview.md)
 
 `stdlib` に `webm` を指定すると、`webm.video_track(data, ordinal)` は VP8・VP9・AV1 の映像トラックについて `Track.Video(number, codec, width, height, timestamp_scale, default_duration, codec_delay, codec_private)` を返します。映像トラックの番号 `ordinal` は 0 から始まり、`number` はコンテナ内のトラック番号です。`timestamp_scale` はタイムスタンプ単位あたりのナノ秒で、`default_duration` と `codec_delay` もナノ秒です。

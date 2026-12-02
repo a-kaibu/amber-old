@@ -69,14 +69,22 @@ fn read(data: String, position: Int) -> Unit effects {}
   else { if (position == text.length(data)) { Unit.End } else { parse(data, position, text.byte(data, position)) } };
 }
 
-fn find(data: String, position: Int, wanted: Int) -> Unit effects {}
+fn find_either(data: String, position: Int, wanted: Int, alternate: Int) -> Unit effects {}
   decreases text.length(data) - position + 30;
   requires 0 <= position && position <= text.length(data);
 {
   return match (read(data, position)) {
     Payload(kind, t, s, first, end, sized) => if (end <= position || end > text.length(data)) { Unit.Invalid }
-    else { if (kind == wanted) { Unit.Payload(kind, t, s, first, end, sized) } else { find(data, end, wanted) } },
+    else { if (kind == wanted || kind == alternate) { Unit.Payload(kind, t, s, first, end, sized) }
+      else { find_either(data, end, wanted, alternate) } },
     End => Unit.End,
     Invalid => Unit.Invalid,
   };
+}
+
+fn find(data: String, position: Int, wanted: Int) -> Unit effects {}
+  decreases text.length(data) - position + 31;
+  requires 0 <= position && position <= text.length(data);
+{
+  return find_either(data, position, wanted, wanted);
 }
