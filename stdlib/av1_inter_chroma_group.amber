@@ -1,0 +1,76 @@
+module av1_inter_chroma_group layer stdlib;
+
+enum Plan { Split(Int, Int, Int, Int, Bool, Bool), Owner, Invalid }
+enum Footprint { Cells(Int, Int, Int, Int) }
+enum Members { Inter, ContainsIntra, Missing }
+
+private fn area(w: Int, h: Int) -> Int effects {}
+  decreases 0;
+{
+  return w * h;
+}
+
+private fn inspect(scene: av1_mv_spatial.Scene, footprint: Footprint, index: Int, left: Int) -> Members effects {}
+  decreases left + 6;
+  requires left >= 0;
+{
+  return if (left == 0) { Members.Inter }
+  else { match (footprint) {
+      Cells(col, row, w, h) => if (w < 1) { Members.Missing }
+      else { match (av1_mv_spatial.neighbor_at(scene, col + index % w, row + index / w)) {
+          Missing => Members.Missing,
+          Intra(wide, high) => Members.ContainsIntra,
+          Inter(first, second, mode, bw, bh, mv) => inspect(scene, footprint, index + 1, left - 1),
+      } },
+  } };
+}
+
+private fn plan(scene: av1_mv_spatial.Scene, col: Int, row: Int, cw: Int, ch: Int, pw: Int, ph: Int, split_x: Bool, split_y: Bool) -> Plan effects {}
+  decreases 71;
+{
+  let count = area(cw, ch);
+  return if (count < 2 || count > 64) { Plan.Invalid }
+  else { match (inspect(scene, Footprint.Cells(col, row, cw, ch), 0, count)) {
+      Missing => Plan.Invalid,
+      ContainsIntra => Plan.Owner,
+      Inter => Plan.Split(col, row, pw, ph, split_x, split_y),
+  } };
+}
+
+// The owner is the last decoded luma block in the shared chroma footprint.
+fn open(scene: av1_mv_spatial.Scene, col: Int, row: Int, w: Int, h: Int, sx: Bool, sy: Bool) -> Plan effects {}
+  decreases 72;
+{
+  let split_x = sx && w == 1;
+  let split_y = sy && h == 1;
+  return if (col < 0 || row < 0 || w < 1 || w > 32 || h < 1 || h > 32 || (!split_x && !split_y)
+    || (split_x && col % 2 != 1) || (split_y && row % 2 != 1)) { Plan.Invalid }
+  else { plan(scene, if (split_x) { col - 1 } else { col }, if (split_y) { row - 1 } else { row },
+      if (split_x) { 2 } else { w }, if (split_y) { 2 } else { h }, if (sx) { 2 * w } else { 4 * w },
+      if (sy) { 2 * h } else { 4 * h }, split_x, split_y) };
+}
+
+private fn rows(a: String, b: String, stride: Int, left: Int) -> String effects {}
+  decreases left;
+  requires left >= 0;
+{
+  return if (left == 0 || stride < 1 || stride > text.length(a) || stride > text.length(b)) { "" }
+  else { text.slice(a, 0, stride) + text.slice(b, 0, stride)
+    + rows(text.slice(a, stride, text.length(a)), text.slice(b, stride, text.length(b)), stride, left - 1) };
+}
+
+fn join(first: av1_inter_pixels.ResultPixels, second: av1_inter_pixels.ResultPixels, w: Int, h: Int, across: Bool) -> av1_inter_pixels.ResultPixels effects {}
+  decreases 129;
+{
+  return match (first) {
+    Invalid => av1_inter_pixels.ResultPixels.Invalid,
+    Unsupported => av1_inter_pixels.ResultPixels.Unsupported,
+    Samples(a) => match (second) {
+      Invalid => av1_inter_pixels.ResultPixels.Invalid,
+      Unsupported => av1_inter_pixels.ResultPixels.Unsupported,
+      Samples(b) => if (w < 1 || w > 128 || h < 1 || h > 128 || text.length(a) != 2 * area(w, h) || text.length(b) != text.length(a)) {
+        av1_inter_pixels.ResultPixels.Invalid
+      } else { av1_inter_pixels.ResultPixels.Samples(if (across) { rows(a, b, 2 * w, h) } else { a + b }) },
+    },
+  };
+}

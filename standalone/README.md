@@ -561,7 +561,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `av1_inter_tail.read_spatial` は復号済みの隣接ブロックを調べ、重なり候補とローカルワープ候補から動きモードを読みます。ローカルワープが選ばれると、候補から推定した変換を返します。`av1_inter_pixels.spatial_frame` を通してその結果を画素予測に渡せます。有効な変換を推定できない場合は平行移動を使います。 [AV1 のワープ候補と推定](https://aomediacodec.github.io/av1-spec/#find-warp-samples-process)
 
-`av1_inter_tile.read` は解析済みのピクチャと参照プレーンを使ってタイルの分割木を走査し、インターとイントラのブロックを復号してフィルター適用前の Y・U・V を返します。イントラ予測は同じタイルで復号済みの画素を参照します。出力はタイルの可視領域の LE16 画素列、復号器、更新後の CDF、復号したブロック数です。初期 CDF はフレームが指定する参照から渡します。リセット時は `av1_inter_tile.defaults(base_q_idx)` を使えます。セグメンテーション、ブロック単位の量子化やフィルターの差分、CDEF インデックス、ループ復元、パレット、サブサンプリングで色差予測を共有する小さなインターブロックを使うタイルには `Unsupported` を返します。 [AV1 のタイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)
+`av1_inter_tile.read` は解析済みのピクチャと参照プレーンを使ってタイルの分割木を走査し、インターとイントラのブロックを復号してフィルター適用前の Y・U・V を返します。イントラ予測は同じタイルで復号済みの画素を参照します。小さなインターブロックが色差を共有する場合は、各ブロックの動きベクトルと補間フィルターを使います。共有範囲にイントラブロックを含む場合は、最後のブロックの設定で色差範囲全体を予測します。出力はタイルの可視領域の LE16 画素列、復号器、更新後の CDF、復号したブロック数です。初期 CDF はフレームが指定する参照から渡します。リセット時は `av1_inter_tile.defaults(base_q_idx)` を使えます。セグメンテーション、ブロック単位の量子化やフィルターの差分、CDEF インデックス、ループ復元、パレットを使うタイルには `Unsupported` を返します。 [AV1 のタイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)
 
 `stdlib` に `avif_pixels` を指定すると、`decode_lossless(data, pixel_limit)` が可逆 AVIF のプライマリ画像を `Pixels(width, height, depth, mono, subx, suby, Samples(y, u, v))` として返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 に対応します。各プレーンは行優先の符号なし16ビットリトルエンディアンです。`subx`・`suby` が真の軸ではクロマの寸法を半分に切り上げます。モノクロ画像の `u`・`v` は空です。`pixel_limit` は画像の幅と高さの積に適用し、超過時は `OutputLimit` を返します。
 

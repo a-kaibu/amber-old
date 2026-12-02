@@ -76,6 +76,26 @@ fn store(scene: Scene, col: Int, row: Int, neighbor: av1_mv_neighbor.Neighbor) -
   };
 }
 
+fn interpolation(scene: Scene, col: Int, row: Int) -> av1_mv_grid.Filters effects {}
+  decreases 2;
+{
+  return match (scene) {
+    Frame(grid, bounds, cols, rows) => av1_mv_grid.interpolation(grid, col, row),
+  };
+}
+
+fn store_interpolation(scene: Scene, col: Int, row: Int, vertical: Int, horizontal: Int) -> Option<Scene> effects {}
+  decreases 38;
+{
+  return match (scene) {
+    Frame(grid, bounds, cols, rows) => match (av1_mv_grid.put_interpolation(grid, col, row, vertical, horizontal)) {
+      Invalid => Option::<Scene>.None,
+      Cells(left, top, width, height, data) => Option::<Scene>.Some(
+        Scene.Frame(av1_mv_grid.Grid.Cells(left, top, width, height, data), bounds, cols, rows)),
+    },
+  };
+}
+
 private fn point(search: Search, col: Int, row: Int, hits: Hits) -> Hits effects {}
   decreases 14;
 {

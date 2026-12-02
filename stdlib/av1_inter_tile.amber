@@ -22,6 +22,7 @@ enum State {
 enum Prediction {
   Sources(Reference, Reference, av1_mv_candidates.Pair, av1_inter_tail.Prediction, av1_inter_pixels.Frame, av1_inter_pixels.Distance)
 }
+enum ChromaParts { Region(Int, Int, Int, Int, Int, Int, Bool, Bool) }
 enum Predicted { Samples(av1_inter_reconstruct.Samples), Failed(Error) }
 enum Plan { Tile(Frame, av1_tiles.Layout, String, Int), Failed(Error) }
 
@@ -125,27 +126,96 @@ private fn predicted(y: String, u: av1_inter_pixels.ResultPixels, v: av1_inter_p
   };
 }
 
-private fn chroma(plan: Prediction, format: Format, geometry: av1_chroma_layout.Block, y: String, shared: Bool) -> Predicted effects {}
+private fn chroma(plan: Prediction, format: Format, x: Int, y: Int, w: Int, h: Int, luma: String) -> Predicted effects {}
   decreases 34069;
 {
-  return match (geometry) {
-    Invalid => Predicted.Failed(Error.Invalid),
-    None => Predicted.Samples(av1_inter_reconstruct.Samples.Planes(y, "", "")),
-    Region(x, row, w, h) => if (shared) { Predicted.Failed(Error.Unsupported) }
-    else { predicted(y, plane(plan, format, av1_inter_pixels.Region.Block(4 * x, 4 * row, 4 * w, 4 * h), 1),
-        plane(plan, format, av1_inter_pixels.Region.Block(4 * x, 4 * row, 4 * w, 4 * h), 2)) },
+  let region = av1_inter_pixels.Region.Block(x, y, w, h);
+  return predicted(luma, plane(plan, format, region, 1), plane(plan, format, region, 2));
+}
+
+private fn chroma_part(scene: av1_mv_spatial.Scene, refs: References, format: Format, col: Int, row: Int,
+  region: av1_inter_pixels.Region, channel_id: Int) -> av1_inter_pixels.ResultPixels effects {}
+  decreases 34069;
+{
+  return match (av1_mv_spatial.neighbor_at(scene, col, row)) {
+    Missing => av1_inter_pixels.ResultPixels.Invalid,
+    Intra(w, h) => av1_inter_pixels.ResultPixels.Invalid,
+    Inter(first, second, mode, w, h, vectors) => if (second != 0) { av1_inter_pixels.ResultPixels.Invalid }
+    else { match (av1_mv_spatial.interpolation(scene, col, row)) {
+        Missing => av1_inter_pixels.ResultPixels.Invalid,
+        Pair(vertical, horizontal) => plane(Prediction.Sources(reference(refs, first), Reference.Missing, vectors,
+            av1_inter_tail.Prediction.Tools(av1_inter_tail.Blend.Single, av1_motion_mode.Mode.Simple, vertical, horizontal,
+              av1_inter_tail.Neighbor.Missing), av1_inter_pixels.Frame.Translation, av1_inter_pixels.Distance.Order(0, 0, 0, 0)),
+          format, region, channel_id),
+    } },
   };
 }
 
-private fn prediction(plan: Prediction, format: Format, x: Int, y: Int, w: Int, h: Int) -> Predicted effects {}
+private fn chroma_horizontal(scene: av1_mv_spatial.Scene, refs: References, format: Format, col: Int, row: Int, x: Int, y: Int,
+  w: Int, h: Int, split: Bool, channel_id: Int) -> av1_inter_pixels.ResultPixels effects {}
   decreases 34070;
+{
+  let first = chroma_part(scene, refs, format, col, row, av1_inter_pixels.Region.Block(x, y, w, h), channel_id);
+  return if (split) { av1_inter_chroma_group.join(first,
+      chroma_part(scene, refs, format, col + 1, row, av1_inter_pixels.Region.Block(x + w, y, w, h), channel_id), w, h, true) }
+  else { first };
+}
+
+private fn chroma_row(scene: av1_mv_spatial.Scene, refs: References, format: Format, parts: ChromaParts, channel_id: Int,
+  lower: Bool) -> av1_inter_pixels.ResultPixels effects {}
+  decreases 34071;
+{
+  return match (parts) {
+    Region(col, row, x, y, w, h, split_x, split_y) =>
+    chroma_horizontal(scene, refs, format, col, if (lower) { row + 1 } else { row }, x,
+      if (lower) { y + h } else { y }, w, h, split_x, channel_id),
+  };
+}
+
+private fn chroma_parts(scene: av1_mv_spatial.Scene, refs: References, format: Format, parts: ChromaParts, channel_id: Int)
+-> av1_inter_pixels.ResultPixels effects {}
+  decreases 34072;
+{
+  let upper = chroma_row(scene, refs, format, parts, channel_id, false);
+  return match (parts) {
+    Region(col, row, x, y, w, h, split_x, split_y) => if (split_y) { av1_inter_chroma_group.join(upper,
+        chroma_row(scene, refs, format, parts, channel_id, true), if (split_x) { 2 * w } else { w }, h, false) }
+    else { upper },
+  };
+}
+
+private fn joined_chroma(scene: av1_mv_spatial.Scene, refs: References, format: Format, parts: ChromaParts, luma: String) -> Predicted effects {}
+  decreases 34073;
+{
+  return predicted(luma, chroma_parts(scene, refs, format, parts, 1), chroma_parts(scene, refs, format, parts, 2));
+}
+
+private fn shared_chroma(group: av1_inter_chroma_group.Plan, scene: av1_mv_spatial.Scene, refs: References, plan: Prediction,
+  format: Format, x: Int, y: Int, w: Int, h: Int, luma: String) -> Predicted effects {}
+  decreases 34074;
+{
+  return match (group) {
+    Invalid => Predicted.Failed(Error.Invalid),
+    Owner => chroma(plan, format, x, y, w, h, luma),
+    Split(col, row, pw, ph, sx, sy) => joined_chroma(scene, refs, format, ChromaParts.Region(col, row, x, y, pw, ph, sx, sy), luma),
+  };
+}
+
+private fn prediction(plan: Prediction, format: Format, x: Int, y: Int, w: Int, h: Int, scene: av1_mv_spatial.Scene, refs: References)
+-> Predicted effects {}
+  decreases 34075;
 {
   return match (plane(plan, format, av1_inter_pixels.Region.Block(4 * x, 4 * y, 4 * w, 4 * h), 0)) {
     Invalid => Predicted.Failed(Error.Invalid),
     Unsupported => Predicted.Failed(Error.Unsupported),
     Samples(luma) => match (format) {
-      Picture(width, height, depth, mono, sx, sy) =>
-      chroma(plan, format, av1_chroma_layout.block(x, y, w, h, mono, sx, sy), luma, (sx && w == 1) || (sy && h == 1)),
+      Picture(width, height, depth, mono, sx, sy) => match (av1_chroma_layout.block(x, y, w, h, mono, sx, sy)) {
+        Invalid => Predicted.Failed(Error.Invalid),
+        None => Predicted.Samples(av1_inter_reconstruct.Samples.Planes(luma, "", "")),
+        Region(cx, cy, cw, ch) => if ((sx && w == 1) || (sy && h == 1)) {
+          shared_chroma(av1_inter_chroma_group.open(scene, x, y, w, h, sx, sy), scene, refs, plan, format, 4 * cx, 4 * cy, 4 * cw, 4 * ch, luma)
+        } else { chroma(plan, format, 4 * cx, 4 * cy, 4 * cw, 4 * ch, luma) },
+      },
     },
   };
 }
@@ -228,9 +298,20 @@ private fn residual(pixels: Predicted, leaf: Leaf, format: Format, coding: Resid
   };
 }
 
+private fn save_filters(scene: av1_mv_spatial.Scene, format: Format, x: Int, y: Int, w: Int, h: Int, vertical: Int, horizontal: Int)
+-> Option<av1_mv_spatial.Scene> effects {}
+  decreases 39;
+{
+  return match (format) {
+    Picture(width, height, depth, mono, sx, sy) => if (!mono && ((sx && w == 1) || (sy && h == 1))) {
+      av1_mv_spatial.store_interpolation(scene, x, y, vertical, horizontal)
+    } else { Option::<av1_mv_spatial.Scene>.Some(scene) },
+  };
+}
+
 private fn reconstruct(parsed: av1_inter_tail.Spatial, decoded: av1_inter_vectors.Block, leaf: Leaf, area: Area, frame: Frame,
   refs: References, working: State, skip_mode: Bool, skip: Bool) -> State effects {}
-  decreases 34071;
+  decreases 34076;
 {
   return match (parsed) {
     Invalid => State.Failed(Error.Invalid),
@@ -245,11 +326,14 @@ private fn reconstruct(parsed: av1_inter_tail.Spatial, decoded: av1_inter_vector
                 Tile(left, top, cols, rows, sb) => match (leaf) {
                   Block(x, y, w, h) => match (tools) {
                     Tools(blend, kind, vertical, horizontal, neighbor) =>
-                    residual(prediction(Prediction.Sources(reference(refs, first), reference(refs, second), vectors, tools,
-                          av1_inter_pixels.spatial_frame(decoded, tail_frame, fit), distance(tail_frame, first, second)),
-                        format, left + x, top + y, w, h), leaf, format, coding,
-                      State.Current(decoder, Models.Banks(partitions, flags, motion_models, tail_models, tx, coefficients, intra_bank),
-                        contexts, edges, scene, surfaces), neighbor, skip_mode, skip),
+                    match (save_filters(scene, format, left + x, top + y, w, h, vertical, horizontal)) {
+                      None => State.Failed(Error.Invalid),
+                      Some(updated) => residual(prediction(Prediction.Sources(reference(refs, first), reference(refs, second), vectors, tools,
+                            av1_inter_pixels.spatial_frame(decoded, tail_frame, fit), distance(tail_frame, first, second)),
+                          format, left + x, top + y, w, h, updated, refs), leaf, format, coding,
+                        State.Current(decoder, Models.Banks(partitions, flags, motion_models, tail_models, tx, coefficients, intra_bank),
+                          contexts, edges, updated, surfaces), neighbor, skip_mode, skip),
+                    },
                   },
                 },
               },
@@ -264,7 +348,7 @@ private fn reconstruct(parsed: av1_inter_tail.Spatial, decoded: av1_inter_vector
 private fn read_tail(decoded: av1_inter_vectors.Block, models: av1_inter_tail.Models, update: Bool, frame: Frame, tail: av1_inter_tail.Frame,
   leaf: Leaf, area: Area, region: av1_mv_scan.Region, refs: References, working: State, edges: av1_inter_tail.Edges, skip_mode: Bool, skip: Bool)
 -> State effects {}
-  decreases 34072;
+  decreases 34077;
 {
   return match (decoded) {
     Invalid => State.Failed(Error.Invalid),
@@ -281,7 +365,8 @@ private fn selection(compound: Bool, pair: av1_skip_mode.Pair, active: Bool) -> 
 {
   return match (pair) {
     None => av1_inter_motion.Selection.Coded(compound),
-    Selected(first, second) => if (active) { av1_inter_motion.Selection.Skip(first, second) } else { av1_inter_motion.Selection.Coded(compound) },
+    Selected(first, second) => if (active) { av1_inter_motion.Selection.Skip(first + 1, second + 1) }
+    else { av1_inter_motion.Selection.Coded(compound) },
   };
 }
 
@@ -392,7 +477,7 @@ private fn read_intra(decoder: av1_entropy.Decoder, flags: String, leaf: Leaf, r
 
 private fn decoded(flag: av1_inter_block_header.Inter, leaf: Leaf, area: Area, frame: Frame, refs: References, working: State,
   edges: av1_inter_tail.Edges, skip_mode: Bool, skip: Bool, region: av1_mv_scan.Region) -> State effects {}
-  decreases 34073;
+  decreases 34078;
 {
   return match (flag) {
     Invalid => State.Failed(Error.Invalid),
@@ -403,11 +488,13 @@ private fn decoded(flag: av1_inter_block_header.Inter, leaf: Leaf, area: Area, f
           Banks(partitions, skip_model, mv_model, tail, tx, coefficients, intra_bank) => match (frame) {
             Settings(format, coding, motion) => match (coding) {
               Settings(quant, tx_mode, reduced, lossless, update, intra_tools) => match (motion) {
-                Settings(mv, tools, temporal, compound, pair) =>
-                read_tail(av1_inter_vectors.read(decoder, mv_model, update, selection(compound, pair, skip_mode), scene, region, mv, temporal),
-                  tail, update, frame, tools, leaf, area, region, refs,
-                  State.Current(decoder, Models.Banks(partitions, flags, mv_model, tail, tx, coefficients, intra_bank), contexts, existing, scene, surfaces),
-                  edges, skip_mode, skip),
+                Settings(mv, tools, temporal, compound, pair) => match (leaf) {
+                  Block(x, y, w, h) => read_tail(av1_inter_vectors.read(decoder, mv_model, update,
+                      selection(compound && w >= 2 && h >= 2, pair, skip_mode), scene, region, mv, temporal),
+                    tail, update, frame, tools, leaf, area, region, refs,
+                    State.Current(decoder, Models.Banks(partitions, flags, mv_model, tail, tx, coefficients, intra_bank), contexts, existing, scene, surfaces),
+                    edges, skip_mode, skip),
+                },
               },
             },
           },
@@ -418,7 +505,7 @@ private fn decoded(flag: av1_inter_block_header.Inter, leaf: Leaf, area: Area, f
 
 private fn flags(flags: av1_inter_block_header.Skip, leaf: Leaf, area: Area, frame: Frame, refs: References, working: State,
   edges: av1_inter_tail.Edges, inter_context: Int, update: Bool) -> State effects {}
-  decreases 34074;
+  decreases 34079;
 {
   return match (flags) {
     Invalid => State.Failed(Error.Invalid),
@@ -442,7 +529,7 @@ private fn allowed(pair: av1_skip_mode.Pair) -> Bool effects {}
 }
 
 private fn coded(working: State, leaf: Leaf, area: Area, frame: Frame, refs: References) -> State effects {}
-  decreases 34075;
+  decreases 34080;
 {
   return match (working) {
     Failed(error) => working,

@@ -2966,11 +2966,12 @@ def local_warp_tests(command):
     assert actual == expected and actual["tag"] == "Samples"
 
 
-def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=()):
+def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=(), subsampling=(True, True)):
     stream = (fixtures / (stem + ".obu")).read_bytes()
     raw = zlib.decompress((fixtures / (stem + ".z")).read_bytes())
     ysize = w * h
-    uvsize = ((w + 1) // 2) * ((h + 1) // 2)
+    sx, sy = subsampling
+    uvsize = ((w + sx) >> sx) * ((h + sy) >> sy)
     stride = ysize + 2 * uvsize
     assert len(raw) == 5 * stride
     frames = []
@@ -2990,6 +2991,7 @@ def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=()):
         if kind == 1:
             video, = request(command, "open_video", stream[start:position])["values"]
             sequence = video["values"][0]["values"][0]
+            assert sequence["values"][-1]["values"][3:5] == [sx, sy]
         if kind not in (3, 6):
             continue
         picture, video, _ = ok(request(command, "video_picture", stream, video, obu), "Read")
@@ -3028,20 +3030,22 @@ def inter_tile_fixture(command, stem, w, h, partitions, mixed_orders=()):
             pixels, _, models, blocks = result["values"]
             sizes.append(blocks)
             if mixed_orders:
-                assert primary == 7 and not frame_tools["values"][0] and blocks <= 32
+                assert primary == 7 and not frame_tools["values"][0]
                 # Four size-group intra luma CDFs end in observation counters.
-                # Each intra leaf reads one of these symbols, including skipped leaves.
+                # Reference-choice counters show ordinary inter leaves even if the
+                # intra counter hit its saturation limit.
                 modes = binary(models["values"][-1]["values"][0])
-                assert len(modes) == 2216
+                references = binary(models["values"][2]["values"][0])
+                assert len(modes) == 2216 and len(references) == 312
                 intra = sum(int.from_bytes(modes[i:i + 2], "big") for i in range(2130, 2216, 28))
                 assert intra <= blocks
-                if 0 < intra < blocks:
+                if intra and any(references[5::6]):
                     mixed.append(order)
             for channel, (got, expected) in enumerate(zip(pixels["values"], frames[order])):
-                sub = channel > 0
-                stride_bytes = 2 * ((w + sub) >> sub)
-                x1, x2 = 2 * (x >> sub), 2 * ((right + sub) >> sub)
-                y1, y2 = y >> sub, (bottom + sub) >> sub
+                subx, suby = channel > 0 and sx, channel > 0 and sy
+                stride_bytes = 2 * ((w + subx) >> subx)
+                x1, x2 = 2 * (x >> subx), 2 * ((right + subx) >> subx)
+                y1, y2 = y >> suby, (bottom + suby) >> suby
                 region = b"".join(expected[at * stride_bytes + x1:at * stride_bytes + x2] for at in range(y1, y2))
                 assert binary(got) == region, (stem, order, ordinal, channel)
         if order == 1:
@@ -3066,6 +3070,15 @@ def inter_tile_tests(command):
                        mixed_orders=(1, 2, 3, 4))
     # A padded tile must return only visible luma and chroma samples.
     inter_tile_fixture(command, "av1-video-inter-odd", 119, 61, ((23,), (27,), (22,), (29,)))
+    # Every leaf is 4x4. Chroma is shared across both axes in 4:2:0, or across columns in 4:2:2.
+    inter_tile_fixture(command, "av1-video-shared-chroma-420", 128, 64, ((512,),) * 4, mixed_orders=(1, 2, 3, 4))
+    inter_tile_fixture(command, "av1-video-shared-chroma-422", 128, 64, ((512,),) * 4,
+                       mixed_orders=(1, 2, 3, 4), subsampling=(True, False))
+    # Variable partitions, switchable dual-axis filters and per-block single/compound selection.
+    inter_tile_fixture(command, "av1-video-shared-chroma-switchable", 128, 64, ((252,), (223,), (239,), (277,)))
+    # Frames 2 and 4 signal skip mode with the zero-based reference pair (0, 3).
+    inter_tile_fixture(command, "av1-video-shared-chroma-skip", 128, 64, ((143,), (153,), (138,), (152,)),
+                       mixed_orders=(1, 2, 3, 4))
 
 
 def inter_prediction_tests(command):

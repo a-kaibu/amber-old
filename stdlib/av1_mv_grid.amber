@@ -3,6 +3,7 @@ module av1_mv_grid layer stdlib;
 // Columns belong to one tile. The window holds a superblock row and the rows
 // above it still needed by the spatial MV search.
 enum Grid { Cells(Int, Int, Int, Int, String), Invalid }
+enum Filters { Pair(Int, Int), Missing }
 enum Put { Record(Int, Int, String), Invalid }
 
 private fn area(a: Int, b: Int) -> Int effects {}
@@ -63,8 +64,8 @@ private fn neighbor(data: String, offset: Int) -> av1_mv_neighbor.Neighbor effec
 {
   let width = text.byte(data, offset);
   let height = text.byte(data, offset + 1);
-  let first = text.byte(data, offset + 2);
-  let second = text.byte(data, offset + 3);
+  let first = text.byte(data, offset + 2) % 8;
+  let second = text.byte(data, offset + 3) % 8;
   let mode = text.byte(data, offset + 4);
   return if (offset < 0 || offset + 13 > text.length(data) || width < 1 || height < 1) { av1_mv_neighbor.Neighbor.Missing }
   else { if (first == 0) { av1_mv_neighbor.Neighbor.Intra(width, height) }
@@ -85,7 +86,7 @@ fn get(grid: Grid, col: Int, row: Int) -> av1_mv_neighbor.Neighbor effects {}
   };
 }
 
-private fn record(value: av1_mv_neighbor.Neighbor) -> Put effects {}
+private fn record(value: av1_mv_neighbor.Neighbor, vertical: Int, horizontal: Int) -> Put effects {}
   decreases 3;
 {
   return match (value) {
@@ -95,7 +96,7 @@ private fn record(value: av1_mv_neighbor.Neighbor) -> Put effects {}
     else { match (av1_mv_candidates.pack(vectors)) {
         None => Put.Invalid,
         Some(pair) => Put.Record(w, h, bytes.from_byte(w % 256) + bytes.from_byte(h % 256)
-          + bytes.from_byte(a % 256) + bytes.from_byte(b % 256) + bytes.from_byte(mode % 256) + pair),
+          + bytes.from_byte((a + 8 * vertical) % 256) + bytes.from_byte((b + 8 * horizontal) % 256) + bytes.from_byte(mode % 256) + pair),
     } },
   };
 }
@@ -140,8 +141,45 @@ private fn filled(grid: Grid, x: Int, y: Int, width: Int, height: Int, value: St
 fn put(grid: Grid, col: Int, row: Int, value: av1_mv_neighbor.Neighbor) -> Grid effects {}
   decreases 37;
 {
-  return match (record(value)) {
+  return match (record(value, 0, 0)) {
     Invalid => Grid.Invalid,
     Record(w, h, entry) => fill(grid, col, row, w, h, entry),
   };
+}
+
+// Interpolation filters occupy the high bits of the existing reference bytes.
+private fn filters(data: String, offset: Int) -> Filters effects {}
+  decreases 0;
+{
+  let first = text.byte(data, offset + 2);
+  let second = text.byte(data, offset + 3);
+  return if (offset < 0 || offset + 13 > text.length(data) || first % 8 == 0 || first >= 32 || second >= 32) {
+    Filters.Missing
+  } else { Filters.Pair(first / 8, second / 8) };
+}
+
+fn interpolation(grid: Grid, col: Int, row: Int) -> Filters effects {}
+  decreases 1;
+{
+  return match (grid) {
+    Invalid => Filters.Missing,
+    Cells(left, top, cols, rows, data) => if (col < left || col >= left + cols || row < top || row >= top + rows) {
+      Filters.Missing
+    } else { filters(data, 13 * (area(cols, row - top) + col - left)) },
+  };
+}
+
+fn put_interpolation(grid: Grid, col: Int, row: Int, vertical: Int, horizontal: Int) -> Grid effects {}
+  decreases 37;
+{
+  return if (vertical < 0 || vertical > 3 || horizontal < 0 || horizontal > 3) { Grid.Invalid }
+  else { match (get(grid, col, row)) {
+      Missing => Grid.Invalid,
+      Intra(w, h) => Grid.Invalid,
+      Inter(first, second, mode, w, h, vectors) => match (record(
+          av1_mv_neighbor.Neighbor.Inter(first, second, mode, w, h, vectors), vertical, horizontal)) {
+        Invalid => Grid.Invalid,
+        Record(width, height, entry) => fill(grid, col, row, width, height, entry),
+      },
+  } };
 }

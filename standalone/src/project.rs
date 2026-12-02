@@ -435,6 +435,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_inter_tile") {
         names.insert("av1_inter_block_header");
+        names.insert("av1_inter_chroma_group");
         names.insert("av1_inter_frame");
         names.insert("av1_inter_intra");
         names.insert("av1_inter_pixels");
@@ -442,6 +443,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_inter_tile_edges");
         names.insert("av1_tile_group");
         names.insert("av1_tile_walk");
+    }
+    if names.contains("av1_inter_chroma_group") {
+        names.insert("av1_inter_pixels");
+        names.insert("av1_mv_spatial");
     }
     if names.contains("av1_inter_intra") {
         names.insert("av1_color_block");
@@ -1320,6 +1325,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_inter_prediction" => Ok(include_bytes!("../../stdlib/av1_inter_prediction.amber").as_slice()),
             "av1_inter_block_header" => Ok(include_bytes!("../../stdlib/av1_inter_block_header.amber").as_slice()),
             "av1_inter_chroma" => Ok(include_bytes!("../../stdlib/av1_inter_chroma.amber").as_slice()),
+            "av1_inter_chroma_group" => {
+                Ok(include_bytes!("../../stdlib/av1_inter_chroma_group.amber").as_slice())
+            }
             "av1_inter_frame" => Ok(include_bytes!("../../stdlib/av1_inter_frame.amber").as_slice()),
             "av1_inter_intra" => Ok(include_bytes!("../../stdlib/av1_inter_intra.amber").as_slice()),
             "av1_inter_mode" => Ok(include_bytes!("../../stdlib/av1_inter_mode.amber").as_slice()),
