@@ -3,7 +3,7 @@ module jxl_vardct_render layer stdlib;
 enum Planes { Values(String, String, String), Invalid, Unsupported }
 enum Shape { Block(Int, Int, Int) }
 enum Quantization { Factors(Int, Int, Int, Int) }
-enum Spectrum { Block(String, String, Quantization, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights) }
+enum Spectrum { Block(String, String, Int, Quantization, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights, jxl_vardct_matrix.Weights) }
 
 private fn join(left: Planes, right: Planes) -> Planes effects {}
   decreases 0;
@@ -152,29 +152,16 @@ private fn dequant(n: Int, matrix: jxl_vardct_matrix.Weights, x: Int, y: Int, no
   else { 65536 * jxl_samples.mult(bias(n, ch), scale(qm, ch)) / divisor };
 }
 
-private fn scan_index(inverse: String, kind: Int, channel: Int, rank: Int) -> Int effects {}
-  decreases 3;
-{
-  let mask = jxl_samples.sample(inverse, 0);
-  let normal = kind == 0 && mask % 2 == 1;
-  let special = ((kind >= 1 && kind <= 3) || (kind >= 12 && kind <= 17)) && mask >= 2;
-  // Both tables have three 64-coefficient channels after the leading mask.
-  let start = if (special && mask == 3) { 193 } else { 1 };
-  return if ((normal || special) && rank >= 0 && rank < 64) {
-    jxl_samples.sample(inverse, start + 64 * channel + rank)
-  } else { rank };
-}
-
-private fn ac(spectrum: Spectrum, kind: Int, area: Int, x: Int, y: Int, rank: Int) -> Planes effects {}
+private fn ac(spectrum: Spectrum, area: Int, x: Int, y: Int, rank: Int) -> Planes effects {}
   decreases 139;
 {
   return match (spectrum) {
-    Block(data, inverse, factors, mx, my, mb) => match (factors) {
+    Block(data, inverse, start, factors, mx, my, mb) => match (factors) {
       Factors(norm, qm, cx, cb) =>
       ac_values(cx, cb,
-        dequant(jxl_samples.sample(data, scan_index(inverse, kind, 1, rank)), my, x, y, norm, qm, 1),
-        dequant(jxl_samples.sample(data, area + scan_index(inverse, kind, 0, rank)), mx, x, y, norm, qm, 0),
-        dequant(jxl_samples.sample(data, 2 * area + scan_index(inverse, kind, 2, rank)), mb, x, y, norm, qm, 2)),
+        dequant(jxl_samples.sample(data, jxl_vardct_order.scan_index(inverse, start, 1, rank, area)), my, x, y, norm, qm, 1),
+        dequant(jxl_samples.sample(data, area + jxl_vardct_order.scan_index(inverse, start, 0, rank, area)), mx, x, y, norm, qm, 0),
+        dequant(jxl_samples.sample(data, 2 * area + jxl_vardct_order.scan_index(inverse, start, 2, rank, area)), mb, x, y, norm, qm, 2)),
     },
   };
 }
@@ -203,7 +190,7 @@ private fn coefficient(dc: Planes, spectrum: Spectrum, kind: Int, cols: Int, row
   let sx = if (transposed) { y } else { x };
   let sy = if (transposed) { x } else { y };
   return if (x < cols && y < rows) { plane_sample(dc, jxl_samples.mult(y, cols) + x) }
-  else { ac(spectrum, kind, area, sx, sy, jxl_vardct_order.rank(wide, high, sx, sy)) };
+  else { ac(spectrum, area, sx, sy, jxl_vardct_order.rank(wide, high, sx, sy)) };
 }
 
 private fn plane_sample(dc: Planes, place: Int) -> Planes effects {}
@@ -269,7 +256,7 @@ private fn transform_area(data: String, inverse_scan: String, dc: Planes, first:
   let high = 8 * jxl_samples.minimum(cols, rows);
   return if (area < 1 || area > 65536 || text.length(data) != 12 * area) { Planes.Invalid }
   else { spatial(frequencies(low(dc, first, stride, cols, rows),
-        Spectrum.Block(data, inverse_scan, quant, jxl_vardct_matrix.standard(kind, wide, high, 0),
+        Spectrum.Block(data, inverse_scan, jxl_vardct_order.scan_start(inverse_scan, kind), quant, jxl_vardct_matrix.standard(kind, wide, high, 0),
           jxl_vardct_matrix.standard(kind, wide, high, 1), jxl_vardct_matrix.standard(kind, wide, high, 2)),
         shape, area, 0, area), shape) };
 }

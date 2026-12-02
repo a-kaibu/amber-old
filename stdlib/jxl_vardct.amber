@@ -247,7 +247,7 @@ private fn ac(input: Stream, data: String, header: jxl_vardct_ac.Header, extent:
     Unsupported => jxl_modular.Image.Unsupported,
     Found(model, scan, cursor) => match (geom) {
       Grid(bw, bh, wide, high) => render_all(input, data, cursor, extent, scene, frame, geom, bw, bh,
-        Models.Ac(model, jxl_vardct_order.inverse_small(scan))),
+        Models.Ac(model, scan)),
     },
   };
 }

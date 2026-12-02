@@ -92,30 +92,42 @@ fn read(data: String, cursor: Int, count: Int) -> Header effects {}
 
 enum Scan { Found(String, jxl_entropy.Stream), Invalid }
 
-private fn scan_order(values: Digits) -> Scan effects {}
+private fn blanks(count: Int) -> String effects {}
+  decreases count;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { "\x00\x00\x00\x00" } else { blanks(half) + blanks(count - half) } };
+}
+
+private fn scan_order(values: Digits, count: Int, skip: Int) -> Scan effects {}
   decreases 131143;
+  requires 0 <= skip && skip <= 65536;
 {
   return match (values) {
     Invalid => Scan.Invalid,
-    Found(words, last, stream) => match (jxl_lehmer.decode("\x00\x00\x00\x00" + words, 64)) {
+    Found(words, last, stream) => match (jxl_lehmer.decode(blanks(skip) + words, count)) {
       Invalid => Scan.Invalid,
       Values(order, tree) => Scan.Found(order, stream),
     },
   };
 }
 
-private fn skip_dc(data: String, model: jxl_entropy.Model, token: jxl_entropy.Token) -> Scan effects {}
+private fn skip_dc(data: String, model: jxl_entropy.Model, token: jxl_entropy.Token, count: Int, skip: Int) -> Scan effects {}
   decreases 131144;
+  requires 1 <= count && count <= 65536 && 0 <= skip && skip <= count;
 {
   return match (token) {
     Invalid => Scan.Invalid,
-    Value(used, stream) => if (used < 0 || used > 63) { Scan.Invalid }
-    else { scan_order(digits(data, model, stream, 0, used, 63)) },
+    Value(used, stream) => if (used < 0 || used > count - skip) { Scan.Invalid }
+    else { scan_order(digits(data, model, stream, 0, used, count - skip), count, skip) },
   };
 }
 
-fn dct8_scan(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream) -> Scan effects {}
+fn coefficient_scan(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream, count: Int, skip: Int) -> Scan effects {}
   decreases 131145;
 {
-  return skip_dc(data, model, jxl_entropy.decode(data, stream, model, context(64)));
+  return if (count < 1 || count > 65536 || skip < 0 || skip > count) { Scan.Invalid }
+  else { skip_dc(data, model, jxl_entropy.decode(data, stream, model, context(count)), count, skip) };
 }

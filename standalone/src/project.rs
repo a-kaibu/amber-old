@@ -707,8 +707,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("jxl_vardct_ac") {
         names.insert("jxl_vardct_order");
         names.insert("jxl_permutation");
+        names.insert("jxl_rank_inverse");
         names.insert("jxl_layout");
         names.insert("bytes");
+    }
+    if names.contains("jxl_rank_inverse") {
+        names.insert("jxl_samples");
     }
     if names.contains("jxl_vardct_lf") {
         names.insert("jxl_bits");
@@ -1197,6 +1201,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "jxl_palette" => Ok(include_bytes!("../../stdlib/jxl_palette.amber").as_slice()),
             "jxl_passes" => Ok(include_bytes!("../../stdlib/jxl_passes.amber").as_slice()),
             "jxl_permutation" => Ok(include_bytes!("../../stdlib/jxl_permutation.amber").as_slice()),
+            "jxl_rank_inverse" => Ok(include_bytes!("../../stdlib/jxl_rank_inverse.amber").as_slice()),
             "jxl_predict" => Ok(include_bytes!("../../stdlib/jxl_predict.amber").as_slice()),
             "jxl_prefix" => Ok(include_bytes!("../../stdlib/jxl_prefix.amber").as_slice()),
             "jxl_raster" => Ok(include_bytes!("../../stdlib/jxl_raster.amber").as_slice()),

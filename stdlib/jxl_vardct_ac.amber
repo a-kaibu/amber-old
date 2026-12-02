@@ -56,33 +56,81 @@ private fn model_after(header: jxl_entropy.Header, orders: String) -> Header eff
   };
 }
 
+enum Orders { Found(String, String, jxl_entropy.Stream), Invalid }
+
+private fn inverted(scan: jxl_permutation.Scan) -> jxl_permutation.Scan effects {}
+  decreases 65574;
+{
+  return match (scan) {
+    Invalid => jxl_permutation.Scan.Invalid,
+    Found(order, stream) => match (jxl_rank_inverse.inverse(order)) {
+      None => jxl_permutation.Scan.Invalid,
+      Some(reversed) => jxl_permutation.Scan.Found(reversed, stream),
+    },
+  };
+}
+
 private fn append_order(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream,
-  orders: String, left: Int) -> jxl_permutation.Scan effects {}
-  decreases 2 * left + 131389;
+  orders: String, count: Int, skip: Int, left: Int) -> jxl_permutation.Scan effects {}
+  decreases 2 * left + 131146;
   requires left >= 0;
 {
   return if (left == 0) { jxl_permutation.Scan.Found(orders, stream) }
-  else { more_orders(data, model, jxl_permutation.dct8_scan(data, model, stream), orders, left) };
+  else { more_orders(data, model, inverted(jxl_permutation.coefficient_scan(data, model, stream, count, skip)),
+      orders, count, skip, left) };
 }
 
 private fn more_orders(data: String, model: jxl_entropy.Model, decoded: jxl_permutation.Scan, orders: String,
-  left: Int) -> jxl_permutation.Scan effects {}
-  decreases 2 * left + 131388;
+  count: Int, skip: Int, left: Int) -> jxl_permutation.Scan effects {}
+  decreases 2 * left + 131145;
   requires left >= 1;
 {
   return match (decoded) {
     Invalid => jxl_permutation.Scan.Invalid,
-    Found(order, stream) => append_order(data, model, stream, orders + order, left - 1),
+    Found(order, stream) => append_order(data, model, stream, orders + order, count, skip, left - 1),
   };
 }
 
-private fn after_orders(data: String, decoded: jxl_permutation.Scan) -> Header effects {}
+private fn different_family(data: String, model: jxl_entropy.Model, mask: Int, family: Int,
+  left: Int, decoded: jxl_permutation.Scan, index: String, values: String) -> Orders effects {}
+  decreases 2 * left + 131152;
+  requires left >= 1;
+{
+  return match (decoded) {
+    Invalid => Orders.Invalid,
+    Found(order, stream) => next_family(data, model, stream, mask / 2, family + 1, left - 1,
+      index + jxl_samples.word(13 + text.length(values) / 4), values + order),
+  };
+}
+
+private fn extent(family: Int) -> Int effects {}
+  decreases 34;
+{
+  let areas = "\x00\x00\x02\x04\x01\x02\x03\x06\x05\x08\x07\x0a\x09";
+  return if (family < 0 || family >= 13) { 0 }
+  else { jxl_hybrid.power(text.byte(areas, family)) };
+}
+
+private fn next_family(data: String, model: jxl_entropy.Model, stream: jxl_entropy.Stream,
+  mask: Int, family: Int, left: Int, index: String, values: String) -> Orders effects {}
+  decreases 2 * left + 131153;
+  requires left >= 0;
+{
+  let blocks = extent(family);
+  return if (left == 0) { Orders.Found(index, values, stream) }
+  else { if (mask % 2 == 0) { next_family(data, model, stream, mask / 2, family + 1, left - 1,
+        index + "\x00\x00\x00\x00", values) }
+    else { different_family(data, model, mask, family, left,
+        append_order(data, model, stream, "", 64 * blocks, blocks, 3), index, values) } };
+}
+
+private fn after_orders(data: String, decoded: Orders) -> Header effects {}
   decreases 131388;
 {
   return match (decoded) {
     Invalid => Header.Invalid,
-    Found(orders, stream) => if (jxl_entropy.finish(stream) < 0) { Header.Invalid }
-    else { model_after(jxl_entropy.read(data, jxl_entropy.finish(stream), 7425), orders) },
+    Found(index, orders, stream) => if (jxl_entropy.finish(stream) < 0) { Header.Invalid }
+    else { model_after(jxl_entropy.read(data, jxl_entropy.finish(stream), 7425), index + orders) },
   };
 }
 
@@ -92,8 +140,8 @@ private fn scans(data: String, header: jxl_entropy.Header, mask: Int) -> Header 
   return match (header) {
     Invalid => Header.Invalid,
     Unsupported => Header.Unsupported,
-    Found(model, cursor) => after_orders(data, append_order(data, model, jxl_entropy.open(data, cursor, model, 0),
-        jxl_samples.word(mask), if (mask == 3) { 6 } else { 3 })),
+    Found(model, cursor) => after_orders(data, next_family(data, model, jxl_entropy.open(data, cursor, model, 0),
+        mask, 0, 13, "", "")),
   };
 }
 
@@ -103,7 +151,7 @@ private fn ac_models(data: String, scan: jxl_bits.Field) -> Header effects {}
   return match (scan) {
     Invalid => Header.Invalid,
     Value(mask, cursor) => if (mask == 0) { model_after(jxl_entropy.read(data, cursor, 7425), "") }
-    else { if (mask < 1 || mask > 3) { Header.Unsupported }
+    else { if (mask < 1 || mask > 8191) { Header.Invalid }
       else { scans(data, jxl_entropy.read(data, cursor, 8), mask) } },
   };
 }

@@ -1786,6 +1786,12 @@ def jxl_vardct_tests(command):
         ("afv-asymmetric", 40, 40, 1),
         ("afv-color", 40, 40, 3),
         ("two-coefficient-orders", 112, 96, 1),
+        # Custom scan families 2, 4, and 6, with natural-order blocks mixed in.
+        ("order-dct16", 128, 128, 1),
+        ("order-dct8x16", 128, 128, 1),
+        ("order-dct16x8", 128, 128, 1),
+        ("order-dct16x32", 128, 128, 1),
+        ("order-dct32x16", 128, 128, 1),
     )
     for name, width, height, channels in cases:
         base = fixtures / ("jxl-vardct-" + name)

@@ -1,0 +1,91 @@
+module jxl_rank_inverse layer stdlib;
+
+enum Partition { Parts(String, String) }
+
+// Pack the rank above its original index and partition by rank bits.
+// A repeated rank cannot produce a singleton, so the final length check rejects it.
+private fn indexed(order: String, index: Int, total: Int) -> String effects {}
+  decreases 3;
+{
+  let rank = jxl_samples.sample(order, index);
+  return if (rank < 0 || rank >= total || index < 0 || index >= total) { "" }
+  else { jxl_samples.word(65536 * rank + index) };
+}
+
+private fn entries(order: String, index: Int, left: Int, total: Int) -> String effects {}
+  decreases left + 3;
+  requires left >= 1;
+{
+  let half = left / 2;
+  return if (left == 1) { indexed(order, index, total) }
+  else { entries(order, index, half, total) + entries(order, index + half, left - half, total) };
+}
+
+private fn classify(data: String, index: Int, bit: Int) -> Partition effects {}
+  decreases 3;
+  requires bit >= 1;
+{
+  let entry = jxl_samples.unsigned(data, index);
+  let bytes = jxl_samples.word(entry);
+  return if ((entry / 65536 / bit) % 2 == 0) { Partition.Parts(bytes, "") }
+  else { Partition.Parts("", bytes) };
+}
+
+private fn combine(lhs: Partition, rhs: Partition) -> Partition effects {}
+  decreases 0;
+{
+  return match (lhs) {
+    Parts(lo, hi) => match (rhs) {
+      Parts(other_lo, other_hi) => Partition.Parts(lo + other_lo, hi + other_hi),
+    },
+  };
+}
+
+private fn split(data: String, index: Int, count: Int, bit: Int) -> Partition effects {}
+  decreases count + 3;
+  requires count >= 1 && bit >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { classify(data, index, bit) }
+  else { combine(split(data, index, half, bit), split(data, index + half, count - half, bit)) };
+}
+
+private fn radix(data: String, bit: Int, depth: Int) -> String effects {}
+  decreases 2 * depth + 65539;
+  requires depth >= 0;
+{
+  let count = text.length(data) / 4;
+  return if (count == 1) { jxl_samples.word(jxl_samples.unsigned(data, 0) % 65536) }
+  else { if (count < 1 || count > 65536 || bit < 1 || depth == 0) { "" }
+    else { halves(split(data, 0, count, bit), bit, depth) } };
+}
+
+private fn halves(values: Partition, bit: Int, depth: Int) -> String effects {}
+  decreases 2 * depth + 65538;
+  requires depth >= 1;
+{
+  return match (values) {
+    Parts(low, high) => radix(low, bit / 2, depth - 1) + radix(high, bit / 2, depth - 1),
+  };
+}
+
+private fn verified(data: String, count: Int) -> Option<String> effects {}
+  decreases 65572;
+{
+  return if (text.length(data) != 4 * count) { Option::<String>.None }
+  else { sized(radix(data, 32768, 16), count) };
+}
+
+private fn sized(data: String, count: Int) -> Option<String> effects {}
+  decreases 0;
+{
+  return if (text.length(data) != 4 * count) { Option::<String>.None } else { Option::<String>.Some(data) };
+}
+
+fn inverse(order: String) -> Option<String> effects {}
+  decreases 65573;
+{
+  let count = text.length(order) / 4;
+  return if (count < 1 || count > 65536 || text.length(order) != 4 * count) { Option::<String>.None }
+  else { verified(entries(order, 0, count, count), count) };
+}
