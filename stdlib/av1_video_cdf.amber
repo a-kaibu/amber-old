@@ -1,0 +1,195 @@
+module av1_video_cdf layer stdlib;
+
+private fn word(bank: String, defaults: String, offset: Int) -> String effects {}
+  decreases 0;
+{
+  return if (offset < 0 || offset + 2 > text.length(bank)) { "" }
+  else { if (offset >= 2 && text.byte(defaults, offset - 2) == 128 && text.byte(defaults, offset - 1) == 0
+      && text.byte(defaults, offset) == 0 && text.byte(defaults, offset + 1) == 0) { "\x00\x00" }
+    else { text.slice(bank, offset, offset + 2) } };
+}
+
+private fn words(bank: String, defaults: String, first: Int, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0) { "" }
+  else { if (count == 1) { word(bank, defaults, first) }
+    else { words(bank, defaults, first, count / 2)
+      + words(bank, defaults, first + 2 * (count / 2), count - count / 2) } };
+}
+
+// Default packed rows end in the fixed 32768 probability followed by a zero count.
+private fn read_bank(data: String, offset: Int, defaults: String) -> String effects {}
+  decreases 32770;
+{
+  let size = text.length(defaults);
+  return if (offset < 0 || offset + size > text.length(data) || size % 2 != 0 || size > 65536) { "" }
+  else { words(text.slice(data, offset, offset + size), defaults, 0, size / 2) };
+}
+
+private fn pack_motion(models: av1_inter_motion.Models) -> String effects {}
+  decreases 0;
+{
+  return match (models) { Banks(refs, mode, vectors) => refs + mode + vectors };
+}
+
+private fn pack_prediction(models: av1_inter_tail.Models) -> String effects {}
+  decreases 0;
+{
+  return match (models) { Banks(intra, mode, compound, filters, wedge) => intra + mode + compound + filters + wedge };
+}
+
+private fn pack_coefficients(models: av1_coeff_stream.Models) -> String effects {}
+  decreases 0;
+{
+  return match (models) { Tables(skip, transforms, ends, levels) => skip + transforms + ends + levels };
+}
+
+private fn pack_restoration(models: av1_restoration_unit.Models) -> String effects {}
+  decreases 0;
+{
+  return match (models) { Tables(wiener, sgr, types) => wiener + sgr + types };
+}
+
+private fn pack_intra(models: av1_inter_tile.IntraBanks) -> String effects {}
+  decreases 0;
+{
+  return match (models) { Tables(mode, transform) => mode + transform };
+}
+
+fn pack(models: av1_inter_tile.Models) -> String effects {}
+  decreases 1;
+{
+  return match (models) {
+    Banks(partition, header, motion, prediction, tx, coeff, restoration, intra) =>
+    partition + header + pack_motion(motion) + pack_prediction(prediction) + tx + pack_coefficients(coeff)
+    + pack_restoration(restoration) + pack_intra(intra),
+  };
+}
+
+private fn read_motion(data: String, offset: Int, defaults: av1_inter_motion.Models) -> av1_inter_motion.Models effects {}
+  decreases 32771;
+{
+  return match (defaults) {
+    Banks(refs, mode, vectors) => av1_inter_motion.Models.Banks(read_bank(data, offset, refs),
+      read_bank(data, offset + text.length(refs), mode), read_bank(data, offset + text.length(refs) + text.length(mode), vectors)),
+  };
+}
+
+private fn read_prediction(data: String, offset: Int, defaults: av1_inter_tail.Models) -> av1_inter_tail.Models effects {}
+  decreases 32772;
+{
+  return match (defaults) {
+    Banks(intra, mode, compound, filters, wedge) => read_prediction_banks(data, offset, intra, mode, compound, filters, wedge),
+  };
+}
+
+private fn read_prediction_banks(data: String, offset: Int, intra: String, mode: String, compound: String, filters: String, wedge: String)
+-> av1_inter_tail.Models effects {}
+  decreases 32771;
+{
+  let motion = offset + text.length(intra);
+  let mixed = motion + text.length(mode);
+  let interpolation = mixed + text.length(compound);
+  return av1_inter_tail.Models.Banks(read_bank(data, offset, intra), read_bank(data, motion, mode), read_bank(data, mixed, compound),
+    read_bank(data, interpolation, filters), read_bank(data, interpolation + text.length(filters), wedge));
+}
+
+private fn read_coefficients(data: String, offset: Int, defaults: av1_coeff_stream.Models) -> av1_coeff_stream.Models effects {}
+  decreases 32771;
+{
+  return match (defaults) {
+    Tables(skip, transforms, ends, levels) => av1_coeff_stream.Models.Tables(read_bank(data, offset, skip),
+      read_bank(data, offset + text.length(skip), transforms),
+      read_bank(data, offset + text.length(skip) + text.length(transforms), ends),
+      read_bank(data, offset + text.length(skip) + text.length(transforms) + text.length(ends), levels)),
+  };
+}
+
+private fn read_restoration(data: String, offset: Int, defaults: av1_restoration_unit.Models) -> av1_restoration_unit.Models effects {}
+  decreases 32771;
+{
+  return match (defaults) {
+    Tables(wiener, sgr, types) => av1_restoration_unit.Models.Tables(read_bank(data, offset, wiener),
+      read_bank(data, offset + text.length(wiener), sgr), read_bank(data, offset + text.length(wiener) + text.length(sgr), types)),
+  };
+}
+
+private fn read_intra(data: String, offset: Int, defaults: av1_inter_tile.IntraBanks) -> av1_inter_tile.IntraBanks effects {}
+  decreases 32771;
+{
+  return match (defaults) {
+    Tables(mode, transform) => av1_inter_tile.IntraBanks.Tables(read_bank(data, offset, mode),
+      read_bank(data, offset + text.length(mode), transform)),
+  };
+}
+
+private fn decode_banks(data: String, partition: String, header: String, motion: av1_inter_motion.Models, prediction: av1_inter_tail.Models,
+  tx: String, coeff: av1_coeff_stream.Models, restoration: av1_restoration_unit.Models, intra: av1_inter_tile.IntraBanks) -> av1_inter_tile.Models effects {}
+  decreases 32773;
+{
+  let header_offset = text.length(partition);
+  let motion_offset = header_offset + text.length(header);
+  let prediction_offset = motion_offset + text.length(pack_motion(motion));
+  let tx_offset = prediction_offset + text.length(pack_prediction(prediction));
+  let coeff_offset = tx_offset + text.length(tx);
+  let restoration_offset = coeff_offset + text.length(pack_coefficients(coeff));
+  let intra_offset = restoration_offset + text.length(pack_restoration(restoration));
+  return av1_inter_tile.Models.Banks(read_bank(data, 0, partition), read_bank(data, header_offset, header),
+    read_motion(data, motion_offset, motion), read_prediction(data, prediction_offset, prediction), read_bank(data, tx_offset, tx),
+    read_coefficients(data, coeff_offset, coeff), read_restoration(data, restoration_offset, restoration), read_intra(data, intra_offset, intra));
+}
+
+// Each frame starts with the saved probabilities and zero observations.
+fn inherited(data: String, defaults: av1_inter_tile.Models) -> Option<av1_inter_tile.Models> effects {}
+  decreases 32774;
+{
+  return if (text.length(data) != text.length(pack(defaults))) { Option::<av1_inter_tile.Models>.None }
+  else { match (defaults) {
+      Banks(partition, header, motion, prediction, tx, coeff, restoration, intra) =>
+      Option::<av1_inter_tile.Models>.Some(decode_banks(data, partition, header, motion, prediction, tx, coeff, restoration, intra)),
+  } };
+}
+
+private fn with_coefficients(key: av1_coeff_stream.Models, defaults: av1_coeff_stream.Models) -> Option<av1_coeff_stream.Models> effects {}
+  decreases 0;
+{
+  return match (key) {
+    Tables(skip, modes, ends, levels) => match (defaults) {
+      Tables(s, transforms, e, l) => if (text.length(modes) > text.length(transforms)) { Option::<av1_coeff_stream.Models>.None }
+      else { Option::<av1_coeff_stream.Models>.Some(av1_coeff_stream.Models.Tables(skip,
+            modes + text.slice(transforms, text.length(modes), text.length(transforms)), ends, levels)) },
+    },
+  };
+}
+
+private fn key_banks(partition: String, modes: String, transform: String, coefficients: av1_coeff_stream.Models,
+  restoration: av1_restoration_unit.Models, defaults: av1_inter_tile.Models) -> Option<av1_inter_tile.Models> effects {}
+  decreases 1;
+{
+  return match (defaults) {
+    Banks(p, flags, motion, tail, inter_tx, coeff, lr, intra) => match (intra) {
+      Tables(video_modes, tx) => if (text.length(flags) < 36 || text.length(modes) < 18 || text.length(modes) > text.length(video_modes)) {
+        Option::<av1_inter_tile.Models>.None
+      } else { match (with_coefficients(coefficients, coeff)) {
+          None => Option::<av1_inter_tile.Models>.None,
+          Some(shared) => Option::<av1_inter_tile.Models>.Some(av1_inter_tile.Models.Banks(partition,
+              text.slice(flags, 0, 18) + text.slice(modes, 0, 18) + text.slice(flags, 36, text.length(flags)),
+              motion, tail, inter_tx, shared, restoration,
+              av1_inter_tile.IntraBanks.Tables(modes + text.slice(video_modes, text.length(modes), text.length(video_modes)), transform))),
+      } },
+    },
+  };
+}
+
+// Intra pictures adapt the shared skip, coefficient and prediction rows.
+// The inter-only rows retain their defaults.
+fn from_key(active: av1_lossless.KeyModels, defaults: av1_inter_tile.Models) -> Option<av1_inter_tile.Models> effects {}
+  decreases 2;
+{
+  return match (active) {
+    Defaults => Option::<av1_inter_tile.Models>.Some(defaults),
+    Saved(partition, modes, transform, coefficients, restoration) => key_banks(partition, modes, transform, coefficients, restoration, defaults),
+  };
+}

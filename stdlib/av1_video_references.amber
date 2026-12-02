@@ -1,0 +1,79 @@
+module av1_video_references layer stdlib;
+
+enum Snapshot { Saved(av1_inter_tile.Reference, String), Missing }
+enum Table { Slots(Snapshot, Snapshot, Snapshot, Snapshot, Snapshot, Snapshot, Snapshot, Snapshot) }
+enum Inputs { Mapped(av1_inter_tile.References, String), Missing, Invalid }
+
+fn empty() -> Table effects {}
+  decreases 0;
+{
+  let missing = Snapshot.Missing;
+  return Table.Slots(missing, missing, missing, missing, missing, missing, missing, missing);
+}
+
+private fn replace(mask: Int, bit: Int, next: Snapshot, prior: Snapshot) -> Snapshot effects {}
+  decreases 0;
+  requires bit > 0;
+{
+  return if (mask / bit % 2 == 0) { prior } else { next };
+}
+
+fn refresh(table: Table, mask: Int, snapshot: Snapshot) -> Option<Table> effects {}
+  decreases 1;
+{
+  return if (mask < 0 || mask > 255) { Option::<Table>.None }
+  else { match (table) {
+      Slots(a, b, c, d, e, f, g, h) => Option::<Table>.Some(Table.Slots(replace(mask, 1, snapshot, a), replace(mask, 2, snapshot, b),
+          replace(mask, 4, snapshot, c), replace(mask, 8, snapshot, d), replace(mask, 16, snapshot, e), replace(mask, 32, snapshot, f),
+          replace(mask, 64, snapshot, g), replace(mask, 128, snapshot, h))),
+  } };
+}
+
+fn lookup(table: Table, index: Int) -> Snapshot effects {}
+  decreases 0;
+{
+  return match (table) {
+    Slots(a, b, c, d, e, f, g, h) => if (index < 4) {
+      if (index < 2) { if (index == 0) { a } else { if (index == 1) { b } else { Snapshot.Missing } } }
+      else { if (index == 2) { c } else { d } }
+    } else { if (index < 6) { if (index == 4) { e } else { f } }
+      else { if (index == 6) { g } else { if (index == 7) { h } else { Snapshot.Missing } } } },
+  };
+}
+
+private fn reference(table: Table, slots: String, offset: Int) -> av1_inter_tile.Reference effects {}
+  decreases 1;
+{
+  return match (lookup(table, text.byte(slots, offset))) {
+    Missing => av1_inter_tile.Reference.Missing,
+    Saved(pixels, models) => pixels,
+  };
+}
+
+private fn mapped(table: Table, slots: String, models: String) -> Inputs effects {}
+  decreases 2;
+{
+  return Inputs.Mapped(av1_inter_tile.References.Slots(reference(table, slots, 0), reference(table, slots, 1),
+      reference(table, slots, 2), reference(table, slots, 3), reference(table, slots, 4), reference(table, slots, 5),
+      reference(table, slots, 6)), models);
+}
+
+private fn available(table: Table, slots: String, next: Int) -> Bool effects {}
+  decreases 8 - next;
+  requires 0 <= next && next <= 7 && text.length(slots) == 7;
+{
+  return if (next == 7) { true }
+  else { reference(table, slots, next) != av1_inter_tile.Reference.Missing && available(table, slots, next + 1) };
+}
+
+fn inputs(table: Table, slots: String, primary: Int) -> Inputs effects {}
+  decreases 9;
+{
+  return if (text.length(slots) != 7 || primary < 0 || primary > 7) { Inputs.Invalid }
+  else { if (!available(table, slots, 0)) { Inputs.Missing }
+    else { if (primary == 7) { mapped(table, slots, "") }
+      else { match (lookup(table, text.byte(slots, primary))) {
+          Missing => Inputs.Missing,
+          Saved(pixels, models) => mapped(table, slots, models),
+  } } } };
+}

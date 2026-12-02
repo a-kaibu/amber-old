@@ -565,6 +565,10 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `av1_inter_frame_pixels.read` はインターフレームのタイルを結合し、デブロッキング、CDEF、ループ復元を順に適用します。ループ復元は Wiener と自己誘導フィルターに対応し、復元単位ごとの切り替えとタイルをまたぐ復元単位を扱えます。結果には次のフレームの参照に使える可視領域の Y・U・V と、`context_update_tile_id` が選んだ CDF が含まれます。フレーム終了時の CDF 更新が無効な場合は入力の CDF を返します。出力にはフィルムグレインの合成前の画素を使います。超解像を使うフレームには `Unsupported` を返します。 [AV1 のループフィルター](https://aomediacodec.github.io/av1-spec/#loop-filter-process) [AV1 のループ復元](https://aomediacodec.github.io/av1-spec/#loop-restoration-process)
 
+`stdlib` に `av1_video_pixels` を指定すると、`start()` と `read(data, position, state, pixel_limit)` で AV1 の OBU 列を順に復号できます。最初はオフセット 0 と `start()` の結果を渡し、以降は `Frame(image, display, next_state, next_offset)` の状態とオフセットを使います。`image` は 16 ビットリトルエンディアンの Y・U・V プレーンを含みます。`display` には順序ヒントと表示フラグ、保存済みフレームを表示するフラグ、フィルムグレインの合成パラメーターが入ります。非表示フレームも参照スロットを更新します。
+
+フレームの画素と CDF は参照スロットに保存されます。次のフレームでは、指定されたスロットの確率を読み出し、観測回数を初期化して復号します。フレーム単位で `pixel_limit` を適用します。参照フレームの動きベクトルを再利用するフレームと超解像に対しては `Unsupported` を返します。 [AV1 のフレームヘッダーと CDF の初期化](https://aomediacodec.github.io/av1-spec/#uncompressed-header-syntax)
+
 `stdlib` に `avif_pixels` を指定すると、`decode_lossless(data, pixel_limit)` が可逆 AVIF のプライマリ画像を `Pixels(width, height, depth, mono, subx, suby, Samples(y, u, v))` として返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 に対応します。各プレーンは行優先の符号なし16ビットリトルエンディアンです。`subx`・`suby` が真の軸ではクロマの寸法を半分に切り上げます。モノクロ画像の `u`・`v` は空です。`pixel_limit` は画像の幅と高さの積に適用し、超過時は `OutputLimit` を返します。
 
 複数タイルのキーフレームを扱います。セグメンテーション、超解像、フィルムグレイン、パレット、イントラブロックコピーを含む入力や、非可逆画像は `Unsupported` を返します。`decode_lossless_mono` は従来どおりモノクロ画像を `Pixels(width, height, depth, samples)` で返します。AV1 の OBU 列は `av1_lossless.decode(data, pixel_limit)` または `av1_lossless_mono.decode(data, pixel_limit)` で直接扱えます。 [AVIF ファイル形式](https://aomediacodec.github.io/av1-avif/) [AV1 タイル復号](https://aomediacodec.github.io/av1-spec/#decode-tile-syntax)

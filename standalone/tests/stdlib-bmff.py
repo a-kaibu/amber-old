@@ -3153,6 +3153,49 @@ def inter_frame_tests(command):
                         depth=10, subsampling=(True, False))
 
 
+def video_stream_fixture(command, stem, width, height, replay=None):
+    stream, frames = av1_video_fixture(stem, width, height, True, True)
+    expected = [(order, False, pixels) for order, pixels in enumerate(frames)]
+    if replay is not None:
+        # The fixture uses no frame IDs or presentation-time fields. Slot N
+        # holds inter frame N. dav1d displays these same saved samples again.
+        stream += bytes((0x12, 0, 0x1A, 1, 0x88 | replay << 4))
+        expected.append((replay, True, frames[replay]))
+    limit = width * height
+    initial = request(command, "video_begin", b"")
+    assert request(command, "video_next", stream, 0, initial, limit - 1) == variant("Failed", "OutputLimit")
+    state = initial
+    position = 0
+    for order, repeated, pixels in expected:
+        decoded = request(command, "video_next", stream, position, state, limit)
+        assert decoded["tag"] == "Frame", (stem, order, decoded)
+        image, display, state, next_offset = decoded["values"]
+        assert position < next_offset <= len(stream)
+        assert display == variant("Output", order, True, repeated, "None")
+        assert image["tag"] == "Raster" and image["values"][:6] == [width, height, 8, False, True, True]
+        assert tuple(map(binary, image["values"][6]["values"])) == pixels, (stem, order)
+        position = next_offset
+    assert request(command, "video_next", stream, position, state, limit) == variant("End", state, len(stream))
+    assert request(command, "video_next", stream, -1, initial, limit) == variant("Failed", "Invalid")
+    assert request(command, "video_next", stream, 0, initial, -1) == variant("Failed", "Invalid")
+    pos = 0
+    while pos < len(stream):
+        start = pos
+        kind, _, _, _, pos, _ = request(command, "obu", stream, pos)["values"]
+        if kind in (3, 6):
+            assert request(command, "video_next", stream, start, initial, limit) == variant("Failed", "MissingSequence")
+            break
+    else:
+        raise AssertionError("fixture contains no coded picture")
+
+
+def video_stream_tests(command):
+    # Both encodes enable CDF adaptation and use primary references after the key.
+    video_stream_fixture(command, "av1-video-inherited-cdf", 128, 96, replay=2)
+    # The initial CDF comes from tile 3 of the key. Subsequent selected tiles switch between 2 and 3.
+    video_stream_fixture(command, "av1-video-inherited-grid", 128, 128)
+
+
 def inter_prediction_tests(command):
     # AV1 block-inter equations evaluated independently for all four filters,
     # edge extension, scaled strides, small blocks and signed compound samples.
@@ -3840,7 +3883,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-bmff-", dir="build") as scratch:
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_frame","av1_inter_frame_pixels","av1_inter_pixels","av1_inter_reconstruct","av1_inter_tile","av1_mv_history","av1_video_picture","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avif_pixels","av1_coeff","av1_cfl","av1_inter_block_header","av1_inter_frame","av1_inter_frame_pixels","av1_inter_pixels","av1_inter_reconstruct","av1_inter_tile","av1_mv_history","av1_video_picture","av1_video_pixels","jxl","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "media.amber").write_text("""module media layer app;
 fn image(input: String, limit: Int) -> Result<avif.Image, avif.Error> effects {}
@@ -4289,6 +4332,14 @@ fn inter_frame_pixels(data: String, sequence: av1_sequence.Header, picture: av1_
   return av1_inter_frame_pixels.read(data, sequence, picture, hints, av1_mv_spatial.Temporal.Disabled, refs, av1_inter_tile.defaults(qindex), limit);
 }
 
+fn video_begin(data: String) -> av1_video_pixels.State effects {} {
+  return av1_video_pixels.start();
+}
+
+fn video_next(data: String, position: Int, prior_state: av1_video_pixels.State, limit: Int) -> av1_video_pixels.Step effects {} {
+  return av1_video_pixels.read(data, position, prior_state, limit);
+}
+
 fn inter_tile(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, ordinal: Int, hints: String,
   refs: av1_inter_tile.References, qindex: Int, limit: Int) -> av1_inter_tile.ResultTile effects {}
   decreases 64 * limit + 655375 + 8 * text.length(data);
@@ -4440,6 +4491,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         local_warp_tests(command)
         inter_tile_tests(command)
         inter_frame_tests(command)
+        video_stream_tests(command)
         jxl_tests(command)
         jxl_frame_tests(command)
         jxl_pixel_tests(command)

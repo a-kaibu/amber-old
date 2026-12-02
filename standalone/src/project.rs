@@ -433,6 +433,19 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("webp") || names.contains("webp_entropy") || names.contains("webp_prefix") {
         names.insert("byteorder");
     }
+    if names.contains("av1_video_pixels") {
+        names.insert("av1_video_picture");
+        names.insert("av1_video_references");
+        names.insert("av1_video_cdf");
+        names.insert("av1_inter_frame_pixels");
+    }
+    if names.contains("av1_video_cdf") {
+        names.insert("av1_lossless");
+        names.insert("av1_inter_tile");
+    }
+    if names.contains("av1_video_references") {
+        names.insert("av1_inter_tile");
+    }
     if names.contains("av1_inter_frame_pixels") {
         names.insert("av1_inter_tile");
         names.insert("av1_frame_restoration");
@@ -1427,6 +1440,13 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_video_header" => Ok(include_bytes!("../../stdlib/av1_video_header.amber").as_slice()),
             "av1_video_history" => Ok(include_bytes!("../../stdlib/av1_video_history.amber").as_slice()),
             "av1_video_picture" => Ok(include_bytes!("../../stdlib/av1_video_picture.amber").as_slice()),
+            "av1_video_pixels" => {
+                Ok(include_bytes!("../../stdlib/av1_video_pixels.amber").as_slice())
+            }
+            "av1_video_cdf" => Ok(include_bytes!("../../stdlib/av1_video_cdf.amber").as_slice()),
+            "av1_video_references" => {
+                Ok(include_bytes!("../../stdlib/av1_video_references.amber").as_slice())
+            }
             "av1_video_tail" => Ok(include_bytes!("../../stdlib/av1_video_tail.amber").as_slice()),
             "av1_warp" => Ok(include_bytes!("../../stdlib/av1_warp.amber").as_slice()),
             "av1_warp_tables" => Ok(include_bytes!("../../stdlib/av1_warp_tables.amber").as_slice()),
