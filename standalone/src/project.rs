@@ -500,7 +500,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_frame_filters");
         names.insert("av1_partition_context");
         names.insert("av1_frame_restoration");
+        names.insert("av1_superres");
         names.insert("av1_tile_raster");
+    }
+    if names.contains("av1_superres") {
+        names.insert("av1_cdef_plane");
+        names.insert("bytes");
     }
     if names.contains("av1_frame_restoration") {
         names.insert("av1_frame_filters");
@@ -1415,6 +1420,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_skip_mode" => Ok(include_bytes!("../../stdlib/av1_skip_mode.amber").as_slice()),
             "av1_subexp" => Ok(include_bytes!("../../stdlib/av1_subexp.amber").as_slice()),
             "av1_sequence" => Ok(include_bytes!("../../stdlib/av1_sequence.amber").as_slice()),
+            "av1_superres" => Ok(include_bytes!("../../stdlib/av1_superres.amber").as_slice()),
             "av1_subpel_filters" => Ok(include_bytes!("../../stdlib/av1_subpel_filters.amber").as_slice()),
             "av1_mv" => Ok(include_bytes!("../../stdlib/av1_mv.amber").as_slice()),
             "av1_motion_mode" => Ok(include_bytes!("../../stdlib/av1_motion_mode.amber").as_slice()),

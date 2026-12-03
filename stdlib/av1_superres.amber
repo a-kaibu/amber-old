@@ -1,0 +1,150 @@
+module av1_superres layer stdlib;
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn clamp(value: Int, upper: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (value < 0) { 0 } else { if (value > upper) { upper } else { value } };
+}
+
+private fn truncate(numerator: Int, denominator: Int) -> Int effects {}
+  decreases 0;
+  requires denominator > 0;
+{
+  return if (numerator < 0) { -((-numerator) / denominator) } else { numerator / denominator };
+}
+
+// AV1 upscaling coefficients, biased by 32 to store each signed tap in one byte.
+private fn coefficients() -> String effects {}
+  decreases 0;
+{
+  return
+  "\x20\x20\x20\xa0\x20\x20\x20\x20\x20\x20\x1f\xa0\x22\x1f\x20\x20\x20\x21\x1d\x9f\x24\x1e\x21\x20\x20\x21\x1c\x9f\x26\x1d\x21\x20\x20\x22\x1a\x9e\x28\x1d\x21\x20\x20\x22\x19\x9d\x2b\x1c\x21\x20\x1f\x22\x18\x9d\x2d\x1b\x22\x20\x1f\x23\x17\x9c\x2f\x1a\x22\x20" +
+  "\x1f\x23\x16\x9b\x32\x1a\x22\x1f\x1f\x23\x15\x9a\x34\x19\x23\x1f\x1f\x24\x14\x99\x36\x18\x23\x1f\x1f\x24\x13\x98\x39\x17\x23\x1f\x1f\x24\x12\x96\x3c\x17\x23\x1f\x1f\x24\x11\x95\x3e\x16\x24\x1f\x1f\x25\x10\x94\x40\x15\x24\x1f\x1f\x25\x10\x92\x43\x14\x24\x1f" +
+  "\x1f\x25\x0f\x90\x46\x14\x24\x1f\x1f\x25\x0e\x8f\x48\x13\x25\x1f\x1f\x25\x0e\x8d\x4b\x12\x25\x1f\x1f\x26\x0d\x8b\x4d\x12\x25\x1f\x1f\x26\x0d\x89\x50\x11\x25\x1f\x1f\x26\x0d\x87\x53\x10\x25\x1f\x1f\x26\x0c\x85\x55\x10\x26\x1f\x1f\x26\x0c\x83\x58\x0f\x26\x1f" +
+  "\x1f\x26\x0c\x81\x5a\x0f\x26\x1f\x1f\x26\x0c\x7f\x5d\x0e\x26\x1f\x1e\x27\x0c\x7d\x60\x0e\x26\x1e\x1e\x27\x0c\x7b\x62\x0d\x26\x1f\x1e\x27\x0c\x78\x65\x0d\x26\x1f\x1e\x27\x0c\x76\x67\x0d\x26\x1f\x1e\x27\x0c\x74\x6a\x0c\x27\x1e\x1e\x27\x0c\x71\x6c\x0c\x27\x1f" +
+  "\x1e\x27\x0c\x6f\x6f\x0c\x27\x1e\x1f\x27\x0c\x6c\x71\x0c\x27\x1e\x1e\x27\x0c\x6a\x74\x0c\x27\x1e\x1f\x26\x0d\x67\x76\x0c\x27\x1e\x1f\x26\x0d\x65\x78\x0c\x27\x1e\x1f\x26\x0d\x62\x7b\x0c\x27\x1e\x1e\x26\x0e\x60\x7d\x0c\x27\x1e\x1f\x26\x0e\x5d\x7f\x0c\x26\x1f" +
+  "\x1f\x26\x0f\x5a\x81\x0c\x26\x1f\x1f\x26\x0f\x58\x83\x0c\x26\x1f\x1f\x26\x10\x55\x85\x0c\x26\x1f\x1f\x25\x10\x53\x87\x0d\x26\x1f\x1f\x25\x11\x50\x89\x0d\x26\x1f\x1f\x25\x12\x4d\x8b\x0d\x26\x1f\x1f\x25\x12\x4b\x8d\x0e\x25\x1f\x1f\x25\x13\x48\x8f\x0e\x25\x1f" +
+  "\x1f\x24\x14\x46\x90\x0f\x25\x1f\x1f\x24\x14\x43\x92\x10\x25\x1f\x1f\x24\x15\x40\x94\x10\x25\x1f\x1f\x24\x16\x3e\x95\x11\x24\x1f\x1f\x23\x17\x3c\x96\x12\x24\x1f\x1f\x23\x17\x39\x98\x13\x24\x1f\x1f\x23\x18\x36\x99\x14\x24\x1f\x1f\x23\x19\x34\x9a\x15\x23\x1f" +
+  "\x1f\x22\x1a\x32\x9b\x16\x23\x1f\x20\x22\x1a\x2f\x9c\x17\x23\x1f\x20\x22\x1b\x2d\x9d\x18\x22\x1f\x20\x21\x1c\x2b\x9d\x19\x22\x20\x20\x21\x1d\x28\x9e\x1a\x22\x20\x20\x21\x1d\x26\x9f\x1c\x21\x20\x20\x21\x1e\x24\x9f\x1d\x21\x20\x20\x20\x1f\x22\xa0\x1f\x20\x20";
+}
+
+private fn sample(data: String, origin: Int, width: Int, x: Int) -> Int effects {}
+  decreases 1;
+{
+  let offset = origin + 2 * clamp(x, width - 1);
+  return text.byte(data, offset) + 256 * text.byte(data, offset + 1);
+}
+
+private fn sum(data: String, origin: Int, width: Int, x: Int, kernel: String, phase: Int, tap: Int) -> Int effects {}
+  decreases 10 - tap;
+  requires 0 <= tap && tap <= 8;
+{
+  return if (tap == 8) { 0 }
+  else { product(sample(data, origin, width, x + tap - 3), text.byte(kernel, phase + tap) - 32)
+    + sum(data, origin, width, x, kernel, phase, tap + 1) };
+}
+
+private fn pixel(data: String, origin: Int, width: Int, kernel: String, position: Int, maximum: Int) -> String effects {}
+  decreases 11;
+{
+  let phase = 8 * (position % 16384 / 256);
+  let value = clamp((sum(data, origin, width, position / 16384, kernel, phase, 0) + 64) / 128, maximum);
+  return bytes.from_byte(value % 256) + bytes.from_byte((value / 256) % 256);
+}
+
+private fn pixels(data: String, origin: Int, width: Int, kernel: String, position: Int, step: Int,
+  maximum: Int, count: Int) -> String effects {}
+  decreases count + 11;
+  requires count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) { pixel(data, origin, width, kernel, position, maximum) }
+    else { pixels(data, origin, width, kernel, position, step, maximum, count / 2)
+      + pixels(data, origin, width, kernel, position + product(count / 2, step), step, maximum, count - count / 2) } };
+}
+
+private fn rows(data: String, pitch: Int, output: Int, kernel: String, position: Int, step: Int,
+  maximum: Int, first: Int, count: Int) -> String effects {}
+  decreases count + 65547;
+  requires 1 <= output && output <= 65536 && count >= 0;
+{
+  return if (count == 0) { "" } else { if (count == 1) {
+      pixels(data, 2 * product(first, pitch), pitch, kernel, position, step, maximum, output)
+    } else { rows(data, pitch, output, kernel, position, step, maximum, first, count / 2)
+      + rows(data, pitch, output, kernel, position, step, maximum, first + count / 2, count - count / 2) } };
+}
+
+fn resize(data: String, width: Int, output: Int, height: Int, pitch: Int, padded_height: Int, depth: Int, limit: Int) -> Option<String> effects {}
+  decreases 131085;
+{
+  return if (width < 1 || output < width || output > 65536 || height < 1 || height > 65536 ||
+    pitch < width || pitch > 65536 || padded_height < height || padded_height > 65536 || limit < product(output, height) || text.length(data) != 2 * product(pitch, padded_height)) { Option::<String>.None }
+  else { if (depth != 8 && depth != 10 && depth != 12) { Option::<String>.None }
+    else { if (width == output) { Option::<String>.Some(copy_rows(data, 2 * pitch, 2 * width, 0, height)) }
+      else { Option::<String>.Some(run(data, width, output, height, pitch, if (depth == 8) { 255 } else { if (depth == 10) { 1023 } else { 4095 } })) } } };
+}
+
+private fn run(data: String, width: Int, output: Int, height: Int, pitch: Int, maximum: Int) -> String effects {}
+  decreases 131084;
+  requires 1 <= width && width < output && output <= 65536 && 1 <= height && height <= 65536;
+{
+  let step = (16384 * width + output / 2) / output;
+  let error = product(step, output) - 16384 * width;
+  let phase = (truncate(-8192 * (output - width) + output / 2, output) + 128 - truncate(error, 2)) % 16384;
+  return rows(data, pitch, output, coefficients(), phase - 16384, step, maximum, 0, height);
+}
+
+
+
+private fn copy_rows(data: String, stride: Int, width: Int, first: Int, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  return if (count == 0) { "" }
+  else { if (count == 1) {
+      if (first < 0 || width < 1 || first + width > text.length(data)) { "" } else { text.slice(data, first, first + width) }
+    } else { copy_rows(data, stride, width, first, count / 2)
+      + copy_rows(data, stride, width, first + product(stride, count / 2), count - count / 2) } };
+}
+
+private fn chroma(size: Int, subsampled: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (subsampled) { (size + 1) / 2 } else { size };
+}
+
+private fn collect(y: Option<String>, u: Option<String>, v: Option<String>) -> av1_cdef_plane.Planes effects {}
+  decreases 0;
+{
+  return match (y) {
+    None => av1_cdef_plane.Planes.Invalid,
+    Some(plane_y) => match (u) {
+      None => av1_cdef_plane.Planes.Invalid,
+      Some(plane_u) => match (v) {
+        None => av1_cdef_plane.Planes.Invalid,
+        Some(plane_v) => av1_cdef_plane.Planes.Pixels(plane_y, plane_u, plane_v),
+      },
+    },
+  };
+}
+
+fn planes(samples: av1_cdef_plane.Planes, padded: av1_cdef_plane.Format, width: Int, height: Int, output: Int,
+  pixel_limit: Int) -> av1_cdef_plane.Planes effects {}
+  decreases 131086;
+{
+  return match (samples) {
+    Invalid => av1_cdef_plane.Planes.Invalid,
+    Pixels(y, u, v) => match (padded) {
+      Raster(pitch, rows, depth, mono, sx, sy) => collect(resize(y, width, output, height, pitch, rows, depth, pixel_limit),
+        if (mono) { Option::<String>.Some("") } else { resize(u, chroma(width, sx), chroma(output, sx), chroma(height, sy),
+            chroma(pitch, sx), chroma(rows, sy), depth, pixel_limit) },
+        if (mono) { Option::<String>.Some("") } else { resize(v, chroma(width, sx), chroma(output, sx), chroma(height, sy),
+            chroma(pitch, sx), chroma(rows, sy), depth, pixel_limit) }),
+    },
+  };
+}

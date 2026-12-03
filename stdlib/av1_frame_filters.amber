@@ -148,18 +148,27 @@ private fn finish(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, 
   };
 }
 
-fn filter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+// Keep the coded right edge available for the AV1 super-resolution taps.
+fn filter_coded(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
   operation: Plan) -> av1_cdef_plane.Planes effects {}
-  decreases 268435504;
+  decreases 268435503;
 {
   return match (operation) {
     Off => planes,
     Active(loop, directional) => match (grid) {
       Invalid => av1_cdef_plane.Planes.Invalid,
       Empty => av1_cdef_plane.Planes.Invalid,
-      Data(ymap, uvmap, indices) => finish(cdef(deblock(planes, format, w, h, ymap, uvmap, loop), format, ymap, indices, directional), format, w, h),
+      Data(ymap, uvmap, indices) => cdef(deblock(planes, format, w, h, ymap, uvmap, loop), format, ymap, indices, directional),
     },
   };
+}
+
+fn filter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+  operation: Plan) -> av1_cdef_plane.Planes effects {}
+  decreases 268435504;
+{
+  return if (active(operation)) { finish(filter_coded(planes, format, w, h, grid, operation), format, w, h) }
+  else { planes };
 }
 
 private fn stages(deblocked: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int,

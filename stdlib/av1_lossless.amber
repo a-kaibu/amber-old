@@ -19,7 +19,7 @@ enum Tile { Decoded(Frame, av1_filter_grid.Cells, String, KeyModels), Invalid, U
 enum Packed { Raster(Planes, av1_filter_grid.Cells, String, Int, KeyModels) }
 enum Layout { Grid(Int, Int, Int) }
 enum Setup { Tiles(av1_picture.Picture, Grid, Tools, Int), Invalid, Unsupported, OutputLimit }
-enum Grid { Bounds(Int, Int, Int, Int, String, String) }
+enum Grid { Bounds(Int, Int, Int, Int, String, String, Int) }
 
 private fn mult(a: Int, b: Int) -> Int effects {}
   decreases 0;
@@ -499,13 +499,13 @@ private fn start_planes(data: String, tools: Tools, size: Int, cols: Int, rows: 
   };
 }
 
-private fn tile_layout(picture: av1_picture.Picture, w: Int, h: Int, tools: Tools, size: Int, layout: av1_tiles.Layout) -> Setup effects {}
+private fn tile_layout(picture: av1_picture.Picture, w: Int, h: Int, upscaled: Int, tools: Tools, size: Int, layout: av1_tiles.Layout) -> Setup effects {}
   decreases 1;
 {
   return match (layout) {
     Grid(cols, rows, cb, rb, xs, ys, context, width, uniform) => if (cols < 1 || rows < 1 || cols > 64 || rows > 64
       || text.length(xs) != 2 * (cols + 1) || text.length(ys) != 2 * (rows + 1)) { Setup.Invalid }
-    else { Setup.Tiles(picture, Grid.Bounds(w, h, cols, rows, xs, ys), tools, size) },
+    else { Setup.Tiles(picture, Grid.Bounds(w, h, cols, rows, xs, ys, upscaled), tools, size) },
   };
 }
 
@@ -519,11 +519,12 @@ private fn finish_filtered(planes: av1_cdef_plane.Planes, w: Int, h: Int, depth:
 }
 
 private fn filter_raster(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, cells: av1_filter_grid.Cells,
-  operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration, records: String) -> av1_cdef_plane.Planes effects {}
+  operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration, records: String, output: Int) -> av1_cdef_plane.Planes effects {}
   decreases 268435506;
 {
   return match (restoration) {
-    None => av1_frame_filters.filter(planes, format, w, h, cells, operation),
+    None => if (w == output) { av1_frame_filters.filter(planes, format, w, h, cells, operation) }
+    else { av1_superres.planes(av1_frame_filters.filter_coded(planes, format, w, h, cells, operation), format, w, h, output, mult(output, h)) },
     Units(y, u, v, luma, chroma) => match (format) {
       Raster(pw, ph, depth, mono, sx, sy) => av1_frame_restoration.apply(av1_frame_filters.prepare(planes, format, w, h, cells, operation),
         records, av1_cdef_plane.Format.Raster(w, h, depth, mono, sx, sy), restoration),
@@ -532,15 +533,21 @@ private fn filter_raster(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.F
 }
 
 private fn finish_raster(image: Planes, cells: av1_filter_grid.Cells, w: Int, h: Int, pw: Int, ph: Int, depth: Int,
-  mono: Bool, sx: Bool, sy: Bool, operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration, records: String) -> Frame effects {}
+  mono: Bool, sx: Bool, sy: Bool, operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration, records: String, output: Int) -> Frame effects {}
   decreases 268435507;
 {
   return match (image) {
     Samples(y, u, v) => if (text.length(y) != 2 * mult(pw, ph) || text.length(u) != text.length(v)
       || text.length(u) != (if (mono) { 0 } else { 2 * mult(chroma_size(pw, sx), chroma_size(ph, sy)) })) { Frame.Invalid }
     else { finish_filtered(filter_raster(av1_cdef_plane.Planes.Pixels(y, u, v), av1_cdef_plane.Format.Raster(pw, ph, depth, mono, sx, sy),
-          w, h, cells, operation, restoration, records), w, h, depth, mono, sx, sy) },
+          w, h, cells, operation, restoration, records, output), output, h, depth, mono, sx, sy) },
   };
+}
+
+private fn extent(operation: av1_frame_filters.Plan, coded: Int, upscale: Bool) -> Int effects {}
+  decreases 2;
+{
+  return if (upscale) { 8 * ((coded + 7) / 8) } else { av1_frame_filters.padded(operation, coded) };
 }
 
 private fn assembled(grid: Grid, tools: Tools, packed: Packed) -> Decoded effects {}
@@ -548,11 +555,11 @@ private fn assembled(grid: Grid, tools: Tools, packed: Packed) -> Decoded effect
 {
   let operation = filter_plan(tools);
   return match (grid) {
-    Bounds(w, h, cols, rows, xs, ys) => match (tools) {
+    Bounds(w, h, cols, rows, xs, ys, upscaled) => match (tools) {
       Settings(depth, mono, subx, suby, edges, filter, screen, update, profile) => match (packed) {
         Raster(image, cells, records, target, models) => Decoded.Picture(
-          finish_raster(image, cells, w, h, av1_frame_filters.padded(operation, w), av1_frame_filters.padded(operation, h),
-            depth, mono, subx, suby, operation, restoration_plan(tools), records), models),
+          finish_raster(image, cells, w, h, extent(operation, w, upscaled != w), extent(operation, h, upscaled != w),
+            depth, mono, subx, suby, operation, restoration_plan(tools), records, upscaled), models),
       },
     },
   };
@@ -565,9 +572,9 @@ private fn tiles(data: String, picture: av1_picture.Picture, grid: Grid, tools: 
 {
   return if (remaining == 0) { assembled(grid, tools, packed) }
   else { match (grid) {
-      Bounds(w, h, cols, rows, xs, ys) => if (cols < 1 || rows < 1) { Decoded.Invalid }
+      Bounds(w, h, cols, rows, xs, ys, upscaled) => if (cols < 1 || rows < 1) { Decoded.Invalid }
       else { tile_cell(data, picture, grid, tools, size, ordinal, remaining, band, packed, ordinal % cols, ordinal / cols, cols,
-          av1_frame_filters.padded(filter_plan(tools), w), av1_frame_filters.padded(filter_plan(tools), h), xs, ys) },
+          extent(filter_plan(tools), w, upscaled != w), extent(filter_plan(tools), h, upscaled != w), xs, ys) },
   } };
 }
 
@@ -711,10 +718,11 @@ private fn settings(data: String, picture: av1_picture.Picture, sequence: av1_se
         Channels(depth, mono, full, subx, suby, chroma, p, t, m, separate) => match (header) {
           Key(size, coding, layout, position) => match (size) {
             Raster(w, h, upscaled, rw, rh, denom) => match (coding) {
-              Tools(id, hint, disable, end_update, screen, intrabc) => if ((mono_only && !mono) || intrabc || denom != 8 || upscaled != w) { Setup.Unsupported }
-              else { if (w < 1 || h < 1) { Setup.Invalid }
-                else { if (mult(w, h) > limit) { Setup.OutputLimit }
-                  else { tile_layout(picture, w, h, Tools.Settings(depth, mono, subx, suby, intra % 2 == 1, intra / 2 % 2 == 1, screen, !disable, quantization), if (intra >= 4) { 32 } else { 16 }, layout) } } },
+              Tools(id, hint, disable, end_update, screen, intrabc) => if ((mono_only && !mono) || intrabc
+                || (upscaled != w && profile_restoration(quantization) != av1_filters.Restoration.None)) { Setup.Unsupported }
+              else { if (w < 1 || upscaled < w || upscaled > 65536 || h < 1 || h > 65536) { Setup.Invalid }
+                else { if (mult(upscaled, h) > limit) { Setup.OutputLimit }
+                  else { tile_layout(picture, w, h, upscaled, Tools.Settings(depth, mono, subx, suby, intra % 2 == 1, intra / 2 % 2 == 1, screen, !disable, quantization), if (intra >= 4) { 32 } else { 16 }, layout) } } },
             },
           },
         },
@@ -723,14 +731,20 @@ private fn settings(data: String, picture: av1_picture.Picture, sequence: av1_se
   };
 }
 
-private fn restoration_plan(tools: Tools) -> av1_filters.Restoration effects {}
+private fn profile_restoration(profile: Profile) -> av1_filters.Restoration effects {}
   decreases 0;
 {
+  return match (profile) {
+    Reversible => av1_filters.Restoration.None,
+    Quantized(params, base, mode, reduced, operation, restoration) => restoration,
+  };
+}
+
+private fn restoration_plan(tools: Tools) -> av1_filters.Restoration effects {}
+  decreases 1;
+{
   return match (tools) {
-    Settings(depth, mono, sx, sy, edges, filter, screen, update, profile) => match (profile) {
-      Reversible => av1_filters.Restoration.None,
-      Quantized(params, base, mode, reduced, operation, restoration) => restoration,
-    },
+    Settings(depth, mono, sx, sy, edges, filter, screen, update, profile) => profile_restoration(profile),
   };
 }
 
@@ -738,7 +752,7 @@ private fn tile_restoration(grid: Grid, tools: Tools, x: Int, y: Int) -> av1_res
   decreases 4;
 {
   return match (grid) {
-    Bounds(w, h, cols, rows, xs, ys) => match (tools) {
+    Bounds(w, h, cols, rows, xs, ys, upscaled) => match (tools) {
       Settings(depth, mono, sx, sy, edges, filter, screen, update, profile) =>
       av1_restoration_grid.open(restoration_plan(tools), w, h, x, y, sx, sy),
     },
@@ -838,7 +852,7 @@ private fn assemble(data: String, setup: Setup, target: Int) -> Decoded effects 
     Unsupported => Decoded.Unsupported,
     OutputLimit => Decoded.OutputLimit,
     Tiles(picture, grid, tools, size) => match (grid) {
-      Bounds(w, h, cols, rows, xs, ys) => start(data, picture, grid, tools, size, cols, rows, mult(cols, rows), target),
+      Bounds(w, h, cols, rows, xs, ys, upscaled) => start(data, picture, grid, tools, size, cols, rows, mult(cols, rows), target),
     },
   };
 }
