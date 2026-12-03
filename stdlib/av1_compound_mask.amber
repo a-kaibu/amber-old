@@ -1,0 +1,122 @@
+module av1_compound_mask layer stdlib;
+
+enum Mask { Weights(Int, Int, String), Invalid }
+enum Sources { Predictions(String, String, Bool, Bool) }
+enum Grid { Area(String, Int, Bool, Bool) }
+
+private fn product(a: Int, b: Int) -> Int effects {}
+  decreases 0;
+{
+  return a * b;
+}
+
+private fn difference_weight(first: String, second: String, offset: Int, high: Bool, reverse: Bool) -> String effects {}
+  decreases 2;
+  requires 0 <= offset && offset + 4 <= text.length(first) && offset + 4 <= text.length(second);
+{
+  let delta = byteorder.decode_i32_le_at(first, offset) - byteorder.decode_i32_le_at(second, offset);
+  let magnitude = if (delta < 0) { -delta } else { delta };
+  let rounded = if (high) { (magnitude + 32) / 64 } else { (magnitude + 8) / 16 };
+  let value = 38 + rounded / 16;
+  let weight = if (value > 64) { 64 } else { value };
+  return bytes.from_byte(if (reverse) { 64 - weight } else { weight });
+}
+
+private fn weights(sources: Sources, offset: Int, count: Int) -> String effects {}
+  decreases count + 3;
+  requires offset >= 0 && count > 0;
+{
+  let before = count / 2;
+  return match (sources) {
+    Predictions(first, second, high, reverse) => if (offset + 4 * count > text.length(first)
+      || offset + 4 * count > text.length(second)) { "" }
+    else { if (count == 1) { difference_weight(first, second, offset, high, reverse) }
+      else { weights(sources, offset, before) + weights(sources, offset + 4 * before, count - before) } },
+  };
+}
+
+// Both predictions are the signed i32 luma buffers before compound rounding.
+fn difference(first: String, second: String, w: Int, h: Int, depth: Int, reverse: Bool) -> Mask effects {}
+  decreases 16388;
+{
+  let count = product(w, h);
+  return if (w < 1 || w > 128 || h < 1 || h > 128 || count < 1 || count > 16384
+    || text.length(first) != 4 * count || text.length(second) != 4 * count || (depth != 8 && depth != 10 && depth != 12)) { Mask.Invalid }
+  else { Mask.Weights(w, h, weights(Sources.Predictions(first, second, depth > 8, reverse), 0, count)) };
+}
+
+private fn valid_weight(data: String, pos: Int) -> Int effects {}
+  decreases 0;
+{
+  let value = text.byte(data, pos);
+  return if (value > 64) { -256 } else { value };
+}
+
+private fn row(data: String, pos: Int, wide: Bool) -> Int effects {}
+  decreases 1;
+{
+  return valid_weight(data, pos) + if (wide) { valid_weight(data, pos + 1) } else { 0 };
+}
+
+private fn average_area(data: String, pos: Int, stride: Int, wide: Bool, tall: Bool) -> String effects {}
+  decreases 2;
+{
+  let weight = row(data, pos, wide) + if (tall) { row(data, pos + stride, wide) } else { 0 };
+  let value = if (wide && tall) { (weight + 2) / 4 } else { if (wide || tall) { (weight + 1) / 2 } else { weight } };
+  return if (value < 0 || value > 64) { "" } else { bytes.from_byte(value) };
+}
+
+private fn average_sample(grid: Grid, pos: Int) -> String effects {}
+  decreases 3;
+{
+  return match (grid) {
+    Area(data, stride, wide, tall) => average_area(data, pos, stride, wide, tall),
+  };
+}
+
+private fn samples(grid: Grid, start: Int, count: Int, step: Int) -> String effects {}
+  decreases count + 4;
+  requires count > 0;
+{
+  let half = count / 2;
+  return if (count == 1) { average_sample(grid, start) }
+  else { samples(grid, start, half, step) + samples(grid, start + product(half, step), count - half, step) };
+}
+
+private fn rows(grid: Grid, pos: Int, across: Int, remaining: Int, dx: Int, dy: Int) -> String effects {}
+  decreases remaining + 132;
+  requires 1 <= across && across <= 128 && remaining >= 0;
+{
+  return if (remaining == 0) { "" }
+  else { samples(grid, pos, across, dx) + rows(grid, pos + dy, across, remaining - 1, dx, dy) };
+}
+
+private fn packed(data: String, w: Int, across: Int, down: Int, count: Int, sx: Bool, sy: Bool) -> Mask effects {}
+  decreases 261;
+  requires 1 <= across && across <= 128 && 1 <= down && down <= 128;
+{
+  let bytes = rows(Grid.Area(data, w, sx, sy), 0, across, down, if (sx) { 2 } else { 1 }, if (sy) { 2 * w } else { w });
+  return if (text.length(bytes) == count) { Mask.Weights(across, down, bytes) } else { Mask.Invalid };
+}
+
+private fn plane(data: String, w: Int, h: Int, sx: Bool, sy: Bool) -> Mask effects {}
+  decreases 262;
+{
+  let count = product(w, h);
+  let across = if (sx) { w / 2 } else { w };
+  let down = if (sy) { h / 2 } else { h };
+  let plane_count = product(across, down);
+  return if (w < 1 || w > 128 || h < 1 || h > 128 || (sx && w % 2 != 0) || (sy && h % 2 != 0)
+    || text.length(data) != count || across < 1 || down < 1) { Mask.Invalid }
+  else { packed(data, w, across, down, plane_count, sx, sy) };
+}
+
+// Chroma weights come from averaging the covered luma mask samples.
+fn sample(mask: Mask, sx: Bool, sy: Bool) -> Mask effects {}
+  decreases 263;
+{
+  return match (mask) {
+    Invalid => mask,
+    Weights(w, h, data) => plane(data, w, h, sx, sy),
+  };
+}

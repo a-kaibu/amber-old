@@ -555,6 +555,8 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `av1_inter_pixels.predict` は参照プレーン、動きベクトル、補間設定から、単一参照または平均・距離加重の複合予測画素を生成します。`av1_inter_reconstruct.luma` は予測画素と復号器を受け取り、変換サイズと変換種別を読み、係数の逆量子化と逆変換を経て輝度ブロックを再構成します。出力は符号なし16ビット LE の画素列と、後続ブロックが使う復号器、変換グリッド、確率テーブル、係数コンテキストです。 [AV1 の再構成と逆量子化](https://aomediacodec.github.io/av1-spec/#reconstruction-and-dequantization)
 
+動画デコーダーは、差分加重とウェッジによるマスク付き複合予測に対応します。`av1_inter_pixels.masked_luma` は輝度の予測画素とマスクを返し、`av1_compound_mask.sample` は同じマスクを色差のサブサンプリングに合わせて平均化します。`av1_inter_pixels.masked_chroma` はそのマスクを U と V の予測に使います。補間で保持した小数精度は、マスクによる合成後に丸めます。 [AV1 のマスク付き予測](https://aomediacodec.github.io/av1-spec/#mask-blend-process)
+
 `av1_inter_reconstruct.block` は輝度と色差の予測画素を受け取り、64×64 輝度領域ごとに Y・U・V の順で残差を復号します。`Subsampling.Color(sx, sy)` は色差の水平・垂直サブサンプリングの有無を指定します。モノクロと色差を持たない小ブロックには空の U・V を渡します。復号器と確率テーブルは3プレーンで共有し、係数コンテキストはプレーン別に返します。 [AV1 の残差構文](https://aomediacodec.github.io/av1-spec/#residual-syntax)
 
 `av1_inter_pixels.predict_frame` に復号したブロックのモード、フレームのグローバル動きモデル、整数動きベクトルの強制フラグを渡すと、参照ごとにアフィンワープか平行移動を選びます。ワープは8・10・12ビットの輝度・色差に対応し、複合予測では後段のブレンド用の精度を保持します。 [AV1 のブロックワープ](https://aomediacodec.github.io/av1-spec/#block-warp-process)

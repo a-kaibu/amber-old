@@ -3380,9 +3380,22 @@ def video_delta_lf_tests(command):
     assert request(command, "inherited_video_cdf", saved + bytes(1)) == "None"
 
 
+def video_masked_prediction_tests(command):
+    # libaom encoded one stream with difference-weighted compound and one
+    # with wedge compound. The latter uses a moving diagonal foreground.
+    video_stream_fixture(command, "av1-video-difference-mask", 128, 96, frame_count=24,
+                         hidden_orders=(16, 8, 4, 2, 6, 12, 10, 14, 22, 19),
+                         repeated_orders=(2, 4, 6, 8, 10, 12, 14, 16, 19),
+                         check_inter_limit=True)
+    video_stream_fixture(command, "av1-video-wedge-mask", 128, 96, frame_count=24,
+                         hidden_orders=(7, 3, 5, 13, 10, 22, 17, 15, 19),
+                         repeated_orders=(3, 5, 10, 15, 17, 19))
+
+
 def video_stream_tests(command):
     video_delta_q_tests(command)
     video_delta_lf_tests(command)
+    video_masked_prediction_tests(command)
     # Both encodes enable CDF adaptation and use primary references after the key.
     video_stream_fixture(command, "av1-video-inherited-cdf", 128, 96, replay=2)
     # The initial CDF comes from tile 3 of the key. Subsequent selected tiles switch between 2 and 3.

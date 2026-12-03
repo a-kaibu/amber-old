@@ -253,23 +253,82 @@ private fn shared_chroma(group: av1_inter_chroma_group.Plan, scene: av1_mv_spati
   };
 }
 
+private fn uses_mask(plan: Prediction) -> Bool effects {}
+  decreases 0;
+{
+  return match (plan) {
+    Sources(left, right, vectors, tools, frame, order) => match (tools) {
+      Tools(blend, motion, vertical, horizontal, neighbor) => match (blend) {
+        Single => false,
+        InterIntra(mode, mask) => false,
+        Compound(mixture) => match (mixture) {
+          Average => false,
+          Distance => false,
+          Difference(reverse) => true,
+          Wedge(index, reverse) => true,
+        },
+      },
+    },
+  };
+}
+
+private fn predicted_chroma(plan: Prediction, current: av1_inter_pixels.Destination, region: av1_inter_pixels.Region,
+  mask: av1_compound_mask.Mask, y: String) -> Predicted effects {}
+  decreases 34068;
+{
+  return match (plan) {
+    Sources(left, right, vectors, tools, frame, order) => predicted(y,
+      av1_inter_pixels.masked_chroma(channel(left, 1), channel(right, 1), current, region, vectors, tools, frame, mask),
+      av1_inter_pixels.masked_chroma(channel(left, 2), channel(right, 2), current, region, vectors, tools, frame, mask)),
+  };
+}
+
+private fn masked_color(luma: av1_inter_pixels.Masked, plan: Prediction, format: Format, x: Int, y: Int, w: Int, h: Int) -> Predicted effects {}
+  decreases 34069;
+{
+  return match (luma) {
+    Invalid => Predicted.Failed(Error.Invalid),
+    Luma(pixels, mask) => match (format) {
+      Picture(width, height, depth, mono, sx, sy) => match (av1_chroma_layout.block(x, y, w, h, mono, sx, sy)) {
+        Invalid => Predicted.Failed(Error.Invalid),
+        None => Predicted.Samples(av1_inter_reconstruct.Samples.Planes(pixels, "", "")),
+        Region(cx, cy, cw, ch) => predicted_chroma(plan, av1_inter_pixels.Destination.Plane(width, height, depth, sx, sy),
+          av1_inter_pixels.Region.Block(4 * cx, 4 * cy, 4 * cw, 4 * ch), av1_compound_mask.sample(mask, sx, sy), pixels),
+      },
+    },
+  };
+}
+
+private fn masked_prediction(plan: Prediction, format: Format, x: Int, y: Int, w: Int, h: Int) -> Predicted effects {}
+  decreases 34070;
+{
+  return match (plan) {
+    Sources(left, right, vectors, tools, frame, order) => match (format) {
+      Picture(width, height, depth, mono, sx, sy) => masked_color(av1_inter_pixels.masked_luma(channel(left, 0), channel(right, 0),
+          av1_inter_pixels.Destination.Plane(width, height, depth, false, false), av1_inter_pixels.Region.Block(4 * x, 4 * y, 4 * w, 4 * h),
+          vectors, tools, frame), plan, format, x, y, w, h),
+    },
+  };
+}
+
 private fn prediction(plan: Prediction, format: Format, x: Int, y: Int, w: Int, h: Int, scene: av1_mv_spatial.Scene, refs: References)
 -> Predicted effects {}
   decreases 34075;
 {
-  return match (plane(plan, format, av1_inter_pixels.Region.Block(4 * x, 4 * y, 4 * w, 4 * h), 0)) {
-    Invalid => Predicted.Failed(Error.Invalid),
-    Unsupported => Predicted.Failed(Error.Unsupported),
-    Samples(luma) => match (format) {
-      Picture(width, height, depth, mono, sx, sy) => match (av1_chroma_layout.block(x, y, w, h, mono, sx, sy)) {
-        Invalid => Predicted.Failed(Error.Invalid),
-        None => Predicted.Samples(av1_inter_reconstruct.Samples.Planes(luma, "", "")),
-        Region(cx, cy, cw, ch) => if ((sx && w == 1) || (sy && h == 1)) {
-          shared_chroma(av1_inter_chroma_group.open(scene, x, y, w, h, sx, sy), scene, refs, plan, format, 4 * cx, 4 * cy, 4 * cw, 4 * ch, luma)
-        } else { chroma(plan, format, 4 * cx, 4 * cy, 4 * cw, 4 * ch, luma) },
+  return if (uses_mask(plan)) { masked_prediction(plan, format, x, y, w, h) }
+  else { match (plane(plan, format, av1_inter_pixels.Region.Block(4 * x, 4 * y, 4 * w, 4 * h), 0)) {
+      Invalid => Predicted.Failed(Error.Invalid),
+      Unsupported => Predicted.Failed(Error.Unsupported),
+      Samples(luma) => match (format) {
+        Picture(width, height, depth, mono, sx, sy) => match (av1_chroma_layout.block(x, y, w, h, mono, sx, sy)) {
+          Invalid => Predicted.Failed(Error.Invalid),
+          None => Predicted.Samples(av1_inter_reconstruct.Samples.Planes(luma, "", "")),
+          Region(cx, cy, cw, ch) => if ((sx && w == 1) || (sy && h == 1)) {
+            shared_chroma(av1_inter_chroma_group.open(scene, x, y, w, h, sx, sy), scene, refs, plan, format, 4 * cx, 4 * cy, 4 * cw, 4 * ch, luma)
+          } else { chroma(plan, format, 4 * cx, 4 * cy, 4 * cw, 4 * ch, luma) },
+        },
       },
-    },
-  };
+  } };
 }
 
 private fn paint(surfaces: Surfaces, leaf: Leaf, format: Format, pixels: av1_inter_reconstruct.Samples,

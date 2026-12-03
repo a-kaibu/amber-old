@@ -642,9 +642,18 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("byteorder");
     }
     if names.contains("av1_inter_pixels") {
+        names.insert("av1_compound_mask");
         names.insert("av1_inter_prediction");
         names.insert("av1_inter_tail");
         names.insert("av1_warp");
+        names.insert("av1_wedge_mask");
+    }
+    if names.contains("av1_wedge_mask") {
+        names.insert("av1_compound_mask");
+    }
+    if names.contains("av1_compound_mask") {
+        names.insert("byteorder");
+        names.insert("bytes");
     }
     if names.contains("av1_inter_tx") || names.contains("av1_inter_type") {
         names.insert("av1_transform");
@@ -1376,6 +1385,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_coeff_tables" => Ok(include_bytes!("../../stdlib/av1_coeff_tables.amber").as_slice()),
             "av1_color" => Ok(include_bytes!("../../stdlib/av1_color.amber").as_slice()),
             "av1_color_block" => Ok(include_bytes!("../../stdlib/av1_color_block.amber").as_slice()),
+            "av1_compound_mask" => Ok(include_bytes!("../../stdlib/av1_compound_mask.amber").as_slice()),
             "av1_compound_prediction" => Ok(include_bytes!("../../stdlib/av1_compound_prediction.amber").as_slice()),
             "av1_deblock_edge" => Ok(include_bytes!("../../stdlib/av1_deblock_edge.amber").as_slice()),
             "av1_deblock_plane" => Ok(include_bytes!("../../stdlib/av1_deblock_plane.amber").as_slice()),
@@ -1499,6 +1509,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_warp_tables" => Ok(include_bytes!("../../stdlib/av1_warp_tables.amber").as_slice()),
             "av1_wiener" => Ok(include_bytes!("../../stdlib/av1_wiener.amber").as_slice()),
             "av1_wedge_index" => Ok(include_bytes!("../../stdlib/av1_wedge_index.amber").as_slice()),
+            "av1_wedge_mask" => Ok(include_bytes!("../../stdlib/av1_wedge_mask.amber").as_slice()),
             "avif" => Ok(include_bytes!("../../stdlib/avif.amber").as_slice()),
             "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),
             "avif_pixels" => Ok(include_bytes!("../../stdlib/avif_pixels.amber").as_slice()),

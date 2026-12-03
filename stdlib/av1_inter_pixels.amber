@@ -189,3 +189,112 @@ fn predict(left: Reference, right: Reference, current: Destination, region: Regi
 {
   return predict_frame(left, right, current, region, vectors, prediction, distance, Frame.Translation);
 }
+
+enum CompoundSources { Planes(String, String), Invalid }
+enum Masked { Luma(String, av1_compound_mask.Mask), Invalid }
+
+private fn sources(first: Option<String>, second: Option<String>) -> CompoundSources effects {}
+  decreases 0;
+{
+  return match (first) {
+    None => CompoundSources.Invalid,
+    Some(left) => match (second) {
+      None => CompoundSources.Invalid,
+      Some(right) => CompoundSources.Planes(left, right),
+    },
+  };
+}
+
+private fn compound_sources(left: Reference, right: Reference, current: Destination, region: Region, vectors: av1_mv_candidates.Pair,
+  vertical: Int, horizontal: Int, frame: Frame, first: Int, second: Int) -> CompoundSources effects {}
+  decreases 34065;
+{
+  return match (vectors) {
+    Motion(a, b) => sources(source(left, current, region, a, vertical, horizontal, true, frame, false, first),
+      source(right, current, region, b, vertical, horizontal, true, frame, false, second)),
+  };
+}
+
+private fn masked_sources(left: Reference, right: Reference, current: Destination, region: Region, vectors: av1_mv_candidates.Pair,
+  prediction: av1_inter_tail.Prediction, frame: Frame) -> CompoundSources effects {}
+  decreases 34066;
+{
+  return match (prediction) {
+    Tools(blend, motion, vertical, horizontal, neighbor) => if (motion != av1_motion_mode.Mode.Simple) { CompoundSources.Invalid }
+    else { match (neighbor) {
+        Missing => compound_sources(left, right, current, region, vectors, vertical, horizontal, frame, 0, 0),
+        Inter(first, second, a, b, group, index) => compound_sources(left, right, current, region, vectors, vertical, horizontal, frame, first, second),
+    } },
+  };
+}
+
+private fn mask_for(first: String, second: String, width: Int, height: Int, depth: Int, blend: av1_inter_tail.Blend) -> av1_compound_mask.Mask effects {}
+  decreases 16389;
+{
+  return match (blend) {
+    Single => av1_compound_mask.Mask.Invalid,
+    InterIntra(mode, mask) => av1_compound_mask.Mask.Invalid,
+    Compound(mixture) => match (mixture) {
+      Average => av1_compound_mask.Mask.Invalid,
+      Distance => av1_compound_mask.Mask.Invalid,
+      Difference(reverse) => av1_compound_mask.difference(first, second, width, height, depth, reverse),
+      Wedge(index, reverse) => av1_wedge_mask.mask(width, height, index, reverse),
+    },
+  };
+}
+
+private fn luma_mask(first: String, second: String, mask: av1_compound_mask.Mask, depth: Int) -> Masked effects {}
+  decreases 16390;
+{
+  return match (mask) {
+    Invalid => Masked.Invalid,
+    Weights(w, h, weights) => match (av1_inter_prediction.pixels(first, depth, av1_inter_prediction.Blend.Masked(second, weights))) {
+      None => Masked.Invalid,
+      Some(pixels) => Masked.Luma(pixels, mask),
+    },
+  };
+}
+
+private fn combine_luma(raw: CompoundSources, region: Region, current: Destination, prediction: av1_inter_tail.Prediction) -> Masked effects {}
+  decreases 16391;
+{
+  return match (raw) {
+    Invalid => Masked.Invalid,
+    Planes(first, second) => match (region) {
+      Block(x, y, w, h) => match (current) {
+        Plane(width, height, depth, sx, sy) => match (prediction) {
+          Tools(blend, motion, vertical, horizontal, neighbor) => luma_mask(first, second, mask_for(first, second, w, h, depth, blend), depth),
+        },
+      },
+    },
+  };
+}
+
+fn masked_luma(left: Reference, right: Reference, current: Destination, region: Region, vectors: av1_mv_candidates.Pair,
+  prediction: av1_inter_tail.Prediction, frame: Frame) -> Masked effects {}
+  decreases 34067;
+{
+  return combine_luma(masked_sources(left, right, current, region, vectors, prediction, frame), region, current, prediction);
+}
+
+private fn combine_mask(raw: CompoundSources, region: Region, mask: av1_compound_mask.Mask, current: Destination) -> ResultPixels effects {}
+  decreases 16391;
+{
+  return match (raw) {
+    Invalid => ResultPixels.Invalid,
+    Planes(first, second) => match (mask) {
+      Invalid => ResultPixels.Invalid,
+      Weights(w, h, weights) => match (region) {
+        Block(x, y, width, height) => if (w != width || h != height) { ResultPixels.Invalid }
+        else { clipped(first, av1_inter_prediction.Blend.Masked(second, weights), current) },
+      },
+    },
+  };
+}
+
+fn masked_chroma(left: Reference, right: Reference, current: Destination, region: Region, vectors: av1_mv_candidates.Pair,
+  prediction: av1_inter_tail.Prediction, frame: Frame, mask: av1_compound_mask.Mask) -> ResultPixels effects {}
+  decreases 34067;
+{
+  return combine_mask(masked_sources(left, right, current, region, vectors, prediction, frame), region, mask, current);
+}

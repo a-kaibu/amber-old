@@ -3,7 +3,7 @@ module av1_inter_prediction layer stdlib;
 enum Block { At(Int, Int, Int, Int, Int, Int, Int, Int, Int, Bool) }
 enum Axis { Motion(Int, Int, Int, Int, Bool) }
 enum Sampling { Grid(Int, Int) }
-enum Blend { Single, Average(String), Distance(String, Int, Int, Int, Int) }
+enum Blend { Single, Average(String), Distance(String, Int, Int, Int, Int), Masked(String, String) }
 enum Plane { Source(String, Int, Int) }
 enum Prepared { Horizontal(Plane, Int, Int, Int, Int, Int, Int) }
 enum Intermediate { Rows(String, Int, Int, Int, Int, Int) }
@@ -254,6 +254,32 @@ private fn blend_weighted(first: String, second: String, count: Int, post: Int, 
   return Option::<String>.Some(finish_pixels(first, second, 0, count, weight, 16 - weight, 16 * post, maximum));
 }
 
+private fn mask_pixel(first: String, second: String, weights: String, index: Int, divisor: Int, maximum: Int) -> String effects {}
+  decreases 3;
+  requires 0 <= index && 4 * index + 4 <= text.length(first) && divisor >= 1;
+{
+  let weight = text.byte(weights, index);
+  return if (weight > 64) { "" } else { finish_pixel(first, second, 4 * index, weight, 64 - weight, divisor, maximum) };
+}
+
+private fn mask_pixels(first: String, second: String, weights: String, start: Int, count: Int, divisor: Int, maximum: Int) -> String effects {}
+  decreases count + 3;
+  requires 0 <= start && count >= 1 && 4 * (start + count) <= text.length(first) && divisor >= 1;
+{
+  let half = count / 2;
+  return if (count == 1) { mask_pixel(first, second, weights, start, divisor, maximum) }
+  else { mask_pixels(first, second, weights, start, half, divisor, maximum)
+    + mask_pixels(first, second, weights, start + half, count - half, divisor, maximum) };
+}
+
+private fn blend_mask(first: String, second: String, weights: String, count: Int, post: Int, maximum: Int) -> Option<String> effects {}
+  decreases count + 4;
+  requires 1 <= count && 4 * count <= text.length(first) && post >= 1;
+{
+  let output = mask_pixels(first, second, weights, 0, count, 64 * post, maximum);
+  return if (text.length(output) == 2 * count) { Option::<String>.Some(output) } else { Option::<String>.None };
+}
+
 // Prediction buffers are signed little-endian i32s. Compound buffers carry
 // four extra fractional bits (two at 12 bits). Output uses unsigned LE16.
 fn pixels(first: String, depth: Int, blend: Blend) -> Option<String> effects {}
@@ -269,6 +295,8 @@ fn pixels(first: String, depth: Int, blend: Blend) -> Option<String> effects {}
       Single => Option::<String>.Some(finish_pixels(first, "", 0, count, 1, 0, 1, maximum)),
       Average(second) => if (text.length(second) != length) { Option::<String>.None }
       else { Option::<String>.Some(finish_pixels(first, second, 0, count, 1, 1, 2 * post, maximum)) },
+      Masked(second, weights) => if (text.length(second) != length || text.length(weights) != count) { Option::<String>.None }
+      else { blend_mask(first, second, weights, count, post, maximum) },
       Distance(second, bits, current, forward, backward) =>
       if (text.length(second) != length || bits < 1 || bits > 8) { Option::<String>.None }
       else { blend_distance(first, second, count, post, maximum, bits, current, forward, backward) },

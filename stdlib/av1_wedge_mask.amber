@@ -1,0 +1,105 @@
+module av1_wedge_mask layer stdlib;
+
+enum Patch { Template(Int, Int, Int, Bool) }
+
+private fn codebook(w: Int, h: Int) -> String effects {}
+  decreases 0;
+{
+  let center = "\x02\x04\x04\x03\x04\x04\x04\x04\x04\x05\x04\x04";
+  let edges = if (h > w) { "\x00\x04\x02\x00\x04\x04\x00\x04\x06\x01\x04\x04" }
+  else { if (w > h) { "\x01\x02\x04\x01\x04\x04\x01\x06\x04\x00\x04\x04" }
+    else { "\x00\x04\x02\x00\x04\x06\x01\x02\x04\x01\x06\x04" } };
+  let oblique = "\x02\x04\x02\x02\x04\x06\x05\x04\x02\x05\x04\x06\x03\x02\x04\x03\x06\x04\x04\x02\x04\x04\x06\x04";
+  return center + edges + oblique;
+}
+
+private fn transition(profile: String, x: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (x < 0) { 0 } else { if (x >= text.length(profile)) { 64 } else { text.byte(profile, x) } };
+}
+
+private fn vertical(x: Int) -> Int effects {}
+  decreases 1;
+{
+  return transition("\x02\x07\x15\x2b\x39\x3e", x - 29);
+}
+
+private fn oblique(x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  let profile = if (y % 2 == 0) { "\x01\x04\x0b\x1b\x2e\x3a\x3e\x3f" } else { "\x01\x02\x06\x12\x25\x35\x3c\x3f" };
+  return transition(profile, x - 44 + (y + 1) / 2);
+}
+
+private fn weight(direction: Int, x: Int, y: Int) -> Int effects {}
+  decreases 2;
+{
+  return if (direction == 0) { vertical(y) } else { if (direction == 1) { vertical(x) }
+    else { if (direction == 2) { oblique(y, x) } else { if (direction == 3) { oblique(x, y) }
+        else { if (direction == 4) { 64 - oblique(63 - x, y) } else { 64 - oblique(63 - y, x) } } } } };
+}
+
+private fn boundary(direction: Int, x: Int, y: Int, horizontal: Bool, remaining: Int) -> Int effects {}
+  decreases remaining + 2;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { 0 } else { if (horizontal) { weight(direction, x, y) + boundary(direction, x + 1, y, true, remaining - 1) }
+    else { weight(direction, x, y) + boundary(direction, x, y + 1, false, remaining - 1) } };
+}
+
+private fn pixel(patch: Patch, x: Int, y: Int) -> String effects {}
+  decreases 3;
+{
+  let value = match (patch) { Template(direction, left, top, flip) =>
+    if (flip) { 64 - weight(direction, left + x, top + y) } else { weight(direction, left + x, top + y) } };
+  return if (value < 0 || value > 64) { "" } else { bytes.from_byte(value) };
+}
+
+private fn columns(patch: Patch, x: Int, y: Int, remaining: Int) -> String effects {}
+  decreases remaining + 3;
+  requires remaining >= 0;
+{
+  return if (remaining == 0) { "" } else { pixel(patch, x, y) + columns(patch, x + 1, y, remaining - 1) };
+}
+
+private fn rows(patch: Patch, w: Int, y: Int, remaining: Int) -> String effects {}
+  decreases remaining + 35;
+  requires 0 <= w && w <= 32 && remaining >= 0;
+{
+  return if (remaining == 0) { "" } else { columns(patch, 0, y, w) + rows(patch, w, y + 1, remaining - 1) };
+}
+
+private fn crop(direction: Int, left: Int, top: Int, w: Int, h: Int, reverse: Bool) -> av1_compound_mask.Mask effects {}
+  decreases 68;
+  requires 0 <= w && w <= 32 && 1 <= h && h <= 32;
+{
+  let sum = boundary(direction, left, top, true, w) + boundary(direction, left, top + 1, false, h - 1);
+  let length = w + h - 1;
+  let sign = sum + length / 2 < 32 * length;
+  return av1_compound_mask.Mask.Weights(w, h, rows(Patch.Template(direction, left, top, sign != reverse), w, 0, h));
+}
+
+private fn read_template(table: String, offset: Int, w: Int, h: Int, reverse: Bool) -> av1_compound_mask.Mask effects {}
+  decreases 69;
+  requires 0 <= w && w <= 32 && 1 <= h && h <= 32;
+{
+  let x = text.byte(table, offset + 1) * w;
+  let y = text.byte(table, offset + 2) * h;
+  return crop(text.byte(table, offset), 32 - x / 8, 32 - y / 8, w, h, reverse);
+}
+
+private fn dimension(value: Int) -> Bool effects {}
+  decreases 0;
+{
+  return value == 8 || value == 16 || value == 32;
+}
+
+// The AV1 wedge codebook is defined for nine legal block geometries.
+fn mask(w: Int, h: Int, index: Int, reverse: Bool) -> av1_compound_mask.Mask effects {}
+  decreases 70;
+{
+  return if (!dimension(w) || !dimension(h) || w < 8 || w > 32 || h < 8 || h > 32 || index < 0 || index >= 16) {
+    av1_compound_mask.Mask.Invalid
+  } else { read_template(codebook(w, h), 3 * index, w, h, reverse) };
+}
