@@ -53,25 +53,49 @@ struct Expect {
     up_span: Option<String>,
     #[serde(default)]
     up_commit: Option<String>,
+    #[serde(default)]
+    stream: Option<StreamPolicy>,
     startup_status: u64,
     test_corpus: String,
     targets: BTreeMap<Target, Profile>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StreamPolicy {
+    requirements: String,
+    init: String,
+    step: String,
+    reset: String,
+    representation: String,
+    operations: String,
+}
+
 fn expect(bytes: &[u8]) -> Answer<Expect> {
     let lock: Expect = parse_json(bytes)?;
-    require(
-        lock.stage != Stage::P1Stream,
-        "stream instructions have no artifact proof model yet",
-    )?;
+    let has_up = lock.stage != Stage::P0;
+    let stream_valid = match (&lock.stream, lock.stage) {
+        (Some(stream), Stage::P1Stream) => {
+            stream.requirements == UP_REQUIREMENTS
+                && stream.init == UP_INIT
+                && stream.step == UP_STEP
+                && stream.reset == UP_RESET
+                && stream.representation == "up-le88-v1"
+                && stream.operations.len() == 64
+                && stream.operations.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+        (None, Stage::P0 | Stage::P1) => true,
+        _ => false,
+    };
     require(
         lock.schema == "amber-machine-contract-set-v1"
             && lock.package == lock.stage.package()
             && lock.add == ADD
             && lock.copy == lock.stage.copy_contract()
             && lock.copy_max == lock.stage.capacity()
-            && lock.up_span.as_deref() == (lock.stage == Stage::P1).then_some(SPAN)
-            && lock.up_commit.as_deref() == (lock.stage == Stage::P1).then_some(COMMIT)
+            && lock.up_span.as_deref() == has_up.then_some(SPAN)
+            && lock.up_commit.as_deref() == has_up.then_some(COMMIT)
+            && stream_valid
             && lock.startup_status == 1
             && lock.test_corpus.len() == 64
             && lock.test_corpus.bytes().all(|b| b.is_ascii_hexdigit())
@@ -107,7 +131,20 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 "wasm-module-p1-parts-v1",
             ),
         ],
-        Stage::P1Stream => unreachable!("rejected by proof policy"),
+        Stage::P1Stream => [
+            (
+                Target::Native,
+                "amd64-p1-stream-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p1-stream-v1",
+                "wasm32-p1-stream-signatures-v1",
+                "wasm-module-p1-stream-v1",
+            ),
+        ],
     };
     for (target, model, abi, loader) in profiles {
         let profile = lock.targets.get(&target).ok_or("missing required target")?;
@@ -168,6 +205,9 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
             include_bytes!("common.rs").as_slice(),
             include_bytes!("machine.rs").as_slice(),
             include_bytes!("native.rs").as_slice(),
+            include_bytes!("native_stream.rs").as_slice(),
+            include_bytes!("stream_proof.rs").as_slice(),
+            include_bytes!("up.rs").as_slice(),
             include_bytes!("wasm.rs").as_slice(),
             include_bytes!("evidence.rs").as_slice(),
             include_bytes!("main.rs").as_slice(),
@@ -485,12 +525,57 @@ struct Receipt {
     corpus: String,
     test: String,
     cases: usize,
+    #[serde(default)]
+    stream: Option<StreamReceipt>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StreamReceipt {
+    model_release: String,
+    operations: String,
+    trace: String,
+    entries: Vec<Role>,
+}
+
+fn stream_receipt(
+    file: &Path,
+    tag: &str,
+    receipt: &Receipt,
+    model_release: &str,
+    operations: &str,
+) -> Answer<String> {
+    let stream = receipt
+        .stream
+        .as_ref()
+        .ok_or("missing stream receipt metadata")?;
+    let trace = read(&suffix(file, &format!(".{tag}.trace.json")))?;
+    let trace_digest = digest(&trace);
+    let rows: Value = parse_json(&trace)?;
+    require(
+        stream.model_release == model_release
+            && stream.operations == operations
+            && stream.trace == trace_digest
+            && stream.entries
+                == [
+                    Role::UpRequirements,
+                    Role::UpInit,
+                    Role::UpStep,
+                    Role::UpReset,
+                ]
+            && rows
+                .get("observations")
+                .and_then(Value::as_array)
+                .is_some_and(|list| list.len() == receipt.cases),
+        format!("stream receipt or trace mismatch for {tag}"),
+    )?;
+    Ok(trace_digest)
 }
 
 fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
     let policy = expect(&read(expected)?)?;
     require(
-        policy.stage == Stage::P0,
+        policy.stage != Stage::P1,
         "P1 release requires verified stream entry points and execution receipts",
     )?;
     let corpus_digest = digest(&read(corpus)?);
@@ -498,15 +583,32 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
         corpus_digest == policy.test_corpus,
         "test corpus differs from the independently approved contract set",
     )?;
+    let operations = if let Some(policy) = &policy.stream {
+        let bytes = read(&directory.join("oracle-operations.json"))?;
+        require(
+            digest(&bytes) == policy.operations,
+            "stream operation sequence differs from approved lock",
+        )?;
+        let rows: Vec<up::Operation> = parse_json(&bytes)?;
+        require(!rows.is_empty(), "empty stream operation corpus")?;
+        Some((rows.len(), policy.operations.as_str()))
+    } else {
+        None
+    };
     let mut targets = BTreeMap::new();
     for target in Target::ALL {
-        let file = directory.join(target.filename());
+        let file = directory.join(match (policy.stage, target) {
+            (Stage::P1Stream, Target::Native) => "up-stream.elf",
+            (Stage::P1Stream, Target::Wasm) => "up-stream.wasm",
+            _ => target.filename(),
+        });
         let c = candidate(&file, &suffix(&file, ".layout.json"), expected)?;
         require(
             c.layout.target == target,
             "artifact target does not match release entry",
         )?;
         let count = audit(&c, &suffix(&file, ".proof.json"))?;
+        let mut model_trace = None;
         for (tag, runner) in [
             ("model", "amber-model"),
             (
@@ -528,10 +630,25 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
                     && receipt.runner == runner
                     && receipt.corpus == corpus_digest
                     && receipt.test == "passed"
-                    && receipt.cases >= 23
+                    && operations.map_or(
+                        receipt.cases >= 23 && receipt.stream.is_none(),
+                        |(count, _)| receipt.cases == count,
+                    )
                     && !receipt.environment.is_empty(),
                 format!("missing, mismatched or unsuccessful {runner} receipt"),
             )?;
+            if let Some((_, operations)) = operations {
+                let trace =
+                    stream_receipt(&file, tag, &receipt, &c.binding.model_release, operations)?;
+                if tag == "model" {
+                    model_trace = Some(trace);
+                } else {
+                    require(
+                        model_trace.as_deref() == Some(&trace),
+                        "model and engine traces differ",
+                    )?;
+                }
+            }
         }
         targets.insert(target, json!({"binding":c.binding,"obligations":count}));
     }
@@ -570,7 +687,7 @@ fn model(c: &Candidate, path: &Path) -> Answer<Report> {
             commit,
         } => {
             require(
-                c.layout.stage == Stage::P1,
+                c.layout.stage != Stage::P0,
                 "Up model requires the P1 profile",
             )?;
             shape(len, &[&filtered, &previous, &prior_output])?;
@@ -653,6 +770,12 @@ fn run(args: &[String]) -> Answer<Report> {
             Ok(Report::success(Status::Verified, "not_run", json!({"obligations":obligations,
                 "binding":c.binding,"audit_ms":start.elapsed().as_secs_f64()*1000.0})))
         }
+        [mode, file, layout, lock, input] if mode == "model-up" => {
+            let c = candidate(&path(file), &path(layout), &path(lock))?;
+            require(c.layout.stage == Stage::P1Stream, "model-up requires a stream artifact")?;
+            let operations = parse_json(&read(&path(input))?)?;
+            Ok(Report::success(Status::Unknown, "not_run", c.program.model_stream(operations)?))
+        }
         [mode, file, layout, lock, input] if mode == "model" => {
             model(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
         }
@@ -660,7 +783,7 @@ fn run(args: &[String]) -> Answer<Report> {
             replay(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
         }
         [mode, directory, lock, corpus] if mode == "gate" => gate(&path(directory), &path(lock), &path(corpus)),
-        _ => Err("usage: oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
+        _ => Err("usage: oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
     }
 }
 

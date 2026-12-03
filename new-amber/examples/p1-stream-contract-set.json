@@ -1,0 +1,32 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-p1-stream",
+  "add": "add.u64.v1",
+  "copy": "copy.bytes64.v1",
+  "copy_max": 64,
+  "startup_status": 1,
+  "test_corpus": "de0780fce8fae4c0f940076b640f735c93f44c728043c0dce3eb676940758657",
+  "targets": {
+    "x86-64-linux": {
+      "machine": "amd64-p1-stream-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1"
+    },
+    "wasm32-core": {
+      "machine": "wasm-core-p1-stream-v1",
+      "abi": "wasm32-p1-stream-signatures-v1",
+      "loader": "wasm-module-p1-stream-v1"
+    }
+  },
+  "stage": "p1_stream",
+  "up_span": "up.span.v1",
+  "up_commit": "up.commit.v1",
+  "stream": {
+    "requirements": "up.requirements.v1",
+    "init": "up.init.v1",
+    "step": "up.step.v1",
+    "reset": "up.reset.v1",
+    "representation": "up-le88-v1",
+    "operations": "1651e2c37c6234eafee3efaf13920e51e1e329ddeaaf5320733d739899ce1f30"
+  }
+}

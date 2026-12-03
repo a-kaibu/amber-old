@@ -446,9 +446,21 @@ pub enum Program {
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "relation")]
 pub enum Claim {
-    Word { actual: Word, expected: Word },
-    Byte { actual: Byte, expected: Byte },
-    Callee { role: Role },
+    Word {
+        actual: Word,
+        expected: Word,
+    },
+    Byte {
+        actual: Byte,
+        expected: Byte,
+    },
+    Callee {
+        role: Role,
+    },
+    Transition {
+        lemma: crate::stream_proof::Lemma,
+        case: u8,
+    },
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -936,7 +948,35 @@ impl Program {
                 result.extend(self.buffer_claims(role, n, fuel)?.1);
             }
         }
+        for fact in crate::stream_proof::derive(self, fuel)? {
+            let id = format!("{}.{:?}.{}", fact.role.name(), fact.lemma, fact.case);
+            if let Some(offset) = fact.callee {
+                result.push(Obligation {
+                    id: format!("{id}.callee"),
+                    entry: fact.role,
+                    offset,
+                    length: Some(1),
+                    claim: Claim::Callee {
+                        role: Role::UpCommit,
+                    },
+                });
+            }
+            result.push(Obligation {
+                id,
+                entry: fact.role,
+                offset: fact.offset,
+                length: None,
+                claim: Claim::Transition {
+                    lemma: fact.lemma,
+                    case: fact.case,
+                },
+            });
+        }
         Ok(result)
+    }
+
+    pub fn model_stream(&self, operations: Vec<crate::up::Operation>) -> Answer<serde_json::Value> {
+        crate::stream_proof::model(self, operations)
     }
 
     pub fn model_add(&self, a: u64, b: u64) -> Run<u64> {

@@ -52,10 +52,11 @@ jobs:
             --tool new-amber/target/release/amber-machine \
             --prover new-amber/target/release/amber-prover \
             --node "$(command -v node)" --out new-amber/target/p1-parts-linux
-      - name: Compare the Linux and Wasm streams with the reference contract
+      - name: Prove, exercise and gate the Linux and Wasm streams
         run: |
           python3 new-amber/tests/p1_stream.py \
             --tool new-amber/target/release/amber-machine \
+            --prover new-amber/target/release/amber-prover \
             --node "$(command -v node)" --out new-amber/target/p1-stream
       - uses: actions/upload-artifact@v4
         with:
@@ -69,4 +70,7 @@ jobs:
             new-amber/target/p1-stream/up-stream.wasm*
             new-amber/target/p1-stream/up-stream.elf*
             new-amber/target/p1-stream/oracle-operations.json
-            new-amber/target/p1-stream/observations-*.json
+            new-amber/target/p1-stream/measurements-and-status.json
+            new-amber/target/p1-stream/negative-results.json
+            new-amber/examples/p1-stream-contract-set.json
+            new-amber/examples/p1-stream-corpus.json

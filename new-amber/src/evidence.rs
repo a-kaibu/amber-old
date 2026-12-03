@@ -7,9 +7,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "rule")]
 pub enum Rule {
-    AffineZero { difference: [u64; 3] },
-    SameByte { atom: Byte },
-    VerifiedCallee { role: Role },
+    AffineZero {
+        difference: [u64; 3],
+    },
+    SameByte {
+        atom: Byte,
+    },
+    VerifiedCallee {
+        role: Role,
+    },
+    CheckedTransition {
+        lemma: crate::stream_proof::Lemma,
+        case: u8,
+    },
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -116,6 +126,7 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                 Rule::SameByte { atom: actual }
             }
             Claim::Callee { role } => Rule::VerifiedCallee { role },
+            Claim::Transition { lemma, case } => Rule::CheckedTransition { lemma, case },
         };
         steps.push(Step {
             obligation: obligation.id.clone(),
@@ -149,6 +160,9 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
                 actual == *atom && expected == *atom
             }
             (Claim::Callee { role }, Rule::VerifiedCallee { role: checked }) => role == *checked,
+            (Claim::Transition { lemma, case }, Rule::CheckedTransition { lemma: l, case: c }) => {
+                lemma == *l && case == *c
+            }
             _ => false,
         };
         require(
