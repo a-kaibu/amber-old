@@ -172,24 +172,40 @@ fn filter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, 
 }
 
 private fn stages(deblocked: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int,
-  geometry: String, indices: String, directional: av1_filters.Cdef) -> Stages effects {}
+  geometry: String, indices: String, directional: av1_filters.Cdef, crop: Bool) -> Stages effects {}
   decreases 268435503;
 {
-  return Stages.Prepared(finish(deblocked, format, w, h), finish(cdef(deblocked, format, geometry, indices, directional), format, w, h));
+  let filtered = cdef(deblocked, format, geometry, indices, directional);
+  return if (crop) { Stages.Prepared(finish(deblocked, format, w, h), finish(filtered, format, w, h)) }
+  else { Stages.Prepared(deblocked, filtered) };
 }
 
-fn prepare(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
-  operation: Plan) -> Stages effects {}
-  decreases 268435505;
+private fn prepare_intra(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+  operation: Plan, crop: Bool) -> Stages effects {}
+  decreases 268435504;
 {
   return match (operation) {
     Off => Stages.Prepared(planes, planes),
     Active(loop, directional) => match (grid) {
       Invalid => Stages.Invalid,
       Empty => Stages.Invalid,
-      Data(ymap, uvmap, indices) => stages(deblock(planes, format, w, h, ymap, uvmap, loop), format, w, h, ymap, indices, directional),
+      Data(ymap, uvmap, indices) => stages(deblock(planes, format, w, h, ymap, uvmap, loop), format, w, h, ymap, indices, directional, crop),
     },
   };
+}
+
+fn prepare(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+  operation: Plan) -> Stages effects {}
+  decreases 268435505;
+{
+  return prepare_intra(planes, format, w, h, grid, operation, true);
+}
+
+fn prepare_coded(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+  operation: Plan) -> Stages effects {}
+  decreases 268435505;
+{
+  return prepare_intra(planes, format, w, h, grid, operation, false);
 }
 
 private fn adaptive_chroma(data: String, map: String, modes: String, w: Int, h: Int, visible_w: Int, visible_h: Int,
@@ -224,7 +240,7 @@ private fn inter_stages(deblocked: av1_cdef_plane.Planes, format: av1_cdef_plane
   indices: String, directional: av1_filters.Cdef, retain: Bool) -> Stages effects {}
   decreases 268435504;
 {
-  return if (retain) { stages(deblocked, format, w, h, ymap, indices, directional) }
+  return if (retain) { stages(deblocked, format, w, h, ymap, indices, directional, true) }
   else { Stages.Prepared(av1_cdef_plane.Planes.Invalid, finish(cdef(deblocked, format, ymap, indices, directional), format, w, h)) };
 }
 

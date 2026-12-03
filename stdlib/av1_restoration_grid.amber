@@ -41,28 +41,41 @@ private fn geometry(w: Int, h: Int, mode: Int, size: Int, xscale: Int, yscale: I
   return Geometry.Plane(mode, size, xscale, yscale, count(w, size), count(h, size), offset);
 }
 
-fn with_models(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool,
-  cdf: av1_restoration_unit.Models) -> Context effects {}
+fn with_models_scaled(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool,
+  denominator: Int, cdf: av1_restoration_unit.Models) -> Context effects {}
   decreases 2;
 {
   let cw = if (sx) { (w + 1) / 2 } else { w };
   let ch = if (sy) { (h + 1) / 2 } else { h };
-  let xscale = if (sx) { 2 } else { 4 };
+  let xscale = if (sx) { 2 * denominator } else { 4 * denominator };
   let yscale = if (sy) { 2 } else { 4 };
   let initial = av1_restoration_unit.predictors();
   return match (restoration) {
     None => Context.Off,
-    Units(ymode, umode, vmode, luma, chroma) => Context.Tile(x, y, geometry(w, h, ymode, luma, 4, 4, 0),
+    Units(ymode, umode, vmode, luma, chroma) => Context.Tile(x, y, geometry(w, h, ymode, luma, 4 * denominator, 4, 0),
       geometry(cw, ch, umode, chroma, xscale, yscale, plane_count(w, h, luma, ymode)),
       geometry(cw, ch, vmode, chroma, xscale, yscale, plane_count(w, h, luma, ymode) + plane_count(cw, ch, chroma, umode)),
       av1_restoration_unit.reset_counts(cdf), initial, initial, initial, ""),
   };
 }
 
-fn open(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool) -> Context effects {}
+fn with_models(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool,
+  cdf: av1_restoration_unit.Models) -> Context effects {}
   decreases 3;
 {
-  return with_models(restoration, w, h, x, y, sx, sy, av1_restoration_unit.defaults());
+  return with_models_scaled(restoration, w, h, x, y, sx, sy, 8, cdf);
+}
+
+fn open_scaled(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool, denominator: Int) -> Context effects {}
+  decreases 3;
+{
+  return with_models_scaled(restoration, w, h, x, y, sx, sy, denominator, av1_restoration_unit.defaults());
+}
+
+fn open(restoration: av1_filters.Restoration, w: Int, h: Int, x: Int, y: Int, sx: Bool, sy: Bool) -> Context effects {}
+  decreases 4;
+{
+  return open_scaled(restoration, w, h, x, y, sx, sy, 8);
 }
 
 private fn encode(unit: av1_restoration_unit.Unit) -> String effects {}
@@ -102,8 +115,8 @@ private fn units(decoder: av1_entropy.Decoder, models: av1_restoration_unit.Mode
     if (mode == 0) { Units.Plane(decoder, models, predictor, records) }
     else { if (size < 1) { Units.Invalid }
       else { region(decoder, models, predictor, records, mode, chroma, update, cols, offset,
-          (mult(x, xscale) + size - 1) / size, (mult(y, yscale) + size - 1) / size,
-          minimum(cols, (mult(x + sb, xscale) + size - 1) / size),
+          (mult(x, xscale) + 8 * size - 1) / (8 * size), (mult(y, yscale) + size - 1) / size,
+          minimum(cols, (mult(x + sb, xscale) + 8 * size - 1) / (8 * size)),
           minimum(rows, (mult(y + sb, yscale) + size - 1) / size)) } },
   };
 }

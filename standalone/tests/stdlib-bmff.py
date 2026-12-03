@@ -1366,18 +1366,23 @@ def lossy_image_tests(command):
 
 
 def superres_image_tests(command):
-    # SVT-AV1 starts from an odd coded width. The 10-bit sample has deblocking and CDEF disabled.
+    # SVT-AV1 fixtures cover padded coded edges and restoration on the upscaled grid.
     cases = (
-        ("color420-superres.avif", 8, 93, 11, "900492cadc7a215a5b80ca8e735beebcffbff01a69b4c6a2103a550b178da944"),
-        ("color420-10-superres.avif", 10, 79, 13, "5ad0cfca274a745a8235b8b158b8f0d4e7e5a523c63430b2d8dda79730346d27"),
+        ("color420-superres.avif", 128, 96, 8, 93, 11, "None",
+         "900492cadc7a215a5b80ca8e735beebcffbff01a69b4c6a2103a550b178da944"),
+        ("color420-10-superres.avif", 128, 96, 10, 79, 13, "None",
+         "5ad0cfca274a745a8235b8b158b8f0d4e7e5a523c63430b2d8dda79730346d27"),
+        ("color420-superres-restored.avif", 528, 256, 8, 384, 11, variant("Units", 2, 0, 0, 256, 256),
+         "0135fbed453aa6e4521c9ece14918b95667e49693dd87c7c5e0068fafc597cae"),
     )
-    for name, depth, coded_width, denominator, expected in cases:
-        assert_lossy_image(command, name, 128, 96, depth, False, True, True, expected)
+    for name, width, height, depth, coded_width, denominator, restoration, expected in cases:
+        assert_lossy_image(command, name, width, height, depth, False, True, True, expected)
         data = (fixtures / name).read_bytes()
         _, _, _, _, payload = ok(request(command, "image", data, len(data)), "Coded")
         complete, _, _ = ok(request(command, "picture", binary(payload)), "Key")
         size = complete["values"][0]["values"][0]["values"][0]
-        assert size == variant("Raster", coded_width, 96, 128, 128, 96, denominator)
+        assert size == variant("Raster", coded_width, height, width, width, height, denominator)
+        assert complete["values"][3] == restoration
 
 
 def restored_image_tests(command):
