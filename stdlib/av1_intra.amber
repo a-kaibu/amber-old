@@ -333,7 +333,7 @@ fn read_inter(decoder: av1_entropy.Decoder, model: String, block: Block, skip: B
   };
 }
 
-enum KeySegment { Coding(av1_segments.Map, Int, Bool, av1_segment_symbols.Adjacent, String) }
+enum KeySegment { Coding(av1_segments.Map, Int, Bool, av1_segment_symbols.Adjacent, String, String, Bool) }
 enum SegmentPrefix { Read(BlockPrefix, Int, String), Invalid }
 enum SegmentedBlock { Mode(BlockMode, Int, String), Invalid }
 
@@ -365,7 +365,7 @@ private fn segment_prefix(decoder: av1_entropy.Decoder, model: String, skip: Int
   decreases 76;
 {
   return match (segment) {
-    Coding(map, active, pre_skip, adjacent, bank) => if (pre_skip) {
+    Coding(map, active, pre_skip, adjacent, bank, flags, reversible_cfl) => if (pre_skip) {
       before_skip(av1_segment_symbols.read(decoder, bank, adjacent, active, av1_segment_symbols.Prediction.Spatial, false, update),
         map, model, skip, bits, update)
     } else { match (symbol(decoder, model, 6 * skip, 6, update)) {
@@ -384,7 +384,12 @@ fn read_segmented_block(decoder: av1_entropy.Decoder, model: String, block: Bloc
     Invalid => SegmentedBlock.Invalid,
     Ready(shape, row, skip, bits, allow_cfl) => match (segment_prefix(decoder, model, skip, bits, segment, update)) {
       Invalid => SegmentedBlock.Invalid,
-      Read(fields, id, bank) => SegmentedBlock.Mode(after_prefix(fields, shape, row, allow_cfl, block, update, quantizer, loop, first), id, bank),
+      Read(fields, id, bank) => match (segment) {
+        Coding(map, active, pre_skip, adjacent, prior, flags, reversible_cfl) =>
+        SegmentedBlock.Mode(after_prefix(fields, shape, row,
+            if (av1_segment_features.lossless(flags, id)) { reversible_cfl } else { allow_cfl },
+            block, update, quantizer, loop, first), id, bank),
+      },
     },
   };
 }

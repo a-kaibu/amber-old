@@ -6,7 +6,7 @@ enum Cursor { Ready(av1_entropy.Decoder, av1_coeff_stream.Models, Surfaces), Inv
 enum Coding { Mode(Int, Int, Int, Int, Int, Int, Int, Bool, Bool, Bool) }
 enum Tools { Settings(Int, Bool, Bool, Bool, Bool, Bool) }
 enum Texture { Mode(Int, Int, Int, Int, Bool, Bool, Bool, Int, Int, Int, Int, Int) }
-enum Transform { Fixed, Quantized(Int, Int, Int, Int, av1_quant.Parameters, Bool) }
+enum Transform { Fixed(Int, av1_quant.Parameters), Quantized(Int, Int, Int, Int, av1_quant.Parameters, Bool) }
 enum Chroma { Absent, Ready(Transform, Bool), Invalid }
 enum Prediction { Ready(String), Invalid }
 
@@ -113,7 +113,7 @@ private fn coefficients(data: String, kind: Int, depth: Int, plane: Int, transfo
   decreases 3083;
 {
   return match (transform) {
-    Fixed => residual(av1_dequant.apply(data, 0, kind, depth, 0, 0, 0, ""), kind, depth, 0, true),
+    Fixed(qindex, params) => residual(av1_dequant.for_plane(data, params, 0, kind, depth, qindex, plane, true), kind, depth, 0, true),
     Quantized(id, w, h, base, params, reduced) =>
     residual(av1_dequant.for_plane(data, params, id, kind, depth, base, plane, false), kind, depth, id, false),
   };
@@ -168,7 +168,7 @@ private fn decode_transform(input: Cursor, raster: av1_pixel_plane.Plane, contex
     Invalid => Cursor.Invalid,
     Ready(decoder, models, surfaces) => match (texture) {
       Mode(depth, mode, delta, filter, smooth, edges, update, alpha, sx, sy, end_x, end_y) => match (transform) {
-        Fixed => store(av1_coeff_stream.read(decoder, 0, 0,
+        Fixed(qindex, params) => store(av1_coeff_stream.read(decoder, 0, 0,
             if (plane == 0) { av1_coeff_stream.Syntax.Luma(mode, filter, false) } else { av1_coeff_stream.Syntax.Chroma(0) },
             skip, models, context, x, y, whole, update), raster, surfaces, plane, 4 * x, 4 * y, 4, 4, texture, transform),
         Quantized(id, w, h, base, params, reduced) => store(av1_coeff_stream.read(decoder, id, base,
@@ -219,7 +219,7 @@ private fn region(input: Cursor, plane: Int, x: Int, y: Int, w: Int, h: Int, who
   decreases 4474;
 {
   return match (config) {
-    Fixed => region_steps(input, plane, x, y, w, h, 1, 1, whole, skip, texture, config),
+    Fixed(qindex, params) => region_steps(input, plane, x, y, w, h, 1, 1, whole, skip, texture, config),
     Quantized(id, tw, th, base, params, reduced) => if (tw < 1 || th < 1 || tw > 16 || th > 16) { Cursor.Invalid }
     else { region_steps(input, plane, x, y, (w + tw - 1) / tw, (h + th - 1) / th, tw, th, whole, skip, texture, config) },
   };
@@ -232,7 +232,7 @@ private fn chroma_transform(config: Transform, shape: av1_chroma_layout.Block, b
     Invalid => Chroma.Invalid,
     None => Chroma.Absent,
     Region(x, y, w, h) => match (config) {
-      Fixed => Chroma.Ready(Transform.Fixed, w == 1 && h == 1),
+      Fixed(qindex, params) => Chroma.Ready(config, w == 1 && h == 1),
       Quantized(luma, yw, yh, base, params, reduced) => match (av1_transform.chroma_size(block, subx, suby, false)) {
         Invalid => Chroma.Invalid,
         Dimensions(id, tw, th) => Chroma.Ready(Transform.Quantized(id, tw, th, base, params, reduced), w == tw && h == th),
@@ -310,7 +310,15 @@ private fn read_block(input: Cursor, x: Int, y: Int, w: Int, h: Int, coding: Cod
 fn read(input: Cursor, x: Int, y: Int, w: Int, h: Int, coding: Coding, tools: Tools) -> Cursor effects {}
   decreases 4482;
 {
-  return read_block(input, x, y, w, h, coding, tools, w == 1 && h == 1, Transform.Fixed);
+  return read_block(input, x, y, w, h, coding, tools, w == 1 && h == 1,
+    Transform.Fixed(0, av1_quant.Parameters.Values(0, av1_quant.PlaneDeltas.Delta(0, 0, 0, 0, 0), av1_quant.Matrix.None)));
+}
+
+fn read_lossless(input: Cursor, x: Int, y: Int, w: Int, h: Int, coding: Coding, tools: Tools,
+  qindex: Int, params: av1_quant.Parameters) -> Cursor effects {}
+  decreases 4482;
+{
+  return read_block(input, x, y, w, h, coding, tools, w == 1 && h == 1, Transform.Fixed(qindex, params));
 }
 
 fn read_quantized(input: Cursor, x: Int, y: Int, w: Int, h: Int, coding: Coding, tools: Tools,

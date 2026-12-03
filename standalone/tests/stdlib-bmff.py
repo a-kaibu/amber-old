@@ -1464,6 +1464,22 @@ def segmented_image_tests(command):
         assert_lossy_image(command, *entry)
 
 
+def lossless_segment_tests(command):
+    # libaom ROI fixtures with a mix of zero/nonzero block quantizers, and
+    # with all segments lossless. The hashes cover dav1d's complete planes.
+    assert_lossy_image(command, "color420-mixed-lossless-segments.avif", 16, 240, 8, False, True, True,
+                       "eb538d2cde1905e37ed95043b8fe3a0346805236b6176659d12af344ca94b1eb")
+    data = (fixtures / "color420-lossless-segments.avif").read_bytes()
+    limit = 16 * 240
+    result = request(command, "lossless_color", data, limit)
+    assert result["tag"] == "Pixels" and result["values"][:6] == [16, 240, 8, False, True, True]
+    y, u, v = map(binary, result["values"][6]["values"])
+    assert hashlib.sha256(y + u + v).hexdigest() == "516f30b6acc0b03ee4ab30ec45e0b56c5aec3e44e03bfa51ff22fdc281a68410"
+    assert request(command, "decode_image", data, limit) == result
+    assert request(command, "lossless_color", data, limit - 1) == "OutputLimit"
+    assert request(command, "lossless_color", data[:-1], limit) == "Invalid"
+
+
 def superres_image_tests(command):
     # SVT-AV1 fixtures cover padded coded edges and restoration on the upscaled grid.
     cases = (
@@ -4749,6 +4765,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         delta_q_key_tests(command)
         delta_lf_key_tests(command)
         segmented_image_tests(command)
+        lossless_segment_tests(command)
         filtered_image_tests(command)
         superres_image_tests(command)
         restored_image_tests(command)

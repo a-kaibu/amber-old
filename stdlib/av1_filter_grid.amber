@@ -140,8 +140,8 @@ private fn uv_grid(data: String, cols: Int, lines: Int, uv: av1_chroma_layout.Bl
   };
 }
 
-fn transforms(tile: Tile, x: Int, y: Int, w: Int, h: Int, tw: Int, th: Int, skip: Bool, uv: av1_chroma_layout.Block,
-  subx: Bool, suby: Bool) -> Tile effects {}
+fn transforms_with_lossless(tile: Tile, x: Int, y: Int, w: Int, h: Int, tw: Int, th: Int, skip: Bool, uv: av1_chroma_layout.Block,
+  subx: Bool, suby: Bool, lossless: Bool) -> Tile effects {}
   decreases 36;
 {
   return match (tile) {
@@ -149,8 +149,15 @@ fn transforms(tile: Tile, x: Int, y: Int, w: Int, h: Int, tw: Int, th: Int, skip
     Invalid => Tile.Invalid,
     Grid(cols, lines, cw, ch, sy, suv, cdef) => Tile.Grid(cols, lines, cw, ch,
       rect(sy, cols, lines, x, y, w, h, bytes.from_byte((tw + (if (skip) { 32 } else { 0 })) % 256) + bytes.from_byte(th % 256)),
-      uv_grid(suv, cw, ch, uv, av1_transform.chroma_size(av1_transform.block(w, h), subx, suby, false)), cdef),
+      uv_grid(suv, cw, ch, uv, av1_transform.chroma_size(av1_transform.block(w, h), subx, suby, lossless)), cdef),
   };
+}
+
+fn transforms(tile: Tile, x: Int, y: Int, w: Int, h: Int, tw: Int, th: Int, skip: Bool, uv: av1_chroma_layout.Block,
+  subx: Bool, suby: Bool) -> Tile effects {}
+  decreases 37;
+{
+  return transforms_with_lossless(tile, x, y, w, h, tw, th, skip, uv, subx, suby, false);
 }
 
 private fn tx_row(ids: String, first: Int, left: Int, skip: Bool) -> String effects {}

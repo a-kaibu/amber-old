@@ -72,3 +72,8 @@ fn level(map: av1_segments.Map, segment: Int, plane: Int, horizontal: Bool, base
   return if (plane < 0 || plane > 2 || base < 0 || base > 63 || block_delta < -63 || block_delta > 63) { -1 }
   else { apply(clamp(base + block_delta, 63), 63, value(map, segment, filter_type(plane, horizontal))) };
 }
+fn lossless(flags: String, segment: Int) -> Bool effects {}
+  decreases 0;
+{
+  return text.length(flags) == 8 && 0 <= segment && segment < 8 && text.byte(flags, segment) == 1;
+}
