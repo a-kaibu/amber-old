@@ -17,7 +17,7 @@ private fn row(left: String, right: String, first_left: Int, first_right: Int, l
 }
 
 private fn rows(left: String, right: String, first_left: Int, first_right: Int, left_stride: Int, right_stride: Int, count: Int) -> String effects {}
-  decreases count + 1;
+  decreases count;
   requires count >= 0;
 {
   return if (count == 0) { "" } else { if (count == 1) { row(left, right, first_left, first_right, left_stride, right_stride) }
@@ -25,21 +25,27 @@ private fn rows(left: String, right: String, first_left: Int, first_right: Int, 
       + rows(left, right, first_left + mult(left_stride, count / 2), first_right + mult(right_stride, count / 2), left_stride, right_stride, count - count / 2) } };
 }
 
-private fn verify(width: Int, height: Int, data: String) -> Band effects {}
+private fn verify(width: Int, height: Int, data: String, record_size: Int) -> Band effects {}
   decreases 1;
 {
-  return if (text.length(data) != 2 * mult(width, height)) { Band.Invalid }
+  return if (text.length(data) != mult(record_size, mult(width, height))) { Band.Invalid }
   else { Band.Pixels(width, height, data) };
+}
+
+fn append_records(band: Band, right: String, width: Int, height: Int, record_size: Int) -> Band effects {}
+  decreases 65537;
+{
+  return if (record_size < 1 || record_size > 16 || width < 1 || width > 65536 || height < 1 || height > 65536 || text.length(right) != mult(record_size, mult(width, height))) { Band.Invalid }
+  else { match (band) {
+      Invalid => Band.Invalid,
+      Empty => Band.Pixels(width, height, right),
+      Pixels(w, h, left) => if (w < 1 || w + width > 65536 || h != height || text.length(left) != mult(record_size, mult(w, h))) { Band.Invalid }
+      else { verify(w + width, h, rows(left, right, 0, 0, mult(record_size, w), mult(record_size, width), h), record_size) },
+  } };
 }
 
 fn append(band: Band, right: String, width: Int, height: Int) -> Band effects {}
   decreases 65538;
 {
-  return if (width < 1 || width > 65536 || height < 1 || height > 65536 || text.length(right) != 2 * mult(width, height)) { Band.Invalid }
-  else { match (band) {
-      Invalid => Band.Invalid,
-      Empty => Band.Pixels(width, height, right),
-      Pixels(w, h, left) => if (w < 1 || w + width > 65536 || h != height || text.length(left) != 2 * mult(w, h)) { Band.Invalid }
-      else { verify(w + width, h, rows(left, right, 0, 0, 2 * w, 2 * width, h)) },
-  } };
+  return append_records(band, right, width, height, 2);
 }

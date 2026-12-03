@@ -1,12 +1,5 @@
 module av1_inter_frame layer stdlib;
 
-private fn period(bits: Int) -> Int effects {}
-  decreases 0;
-{
-  return if (bits == 8) { 256 }
-  else { if (bits < 1 || bits > 7) { 0 } else { text.byte("\x00\x02\x04\x08\x10\x20\x40\x80", bits) } };
-}
-
 private fn tools(coding: av1_video_picture.Coding, features: av1_sequence.Features, filter: Int,
   switchable: Bool, integer: Bool, order: Int, hints: String) -> Option<av1_inter_tail.Frame> effects {}
   decreases 1;
@@ -20,7 +13,7 @@ private fn tools(coding: av1_video_picture.Coding, features: av1_sequence.Featur
               av1_motion_mode.Frame.Tools(switchable, integer, warp),
               av1_compound_prediction.Frame.Tools(inter / 8 % 2 == 1, compounds / 2 % 2 == 1),
               if (filter == 4) { av1_interp_filter.Frame.Switchable(inter / 2 % 2 == 1) } else { av1_interp_filter.Frame.Fixed(filter) },
-              av1_inter_tail.Header.References(models, hints, order, period(bits)))) },
+              av1_inter_tail.Header.References(models, hints, order, av1_mv_projection.period(bits)))) },
       },
     },
   };

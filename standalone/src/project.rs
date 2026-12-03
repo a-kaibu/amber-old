@@ -445,6 +445,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_video_references") {
         names.insert("av1_inter_tile");
+        names.insert("av1_mv_estimate");
     }
     if names.contains("av1_inter_frame_pixels") {
         names.insert("av1_inter_tile");
@@ -624,6 +625,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_inter_frame") {
         names.insert("av1_inter_tail");
+        names.insert("av1_mv_projection");
         names.insert("av1_video_picture");
     }
     if names.contains("av1_inter_tail") {

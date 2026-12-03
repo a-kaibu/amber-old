@@ -3198,6 +3198,24 @@ def video_stream_fixture(command, stem, width, height, replay=None, frame_count=
         raise AssertionError("fixture contains no coded picture")
 
 
+def video_stream_motion_orders(command, stem, expected):
+    data = (fixtures / (stem + ".obu")).read_bytes()
+    position = 0
+    motion_orders = []
+    while position < len(data):
+        kind, _, _, start, end, _ = request(command, "obu", data, position)["values"]
+        if kind == 1:
+            decoder, = request(command, "open_video", data[start:end])["values"]
+        elif kind in (3, 6):
+            picture, decoder, end = ok(request(command, "video_picture", data, decoder, position), "Read")
+            if picture["tag"] == "Coded":
+                control, _, prediction, *_ = picture["values"][0]["values"]
+                if prediction["tag"] == "Inter" and prediction["values"][-1]:
+                    motion_orders.append(control["values"][1]["values"][-1])
+        position = end
+    assert motion_orders == list(expected), (stem, motion_orders)
+
+
 def video_stream_tests(command):
     # Both encodes enable CDF adaptation and use primary references after the key.
     video_stream_fixture(command, "av1-video-inherited-cdf", 128, 96, replay=2)
@@ -3205,6 +3223,17 @@ def video_stream_tests(command):
     video_stream_fixture(command, "av1-video-inherited-grid", 128, 128)
     # Hidden inter pictures are saved in decode order and displayed by show_existing_frame.
     video_stream_fixture(command, "av1-video-inherited-reordered", 128, 96, frame_count=24,
+                         hidden_orders=(16, 8, 4, 2, 6, 12, 10, 14, 23, 19, 21),
+                         repeated_orders=(2, 4, 6, 8, 10, 12, 14, 16, 19, 21))
+    # Compare temporal-motion streams against dav1d with multiple tiles and reordered frames.
+    video_stream_motion_orders(command, "av1-video-temporal-cdf", (1, 2, 3, 4))
+    video_stream_fixture(command, "av1-video-temporal-cdf", 128, 96)
+    video_stream_motion_orders(command, "av1-video-temporal-grid", (1, 2, 3, 4))
+    video_stream_fixture(command, "av1-video-temporal-grid", 128, 128)
+    video_stream_motion_orders(command, "av1-video-temporal-reordered",
+                               (16, 8, 4, 2, 1, 3, 6, 5, 7, 12, 10, 9, 11, 14, 13, 15,
+                                23, 19, 17, 18, 21, 20, 22, 23))
+    video_stream_fixture(command, "av1-video-temporal-reordered", 128, 96, frame_count=24,
                          hidden_orders=(16, 8, 4, 2, 6, 12, 10, 14, 23, 19, 21),
                          repeated_orders=(2, 4, 6, 8, 10, 12, 14, 16, 19, 21))
 
@@ -4339,7 +4368,7 @@ fn warp_samples(data: String, width: Int, height: Int, block: av1_warp.Block, mo
 
 fn inter_frame_pixels(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, hints: String,
   refs: av1_inter_tile.References, qindex: Int, limit: Int) -> av1_inter_frame_pixels.Frame effects {}
-  decreases 269012291 + 64 * limit + 8 * text.length(data);
+  decreases 269012292 + 64 * limit + 8 * text.length(data);
   requires limit >= 0;
 {
   return av1_inter_frame_pixels.read(data, sequence, picture, hints, av1_mv_spatial.Temporal.Disabled, refs, av1_inter_tile.defaults(qindex), limit);

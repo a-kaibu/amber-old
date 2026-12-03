@@ -567,7 +567,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `av1_video_pixels` を指定すると、`start()` と `read(data, position, state, pixel_limit)` で AV1 の OBU 列を順に復号できます。最初はオフセット 0 と `start()` の結果を渡し、以降は `Frame(image, display, next_state, next_offset)` の状態とオフセットを使います。`image` は 16 ビットリトルエンディアンの Y・U・V プレーンを含みます。`display` には順序ヒントと表示フラグ、保存済みフレームを表示するフラグ、フィルムグレインの合成パラメーターが入ります。非表示フレームも参照スロットを更新します。
 
-フレームの画素と CDF は参照スロットに保存されます。次のフレームでは、指定されたスロットの確率を読み出し、観測回数を初期化して復号します。フレーム単位で `pixel_limit` を適用します。参照フレームの動きベクトルを再利用するフレームと超解像に対しては `Unsupported` を返します。 [AV1 のフレームヘッダーと CDF の初期化](https://aomediacodec.github.io/av1-spec/#uncompressed-header-syntax)
+参照スロットにはフレームの画素と CDF を保存します。動きベクトルの再利用を有効にしたシーケンスでは、参照に使うインターフレームの 8×8 動きベクトルも保存します。次のフレームでは、指定されたスロットの確率を読み出して観測回数を初期化し、フレームヘッダーの指定に従って参照の動きベクトルを現在のフレームへ投影します。フレーム単位で `pixel_limit` を適用します。超解像を使うフレームには `Unsupported` を返します。 [AV1 のフレームヘッダー](https://aomediacodec.github.io/av1-spec/#uncompressed-header-syntax) [AV1 の動きベクトルの推定](https://aomediacodec.github.io/av1-spec/#motion-field-estimation-process)
 
 `stdlib` に `avif_pixels` を指定すると、`decode_lossless(data, pixel_limit)` が可逆 AVIF のプライマリ画像を `Pixels(width, height, depth, mono, subx, suby, Samples(y, u, v))` として返します。8・10・12ビットのモノクロ、4:2:0、4:2:2、4:4:4 に対応します。各プレーンは行優先の符号なし16ビットリトルエンディアンです。`subx`・`suby` が真の軸ではクロマの寸法を半分に切り上げます。モノクロ画像の `u`・`v` は空です。`pixel_limit` は画像の幅と高さの積に適用し、超過時は `OutputLimit` を返します。
 

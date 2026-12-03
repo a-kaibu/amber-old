@@ -5,8 +5,10 @@ enum Error { Invalid, MissingSequence, MissingReference, Unsupported, OutputLimi
 enum Image { Raster(Int, Int, Int, Bool, Bool, Bool, av1_inter_reconstruct.Samples) }
 enum Display { Output(Int, Bool, Bool, av1_grain.Parameters) }
 enum Step { Frame(Image, Display, State, Int), End(State, Int), Failed(Error) }
-enum Packet { Coded(State, Int), End(State, Int), Failed(Error) }
+enum SequenceChange { Known(av1_sequence.Header, Bool), Missing }
+enum Packet { Coded(SequenceChange, Int), End(SequenceChange, Int), Failed(Error) }
 enum Update { Refs(Int, Int) }
+enum Projection { Ready(av1_mv_spatial.Temporal), Failed(Error) }
 
 fn start() -> State effects {}
   decreases 0;
@@ -14,30 +16,48 @@ fn start() -> State effects {}
   return State.AwaitingSequence;
 }
 
-private fn sequence_changed(prior_state: State, new_sequence: av1_sequence.Header) -> State effects {}
-  decreases 5;
+private fn current_sequence(prior_state: State) -> SequenceChange effects {}
+  decreases 0;
 {
   return match (prior_state) {
-    AwaitingSequence => State.Ready(av1_video_picture.start(new_sequence), av1_video_references.empty()),
+    AwaitingSequence => SequenceChange.Missing,
     Ready(decoder, refs) => match (decoder) {
       Stream(header, history) => match (header) {
-        Stream(prior, slots, id) => if (prior == new_sequence) { prior_state }
-        else { State.Ready(av1_video_picture.start(new_sequence), av1_video_references.empty()) },
+        Stream(sequence, slots, id) => SequenceChange.Known(sequence, false),
       },
     },
   };
 }
 
-private fn locate(data: String, position: Int, prior_state: State) -> Packet effects {}
+private fn sequence_changed(previous: SequenceChange, sequence: av1_sequence.Header) -> SequenceChange effects {}
+  decreases 0;
+{
+  return match (previous) {
+    Missing => SequenceChange.Known(sequence, true),
+    Known(prior, changed) => SequenceChange.Known(sequence, changed || prior != sequence),
+  };
+}
+
+private fn update_sequence(prior_state: State, sequence: SequenceChange) -> State effects {}
+  decreases 5;
+{
+  return match (sequence) {
+    Missing => prior_state,
+    Known(header, changed) => if (changed) { State.Ready(av1_video_picture.start(header), av1_video_references.empty()) }
+    else { prior_state },
+  };
+}
+
+private fn locate(data: String, position: Int, sequence_context: SequenceChange) -> Packet effects {}
   decreases 8 * text.length(data) + text.length(data) - position + 111;
   requires 0 <= position && position <= text.length(data);
 {
   return match (av1_obu.read(data, position)) {
     Invalid => Packet.Failed(Error.Invalid),
-    End => Packet.End(prior_state, position),
+    End => Packet.End(sequence_context, position),
     Payload(kind, temporal, spatial, first, end, sized) => if (end <= position || first < 0 || end < first || end > text.length(data)) {
       Packet.Failed(Error.Invalid)
-    } else { if (kind == 3 || kind == 6) { Packet.Coded(prior_state, position) }
+    } else { if (kind == 3 || kind == 6) { Packet.Coded(sequence_context, position) }
       else { if (kind == 4) { Packet.Failed(Error.Invalid) }
         else { if (kind == 8) { Packet.Failed(Error.Unsupported) }
           else { if (kind == 1) {
@@ -47,9 +67,9 @@ private fn locate(data: String, position: Int, prior_state: State) -> Packet eff
                   Malformed => Packet.Failed(Error.Invalid),
                   Missing => Packet.Failed(Error.Invalid),
                 },
-                Ok(sequence) => locate(data, end, sequence_changed(prior_state, sequence)),
+                Ok(sequence) => locate(data, end, sequence_changed(sequence_context, sequence)),
               }
-            } else { locate(data, end, prior_state) } } } } },
+            } else { locate(data, end, sequence_context) } } } } },
   };
 }
 
@@ -104,12 +124,12 @@ private fn for_intra(control: av1_frame_control.Frame, size: av1_frame_size.Size
 }
 
 private fn emit(image: Image, display: Display, header: av1_video_picture.State, refs: av1_video_references.Table,
-  models: String, refresh: Int, next: Int) -> Step effects {}
+  models: String, motion: String, refresh: Int, next: Int) -> Step effects {}
   decreases 2;
 {
   return match (image) {
     Raster(w, h, depth, mono, sx, sy, pixels) => match (av1_video_references.refresh(refs, refresh,
-        av1_video_references.Snapshot.Saved(av1_inter_tile.Reference.Picture(w, h, pixels), models))) {
+        av1_video_references.Snapshot.Saved(av1_inter_tile.Reference.Picture(w, h, pixels), models, motion))) {
       None => Step.Failed(Error.Invalid),
       Some(updated) => Step.Frame(image, display, State.Ready(header, updated), next),
     },
@@ -134,7 +154,7 @@ private fn intra(data: String, sequence: av1_sequence.Header, picture: Option<av
           Samples(y, u, v) => match (av1_video_cdf.from_key(models, defaults)) {
             None => Step.Failed(Error.Invalid),
             Some(updated) => emit(Image.Raster(w, h, depth, mono, sx, sy, av1_inter_reconstruct.Samples.Planes(y, u, v)),
-              display, header, refs, av1_video_cdf.pack(updated), refresh, next),
+              display, header, refs, av1_video_cdf.pack(updated), "", refresh, next),
           },
         },
       },
@@ -142,28 +162,94 @@ private fn intra(data: String, sequence: av1_sequence.Header, picture: Option<av
   };
 }
 
-private fn inter(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, display: Display,
-  header: av1_video_picture.State, refs: av1_video_references.Table, order_table: av1_reference_state.Table, slots: String,
-  defaults: av1_inter_tile.Models, primary: Int, refresh: Int, next: Int, limit: Int) -> Step effects {}
-  decreases 8 * text.length(data) + 64 * limit + 269012291;
+private fn motion_period(sequence: av1_sequence.Header) -> Int effects {}
+  decreases 1;
+{
+  return match (sequence) {
+    Sequence(profile, still, reduced, maximum, points, timing, features, color) => match (features) {
+      Coding(ids, intra, inter, compound, screen, mv, bits, flags, grain) =>
+      if (compound % 2 == 1) { av1_mv_projection.period(bits) } else { 0 },
+    },
+  };
+}
+
+private fn project_motion(refs: av1_video_references.Table, size: av1_frame_size.Size, slots: String, hints: String,
+  order: Int, period: Int, reuse: Bool, limit: Int) -> Projection effects {}
+  decreases limit + 224;
   requires limit >= 0;
 {
+  return if (!reuse) { Projection.Ready(av1_mv_spatial.Temporal.Disabled) }
+  else { match (size) {
+      Raster(w, h, upscaled, render_w, render_h, denominator) => if (denominator != 8 || upscaled != w) {
+        Projection.Failed(Error.Unsupported)
+      } else { if (w < 1 || h < 1 || w > 65536 || h > 65536) { Projection.Failed(Error.Invalid) }
+        else { if (dimensions(w, h) > limit) { Projection.Failed(Error.OutputLimit) }
+          else { match (av1_mv_estimate.estimate(av1_mv_estimate.Picture.Order((w + 7) / 8, (h + 7) / 8, order, period, hints),
+                av1_video_references.motion_sources(refs, slots), limit)) {
+              Invalid => Projection.Failed(Error.Invalid),
+              Grid(cols, rows, records) => Projection.Failed(Error.Invalid),
+              Grouped(cols, rows, records) => Projection.Ready(av1_mv_spatial.Temporal.Projected(
+                  av1_mv_field.Field.Grouped(cols, rows, records), hints, order, period)),
+      } } } },
+  } };
+}
+
+private fn inter_output(decoded: av1_inter_frame_pixels.Decoded, display: Display, header: av1_video_picture.State,
+  refs: av1_video_references.Table, hints: String, retain: Bool, kind: Int, refresh: Int, next: Int) -> Step effects {}
+  decreases 4;
+{
+  return match (decoded) {
+    Picture(frame, field) => match (frame) {
+      Failed(error) => match (error) {
+        Invalid => Step.Failed(Error.Invalid),
+        Unsupported => Step.Failed(Error.Unsupported),
+        OutputLimit => Step.Failed(Error.OutputLimit),
+      },
+      Pixels(w, h, depth, mono, sx, sy, pixels, models, count) => inter_pixels(
+        Image.Raster(w, h, depth, mono, sx, sy, pixels), display, header, refs, av1_video_cdf.pack(models),
+        if (retain) { av1_video_references.pack_motion(kind, hints, field) } else { "" }, retain, refresh, next),
+    },
+  };
+}
+
+private fn inter_pixels(image: Image, display: Display, header: av1_video_picture.State, refs: av1_video_references.Table,
+  models: String, movement: String, retain: Bool, refresh: Int, next: Int) -> Step effects {}
+  decreases 3;
+{
+  return if (retain && movement == "") { Step.Failed(Error.Invalid) }
+  else { emit(image, display, header, refs, models, movement, refresh, next) };
+}
+
+private fn reconstruct_inter(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, display: Display,
+  header: av1_video_picture.State, refs: av1_video_references.Table, references: av1_inter_tile.References, initial: av1_inter_tile.Models,
+  projection: Projection, hints: String, retain: Bool, kind: Int, refresh: Int, next: Int, limit: Int) -> Step effects {}
+  decreases 8 * text.length(data) + 64 * limit + 269012292;
+  requires limit >= 0;
+{
+  return match (projection) {
+    Failed(error) => Step.Failed(error),
+    Ready(temporal) => inter_output(av1_inter_frame_pixels.read_tracked(data, sequence, picture, hints,
+        temporal, references, initial, limit, retain), display, header, refs, hints, retain, kind, refresh, next),
+  };
+}
+
+private fn inter(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, display: Display,
+  header: av1_video_picture.State, refs: av1_video_references.Table, order_table: av1_reference_state.Table, slots: String,
+  defaults: av1_inter_tile.Models, primary: Int, refresh: Int, next: Int, limit: Int,
+  size: av1_frame_size.Size, reuse: Bool, kind: Int, order: Int) -> Step effects {}
+  decreases 8 * text.length(data) + 64 * limit + 269012293;
+  requires limit >= 0;
+{
+  let hints = av1_reference_state.prediction_hints(order_table, slots);
+  let period = motion_period(sequence);
   return match (av1_video_references.inputs(refs, slots, primary)) {
     Invalid => Step.Failed(Error.Invalid),
     Missing => Step.Failed(Error.MissingReference),
     Mapped(references, saved) => match (if (primary == 7) { Option::<av1_inter_tile.Models>.Some(defaults) }
       else { av1_video_cdf.inherited(saved, defaults) }) {
       None => Step.Failed(Error.Invalid),
-      Some(initial) => match (av1_inter_frame_pixels.read(data, sequence, picture, av1_reference_state.prediction_hints(order_table, slots),
-          av1_mv_spatial.Temporal.Disabled, references, initial, limit)) {
-        Failed(error) => match (error) {
-          Invalid => Step.Failed(Error.Invalid),
-          Unsupported => Step.Failed(Error.Unsupported),
-          OutputLimit => Step.Failed(Error.OutputLimit),
-        },
-        Pixels(w, h, depth, mono, sx, sy, pixels, models, count) =>
-        emit(Image.Raster(w, h, depth, mono, sx, sy, pixels), display, header, refs, av1_video_cdf.pack(models), refresh, next),
-      },
+      Some(initial) => reconstruct_inter(data, sequence, picture, display, header, refs, references, initial,
+        project_motion(refs, size, slots, hints, order, period, reuse, limit), hints, period >= 2 && refresh != 0, kind, refresh, next, limit),
     },
   };
 }
@@ -197,7 +283,8 @@ private fn coded(data: String, sequence: av1_sequence.Header, prefix: av1_video_
                     coding, grain, count, directory), Display.Output(order, shown, false, grain), header, refs,
                   av1_inter_tile.defaults(base), refresh, next, limit),
                 Inter(high, filter, motion, reuse) => inter(data, sequence, av1_video_picture.Picture.Coded(prefix, coding, grain, count, directory),
-                  Display.Output(order, shown, false, grain), header, refs, order_table, slots, av1_inter_tile.defaults(base), primary, refresh, next, limit),
+                  Display.Output(order, shown, false, grain), header, refs, order_table, slots, av1_inter_tile.defaults(base), primary, refresh, next, limit,
+                  size, reuse, kind, order),
               },
             },
           },
@@ -221,14 +308,14 @@ private fn show(sequence: av1_sequence.Header, grain: av1_grain.Parameters, head
     Empty(hint) => Step.Failed(Error.MissingReference),
     Stored(kind, id, order, showable, size) => match (snapshot) {
       Missing => Step.Failed(Error.MissingReference),
-      Saved(reference, models) => match (reference) {
+      Saved(reference, models, motion) => match (reference) {
         Missing => Step.Failed(Error.MissingReference),
         Picture(w, h, pixels) => if (dimensions(w, h) > limit) { Step.Failed(Error.OutputLimit) }
         else { match (sequence) {
             Sequence(profile, still, reduced, maximum, points, timing, features, color) => match (color) {
               Channels(depth, mono, full, sx, sy, chroma, p, t, m, separate) =>
               emit(Image.Raster(w, h, depth, mono, sx, sy, pixels), Display.Output(order, true, true, grain), header, refs,
-                models, if (kind == 0) { 255 } else { 0 }, next),
+                models, motion, if (kind == 0) { 255 } else { 0 }, next),
             },
         } },
       },
@@ -266,10 +353,10 @@ fn read(data: String, position: Int, prior_state: State, pixel_limit: Int) -> St
   decreases 16 * text.length(data) + 64 * (if (pixel_limit < 0) { 0 } else { pixel_limit }) + 4572224583;
 {
   return if (position < 0 || position > text.length(data) || pixel_limit < 0) { Step.Failed(Error.Invalid) }
-  else { match (locate(data, position, prior_state)) {
+  else { match (locate(data, position, current_sequence(prior_state))) {
       Failed(error) => Step.Failed(error),
-      End(after, next) => Step.End(after, next),
-      Coded(current, frame_start) => match (current) {
+      End(after, next) => Step.End(update_sequence(prior_state, after), next),
+      Coded(current, frame_start) => match (update_sequence(prior_state, current)) {
         AwaitingSequence => Step.Failed(Error.MissingSequence),
         Ready(decoder, refs) => match (decoder) {
           Stream(header, history) => match (header) {

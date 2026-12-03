@@ -1,6 +1,6 @@
 module av1_video_references layer stdlib;
 
-enum Snapshot { Saved(av1_inter_tile.Reference, String), Missing }
+enum Snapshot { Saved(av1_inter_tile.Reference, String, String), Missing }
 enum Table { Slots(Snapshot, Snapshot, Snapshot, Snapshot, Snapshot, Snapshot, Snapshot, Snapshot) }
 enum Inputs { Mapped(av1_inter_tile.References, String), Missing, Invalid }
 
@@ -46,7 +46,7 @@ private fn reference(table: Table, slots: String, offset: Int) -> av1_inter_tile
 {
   return match (lookup(table, text.byte(slots, offset))) {
     Missing => av1_inter_tile.Reference.Missing,
-    Saved(pixels, models) => pixels,
+    Saved(pixels, models, motion) => pixels,
   };
 }
 
@@ -74,6 +74,53 @@ fn inputs(table: Table, slots: String, primary: Int) -> Inputs effects {}
     else { if (primary == 7) { mapped(table, slots, "") }
       else { match (lookup(table, text.byte(slots, primary))) {
           Missing => Inputs.Missing,
-          Saved(pixels, models) => mapped(table, slots, models),
+          Saved(pixels, models, motion) => mapped(table, slots, models),
   } } } };
+}
+
+private fn cell_bytes(cols: Int, rows: Int) -> Int effects {}
+  decreases 0;
+{
+  return 5 * cols * rows;
+}
+
+// A saved field starts with the picture kind and seven reference order hints.
+fn pack_motion(kind: Int, hints: String, field: av1_mv_field.Field) -> String effects {}
+  decreases 1;
+{
+  return match (field) {
+    Grid(cols, rows, records) => if ((kind != 1 && kind != 3) || text.length(hints) != 7
+      || cols < 1 || rows < 1 || text.length(records) != cell_bytes(cols, rows)) { "" }
+    else { bytes.from_byte(kind % 256) + hints + records },
+    Grouped(cols, rows, records) => "",
+    Invalid => "",
+  };
+}
+
+private fn read_motion(reference: av1_inter_tile.Reference, data: String) -> av1_mv_estimate.Saved effects {}
+  decreases 1;
+{
+  return match (reference) {
+    Missing => av1_mv_estimate.Saved.Missing,
+    Picture(w, h, samples) => if (w < 1 || h < 1 || w > 65536 || h > 65536 || text.length(data) < 8
+      || text.length(data) - 8 != cell_bytes((w + 7) / 8, (h + 7) / 8)) { av1_mv_estimate.Saved.Missing }
+    else { av1_mv_estimate.Saved.Frame(text.byte(data, 0), text.slice(data, 1, 8),
+        av1_mv_field.Field.Grid((w + 7) / 8, (h + 7) / 8, text.slice(data, 8, text.length(data)))) },
+  };
+}
+
+private fn motion(table: Table, slot: Int) -> av1_mv_estimate.Saved effects {}
+  decreases 2;
+{
+  return match (lookup(table, slot)) {
+    Missing => av1_mv_estimate.Saved.Missing,
+    Saved(pixels, models, data) => read_motion(pixels, data),
+  };
+}
+
+fn motion_sources(table: Table, slots: String) -> av1_mv_estimate.References effects {}
+  decreases 3;
+{
+  return av1_mv_estimate.References.Sources(motion(table, text.byte(slots, 0)), motion(table, text.byte(slots, 1)),
+    motion(table, text.byte(slots, 4)), motion(table, text.byte(slots, 5)), motion(table, text.byte(slots, 6)));
 }
