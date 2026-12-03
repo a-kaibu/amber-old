@@ -27,6 +27,8 @@ struct Layout {
     schema: String,
     target: Target,
     entries: BTreeMap<Role, (usize, usize)>,
+    #[serde(default, skip_serializing_if = "Stage::is_p0")]
+    stage: Stage,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -45,6 +47,12 @@ struct Expect {
     add: String,
     copy: String,
     copy_max: usize,
+    #[serde(default)]
+    stage: Stage,
+    #[serde(default)]
+    up_span: Option<String>,
+    #[serde(default)]
+    up_commit: Option<String>,
     startup_status: u64,
     test_corpus: String,
     targets: BTreeMap<Target, Profile>,
@@ -54,30 +62,49 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
     let lock: Expect = parse_json(bytes)?;
     require(
         lock.schema == "amber-machine-contract-set-v1"
-            && lock.package == "amber-p0"
+            && lock.package == lock.stage.package()
             && lock.add == ADD
-            && lock.copy == COPY
-            && lock.copy_max == CAP
+            && lock.copy == lock.stage.copy_contract()
+            && lock.copy_max == lock.stage.capacity()
+            && lock.up_span.as_deref() == (lock.stage == Stage::P1).then_some(SPAN)
+            && lock.up_commit.as_deref() == (lock.stage == Stage::P1).then_some(COMMIT)
             && lock.startup_status == 1
             && lock.test_corpus.len() == 64
             && lock.test_corpus.bytes().all(|b| b.is_ascii_hexdigit())
             && lock.targets.len() == Target::ALL.len(),
-        "expected contract IDs, bounds, package or target set differ from the supported P0 policy",
+        "expected contract IDs, bounds, package or target set differ from the supported policy",
     )?;
-    for (target, model, abi, loader) in [
-        (
-            Target::Native,
-            "amd64-p0-v1",
-            "sysv-amd64-linux-entry-v1",
-            "elf64-fixed-rx-v1",
-        ),
-        (
-            Target::Wasm,
-            "wasm-core-p0-v1",
-            "wasm32-p0-signatures-v1",
-            "wasm-module-p0-v1",
-        ),
-    ] {
+    let profiles = match lock.stage {
+        Stage::P0 => [
+            (
+                Target::Native,
+                "amd64-p0-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p0-v1",
+                "wasm32-p0-signatures-v1",
+                "wasm-module-p0-v1",
+            ),
+        ],
+        Stage::P1 => [
+            (
+                Target::Native,
+                "amd64-p1-parts-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p1-parts-v1",
+                "wasm32-p1-parts-signatures-v1",
+                "wasm-module-p1-parts-v1",
+            ),
+        ],
+    };
+    for (target, model, abi, loader) in profiles {
         let profile = lock.targets.get(&target).ok_or("missing required target")?;
         require(
             profile.machine == model && profile.abi == abi && profile.loader == loader,
@@ -94,6 +121,8 @@ struct Binding {
     layout: String,
     expected_contract_set: String,
     model_release: String,
+    #[serde(default, skip_serializing_if = "Stage::is_p0")]
+    stage: Stage,
     target: Target,
     profile: Profile,
 }
@@ -110,24 +139,28 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
     let contents = read(artifact)?;
     let layout_bytes = read(layout_path)?;
     let layout: Layout = parse_json(&layout_bytes)?;
-    require(layout.schema == LAYOUT_SCHEMA, "unsupported layout schema")?;
+    require(
+        layout.schema == LAYOUT_SCHEMA && layout.stage == lock.stage,
+        "layout schema or stage differs from expected contract set",
+    )?;
     let profile = lock
         .targets
         .get(&layout.target)
         .ok_or("target missing from expected lock")?
         .clone();
     let program = match layout.target {
-        Target::Native => Program::Native(native::inspect(&contents, &layout.entries)?),
+        Target::Native => Program::Native(native::inspect(&contents, &layout.entries, lock.stage)?),
         Target::Wasm => {
             require(
                 layout.entries.is_empty(),
                 "Wasm entry selection comes from its actual exports",
             )?;
-            Program::Wasm(wasm::inspect(&contents)?)
+            Program::Wasm(wasm::inspect(&contents, lock.stage)?)
         }
     };
     let model_release = digest(
         &[
+            include_bytes!("common.rs").as_slice(),
             include_bytes!("machine.rs").as_slice(),
             include_bytes!("native.rs").as_slice(),
             include_bytes!("wasm.rs").as_slice(),
@@ -141,6 +174,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         layout: digest(&layout_bytes),
         expected_contract_set: digest(&expected_bytes),
         model_release,
+        stage: layout.stage,
         target: layout.target,
         profile,
     };
@@ -210,6 +244,7 @@ fn build(package: &source::Package, target: Target) -> Answer<(Vec<u8>, Layout)>
             schema: LAYOUT_SCHEMA.into(),
             target,
             entries,
+            stage: package.stage,
         },
     ))
 }
@@ -228,6 +263,9 @@ fn external_proof(
     }
     let failure = |error| Diagnostic::error(Status::Error, "external-generator", error);
     let input = serde_json::to_vec(problems).map_err(|e| failure(e.to_string()))?;
+    if input.len() > MAX_WIRE {
+        return Err(failure("proof request exceeds bound".into()));
+    }
     let mut child = Command::new(generator)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -244,7 +282,7 @@ fn external_proof(
     thread::spawn(move || {
         let mut output = Vec::new();
         let result = reader
-            .take(1024 * 1024 + 1)
+            .take(MAX_WIRE as u64 + 1)
             .read_to_end(&mut output)
             .map(|_| output);
         let _ = send.send(result);
@@ -280,7 +318,7 @@ fn external_proof(
             )
         })?
         .map_err(|e| failure(e.to_string()))?;
-    if bytes.len() > 1024 * 1024 {
+    if bytes.len() > MAX_WIRE {
         return Err(failure("proof output exceeds bound".into()));
     }
     parse_json(&bytes).map_err(failure)
@@ -328,8 +366,15 @@ fn verify(
                 match d.entry {
                     Some(Role::Copy) => d.length.map(|len| Input::Copy {
                         len,
-                        source: [0; CAP],
-                        prior_output: [0; CAP],
+                        source: vec![0; c.program.capacity()],
+                        prior_output: vec![0; c.program.capacity()],
+                    }),
+                    Some(role @ (Role::UpSpan | Role::UpCommit)) => d.length.map(|len| Input::Up {
+                        len,
+                        filtered: vec![0; CAP],
+                        previous: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                        commit: role == Role::UpCommit,
                     }),
                     Some(Role::Start) => Some(Input::ProcessEntry),
                     _ => None,
@@ -438,9 +483,14 @@ struct Receipt {
 }
 
 fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
+    let policy = expect(&read(expected)?)?;
+    require(
+        policy.stage == Stage::P0,
+        "P1 release requires verified stream entry points and execution receipts",
+    )?;
     let corpus_digest = digest(&read(corpus)?);
     require(
-        corpus_digest == expect(&read(expected)?)?.test_corpus,
+        corpus_digest == policy.test_corpus,
         "test corpus differs from the independently approved contract set",
     )?;
     let mut targets = BTreeMap::new();
@@ -485,6 +535,13 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
 
 fn model(c: &Candidate, path: &Path) -> Answer<Report> {
     let case: Input = parse_json(&read(path)?)?;
+    let capacity = c.program.capacity();
+    let shape = |len, buffers: &[&[u8]]| {
+        require(
+            len <= capacity && buffers.iter().all(|buffer| buffer.len() == capacity),
+            "input buffers or length exceed the model contract",
+        )
+    };
     let actual = match case {
         Input::Add { a, b } => c
             .program
@@ -495,10 +552,27 @@ fn model(c: &Candidate, path: &Path) -> Answer<Report> {
             source,
             prior_output,
         } => {
-            require(len <= CAP, "input length exceeds model contract")?;
+            shape(len, &[&source, &prior_output])?;
             c.program
                 .model_copy(len, &source, &prior_output)
                 .map(|result| json!({"output":result}))
+        }
+        Input::Up {
+            len,
+            filtered,
+            previous,
+            prior_output,
+            commit,
+        } => {
+            require(
+                c.layout.stage == Stage::P1,
+                "Up model requires the P1 profile",
+            )?;
+            shape(len, &[&filtered, &previous, &prior_output])?;
+            let role = if commit { Role::UpCommit } else { Role::UpSpan };
+            c.program
+                .model_up(role, len, &filtered, &previous, &prior_output)
+                .map(|(output, previous)| json!({"output":output, "previous":previous}))
         }
         Input::ProcessEntry => {
             return Err("model entry fixture is checked through the exit-status obligation".into());
@@ -519,8 +593,8 @@ fn run(args: &[String]) -> Answer<Report> {
             for target in Target::ALL {
                 let (bytes, layout) = build(&package, target)?;
                 match target {
-                    Target::Native => { native::inspect(&bytes, &layout.entries)?; }
-                    Target::Wasm => { wasm::inspect(&bytes)?; }
+                    Target::Native => { native::inspect(&bytes, &layout.entries, layout.stage)?; }
+                    Target::Wasm => { wasm::inspect(&bytes, layout.stage)?; }
                 }
             }
             Ok(Report::success(Status::Unknown, "not_run", json!({"checked":true})))
@@ -555,7 +629,7 @@ fn run(args: &[String]) -> Answer<Report> {
                     _ => return Err("unknown verify option".into()),
                 }
             }
-            require(fuel <= FUEL && millis <= 60_000, "verification resource limit exceeds the P0 maximum")?;
+            require(fuel <= FUEL && millis <= 60_000, "verification resource limit exceeds the supported maximum")?;
             let c = match candidate(&path(file), &path(layout), &path(lock)) {
                 Ok(c) => c,
                 Err(error) => return Ok(Report::failure(Diagnostic::error(Status::Unsupported, "artifact-profile", error))),

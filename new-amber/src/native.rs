@@ -13,6 +13,7 @@ pub enum Reg {
     D,
     S,
     N,
+    C,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -21,11 +22,14 @@ pub enum Op {
     Imm(Reg, u32),
     Add,
     Sub,
-    Test,
+    Test(Reg),
     Inc(Reg),
-    Dec,
+    Dec(Reg),
     Load,
     Store,
+    AddByte,
+    Push(Reg),
+    Pop(Reg),
     Jump(bool, usize),
     Call(usize),
     Ret,
@@ -49,12 +53,32 @@ pub fn decode(bytes: &[u8], start: usize, end: usize) -> Answer<Code> {
             [0x48, 0x89, 0xc7, ..] => (Op::Mov(Reg::D, Reg::A), 3),
             [0x48, 0x01, 0xf0, ..] => (Op::Add, 3),
             [0x48, 0x29, 0xf0, ..] => (Op::Sub, 3),
-            [0x48, 0x85, 0xd2, ..] => (Op::Test, 3),
+            [0x48, 0x85, 0xd2, ..] => (Op::Test(Reg::N), 3),
+            [0x48, 0x85, 0xc9, ..] => (Op::Test(Reg::C), 3),
             [0x48, 0xff, 0xc6, ..] => (Op::Inc(Reg::S), 3),
             [0x48, 0xff, 0xc7, ..] => (Op::Inc(Reg::D), 3),
-            [0x48, 0xff, 0xca, ..] => (Op::Dec, 3),
+            [0x48, 0xff, 0xc2, ..] => (Op::Inc(Reg::N), 3),
+            [0x48, 0xff, 0xca, ..] => (Op::Dec(Reg::N), 3),
+            [0x48, 0xff, 0xc9, ..] => (Op::Dec(Reg::C), 3),
             [0x0f, 0xb6, 0x06, ..] => (Op::Load, 3),
             [0x88, 0x07, ..] => (Op::Store, 2),
+            [0x02, 0x02, ..] => (Op::AddByte, 2),
+            [0x51 | 0x52 | 0x56 | 0x57 | 0x59 | 0x5a | 0x5e | 0x5f, ..] => {
+                let reg = match b[0] & 7 {
+                    1 => Reg::C,
+                    2 => Reg::N,
+                    6 => Reg::S,
+                    _ => Reg::D,
+                };
+                (
+                    if b[0] & 8 == 0 {
+                        Op::Push(reg)
+                    } else {
+                        Op::Pop(reg)
+                    },
+                    1,
+                )
+            }
             [0x74 | 0x75, disp, ..] => (
                 Op::Jump(b[0] == 0x74, target(at + 2, *disp as i8 as i64)?),
                 2,
@@ -118,11 +142,23 @@ fn instruction(text: &str) -> Answer<Encoded<'_>> {
         "add rax, rsi" => &[0x48, 0x01, 0xf0],
         "sub rax, rsi" => &[0x48, 0x29, 0xf0],
         "test rdx, rdx" => &[0x48, 0x85, 0xd2],
+        "test rcx, rcx" => &[0x48, 0x85, 0xc9],
         "inc rsi" => &[0x48, 0xff, 0xc6],
         "inc rdi" => &[0x48, 0xff, 0xc7],
+        "inc rdx" => &[0x48, 0xff, 0xc2],
         "dec rdx" => &[0x48, 0xff, 0xca],
+        "dec rcx" => &[0x48, 0xff, 0xc9],
         "movzx eax, byte [rsi]" => &[0x0f, 0xb6, 0x06],
         "mov byte [rdi], al" => &[0x88, 0x07],
+        "add al, byte [rdx]" => &[0x02, 0x02],
+        "push rcx" => &[0x51],
+        "push rdx" => &[0x52],
+        "push rsi" => &[0x56],
+        "push rdi" => &[0x57],
+        "pop rcx" => &[0x59],
+        "pop rdx" => &[0x5a],
+        "pop rsi" => &[0x5e],
+        "pop rdi" => &[0x5f],
         "ret" => &[0xc3],
         "syscall" => &[0x0f, 0x05],
         "nop" => &[0x90],
@@ -221,7 +257,7 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)
     let mut bodies = BTreeMap::new();
     let mut symbols = BTreeMap::new();
     let mut end = TEXT;
-    for role in [Role::Start, Role::Add, Role::Copy] {
+    for role in package.stage.roles(Target::Native) {
         let body = Body::parse(&package.entries[&(Target::Native, role)])?;
         symbols.insert(role, (end, end + body.size));
         end += body.size;
@@ -253,9 +289,11 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)
 pub fn inspect(
     bytes: &[u8],
     spans: &BTreeMap<Role, (usize, usize)>,
+    stage: Stage,
 ) -> Answer<BTreeMap<Role, Code>> {
+    let roles = stage.roles(Target::Native);
     require(
-        bytes.len() >= TEXT && bytes.len() <= TEXT + 3 * 4096,
+        bytes.len() >= TEXT && bytes.len() <= TEXT + roles.len() * 4096,
         "invalid ELF length",
     )?;
     let u16_at = |i| u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap());
@@ -287,12 +325,12 @@ pub fn inspect(
         "unsupported ELF load conditions",
     )?;
     require(
-        spans.len() == 3 && u64_at(24) == BASE + TEXT as u64,
+        spans.len() == roles.len() && u64_at(24) == BASE + TEXT as u64,
         "incorrect ELF entry or layout",
     )?;
     let mut out = BTreeMap::new();
     let mut cursor = TEXT;
-    for role in [Role::Start, Role::Add, Role::Copy] {
+    for role in roles {
         let &(start, end) = spans.get(&role).ok_or("missing ELF entry")?;
         require(
             start == cursor && end > start && end <= bytes.len() && end - start <= 4096,
@@ -305,9 +343,19 @@ pub fn inspect(
     for (role, code) in &out {
         for (at, (op, _)) in code {
             if let Op::Call(to) = op {
+                let allowed = match role {
+                    Role::Start => *to == spans[&Role::Add].0,
+                    Role::UpCommit => [Role::UpSpan, Role::Copy]
+                        .into_iter()
+                        .any(|callee| *to == spans[&callee].0),
+                    _ => false,
+                };
+                require(allowed, format!("unapproved call target at file byte {at}"))?;
+            }
+            if matches!(op, Op::Push(_) | Op::Pop(_)) {
                 require(
-                    *role == Role::Start && *to == spans[&Role::Add].0,
-                    format!("unapproved call target at file byte {at}"),
+                    *role == Role::UpCommit,
+                    format!("unapproved stack operation at file byte {at}"),
                 )?;
             }
             if *op == Op::Syscall {

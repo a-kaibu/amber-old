@@ -37,29 +37,88 @@ impl Word {
     }
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
-pub enum Byte {
-    Input(usize),
-    OldOutput(usize),
-    Constant(u8),
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Region {
+    Input,
+    Previous,
+    Output,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct Atom {
+    pub region: Region,
+    pub index: usize,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct Byte {
+    constant: u8,
+    terms: [Option<(Atom, u8)>; 2],
 }
 
 impl Byte {
-    pub fn eval(self, input: &[u8; CAP], output: &[u8; CAP]) -> Option<u8> {
-        match self {
-            Byte::Input(i) => input.get(i).copied(),
-            Byte::OldOutput(i) => output.get(i).copied(),
-            Byte::Constant(x) => Some(x),
+    fn from_region(region: Region, index: usize) -> Self {
+        Self {
+            constant: 0,
+            terms: [Some((Atom { region, index }, 1)), None],
         }
     }
-}
 
+    fn literal(constant: u8) -> Self {
+        Self {
+            constant,
+            terms: [None; 2],
+        }
+    }
+
+    fn combine(self, other: Self, subtract: bool) -> Result<Self, &'static str> {
+        let mut map = BTreeMap::<Atom, u8>::new();
+        for (atom, coefficient) in self.terms.into_iter().flatten() {
+            map.insert(atom, coefficient);
+        }
+        for (atom, coefficient) in other.terms.into_iter().flatten() {
+            let previous = map.entry(atom).or_default();
+            *previous = if subtract {
+                previous.wrapping_sub(coefficient)
+            } else {
+                previous.wrapping_add(coefficient)
+            };
+        }
+        map.retain(|_, value| *value != 0);
+        if map.len() > 2 {
+            return Err("byte expression contains more than two distinct inputs");
+        }
+        let mut terms = map.into_iter();
+        Ok(Self {
+            constant: if subtract {
+                self.constant.wrapping_sub(other.constant)
+            } else {
+                self.constant.wrapping_add(other.constant)
+            },
+            terms: [terms.next(), terms.next()],
+        })
+    }
+
+    pub fn eval(self, input: &[u8], previous: &[u8], output: &[u8]) -> Option<u8> {
+        let mut value = self.constant;
+        for (atom, coefficient) in self.terms.into_iter().flatten() {
+            let bank = match atom.region {
+                Region::Input => input,
+                Region::Previous => previous,
+                Region::Output => output,
+            };
+            value = value.wrapping_add(bank.get(atom.index)?.wrapping_mul(coefficient));
+        }
+        Some(value)
+    }
+}
 #[derive(Debug, Clone, Copy)]
 enum Value {
     Word(Word),
     Byte(Byte),
-    Pointer(bool, usize),
+    WideByte(Byte),
+    Pointer(Region, usize),
     Unspecified,
 }
 
@@ -72,21 +131,21 @@ impl Value {
     fn word(self) -> Result<Word, &'static str> {
         match self {
             Self::Word(x) => Ok(x),
-            Self::Byte(Byte::Constant(x)) => Ok(Word::literal(x.into())),
+            Self::Byte(x) if x.terms == [None; 2] => Ok(Word::literal(x.constant.into())),
             _ => Err(INVALID_VALUE),
         }
     }
     fn constant(self) -> Result<u64, &'static str> {
         self.word()?
             .constant()
-            .ok_or("symbolic control or address arithmetic outside P0")
+            .ok_or("symbolic control or address arithmetic outside the current profile")
     }
     fn byte(self) -> Result<Byte, &'static str> {
         match self {
-            Self::Byte(x) => Ok(x),
+            Self::Byte(x) | Self::WideByte(x) => Ok(x),
             Self::Word(x) => x
                 .constant()
-                .map(|n| Byte::Constant(n as u8))
+                .map(|n| Byte::literal(n as u8))
                 .ok_or(INVALID_VALUE),
             _ => Err(INVALID_VALUE),
         }
@@ -111,6 +170,12 @@ impl Value {
                     Some(at) if at <= len => Ok(Self::Pointer(write, at)),
                     _ => Err("address arithmetic outside the approved region extent"),
                 }
+            }
+            _ if mask == u32::MAX as u64
+                && (matches!(self, Self::Byte(_) | Self::WideByte(_))
+                    || matches!(rhs, Self::Byte(_) | Self::WideByte(_))) =>
+            {
+                Ok(Self::WideByte(self.byte()?.combine(rhs.byte()?, subtract)?))
             }
             _ => Ok(Self::Word(self.word()?.combine(
                 rhs.word()?,
@@ -165,7 +230,7 @@ impl Diagnostic {
             obligation: id.into(),
             entry: Some(entry),
             offset: Some(offset),
-            length: (entry == Role::Copy).then_some(len),
+            length: matches!(entry, Role::Copy | Role::UpSpan | Role::UpCommit).then_some(len),
             message: message.into(),
         }
     }
@@ -173,18 +238,35 @@ impl Diagnostic {
 
 type Run<T> = Result<T, Diagnostic>;
 
+#[derive(Debug, Copy, Clone)]
+struct CallSite {
+    callee: Role,
+    offset: usize,
+}
+
 struct Memory {
     len: usize,
+    previous: [Byte; CAP],
     output: [Byte; CAP],
+    initialized: [bool; CAP],
+    calls: Vec<CallSite>,
 }
 
 impl Memory {
     fn new(len: usize) -> Self {
         Self {
             len,
-            output: std::array::from_fn(Byte::OldOutput),
+            previous: std::array::from_fn(|at| Byte::from_region(Region::Previous, at)),
+            output: std::array::from_fn(|at| Byte::from_region(Region::Output, at)),
+            initialized: [false; CAP],
+            calls: Vec::new(),
         }
     }
+
+    fn fault(&self, id: &str, role: Role, pc: usize, msg: &str) -> Diagnostic {
+        Diagnostic::machine(Status::Refuted, id, role, pc, self.len, msg)
+    }
+
     fn address(
         &self,
         addr: Value,
@@ -192,27 +274,37 @@ impl Memory {
         displacement: u32,
         role: Role,
         pc: usize,
-    ) -> Run<usize> {
-        if let Value::Pointer(region, offset) = addr
-            && role == Role::Copy
-            && region == write
-            && let Some(index) = offset.checked_add(displacement as usize)
-            && index < self.len
-        {
-            return Ok(index);
-        }
-        if role != Role::Copy || matches!(addr, Value::Pointer(..)) {
-            return Err(Diagnostic::machine(
-                Status::Refuted,
+    ) -> Run<(Region, usize)> {
+        if let Value::Pointer(region, offset) = addr {
+            let allowed = match (role, write, region) {
+                (Role::Copy | Role::UpSpan, true, Region::Output) => true,
+                (Role::Copy | Role::UpSpan, false, Region::Input) => true,
+                (Role::UpSpan, false, Region::Previous) => true,
+                _ => false,
+            };
+            if allowed
+                && let Some(index) = offset.checked_add(displacement as usize)
+                && index < self.len
+            {
+                return Ok((region, index));
+            }
+            return Err(self.fault(
                 "region-access",
                 role,
                 pc,
-                self.len,
                 if write {
-                    "write outside permitted initialized-output prefix"
+                    "write outside the approved output prefix"
                 } else {
-                    "read outside initialized input prefix"
+                    "read outside the approved initialized prefix"
                 },
+            ));
+        }
+        if matches!(role, Role::Add | Role::Start) {
+            return Err(self.fault(
+                "region-access",
+                role,
+                pc,
+                "public contract declares no data accesses",
             ));
         }
         Err(Diagnostic::machine(
@@ -224,15 +316,17 @@ impl Memory {
             "address does not have an approved logical-region origin",
         ))
     }
+
     fn load(&self, addr: Value, displacement: u32, role: Role, pc: usize) -> Run<Value> {
-        Ok(Value::Byte(Byte::Input(self.address(
-            addr,
-            false,
-            displacement,
-            role,
-            pc,
-        )?)))
+        let (region, index) = self.address(addr, false, displacement, role, pc)?;
+        let value = if region == Region::Previous {
+            self.previous[index]
+        } else {
+            Byte::from_region(region, index)
+        };
+        Ok(Value::Byte(value))
     }
+
     fn store(
         &mut self,
         addr: Value,
@@ -241,14 +335,107 @@ impl Memory {
         role: Role,
         pc: usize,
     ) -> Run<()> {
-        let index = self.address(addr, true, displacement, role, pc)?;
+        let (_, index) = self.address(addr, true, displacement, role, pc)?;
         self.output[index] = value.byte().map_err(|error| {
             Diagnostic::machine(Status::Unsupported, "byte-value", role, pc, self.len, error)
         })?;
+        self.initialized[index] = true;
+        Ok(())
+    }
+
+    fn callee(&mut self, callee: Role, args: &[Value], pc: usize) -> Run<()> {
+        use Region::*;
+        use Value::Pointer;
+        // These summaries may only be used while deriving the composite entry's
+        // obligations. Program::derive also mandates proofs of both actual callees.
+        let well_formed = match (self.calls.len(), callee, args) {
+            (
+                0,
+                Role::UpSpan,
+                [
+                    Pointer(Output, 0),
+                    Pointer(Input, 0),
+                    Pointer(Previous, 0),
+                    count,
+                ],
+            )
+            | (1, Role::Copy, [Pointer(Previous, 0), Pointer(Output, 0), count]) => {
+                count.constant() == Ok(self.len as u64)
+            }
+            _ => false,
+        };
+        if !well_formed {
+            return Err(self.fault("call-precondition", Role::UpCommit, pc,
+                "expected the linked up_span followed by copy with the required disjoint, complete spans"));
+        }
+        match callee {
+            Role::UpSpan => {
+                for at in 0..self.len {
+                    self.output[at] = Byte::from_region(Input, at)
+                        .combine(self.previous[at], false)
+                        .map_err(|e| self.fault("call-summary", Role::UpCommit, pc, e))?;
+                    self.initialized[at] = true;
+                }
+            }
+            Role::Copy => {
+                if !self.initialized[..self.len].iter().all(|value| *value) {
+                    return Err(self.fault(
+                        "initialization",
+                        Role::UpCommit,
+                        pc,
+                        "copy reads uninitialized restored bytes",
+                    ));
+                }
+                self.previous[..self.len].copy_from_slice(&self.output[..self.len]);
+            }
+            _ => unreachable!("checked callee"),
+        }
+        self.calls.push(CallSite { callee, offset: pc });
+        Ok(())
+    }
+
+    fn finish(&self, role: Role, pc: usize) -> Run<()> {
+        if role == Role::UpCommit && self.calls.len() != 2 {
+            return Err(self.fault(
+                "call-sequence",
+                role,
+                pc,
+                "both verified callees must run before return",
+            ));
+        }
+        if matches!(role, Role::Copy | Role::UpSpan | Role::UpCommit)
+            && !self.initialized[..self.len].iter().all(|value| *value)
+        {
+            return Err(self.fault(
+                "initialization",
+                role,
+                pc,
+                "output prefix must be initialized on return",
+            ));
+        }
         Ok(())
     }
 }
 
+fn arguments(role: Role, len: usize) -> Vec<Value> {
+    use Region::*;
+    use Value::{Pointer, Word as W};
+    match role {
+        Role::Start => Vec::new(),
+        Role::Add => vec![W(Word::A), W(Word::B)],
+        Role::Copy => vec![
+            Pointer(Output, 0),
+            Pointer(Input, 0),
+            Value::number(len as u64),
+        ],
+        Role::UpSpan | Role::UpCommit => vec![
+            Pointer(Output, 0),
+            Pointer(Input, 0),
+            Pointer(Previous, 0),
+            Value::number(len as u64),
+        ],
+    }
+}
 #[derive(Debug)]
 pub enum Program {
     Native(BTreeMap<Role, native::Code>),
@@ -260,6 +447,7 @@ pub enum Program {
 pub enum Claim {
     Word { actual: Word, expected: Word },
     Byte { actual: Byte, expected: Byte },
+    Callee { role: Role },
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -287,26 +475,21 @@ fn native_run(
     let mut memory = memory;
     let mut role = root;
     let mut pc = *code[&role].first_key_value().expect("validated entry").0;
-    let mut regs = [Value::Unspecified; 4];
-    match root {
-        Role::Start => {}
-        Role::Add => {
-            regs[Reg::D as usize] = Value::Word(Word::A);
-            regs[Reg::S as usize] = Value::Word(Word::B);
-        }
-        Role::Copy => {
-            regs[Reg::D as usize] = Value::Pointer(true, 0);
-            regs[Reg::S as usize] = Value::Pointer(false, 0);
-            regs[Reg::N as usize] = Value::number(memory.len as u64);
-        }
+    let mut regs = [Value::Unspecified; 5];
+    for (reg, input) in [Reg::D, Reg::S, Reg::N, Reg::C]
+        .into_iter()
+        .zip(arguments(root, memory.len))
+    {
+        regs[reg as usize] = input;
     }
     let mut zero = None;
-    // The profile starts with rsp % 16 == 0 and a writable stack word below
-    // the Linux entry stack. The only direct call pushes its actual continuation.
-    // No admitted instruction can otherwise access rsp or callee-saved registers.
+    // Linux process entry has an aligned stack and a writable return slot.
+    // The SysV UpCommit entry has its caller's return address at rsp and an
+    // exclusive stack frame below it. Only admitted push, pop and call use it.
     let mut continuation = None;
-    let mut call_result = [false; 4];
+    let mut call_result = [false; 5];
     let mut called_add = false;
+    let mut saved = Vec::new();
     let (a, d, s, n) = (
         Reg::A as usize,
         Reg::D as usize,
@@ -345,7 +528,7 @@ fn native_run(
                 call_result[a] = false;
                 zero = regs[a].constant().ok().map(|value| value == 0);
             }
-            Test => zero = Some(regs[n].constant().map_err(unsupported)? == 0),
+            Test(reg) => zero = Some(regs[reg as usize].constant().map_err(unsupported)? == 0),
             Inc(reg) => {
                 let index = reg as usize;
                 regs[index] = regs[index]
@@ -356,18 +539,56 @@ fn native_run(
                 // is unavailable rather than guessing the pointer's bits.
                 zero = regs[index].constant().ok().map(|value| value == 0);
             }
-            Dec => {
-                regs[n] = regs[n]
+            Dec(reg) => {
+                let at = reg as usize;
+                regs[at] = regs[at]
                     .arithmetic(Value::number(1), true, u64::MAX, len)
                     .map_err(unsupported)?;
-                call_result[n] = false;
-                zero = regs[n].constant().ok().map(|value| value == 0);
+                call_result[at] = false;
+                zero = regs[at].constant().ok().map(|value| value == 0);
             }
             Load => {
                 regs[a] = memory.load(regs[s], 0, role, pc)?;
                 call_result[a] = false;
             }
             Store => memory.store(regs[d], regs[a], 0, role, pc)?,
+            AddByte => {
+                // MOVZX establishes that the high bits of RAX are zero.
+                // A byte add may use this representation only on that path.
+                let Value::Byte(lhs) = regs[a] else {
+                    return Err(unsupported("AL update requires known zero high bits"));
+                };
+                let rhs = memory
+                    .load(regs[n], 0, role, pc)?
+                    .byte()
+                    .map_err(unsupported)?;
+                let byte = lhs.combine(rhs, false).map_err(unsupported)?;
+                regs[a] = Value::Byte(byte);
+                call_result[a] = false;
+                zero = regs[a].constant().ok().map(|value| value == 0);
+            }
+            Push(reg) => {
+                if role != Role::UpCommit || saved.len() == 8 {
+                    return Err(memory.fault(
+                        "stack-bounds",
+                        role,
+                        pc,
+                        "push outside the approved private stack frame",
+                    ));
+                }
+                saved.push(regs[reg as usize]);
+            }
+            Pop(reg) => {
+                regs[reg as usize] = saved.pop().ok_or_else(|| {
+                    memory.fault(
+                        "stack-bounds",
+                        role,
+                        pc,
+                        "pop reaches the saved return address",
+                    )
+                })?;
+                call_result[reg as usize] = false;
+            }
             Jump(on_zero, to) => {
                 if zero.ok_or_else(|| unsupported("undefined or symbolic ZF at branch"))? == on_zero
                 {
@@ -375,13 +596,47 @@ fn native_run(
                 }
             }
             Call(to) => {
-                if role != Role::Start || continuation.is_some() || called_add {
+                if role == Role::UpCommit {
+                    if saved.len() % 2 != 1 {
+                        return Err(memory.fault(
+                            "abi-alignment",
+                            role,
+                            pc,
+                            "SysV call requires a 16-byte aligned stack",
+                        ));
+                    }
+                    let callee = [Role::UpSpan, Role::Copy]
+                        .into_iter()
+                        .find(|role| {
+                            code[role]
+                                .first_key_value()
+                                .is_some_and(|(start, _)| *start == to)
+                        })
+                        .ok_or_else(|| {
+                            memory.fault(
+                                "call-target",
+                                role,
+                                pc,
+                                "no approved contract for the actual call target",
+                            )
+                        })?;
+                    let inputs = [regs[d], regs[s], regs[n], regs[Reg::C as usize]];
+                    let arguments = if callee == Role::Copy {
+                        &inputs[..3]
+                    } else {
+                        &inputs[..]
+                    };
+                    memory.callee(callee, arguments, pc)?;
+                    regs = [Value::Unspecified; 5];
+                    zero = None;
+                } else if role != Role::Start || continuation.is_some() || called_add {
                     return Err(unsupported("unmodeled call or stack alignment"));
+                } else {
+                    called_add = true;
+                    continuation = Some(next);
+                    role = Role::Add;
+                    next = to;
                 }
-                called_add = true;
-                continuation = Some(next);
-                role = Role::Add;
-                next = to;
             }
             Ret => {
                 if let Some(restore) = continuation.take() {
@@ -399,6 +654,15 @@ fn native_run(
                             "Linux entry cannot return",
                         ));
                     }
+                    if !saved.is_empty() {
+                        return Err(memory.fault(
+                            "stack-restore",
+                            role,
+                            pc,
+                            "return address is not at the entry stack pointer",
+                        ));
+                    }
+                    memory.finish(root, pc)?;
                     let actual = if root == Role::Add {
                         Some(regs[a].word().map_err(unsupported)?)
                     } else {
@@ -454,15 +718,7 @@ fn native_run(
 fn wasm_run(code: &wasm::Code, root: Role, memory: Memory, fuel: usize) -> Run<ResultValue> {
     use wasm::Op::*;
     let mut memory = memory;
-    let mut locals = if root == Role::Add {
-        vec![Value::Word(Word::A), Value::Word(Word::B)]
-    } else {
-        vec![
-            Value::Pointer(true, 0),
-            Value::Pointer(false, 0),
-            Value::number(memory.len as u64),
-        ]
-    };
+    let mut locals = arguments(root, memory.len);
     let mut stack: Vec<Value> = Vec::new();
     let mut pc = 0;
     let len = memory.len;
@@ -523,7 +779,17 @@ fn wasm_run(code: &wasm::Code, root: Role, memory: Memory, fuel: usize) -> Run<R
                     next = to;
                 }
             }
+            Call(callee) => {
+                let count = if callee == Role::Copy { 3 } else { 4 };
+                let from = stack
+                    .len()
+                    .checked_sub(count)
+                    .ok_or_else(|| unsupported("missing Wasm call operands"))?;
+                memory.callee(callee, &stack[from..], at)?;
+                stack.truncate(from);
+            }
             Return => {
+                memory.finish(root, at)?;
                 let actual = if root == Role::Add {
                     Some(pop(&mut stack)?.word().map_err(unsupported)?)
                 } else {
@@ -561,6 +827,73 @@ impl Program {
         }
     }
 
+    pub fn capacity(&self) -> usize {
+        let composite = match self {
+            Self::Native(code) => code.contains_key(&Role::UpCommit),
+            Self::Wasm(code) => code.contains_key(&Role::UpCommit),
+        };
+        if composite { CAP } else { Stage::P0.capacity() }
+    }
+
+    fn buffer_claims(
+        &self,
+        role: Role,
+        len: usize,
+        fuel: usize,
+    ) -> Run<(ResultValue, Vec<Obligation>)> {
+        let value = self.run(role, len, fuel)?;
+        let capacity = self.capacity();
+        let mut result = Vec::new();
+        // In P1, range checks reject every write beyond len, even when the
+        // physical buffer is larger. Such a suffix has no equality solver step.
+        let slots = if capacity == CAP { len } else { capacity };
+        for at in 0..slots {
+            let old_output = Byte::from_region(Region::Output, at);
+            let old_previous = Byte::from_region(Region::Previous, at);
+            let expected = if at >= len {
+                old_output
+            } else if role == Role::Copy {
+                Byte::from_region(Region::Input, at)
+            } else {
+                Byte::from_region(Region::Input, at)
+                    .combine(old_previous, false)
+                    .expect("two distinct byte influences")
+            };
+            for (name, actual, wanted) in [
+                ("byte", value.memory.output[at], expected),
+                (
+                    "previous",
+                    value.memory.previous[at],
+                    if at < len { expected } else { old_previous },
+                ),
+            ]
+            .into_iter()
+            .take(if role == Role::UpCommit { 2 } else { 1 })
+            {
+                result.push(Obligation {
+                    id: format!("{}.length-{len}.{name}-{at}", role.name()),
+                    entry: role,
+                    offset: value.offset,
+                    length: Some(len),
+                    claim: Claim::Byte {
+                        actual,
+                        expected: wanted,
+                    },
+                });
+            }
+        }
+        for site in &value.memory.calls {
+            result.push(Obligation {
+                id: format!("{}.length-{len}.callee-{}", role.name(), site.callee.name()),
+                entry: role,
+                offset: site.offset,
+                length: Some(len),
+                claim: Claim::Callee { role: site.callee },
+            });
+        }
+        Ok((value, result))
+    }
+
     pub fn derive(&self, fuel: usize) -> Run<Vec<Obligation>> {
         let mut result = Vec::new();
         let check_word = |role, id: &str, expected| -> Run<Obligation> {
@@ -584,21 +917,16 @@ impl Program {
                 Word::literal(1),
             )?);
         }
-        for n in 0..=CAP {
-            let value = self.run(Role::Copy, n, fuel)?;
-            for (at, actual) in value.memory.output.into_iter().enumerate() {
-                let expected = if at < n {
-                    Byte::Input(at)
-                } else {
-                    Byte::OldOutput(at)
-                };
-                result.push(Obligation {
-                    id: format!("copy.length-{n}.byte-{at}"),
-                    entry: Role::Copy,
-                    offset: value.offset,
-                    length: Some(n),
-                    claim: Claim::Byte { actual, expected },
-                });
+        let roles: &[Role] = if self.capacity() == CAP {
+            &[Role::Copy, Role::UpSpan, Role::UpCommit]
+        } else {
+            &[Role::Copy]
+        };
+        // Establish every callee's contract over the complete length domain
+        // before including the commit obligations that apply their summaries.
+        for &role in roles {
+            for n in 0..=self.capacity() {
+                result.extend(self.buffer_claims(role, n, fuel)?.1);
             }
         }
         Ok(result)
@@ -607,11 +935,55 @@ impl Program {
     pub fn model_add(&self, a: u64, b: u64) -> Run<u64> {
         Ok(self.run(Role::Add, 0, FUEL)?.actual.unwrap().evaluate(a, b))
     }
-    pub fn model_copy(&self, len: usize, input: &[u8; CAP], output: &[u8; CAP]) -> Run<[u8; CAP]> {
-        Ok(self
-            .run(Role::Copy, len, FUEL)?
-            .memory
-            .output
-            .map(|byte| byte.eval(input, output).unwrap()))
+
+    pub fn model_copy(&self, len: usize, input: &[u8], output: &[u8]) -> Run<Vec<u8>> {
+        Ok(
+            self.run(Role::Copy, len, FUEL)?.memory.output[..self.capacity()]
+                .iter()
+                .map(|byte| {
+                    byte.eval(input, &[], output)
+                        .expect("validated buffer shape")
+                })
+                .collect(),
+        )
+    }
+
+    pub fn model_up(
+        &self,
+        role: Role,
+        len: usize,
+        input: &[u8],
+        previous: &[u8],
+        output: &[u8],
+    ) -> Run<(Vec<u8>, Vec<u8>)> {
+        if role == Role::UpCommit {
+            for callee in [Role::Copy, Role::UpSpan] {
+                for item in self.buffer_claims(callee, len, FUEL)?.1 {
+                    if let Claim::Byte { actual, expected } = item.claim
+                        && actual != expected
+                    {
+                        return Err(Diagnostic::machine(
+                            Status::Refuted,
+                            "callee-correctness",
+                            callee,
+                            item.offset,
+                            len,
+                            "the actual callee violates the composition premise",
+                        ));
+                    }
+                }
+            }
+        }
+        let value = self.run(role, len, FUEL)?.memory;
+        let evaluate = |values: &[Byte]| {
+            values
+                .iter()
+                .map(|byte| {
+                    byte.eval(input, previous, output)
+                        .expect("validated buffer shape")
+                })
+                .collect()
+        };
+        Ok((evaluate(&value.output), evaluate(&value.previous)))
     }
 }

@@ -10,6 +10,7 @@ pub struct Line {
 
 #[derive(Debug)]
 pub struct Package {
+    pub stage: Stage,
     pub entries: BTreeMap<(Target, Role), Vec<Line>>,
 }
 
@@ -17,7 +18,7 @@ pub fn parse(source: &str) -> Answer<Package> {
     let mut entries = BTreeMap::new();
     let mut targets = BTreeSet::new();
     let mut contracts = BTreeSet::new();
-    let mut package = false;
+    let mut package = None;
     let mut open: Option<(Target, Role)> = None;
     for (index, source_line) in source.lines().enumerate() {
         let number = index + 1;
@@ -53,12 +54,19 @@ pub fn parse(source: &str) -> Answer<Package> {
             }
             let tokens: Vec<_> = line.split_whitespace().collect();
             match tokens.as_slice() {
-                ["package", "amber-p0"] => {
-                    require(!package, "duplicate package declaration")?;
-                    package = true;
+                ["package", name @ ("amber-p0" | "amber-p1")] => {
+                    require(package.is_none(), "duplicate package declaration")?;
+                    package = Some(if *name == "amber-p0" {
+                        Stage::P0
+                    } else {
+                        Stage::P1
+                    });
                 }
                 ["contract", ADD, "=", "wrapping-add-u64"]
-                | ["contract", COPY, "=", "copy-disjoint-0-to-8"] => {
+                | ["contract", COPY, "=", "copy-disjoint-0-to-8"]
+                | ["contract", COPY64, "=", "copy-disjoint-0-to-64"]
+                | ["contract", SPAN, "=", "up-add-0-to-64"]
+                | ["contract", COMMIT, "=", "up-add-and-save-0-to-64"] => {
                     require(
                         contracts.insert(tokens[1]),
                         "duplicate contract declaration",
@@ -80,7 +88,8 @@ pub fn parse(source: &str) -> Answer<Package> {
                 ["implementation", target, role, "implements", id, "{"] => {
                     let role = Role::parse(role)?;
                     require(
-                        role.contract() == Some(*id),
+                        role.contract(package.ok_or("declare package before implementations")?)
+                            == Some(*id),
                         "contract does not match entry ABI",
                     )?;
                     open = Some((Target::parse(target)?, role));
@@ -99,19 +108,34 @@ pub fn parse(source: &str) -> Answer<Package> {
         result.map_err(|error| format!("line {number}: {error}"))?;
     }
     require(open.is_none(), "unterminated implementation")?;
-    require(
-        package && contracts.len() == 2,
-        "package and both P0 contracts required",
-    )?;
+    let stage = package.ok_or("missing package declaration")?;
     require(
         targets == BTreeSet::from(Target::ALL),
-        "both P0 targets are required",
+        "both supported targets are required",
+    )?;
+    let required: BTreeSet<_> = Target::ALL
+        .into_iter()
+        .flat_map(|target| {
+            stage
+                .roles(target)
+                .into_iter()
+                .map(move |role| (target, role))
+        })
+        .collect();
+    let approved: BTreeSet<_> = required
+        .iter()
+        .filter_map(|(_, role)| role.contract(stage))
+        .collect();
+    require(
+        contracts == approved,
+        "missing or extra contract declarations",
     )?;
     require(
-        entries.len() == 5 && entries.values().all(|code| !code.is_empty()),
-        "all five distinct entry bodies are required",
+        entries.keys().copied().collect::<BTreeSet<_>>() == required
+            && entries.values().all(|code| !code.is_empty()),
+        "missing, extra, or empty implementation",
     )?;
-    Ok(Package { entries })
+    Ok(Package { stage, entries })
 }
 
 pub fn exact(line: &Line, encoded: &[u8]) -> Answer<()> {

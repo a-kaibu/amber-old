@@ -10,6 +10,18 @@ const FUNCTIONS: &[u8] = b"\x02\x00\x01";
 const MEMORY: &[u8] = b"\x01\x01\x01\x01";
 const EXPORTS: &[u8] = b"\x03\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00";
 
+fn profile(stage: Stage) -> [&'static [u8]; 4] {
+    match stage {
+        Stage::P0 => [TYPES, FUNCTIONS, MEMORY, EXPORTS],
+        Stage::P1 => [
+            b"\x03\x60\x02\x7e\x7e\x01\x7e\x60\x03\x7f\x7f\x7f\x00\x60\x04\x7f\x7f\x7f\x7f\x00",
+            b"\x04\x00\x01\x02\x02",
+            MEMORY,
+            b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x07up_span\x00\x02\x09up_commit\x00\x03",
+        ],
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Op {
     Get(usize),
@@ -26,6 +38,7 @@ pub enum Op {
     If(usize),
     Loop,
     BrIf(usize),
+    Call(Role),
     End,
     Return,
     Nop,
@@ -109,8 +122,19 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn encode_line(line: &Line) -> Answer<Vec<u8>> {
+fn encode_line(line: &Line, roles: &[Role]) -> Answer<Vec<u8>> {
     let text = line.text.as_str();
+    if let Some(symbol) = text.strip_prefix("call ") {
+        let callee = Role::parse(symbol)?;
+        let index = roles
+            .iter()
+            .position(|role| *role == callee)
+            .ok_or("unresolved Wasm function")?;
+        let mut bytes = vec![0x10];
+        bytes.extend(leb(index as u32));
+        source::exact(line, &bytes)?;
+        return Ok(bytes);
+    }
     let bytes: &[u8] = match text {
         "i32.add" => &[0x6a],
         "i32.sub" => &[0x6b],
@@ -166,15 +190,16 @@ fn sized(out: &mut Vec<u8>, data: &[u8]) {
 
 pub fn link(package: &Package) -> Answer<Vec<u8>> {
     let mut file = MAGIC.to_vec();
-    for (id, contents) in [(1, TYPES), (3, FUNCTIONS), (5, MEMORY), (7, EXPORTS)] {
+    for (id, contents) in [1, 3, 5, 7].into_iter().zip(profile(package.stage)) {
         file.push(id);
         sized(&mut file, contents);
     }
-    let mut bodies = vec![2];
-    for role in [Role::Add, Role::Copy] {
+    let roles = package.stage.roles(Target::Wasm);
+    let mut bodies = leb(roles.len() as u32);
+    for &role in &roles {
         let mut code = vec![0];
         for line in &package.entries[&(Target::Wasm, role)] {
-            code.extend(encode_line(line)?);
+            code.extend(encode_line(line, &roles)?);
             require(code.len() <= 4096, "Wasm entry exceeds 4096 bytes")?;
         }
         sized(&mut bodies, &code);
@@ -197,17 +222,21 @@ struct Frame {
     height: usize,
 }
 
-fn body(mut reader: Reader<'_>, role: Role) -> Answer<Code> {
+fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
+    match role {
+        Role::Add => (&[Type::I64; 2], &[Type::I64]),
+        Role::Copy => (&[Type::I32; 3], &[]),
+        Role::UpSpan | Role::UpCommit => (&[Type::I32; 4], &[]),
+        Role::Start => (&[], &[]),
+    }
+}
+
+fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
     require(
         reader.data.len() <= 4096 && reader.number()? == 0,
         "unsupported Wasm locals or body size",
     )?;
-    let signature: &[Type] = if role == Role::Add {
-        &[Type::I64; 2]
-    } else {
-        &[Type::I32; 3]
-    };
-    let result: &[Type] = if role == Role::Add { &[Type::I64] } else { &[] };
+    let (locals, result) = signature(role);
     let mut stack = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
     let mut code: Code = Vec::new();
@@ -229,7 +258,7 @@ fn body(mut reader: Reader<'_>, role: Role) -> Answer<Code> {
         let op = match opcode {
             0x20..=0x22 => {
                 let local = reader.number()? as usize;
-                let ty = *signature
+                let ty = *locals
                     .get(local)
                     .ok_or_else(|| format!("invalid local at byte {offset}"))?;
                 match opcode {
@@ -316,6 +345,20 @@ fn body(mut reader: Reader<'_>, role: Role) -> Answer<Code> {
                 )?;
                 Op::BrIf(target.entry + 1)
             }
+            0x10 => {
+                let to = reader.number()? as usize;
+                let callee = *roles.get(to).ok_or("invalid Wasm function index")?;
+                require(
+                    role == Role::UpCommit && matches!(callee, Role::UpSpan | Role::Copy),
+                    format!("unapproved Wasm call target at file byte {offset}"),
+                )?;
+                let (inputs, outputs) = signature(callee);
+                for ty in inputs.iter().rev() {
+                    pop(&mut stack, *ty)?;
+                }
+                stack.extend_from_slice(outputs);
+                Op::Call(callee)
+            }
             0x0b => {
                 if let Some(frame) = frames.pop() {
                     require(
@@ -363,22 +406,26 @@ fn body(mut reader: Reader<'_>, role: Role) -> Answer<Code> {
     Err("Wasm function has no terminating end".into())
 }
 
-pub fn inspect(bytes: &[u8]) -> Answer<BTreeMap<Role, Code>> {
+pub fn inspect(bytes: &[u8], stage: Stage) -> Answer<BTreeMap<Role, Code>> {
     let mut reader = Reader::new(bytes, 0);
     require(reader.take(8)? == MAGIC, "invalid Wasm magic or version")?;
-    for (id, expected) in [(1, TYPES), (3, FUNCTIONS), (5, MEMORY), (7, EXPORTS)] {
-        // The P0 loader profile fixes the two signatures, exports and a single one-page memory.
+    for (id, expected) in [1, 3, 5, 7].into_iter().zip(profile(stage)) {
+        // The loader profile fixes the signatures, exports and a single one-page memory.
         require(
             reader.section(id)?.data == expected,
             format!("unsupported Wasm section {id} shape"),
         )?;
     }
     let mut code = reader.section(10)?;
-    require(code.number()? == 2, "wrong Wasm function count")?;
-    let result = BTreeMap::from([
-        (Role::Add, body(code.vector()?, Role::Add)?),
-        (Role::Copy, body(code.vector()?, Role::Copy)?),
-    ]);
+    let roles = stage.roles(Target::Wasm);
+    require(
+        code.number()? as usize == roles.len(),
+        "wrong Wasm function count",
+    )?;
+    let mut result = BTreeMap::new();
+    for &role in &roles {
+        result.insert(role, body(code.vector()?, role, &roles)?);
+    }
     require(
         code.done() && reader.done(),
         "unsupported trailing Wasm sections or function data",

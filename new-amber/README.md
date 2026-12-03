@@ -49,7 +49,7 @@ amber-machine gate ARTIFACT_DIR LOCK CORPUS
 ## 命令とロードの部分集合
 
 - x86-64 は `mov rax,rdi`、`mov rdi,rax`、`mov edi/esi/eax,imm32`、`add/sub rax,rsi`、`test rdx,rdx`、`jz/jnz rel8`、`call rel32`、`ret`、`movzx eax,byte [rsi]`、`mov byte [rdi],al`、`inc rsi/rdi`、`dec rdx`、`nop`、Linux `exit` の明示的な `syscall` を扱う。許可する正確な符号化は `src/native.rs` にある。モデルが読み取るフラグは ZF。ELF は固定ベースの単一 RX `PT_LOAD` で、配置と rel8/rel32 の計算は内部リンカーが行う。
-- Wasm は `local.get/set/tee`、小さい `i32.const`、32/64 ビットの `add/sub`、`i32.eqz`、`i32.load8_u/store8`、結果なしの `if/loop`、ループ向けの `br_if`、`return/end`、`nop` を扱う。シグネチャは加算とコピーの2つ。import、追加 locals、メモリ拡張を使わない。
+- Wasm は `local.get/set/tee`、小さい `i32.const`、32/64 ビットの `add/sub`、`i32.eqz`、`i32.load8_u/store8`、結果なしの `if/loop`、ループ向けの `br_if`、`return/end`、`nop` を扱う。P0 のシグネチャは加算とコピーの2つ。import、追加 locals、メモリ拡張を使わない。
 - ソースでは一行に一命令を記述する。ラベルと明示的な相対参照を解決し、`@` に続く 16 進符号化があればリンク後に一致を検査する。曖昧な命令拡張は行わない。
 
 参照資料
@@ -61,4 +61,19 @@ amber-machine gate ARTIFACT_DIR LOCK CORPUS
 
 P0 の2対象向けに証拠を生成し、外部ソルバーのない監査、Wasm 実行、拒否試験 N01/N02/N03/N06/N07/N09/N12/N13/N14 の経路を実装した。Linux の実行結果とゲートは CI の記録で確認する。出力には、パース、符号化とリンクの合計、義務生成、証拠生成、監査にかかった時間とサイズを保存する。各段階のピークメモリ、符号化とリンクの個別時間、cold/warm 比較は未計測。
 
-P1 の Up フィルターと合成、P2 の SSE2、FFI、可視性とパッケージ解決、試験宣言の発見は未実装。
+## P1 の行処理部品
+
+`examples/p1-parts.amber` は、64 バイトまでの `copy` と PNG の Up フィルターの行処理を同じ二つのターゲットに出力する。`up_span(output, filtered, previous, len)` は各位置で `(filtered[i] + previous[i]) mod 256` を計算する。`up_commit` は `up_span` を呼んでから、実際にリンクされた `copy` で復元済みの接頭辞を `previous` に保存する。三領域は互いに重ならず、入力の寿命と排他が呼出し全体にわたって有効で、対象部分のアドレスと一つ先のポインター値がラップしないことを前提とする。x86-64 の複合入口は SysV のスタックアラインメント、データから分離された呼出しフレーム、入口のスタックポインターから下に最大 72 バイトの書込可能領域を前提とする。
+
+独立検査は成果物の相対変位または Wasm の関数インデックスを解決し、対象入口と実引数、出力の初期化、呼出し順、x86-64 のスタック復元を照合する。すべての長さについて呼出し先自身の証拠も照合する。関数本体の `0..=64` の各長さで、異なるバイトの値を独立した変数とする mod 256 の等式を確認する。範囲外の読書きは領域検査で拒否する。
+
+P0 と同じ引数で専用テストを実行できる。
+
+```sh
+python3 new-amber/tests/p1_parts.py \
+  --tool new-amber/target/release/amber-machine \
+  --prover new-amber/target/release/amber-prover \
+  --node "$(command -v node)" --out new-amber/target/p1-parts
+```
+
+P1 の配布ゲートには、状態付きストリームの `requirements`、`init`、`step`、`reset` とその証明・実行記録が必要。P2 の SSE2、FFI、可視性とパッケージ解決、試験宣言の発見、完全な計測は今後の実装範囲。

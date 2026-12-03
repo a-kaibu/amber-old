@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub enum Rule {
     AffineZero { difference: [u64; 3] },
     SameByte { atom: Byte },
+    VerifiedCallee { role: Role },
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -27,8 +28,15 @@ pub enum Input {
     },
     Copy {
         len: usize,
-        source: [u8; CAP],
-        prior_output: [u8; CAP],
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
+    Up {
+        len: usize,
+        filtered: Vec<u8>,
+        previous: Vec<u8>,
+        prior_output: Vec<u8>,
+        commit: bool,
     },
     ProcessEntry,
 }
@@ -65,32 +73,49 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
             }
             Claim::Byte { actual, expected } => {
                 if actual != expected {
-                    for (source, prior_output) in [([0; CAP], [0; CAP]), ([1; CAP], [2; CAP])]
-                        .into_iter()
-                        .chain((0..CAP).flat_map(|i| {
-                            let mut mark = [0; CAP];
-                            mark[i] = 1;
-                            [(mark, [0; CAP]), ([0; CAP], mark)]
-                        }))
-                    {
-                        if actual.eval(&source, &prior_output)
-                            != expected.eval(&source, &prior_output)
-                        {
-                            let input = Input::Copy {
-                                len: obligation.length.ok_or("copy length missing")?,
-                                source,
-                                prior_output,
+                    let mut inputs: [Vec<u8>; 3] = std::array::from_fn(|_| vec![0; CAP]);
+                    // For affine bytes, zero and the basis vectors distinguish any two terms.
+                    for point in 0..=3 * CAP {
+                        if point > 0 {
+                            let i = point - 1;
+                            inputs[i / CAP][i % CAP] = 1;
+                        }
+                        let [source, previous, prior_output] = &inputs;
+                        let different = actual.eval(source, previous, prior_output)
+                            != expected.eval(source, previous, prior_output);
+                        if different {
+                            let len = obligation.length.ok_or("buffer length missing")?;
+                            let [source, previous, prior_output] = inputs;
+                            let input = match obligation.entry {
+                                Role::Copy => Input::Copy {
+                                    len,
+                                    source,
+                                    prior_output,
+                                },
+                                Role::UpSpan | Role::UpCommit => Input::Up {
+                                    len,
+                                    filtered: source,
+                                    previous,
+                                    prior_output,
+                                    commit: obligation.entry == Role::UpCommit,
+                                },
+                                _ => return Err("unexpected byte contract".into()),
                             };
                             return Ok(Decision::Counterexample {
                                 obligation: obligation.id.clone(),
                                 input,
                             });
                         }
+                        if point > 0 {
+                            let i = point - 1;
+                            inputs[i / CAP][i % CAP] = 0;
+                        }
                     }
                     return Err("could not construct byte counterexample".into());
                 }
                 Rule::SameByte { atom: actual }
             }
+            Claim::Callee { role } => Rule::VerifiedCallee { role },
         };
         steps.push(Step {
             obligation: obligation.id.clone(),
@@ -123,6 +148,7 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
             (Claim::Byte { actual, expected }, Rule::SameByte { atom }) => {
                 actual == *atom && expected == *atom
             }
+            (Claim::Callee { role }, Rule::VerifiedCallee { role: checked }) => role == *checked,
             _ => false,
         };
         require(
@@ -154,14 +180,22 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
                 source,
                 prior_output,
             },
-        ) if Some(*len) == condition.length => (
-            u64::from(actual.eval(source, prior_output).ok_or("bad source atom")?),
-            u64::from(
-                expected
-                    .eval(source, prior_output)
-                    .ok_or("bad expected atom")?,
-            ),
-        ),
+        ) if Some(*len) == condition.length => {
+            byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            role @ (Role::UpSpan | Role::UpCommit),
+            Claim::Byte { actual, expected },
+            Input::Up {
+                len,
+                filtered,
+                previous,
+                prior_output,
+                commit,
+            },
+        ) if Some(*len) == condition.length && *commit == (role == Role::UpCommit) => {
+            byte_values(actual, expected, filtered, previous, prior_output)?
+        }
         _ => return Err("counterexample input has the wrong shape".into()),
     };
     require(
@@ -176,4 +210,19 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
         length: condition.length,
         message: format!("observed {}, required {}", values.0, values.1),
     })
+}
+
+fn byte_values(
+    actual: Byte,
+    expected: Byte,
+    source: &[u8],
+    previous: &[u8],
+    output: &[u8],
+) -> Answer<(u64, u64)> {
+    let evaluate = |term: Byte| {
+        term.eval(source, previous, output)
+            .map(u64::from)
+            .ok_or_else(|| "counterexample input has a missing byte".to_string())
+    };
+    Ok((evaluate(actual)?, evaluate(expected)?))
 }

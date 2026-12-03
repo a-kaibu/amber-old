@@ -30,28 +30,64 @@ def guarded(n, content, end):
     if end:
         base, width = mapping + 2 * page - n, n
     else:
-        base, width = mapping + page + 1, 8
+        base, width = mapping + page + 1, len(content)
     C.memmove(base, bytes(content[:width]), width)
     return mapping, base, width
+
+
+up = {
+    role: C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout[role][0])
+    for role in ("up_span", "up_commit") if role in layout
+}
+
+
+def restored(base, width, content):
+    return list(C.string_at(base, width)) + content[width:]
+
+
+def run_buffer(case):
+    n = case["len"]
+    is_up = case["input"] == "up"
+    source = case["filtered"] if is_up else case["source"]
+    output = case["prior_output"]
+    regions = []
+
+    def reserve(key, content, writable):
+        mapping, base, width = guarded(n, content, case[key] + len(content) >= 65536)
+        regions.append(mapping)
+        if not writable:
+            assert libc.mprotect(mapping + page, page, mmap.PROT_READ) == 0
+        return base, width
+
+    try:
+        src, src_width = reserve("src", source, False)
+        dst, dst_width = reserve("dst", output, True)
+        if is_up:
+            previous = case["previous"]
+            prev, prev_width = reserve("prev", previous, case["commit"])
+            fn = up["up_commit" if case["commit"] else "up_span"]
+            fn(dst, src, prev, n)
+            if n == 0:
+                fn(None, None, None, n)
+            result = {"previous": restored(prev, prev_width, previous)}
+        else:
+            copy(dst, src, n)
+            if n == 0:
+                copy(None, None, n)
+            result = {}
+        assert restored(src, src_width, source) == source
+        result["output"] = restored(dst, dst_width, output)
+        return result
+    finally:
+        for mapping in regions:
+            assert libc.munmap(mapping, 3 * page) == 0
 
 
 outputs = []
 for case in json.loads(input_file.read_bytes())["cases"]:
     if case["input"] == "add":
         outputs.append({"value": str(add(int(case["a"]), int(case["b"])))})
-        continue
-    n = case["len"]
-    source_map, src, src_width = guarded(n, case["source"], case["src"] >= 65528)
-    output_map, dst, dst_width = guarded(n, case["prior_output"], case["dst"] >= 65528)
-    try:
-        assert libc.mprotect(source_map + page, page, mmap.PROT_READ) == 0
-        copy(dst, src, n)
-        assert list(C.string_at(src, src_width)) == case["source"][:src_width]
-        outputs.append({"output": list(C.string_at(dst, dst_width)) + case["prior_output"][dst_width:]})
-        if n == 0:
-            copy(None, None, n)
-    finally:
-        assert libc.munmap(source_map, 3 * page) == 0
-        assert libc.munmap(output_map, 3 * page) == 0
+    else:
+        outputs.append(run_buffer(case))
 assert libc.munmap(address, size) == 0
 print(json.dumps(outputs))

@@ -1,4 +1,4 @@
-name: Machine-first Amber P0
+name: Machine-first Amber
 
 on:
   push:
@@ -44,3 +44,18 @@ jobs:
             new-amber/target/p0-linux/n01.*
             new-amber/examples/contract-set.json
             new-amber/examples/corpus.json
+      - name: Prove and exercise the linked Up filter components
+        run: |
+          python3 new-amber/tests/p1_parts.py \
+            --tool new-amber/target/release/amber-machine \
+            --prover new-amber/target/release/amber-prover \
+            --node "$(command -v node)" --out new-amber/target/p1-parts-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-machine-p1-parts-linux
+          path: |
+            new-amber/target/p1-parts-linux/p1-parts.*
+            new-amber/target/p1-parts-linux/measurements-and-status.json
+            new-amber/target/p1-parts-linux/*.replay.json
+            new-amber/examples/p1-parts-contract-set.json
+            new-amber/examples/p1-parts-corpus.json
