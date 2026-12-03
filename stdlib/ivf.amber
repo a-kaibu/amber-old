@@ -1,0 +1,94 @@
+module ivf layer stdlib;
+
+enum Codec { Vp8, Vp9, Av1 }
+enum Error { Malformed, Unsupported, OutputLimit }
+enum Info { Video(Codec, Int, Int, Int, Int, Int) }
+enum Step { Frame(Int, String, Int), End }
+
+private fn codec_tag(codec: Codec) -> String effects {}
+  decreases 0;
+{
+  return match (codec) {
+    Vp8 => "VP80",
+    Vp9 => "VP90",
+    Av1 => "AV01",
+  };
+}
+
+private fn codec_from(tag: String) -> Option<Codec> effects {}
+  decreases 0;
+{
+  return if (tag == "VP80") { Option::<Codec>.Some(Codec.Vp8) }
+  else { if (tag == "VP90") { Option::<Codec>.Some(Codec.Vp9) }
+    else { if (tag == "AV01") { Option::<Codec>.Some(Codec.Av1) } else { Option::<Codec>.None } } };
+}
+
+private fn video(input: String, codec: Codec) -> Result<Info, Error> effects {}
+  decreases 1;
+  requires text.length(input) >= 32;
+{
+  let width = byteorder.decode_u16_le_at(input, 12);
+  let height = byteorder.decode_u16_le_at(input, 14);
+  let denominator = byteorder.decode_u32_le_at(input, 16);
+  let numerator = byteorder.decode_u32_le_at(input, 20);
+  let declared_frames = byteorder.decode_u32_le_at(input, 24);
+  return if (width == 0 || height == 0 || numerator == 0 || denominator == 0) { Result::<Info, Error>.Err(Error.Malformed) }
+  else { Result::<Info, Error>.Ok(Info.Video(codec, width, height, numerator, denominator, declared_frames)) };
+}
+
+fn open(input: String) -> Result<Info, Error> effects {}
+  decreases 2;
+{
+  return if (text.length(input) < 32 || text.slice(input, 0, 4) != "DKIF") { Result::<Info, Error>.Err(Error.Malformed) }
+  else { if (byteorder.decode_u16_le_at(input, 4) != 0 || byteorder.decode_u16_le_at(input, 6) != 32) {
+      Result::<Info, Error>.Err(Error.Unsupported)
+    } else { match (codec_from(text.slice(input, 8, 12))) {
+        None => Result::<Info, Error>.Err(Error.Unsupported),
+        Some(codec) => video(input, codec),
+  } } };
+}
+
+private fn packet(input: String, position: Int, limit: Int) -> Result<Step, Error> effects {}
+  decreases 2;
+  requires 0 <= position && position + 12 <= text.length(input);
+{
+  let size = byteorder.decode_u32_le_at(input, position);
+  let first = position + 12;
+  let end = first + size;
+  return if (size == 0 || end > text.length(input)) { Result::<Step, Error>.Err(Error.Malformed) }
+  else { if (size > limit) { Result::<Step, Error>.Err(Error.OutputLimit) }
+    else { Result::<Step, Error>.Ok(Step.Frame(byteorder.decode_u64_le_at(input, position + 4), text.slice(input, first, end), end)) } };
+}
+
+fn read(input: String, position: Int, byte_limit: Int) -> Result<Step, Error> effects {}
+  decreases 3;
+{
+  return if (position < 32 || position > text.length(input) || byte_limit < 0) { Result::<Step, Error>.Err(Error.Malformed) }
+  else { if (position == text.length(input)) { Result::<Step, Error>.Ok(Step.End) }
+    else { if (position + 12 > text.length(input)) { Result::<Step, Error>.Err(Error.Malformed) }
+      else { packet(input, position, byte_limit) } } };
+}
+
+fn write_header(info: Info) -> Result<String, Error> effects {}
+  decreases 1;
+{
+  return match (info) {
+    Video(codec, width, height, numerator, denominator, declared_frames) =>
+    if (width < 1 || width >= 65536 || height < 1 || height >= 65536 || numerator < 1 || numerator >= 4294967296
+      || denominator < 1 || denominator >= 4294967296 || declared_frames < 0 || declared_frames >= 4294967296) {
+      Result::<String, Error>.Err(Error.Malformed)
+    } else { Result::<String, Error>.Ok("DKIF\x00\x00\x20\x00" + codec_tag(codec)
+        + byteorder.encode_u16_le(width) + byteorder.encode_u16_le(height)
+        + byteorder.encode_u32_le(denominator) + byteorder.encode_u32_le(numerator)
+        + byteorder.encode_u32_le(declared_frames) + "\x00\x00\x00\x00") },
+  };
+}
+
+fn write_packet(timestamp: Int, data: String) -> Result<String, Error> effects {}
+  decreases 2;
+{
+  let size = text.length(data);
+  return if (timestamp < 0 || timestamp >= 18446744073709551616 || size == 0) { Result::<String, Error>.Err(Error.Malformed) }
+  else { if (size >= 4294967296) { Result::<String, Error>.Err(Error.OutputLimit) }
+    else { Result::<String, Error>.Ok(byteorder.encode_u32_le(size) + byteorder.encode_u64_le(timestamp) + data) } };
+}

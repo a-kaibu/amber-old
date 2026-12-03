@@ -270,6 +270,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("avi_data") || names.contains("avi_headers") {
         names.insert("riff");
     }
+    if names.contains("ivf") {
+        names.insert("byteorder");
+    }
     if names.contains("avi_writer") {
         names.insert("mjpeg");
         names.insert("riff");
@@ -1391,6 +1394,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "avi_data" => Ok(include_bytes!("../../stdlib/avi_data.amber").as_slice()),
             "avi_headers" => Ok(include_bytes!("../../stdlib/avi_headers.amber").as_slice()),
             "avi_writer" => Ok(include_bytes!("../../stdlib/avi_writer.amber").as_slice()),
+            "ivf" => Ok(include_bytes!("../../stdlib/ivf.amber").as_slice()),
             "av1_bits" => Ok(include_bytes!("../../stdlib/av1_bits.amber").as_slice()),
             "av1_cdef_filter" => Ok(include_bytes!("../../stdlib/av1_cdef_filter.amber").as_slice()),
             "av1_cdef_plane" => Ok(include_bytes!("../../stdlib/av1_cdef_plane.amber").as_slice()),

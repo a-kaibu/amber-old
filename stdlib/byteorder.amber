@@ -52,6 +52,20 @@ fn write_u32_le(value: UInt32) -> Vector<Byte, 4> effects {}
     return concat(write_u16_le(value % 65536), write_u16_le(value / 65536));
 }
 
+fn encode_u16_le(value: Index<65536>) -> String effects {}
+  decreases 0;
+  ensures text.length(result) == 2;
+{
+  return bytes.from_byte(value % 256) + bytes.from_byte(value / 256);
+}
+
+fn decode_u16_le_at(value: String, first: Int) -> Index<65536> effects {}
+  decreases 0;
+  requires 0 <= first && first + 2 <= text.length(value);
+{
+  return text.byte(value, first) + 256 * text.byte(value, first + 1);
+}
+
 fn encode_u32_le(value: Index<4294967296>) -> String effects {}
   decreases 0;
   ensures text.length(result) == 4;

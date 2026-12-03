@@ -42,6 +42,69 @@ def octets(value):
     return bytes.fromhex(value["bytes"]) if isinstance(value, dict) else value.encode()
 
 
+def result_bytes(result):
+    assert result["tag"] == "Ok", result
+    value, = result["values"]
+    return octets(value)
+
+
+def ivf_tests(command):
+    data = (fixtures.with_name("vp8-fixtures") / "inter-video.ivf").read_bytes()
+    signature, version, length, tag, width, height, denominator, numerator, count, reserved = struct.unpack_from(
+        "<4sHH4sHHIIII", data)
+    assert (signature, version, length, tag, reserved) == (b"DKIF", 0, 32, b"VP80", 0)
+    fields = ["Vp8", width, height, numerator, denominator, count]
+    assert ok(request(command, "ivf_open", data), "Video") == fields
+    header = {"tag": "Video", "values": fields}
+    assert result_bytes(request(command, "ivf_header", header)) == data[:32]
+    position = 32
+    frames = 0
+    while position < len(data):
+        size, timestamp = struct.unpack_from("<IQ", data, position)
+        following = position + 12 + size
+        payload = data[position + 12:following]
+        assert request(command, "ivf_read", data, position, size - 1) == refused("OutputLimit")
+        ticks, compressed, next_offset = ok(request(command, "ivf_read", data, position, size), "Frame")
+        assert (ticks, octets(compressed), next_offset) == (timestamp, payload, following)
+        assert result_bytes(request(command, "ivf_packet", ticks, payload)) == data[position:following]
+        position = next_offset
+        frames += 1
+    assert frames >= 2 and position == len(data)
+    assert request(command, "ivf_read", data, position, 0) == {"tag": "Ok", "values": ["End"]}
+
+    for name, tag in (("Vp8", b"VP80"), ("Vp9", b"VP90"), ("Av1", b"AV01")):
+        fields = [name, 65535, 1, 1001, 30000, 0xFFFFFFFF]
+        meta = {"tag": "Video", "values": fields}
+        fixed = struct.pack("<4sHH4sHHIIII", b"DKIF", 0, 32, tag, 65535, 1, 30000, 1001, 0xFFFFFFFF, 0)
+        assert result_bytes(request(command, "ivf_header", meta)) == fixed
+        assert ok(request(command, "ivf_open", fixed), "Video") == fields
+        # A count is advisory. Tick values are the raw unsigned 64-bit values.
+        timestamp = 0xFEDCBA9876543210
+        payload = b"\0\x80last\xff"
+        packet = struct.pack("<IQ", len(payload), timestamp) + payload
+        arbitrary = fixed + packet
+        assert result_bytes(request(command, "ivf_packet", timestamp, payload)) == packet
+        ticks, compressed, end = ok(request(command, "ivf_read", arbitrary, 32, len(payload)), "Frame")
+        assert (ticks, octets(compressed), end) == (timestamp, payload, len(arbitrary))
+        for partial in (arbitrary[:33], arbitrary[:43], arbitrary[:-1]):
+            assert request(command, "ivf_read", partial, 32, len(payload)) == refused("Malformed")
+
+    for bad in (data[:31], b"RIFF" + data[4:], data[:12] + b"\0\0" + data[14:],
+                data[:20] + bytes(4) + data[24:]):
+        assert request(command, "ivf_open", bad) == refused("Malformed")
+    for bad in (data[:4] + b"\x01\0" + data[6:], data[:6] + b"\x21\0" + data[8:],
+                data[:8] + b"XVID" + data[12:]):
+        assert request(command, "ivf_open", bad) == refused("Unsupported")
+    for position, limit in ((-1, 16), (31, 16), (len(data) + 1, 16), (32, -1)):
+        assert request(command, "ivf_read", data, position, limit) == refused("Malformed")
+    assert request(command, "ivf_read", data[:32] + bytes(12), 32, 16) == refused("Malformed")
+    for ticks, payload in ((-1, b"x"), (1 << 64, b"x"), (0, b"")):
+        assert request(command, "ivf_packet", ticks, payload) == refused("Malformed")
+    for sequence in (["Vp8", 0, 8, 1, 24, 1], ["Vp8", 8, 65536, 1, 24, 1],
+                     ["Vp8", 8, 8, 1, 0, 1], ["Vp8", 8, 8, 1, 24, 1 << 32]):
+        assert request(command, "ivf_header", {"tag": "Video", "values": sequence}) == refused("Malformed")
+
+
 def compare_rgb(actual, expected):
     errors = [abs(a - b) for a, b in zip(actual, expected, strict=True)]
     assert max(errors) <= 4 and sum(errors) <= 2 * len(errors), (max(errors), sum(errors) / len(errors))
@@ -211,9 +274,25 @@ with tempfile.TemporaryDirectory(prefix="stdlib-video-", dir="build") as scratch
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avi","avi_writer","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avi","avi_writer","ivf","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "video.amber").write_text("""module video layer app;
+
+fn ivf_open(input: String) -> Result<ivf.Info, ivf.Error> effects {} {
+  return ivf.open(input);
+}
+
+fn ivf_read(input: String, position: Int, limit: Int) -> Result<ivf.Step, ivf.Error> effects {} {
+  return ivf.read(input, position, limit);
+}
+
+fn ivf_header(info: ivf.Info) -> Result<String, ivf.Error> effects {} {
+  return ivf.write_header(info);
+}
+
+fn ivf_packet(timestamp: Int, input: String) -> Result<String, ivf.Error> effects {} {
+  return ivf.write_packet(timestamp, input);
+}
 
 fn avi_track(input: String, ordinal: Int) -> Result<avi.Track, avi.Error> effects {} {
   return avi.video_track(input, ordinal);
@@ -266,5 +345,6 @@ fn encode_avi(width: Int, height: Int, channels: Int, pixels: String, rate: Int,
            "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix())
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         verify(command)
+        ivf_tests(command)
 
-print("Amber AVI and QuickTime Motion JPEG reads match independent fixtures, and AVI output preserves frames and index")
+print("Amber AVI and QuickTime Motion JPEG reads match independent fixtures, AVI output preserves frames and index, and IVF packet timestamps and payloads round-trip")
