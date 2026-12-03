@@ -2,7 +2,7 @@ use amber_machine_poc::{
     common::*,
     evidence::{self, Decision, Input, Step},
     machine::{Diagnostic, Obligation, Program, Status},
-    native, source, wasm,
+    native, source, up, wasm,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -587,6 +587,11 @@ fn model(c: &Candidate, path: &Path) -> Answer<Report> {
 fn run(args: &[String]) -> Answer<Report> {
     let path = |s: &str| PathBuf::from(s);
     match args {
+        [mode, file] if mode == "oracle-up" => {
+            let operations = parse_json(&read(Path::new(file))?)?;
+            let trace = serde_json::to_value(up::trace(operations)?).map_err(|error| error.to_string())?;
+            Ok(Report::success(Status::Unknown, "not_run", trace))
+        }
         [mode, file] if mode == "check" => {
             let contents = read(Path::new(file))?;
             let package = source::parse(std::str::from_utf8(&contents).map_err(|e| e.to_string())?)?;
@@ -650,7 +655,7 @@ fn run(args: &[String]) -> Answer<Report> {
             replay(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
         }
         [mode, directory, lock, corpus] if mode == "gate" => gate(&path(directory), &path(lock), &path(corpus)),
-        _ => Err("usage: check SOURCE | build SOURCE TARGET OUTPUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
+        _ => Err("usage: oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
     }
 }
 

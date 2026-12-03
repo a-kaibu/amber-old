@@ -28,6 +28,8 @@ jobs:
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           cargo +1.100.0 build --manifest-path new-amber/Cargo.toml --release --locked
+      - name: Test the Up stream specification
+        run: cargo +1.100.0 test --manifest-path new-amber/Cargo.toml --release --locked
       - name: Prove and execute the exact ELF and core Wasm
         run: |
           python3 new-amber/tests/p0.py \
