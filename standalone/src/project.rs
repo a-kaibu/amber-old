@@ -270,6 +270,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("avi_data") || names.contains("avi_headers") {
         names.insert("riff");
     }
+    if names.contains("vp8_containers") {
+        names.insert("ivf");
+        names.insert("vp8_video");
+        names.insert("webm");
+    }
     if names.contains("ivf") {
         names.insert("byteorder");
     }
@@ -1719,6 +1724,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "vp8_tile" => Ok(include_bytes!("../../stdlib/vp8_tile.amber").as_slice()),
             "vp8_token" => Ok(include_bytes!("../../stdlib/vp8_token.amber").as_slice()),
             "vp8_tree" => Ok(include_bytes!("../../stdlib/vp8_tree.amber").as_slice()),
+            "vp8_containers" => Ok(include_bytes!("../../stdlib/vp8_containers.amber").as_slice()),
             "vp8_video" => Ok(include_bytes!("../../stdlib/vp8_video.amber").as_slice()),
             "ebml" => Ok(include_bytes!("../../stdlib/ebml.amber").as_slice()),
             "webm" => Ok(include_bytes!("../../stdlib/webm.amber").as_slice()),

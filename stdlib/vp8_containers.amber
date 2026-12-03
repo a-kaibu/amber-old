@@ -1,0 +1,81 @@
+module vp8_containers layer stdlib;
+
+enum Track { Ivf(ivf.Info), Matroska(webm_track.Track) }
+enum Source { Ivf(Int), Matroska(webm.Cursor) }
+enum Cursor { Reading(Source, vp8_video.Decoder) }
+enum Timing { Ticks(Int), Nanoseconds(Int, Int) }
+enum Error { Ivf(ivf.Error), Matroska(webm_track.Error), Decode(vp8_blocks.Error), Unsupported, Invalid }
+enum Open { Ready(Track, Cursor), Failed(Error) }
+enum Step { Frame(Bool, vp8_pixels.Image, Timing, Cursor), End, Failed(Error) }
+
+fn open_ivf(data: String) -> Open effects {} {
+  return match (ivf.open(data)) {
+    Err(error) => Open.Failed(Error.Ivf(error)),
+    Ok(info) => match (info) {
+      Video(codec, width, height, numerator, denominator, declared_frames) => if (codec != ivf.Codec.Vp8) {
+        Open.Failed(Error.Unsupported)
+      } else { Open.Ready(Track.Ivf(info), Cursor.Reading(Source.Ivf(32), vp8_video.Decoder.Empty)) },
+    },
+  };
+}
+
+fn open_webm(data: String, ordinal: Int) -> Open effects {} {
+  return match (webm.open(data, ordinal)) {
+    Err(error) => Open.Failed(Error.Matroska(error)),
+    Ok(cursor) => match (cursor) {
+      Reading(content, track, finish, location) => match (track) {
+        Video(id, codec, width, height, scale, duration, delay, config) => if (codec != "V_VP8") {
+          Open.Failed(Error.Unsupported)
+        } else { Open.Ready(Track.Matroska(track), Cursor.Reading(Source.Matroska(cursor), vp8_video.Decoder.Empty)) },
+      },
+    },
+  };
+}
+
+private fn frame(data: String, decoder: vp8_video.Decoder, next_source: Source, timing: Timing, pixel_limit: Int) -> Step effects {}
+  requires pixel_limit >= 0;
+{
+  return match (vp8_video.decode(data, decoder, pixel_limit)) {
+    Err(error) => Step.Failed(Error.Decode(error)),
+    Ok(step) => match (step) {
+      Decoded(shown, image, next_decoder) => Step.Frame(shown, image, timing, Cursor.Reading(next_source, next_decoder)),
+    },
+  };
+}
+
+private fn read_ivf(data: String, position: Int, decoder: vp8_video.Decoder, byte_limit: Int, pixel_limit: Int) -> Step effects {}
+  requires pixel_limit >= 0;
+{
+  return match (ivf.read(data, position, byte_limit)) {
+    Err(error) => Step.Failed(Error.Ivf(error)),
+    Ok(packet) => match (packet) {
+      End => Step.End,
+      Frame(time, payload, next) => frame(payload, decoder, Source.Ivf(next), Timing.Ticks(time), pixel_limit),
+    },
+  };
+}
+
+private fn read_webm(cursor: webm.Cursor, decoder: vp8_video.Decoder, byte_limit: Int, pixel_limit: Int) -> Step effects {}
+  requires byte_limit >= 0 && pixel_limit >= 0;
+{
+  return match (webm.next(cursor, byte_limit)) {
+    Err(error) => Step.Failed(Error.Matroska(error)),
+    Ok(packet) => match (packet) {
+      End => Step.End,
+      Packet(sample, next) => match (sample) {
+        Coded(time, duration, keyframe, payload) => frame(payload, decoder, Source.Matroska(next),
+          Timing.Nanoseconds(time, duration), pixel_limit),
+      },
+    },
+  };
+}
+
+fn read(data: String, cursor: Cursor, byte_limit: Int, pixel_limit: Int) -> Step effects {} {
+  return if (byte_limit < 0 || pixel_limit < 0) { Step.Failed(Error.Invalid) }
+  else { match (cursor) {
+      Reading(source, decoder) => match (source) {
+        Ivf(position) => read_ivf(data, position, decoder, byte_limit, pixel_limit),
+        Matroska(container) => read_webm(container, decoder, byte_limit, pixel_limit),
+      },
+  } };
+}

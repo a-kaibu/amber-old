@@ -604,6 +604,8 @@ VarDCT は既定の XYB 変換を使う 1〜16 ビットの整数画像を、D65
 
 `ivf.write_header(info)` に続けて `ivf.write_packet(timestamp, payload)` の結果を連結すると、既に符号化されたフレームを IVF に格納できます。タイムスタンプは符号なし 64 ビットで、フレーム数が不明なときはヘッダーに `4294967295` を指定できます。 [FFmpeg の IVF マルチプレクサー](https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/ivfenc.c)
 
+`stdlib` に `vp8_containers` を指定すると、`open_ivf(data)` または `open_webm(data, ordinal)` で VP8 の映像を開けます。`Open.Ready(track, cursor)` が返すカーソルを `read(data, cursor, byte_limit, pixel_limit)` に渡すと、復号済みの Y・U・V、表示フラグ、時刻と次のカーソルが `Step.Frame(show, image, timing, next_cursor)` に入ります。IVF の `Ticks(timestamp)` はヘッダーの時刻単位を使用し、WebM の `Nanoseconds(timestamp, duration)` はナノ秒です。表示フラグが無効なフレームも参照状態を更新します。IVF は毎回元データを渡し、WebM はカーソルがデータを保持するため空文字列を渡せます。
+
 `stdlib` に `avi` を指定すると、`avi.video_track(data, ordinal)` は `Track.Video(stream, codec, width, height, timescale, frame_duration, start_time, sample_count)` を返します。`ordinal` は映像トラック内の 0 始まりの番号で、`stream` は音声などを含むファイル内のストリーム番号です。`avi.video_sample(data, ordinal, number, byte_limit)` は `Sample.Coded(time, duration, bytes)` を返します。`avi.video_frame(data, ordinal, number, byte_limit, pixel_limit)` は `MJPG` を復号し、`Frame.Pixels(time, duration, width, height, channels, pixels)` を返します。ドロップされたフレームは生サンプルでは空のバイト列、画素の取得では `Dropped` になります。時刻は `timescale` 単位です。
 
 AVI は `movi`、その中の `rec ` リスト、後続の OpenDML `AVIX` をファイル順に読みます。サンプルをチャンクごとに格納した映像ストリームを扱います。インデックスで指定された並び順が必須のファイルは `Unsupported` を返します。音声とインターレース Motion JPEG は今後の対応です。 [AVI RIFF 仕様](https://learn.microsoft.com/en-us/windows/win32/directshow/avi-riff-file-reference) [OpenDML 拡張](https://www.jmcgowan.com/odmlff2.pdf)
