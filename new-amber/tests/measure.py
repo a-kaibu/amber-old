@@ -201,6 +201,14 @@ def ffi(evidence):
             assert output == expected
             samples.append(sample)
         results[runner] = samples
+    native_samples = []
+    expected_trace = json.loads(sidecar(shared, ".native.trace.json").read_bytes())
+    for _ in range(2):
+        output, sample = observe([sys.executable, ROOT / "tests/linux-runner.py", shared,
+                                  sidecar(shared, ".layout.json"), evidence / "ffi-native-operations.json"])
+        assert json.loads(output) == expected_trace
+        native_samples.append(sample)
+    results["native-shared-guard-pages"] = native_samples
     return results
 
 

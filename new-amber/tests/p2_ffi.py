@@ -9,7 +9,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from p0 import ROOT, cli, sidecar
+from p0 import ROOT, cli, execute, sidecar
 from p1_stream import CORPUS, compare, digest, frozen, operations, partition_pairs
 
 
@@ -136,6 +136,26 @@ def main():
     assert bound["guarantees"]["scope"] == "component"
     assert not bound["guarantees"]["external"]
     validate_linked_mutations(tool, prover, static_client, host_layout, work, lock)
+
+    guarded_input = work / "ffi-native-operations.json"
+    frozen(guarded_input, {"operations": rows})
+    guarded = execute([sys.executable, ROOT / "tests/linux-runner.py", shared,
+                       sidecar(shared, ".layout.json"), guarded_input])
+    compare(trace, json.loads(guarded), rows)
+    guarded_file = sidecar(shared, ".native.trace.json")
+    frozen(guarded_file, json.loads(guarded))
+    frozen(sidecar(shared, ".native.json"), {
+        "schema": "amber-native-component-receipt-v1",
+        "artifact": digest(shared),
+        "proof": digest(sidecar(shared, ".proof.json")),
+        "trace": digest(guarded_file),
+        "operations": digest(input_path),
+        "runner": "linux-x86-64",
+        "environment": platform.platform(),
+        "cases": len(rows),
+        "test": "passed",
+    })
+    print(f"linux-x86-64 shared component with guard pages: {len(rows)} operations agree")
 
     for command, artifact, runner in [
         ([cpp_client, shared], shared, "cpp"),

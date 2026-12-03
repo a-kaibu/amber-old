@@ -904,6 +904,100 @@ struct FfiReceipt {
     runner_ms: f64,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeComponentReceipt {
+    schema: String,
+    artifact: String,
+    proof: String,
+    trace: String,
+    operations: String,
+    runner: String,
+    environment: String,
+    cases: usize,
+    test: String,
+}
+
+fn check_native_component(
+    file: &Path,
+    c: &Candidate,
+    proof: &str,
+    cases: usize,
+    operations: &str,
+    public_trace: &str,
+) -> Answer<()> {
+    let result: NativeComponentReceipt = parse_json(&read(&suffix(file, ".native.json"))?)?;
+    let bytes = read(&suffix(file, ".native.trace.json"))?;
+    let trace: Value = parse_json(&bytes)?;
+    let rows = trace
+        .get("observations")
+        .and_then(Value::as_array)
+        .ok_or("missing component traces")?;
+    require(
+        result.schema == "amber-native-component-receipt-v1"
+            && result.artifact == c.binding.artifact
+            && result.proof == proof
+            && result.trace == digest(&bytes)
+            && result.operations == operations
+            && result.runner == "linux-x86-64"
+            && !result.environment.is_empty()
+            && result.test == "passed"
+            && result.cases == cases
+            && rows.len() == cases,
+        "missing or mismatched native shared component receipt",
+    )?;
+    let layout = ((up::WORKSPACE_ALIGNMENT as u32) << 16) | up::WORKSPACE_SIZE as u32;
+    require(
+        trace["workspace_size"] == up::WORKSPACE_SIZE
+            && trace["workspace_alignment"] == up::WORKSPACE_ALIGNMENT,
+        "native shared component reported a different workspace ABI",
+    )?;
+    let mut wire = layout.to_le_bytes().to_vec();
+    for row in rows {
+        let statuses = ["ok", "need_input", "need_output", "done", "error"];
+        let errors = [
+            "invalid_state",
+            "invalid_argument",
+            "truncated_row",
+            "limit_reached",
+        ];
+        let status = statuses
+            .iter()
+            .position(|&value| row["status"] == value)
+            .ok_or("invalid component status")?;
+        let error = if row["error"].is_null() {
+            0
+        } else {
+            errors
+                .iter()
+                .position(|&value| row["error"] == value)
+                .ok_or("invalid component error")?
+                + 1
+        };
+        let consumed = row["consumed"]
+            .as_u64()
+            .filter(|n| *n <= CAP as u64)
+            .ok_or("invalid component consumed")?;
+        let written = row["written"]
+            .as_u64()
+            .filter(|n| *n <= CAP as u64)
+            .ok_or("invalid component written")?;
+        wire.extend(
+            (status as u32 | (error as u32) << 4 | (consumed as u32) << 8 | (written as u32) << 16)
+                .to_le_bytes(),
+        );
+        if let Some(output) = row.get("output") {
+            let output: Vec<u8> =
+                serde_json::from_value(output.clone()).map_err(|e| e.to_string())?;
+            wire.extend(output);
+        }
+    }
+    require(
+        digest(&wire) == public_trace,
+        "native shared component disagrees with the approved public FFI trace",
+    )
+}
+
 fn gate_ffi(
     directory: &Path,
     lock: &Path,
@@ -930,6 +1024,9 @@ fn gate_ffi(
         )?;
         let count = audit(&c, &proof)?;
         let proof_digest = digest(&read(&proof)?);
+        if format == Format::Shared {
+            check_native_component(&file, &c, &proof_digest, cases, operations, trace)?;
+        }
         for runner in runners {
             let result: FfiReceipt =
                 parse_json(&read(&suffix(&file, &format!(".{runner}.json")))?)?;
