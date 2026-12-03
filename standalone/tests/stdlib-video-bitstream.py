@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -84,12 +85,63 @@ def exercise(host):
     assert call(host, "headers", b"\x02", "hvc1", 100) == error("Unsupported")
 
 
+def vp9_exercise(host):
+    # FFmpeg/libvpx-vp9, 64x48 at 15 fps. The IVF fixture retains the first two packets.
+    ivf = (fixtures / "vp9-small.ivf").read_bytes()
+    first_length, _ = struct.unpack_from("<IQ", ivf, 32)
+    second_header = 44 + first_length
+    second_length, _ = struct.unpack_from("<IQ", ivf, second_header)
+    first = ivf[44:second_header]
+    second = ivf[second_header + 12:]
+    assert len(second) == second_length
+    assert ok(call(host, "vp9_prefix", second))["values"] == [0, False, True, False, False, 8]
+    assert ok(call(host, "vp9_prefix", b"\x8b")) == {"tag": "Existing", "values": [0, 3]}
+    # Profile 1, 2 and 3 prefixes from libvpx lossless 42x30 keyframes.
+    for profile, width, height, depth, source in [
+        (0, 64, 48, 8, first),
+        (1, 42, 30, 8, bytes.fromhex("a2498342000052003ac00704")),
+        (2, 42, 30, 10, bytes.fromhex("9249834200014800eb001c12")),
+        (3, 42, 30, 12, bytes.fromhex("b124c1a1400014800eb001c1")),
+    ]:
+        prefix = ok(call(host, "vp9_prefix", source))
+        assert prefix["tag"] == "Coded" and prefix["values"][:5] == [profile, True, True, False, False]
+        picture = ok(call(host, "vp9_key", source))
+        assert picture["tag"] == "Picture"
+        assert picture["values"][:4] == [width, height, width, height]
+        assert picture["values"][4] == {"tag": "Format", "values": [depth, 0, False, profile % 2 == 0, profile % 2 == 0]}
+        required = (picture["values"][5] + 7) // 8
+        assert call(host, "vp9_key", source[:required - 1]) == error("Malformed")
+    assert call(host, "vp9_key", b"\x8b") == error("Unsupported")
+
+    for width, frames in [(1, [bytes([0x88 + slot]) for slot in range(8)]), (2, [first, second]),
+                          (3, [first, second]), (4, [first, second])]:
+        marker = bytes([0xc0 + 8 * (width - 1) + len(frames) - 1])
+        sizes = b"".join(len(frame).to_bytes(width, "little") for frame in frames)
+        content = b"".join(frames)
+        packet = content + marker + sizes + marker
+        start = 0
+        for index, frame in enumerate(frames):
+            end = start + len(frame)
+            parsed = ok(call(host, "vp9_frame", packet, index, len(frame)))
+            assert parsed["tag"] == "Coded" and parsed["values"][:2] == [start, end]
+            assert binary(parsed["values"][2]) == frame
+            assert call(host, "vp9_frame", packet, index, len(frame) - 1) == error("OutputLimit")
+            start = end
+        assert call(host, "vp9_frame", packet, len(frames), len(content)) == error("OutOfRange")
+        bad = content + marker + bytes(width) + sizes[width:] + marker
+        assert call(host, "vp9_frame", bad, 0, len(content)) == error("Malformed")
+
+    # A candidate marker without a matching leading index marker is single-frame data.
+    unmatched = b"\x88\x00\xc0"
+    assert binary(ok(call(host, "vp9_frame", unmatched, 0, len(unmatched)))["values"][2]) == unmatched
+
+
 with tempfile.TemporaryDirectory(prefix="video-nal-", dir="build") as scratch:
     work = Path(scratch).resolve().relative_to(Path.cwd())
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["mp4","video_nal"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}',
+        '{"stdlib":["mp4","video_nal","vp9_packet","vp9_header"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}',
         encoding="utf-8",
     )
     (project / "media.amber").write_text("""module media layer app;
@@ -117,6 +169,21 @@ fn packet(data: String, tag: String, width: Int, limit: Int) -> Result<String, v
     None => Result::<String, video_nal.Error>.Err(video_nal.Error.Unsupported),
   };
 }
+
+fn vp9_prefix(data: String) -> Result<vp9_header.Header, vp9_header.Error> effects {} {
+  return vp9_header.prefix(data);
+}
+
+fn vp9_key(data: String) -> Result<vp9_header.Key, vp9_header.Error> effects {} {
+  return vp9_header.key(data);
+}
+
+fn vp9_frame(data: String, index: Int, limit: Int) -> Result<vp9_packet.Frame, vp9_packet.Error> effects {} {
+  return match (vp9_packet.open(data)) {
+    Ok(packet) => vp9_packet.frame(data, packet, index, limit),
+    Err(error) => Result::<vp9_packet.Frame, vp9_packet.Error>.Err(error),
+  };
+}
 """, encoding="utf-8")
     native = work / ("media.exe" if windows else "media")
     guest = work / "media.wasm"
@@ -124,7 +191,8 @@ fn packet(data: String, tag: String, width: Int, limit: Int) -> Result<String, v
     invoke([amber], "build", "--aot", "--target", target, project, "--cache", cache, "-o", native)
     invoke([wasmtime, "run", "--dir", ".", component], "build", "--aot", "--target", "wasm32-wasip3",
            project.as_posix(), "--cache", cache.as_posix(), "-o", guest.as_posix())
-    exercise([str(native)])
-    exercise([wasmtime, "run", guest.as_posix()])
+    for host in ([str(native)], [wasmtime, "run", guest.as_posix()]):
+        exercise(host)
+        vp9_exercise(host)
 
-print("AVC and HEVC Annex B output agrees with FFmpeg on native and WASI Preview 3")
+print("AVC and HEVC Annex B output and VP9 packet parsing agree with external fixtures on native and WASI Preview 3")

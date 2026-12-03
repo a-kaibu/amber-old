@@ -1,0 +1,65 @@
+module vp9_packet layer stdlib;
+
+enum Error { Malformed, OutOfRange, OutputLimit }
+enum Packet { Index(Int, Int, String) }
+enum Frame { Coded(Int, Int, String) }
+
+private fn size_at(data: String, offset: Int, width: Int) -> Index<4294967296> effects {}
+  decreases 1;
+  requires 1 <= width && width <= 4 && 0 <= offset && offset + width <= text.length(data);
+{
+  return if (width == 1) { text.byte(data, offset) }
+  else { if (width == 2) { byteorder.decode_u16_le_at(data, offset) }
+    else { if (width == 3) { byteorder.decode_u16_le_at(data, offset) + 65536 * text.byte(data, offset + 2) }
+      else { byteorder.decode_u32_le_at(data, offset) } } };
+}
+
+private fn scan(data: String, header: Int, cursor: Int, width: Int, count: Int, offset: Int, ranges: String) -> Result<Packet, Error> effects {}
+  decreases count + 1;
+  requires 0 <= count && 0 <= header && header < 18446744073709551616 && 0 <= cursor && 0 <= offset && 1 <= width && width <= 4;
+{
+  let size = if (count > 0 && cursor + width <= text.length(data)) { size_at(data, cursor, width) } else { 0 };
+  let end = offset + size;
+  return if (count == 0) {
+    if (offset == header) { Result::<Packet, Error>.Ok(Packet.Index(header, text.length(ranges) / 8, ranges)) }
+    else { Result::<Packet, Error>.Err(Error.Malformed) }
+  } else { if (size == 0 || end > header) { Result::<Packet, Error>.Err(Error.Malformed) }
+    else { scan(data, header, cursor + width, width, count - 1, end, ranges + byteorder.encode_u64_le(end)) } };
+}
+
+fn open(data: String) -> Result<Packet, Error> effects {}
+  decreases 10;
+{
+  let length = text.length(data);
+  let marker = if (length > 0) { text.byte(data, length - 1) } else { 0 };
+  let width = marker / 8 % 4 + 1;
+  let count = marker % 8 + 1;
+  let table_bytes = if (width == 1) { count } else { if (width == 2) { 2 * count } else { if (width == 3) { 3 * count } else { 4 * count } } };
+  let start = length - 2 - table_bytes;
+  return if (length == 0 || length >= 18446744073709551616) { Result::<Packet, Error>.Err(Error.Malformed) }
+  else { if (marker / 32 != 6 || start < 0 || text.byte(data, start) != marker) {
+      Result::<Packet, Error>.Ok(Packet.Index(length, 1, byteorder.encode_u64_le(length)))
+    } else { scan(data, start, start + 1, width, count, 0, "") } };
+}
+
+private fn span(data: String, contents_end: Int, ranges: String, index: Int, limit: Int) -> Result<Frame, Error> effects {}
+  decreases 2;
+  requires 0 <= index && index * 8 + 8 <= text.length(ranges);
+{
+  let first = if (index == 0) { 0 } else { byteorder.decode_u64_le_at(ranges, (index - 1) * 8) };
+  let end = byteorder.decode_u64_le_at(ranges, index * 8);
+  return if (end <= first || end > contents_end || end > text.length(data)) { Result::<Frame, Error>.Err(Error.Malformed) }
+  else { if (end - first > limit) { Result::<Frame, Error>.Err(Error.OutputLimit) }
+    else { Result::<Frame, Error>.Ok(Frame.Coded(first, end, text.slice(data, first, end))) } };
+}
+
+fn frame(data: String, packet: Packet, index: Int, byte_limit: Int) -> Result<Frame, Error> effects {}
+  decreases 3;
+{
+  return match (packet) {
+    Index(contents_end, count, ranges) => if (byte_limit < 0 || count < 1 || count > 8 || text.length(ranges) != 8 * count
+      || contents_end > text.length(data)) { Result::<Frame, Error>.Err(Error.Malformed) }
+    else { if (index < 0 || index >= count) { Result::<Frame, Error>.Err(Error.OutOfRange) }
+      else { span(data, contents_end, ranges, index, byte_limit) } },
+  };
+}

@@ -280,8 +280,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("vp8_video");
         names.insert("webm");
     }
-    if names.contains("ivf") || names.contains("video_nal") {
+    if names.contains("ivf") || names.contains("video_nal") || names.contains("vp9_packet") {
         names.insert("byteorder");
+    }
+    if names.contains("vp9_header") {
+        names.insert("av1_bits");
     }
     if names.contains("avi_writer") {
         names.insert("mjpeg");
@@ -1733,6 +1736,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "vp8_tree" => Ok(include_bytes!("../../stdlib/vp8_tree.amber").as_slice()),
             "vp8_containers" => Ok(include_bytes!("../../stdlib/vp8_containers.amber").as_slice()),
             "vp8_video" => Ok(include_bytes!("../../stdlib/vp8_video.amber").as_slice()),
+            "vp9_header" => Ok(include_bytes!("../../stdlib/vp9_header.amber").as_slice()),
+            "vp9_packet" => Ok(include_bytes!("../../stdlib/vp9_packet.amber").as_slice()),
             "ebml" => Ok(include_bytes!("../../stdlib/ebml.amber").as_slice()),
             "webm" => Ok(include_bytes!("../../stdlib/webm.amber").as_slice()),
             "webm_track" => Ok(include_bytes!("../../stdlib/webm_track.amber").as_slice()),

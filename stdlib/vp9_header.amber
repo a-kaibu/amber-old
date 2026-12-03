@@ -1,0 +1,101 @@
+module vp9_header layer stdlib;
+
+enum Error { Malformed, Unsupported }
+enum Header { Existing(Int, Int), Coded(Int, Bool, Bool, Bool, Bool, Int) }
+enum Color { Format(Int, Int, Bool, Bool, Bool) }
+enum Key { Picture(Int, Int, Int, Int, Color, Int) }
+enum ColorRead { At(Color, Int) }
+
+private fn coded(data: String, profile: Int, position: Int) -> Result<Header, Error> effects {}
+  decreases 36;
+{
+  let frame_type = av1_bits.bit(data, position);
+  let show = av1_bits.bit(data, position + 1);
+  let resilient = av1_bits.bit(data, position + 2);
+  let has_intra_flag = frame_type == 1 && show == 0;
+  let mode = if (has_intra_flag) { av1_bits.bit(data, position + 3) } else { 0 };
+  return if (frame_type < 0 || show < 0 || resilient < 0 || mode < 0) { Result::<Header, Error>.Err(Error.Malformed) }
+  else { Result::<Header, Error>.Ok(Header.Coded(profile, frame_type == 0, show == 1, resilient == 1, mode == 1,
+        position + if (has_intra_flag) { 4 } else { 3 })) };
+}
+
+fn prefix(data: String) -> Result<Header, Error> effects {}
+  decreases 37;
+{
+  let low = av1_bits.bit(data, 2);
+  let high = av1_bits.bit(data, 3);
+  let profile = low + 2 * high;
+  let position = if (profile == 3) { 5 } else { 4 };
+  let existing = av1_bits.bit(data, position);
+  let slot = if (existing == 1) { av1_bits.value(data, position + 1, 3) } else { 0 };
+  return if (av1_bits.value(data, 0, 2) != 2 || low < 0 || high < 0 || existing < 0 || slot < 0
+    || (profile == 3 && av1_bits.bit(data, 4) != 0)) {
+    Result::<Header, Error>.Err(Error.Malformed)
+  } else { if (existing == 1) { Result::<Header, Error>.Ok(Header.Existing(profile, slot)) }
+    else { coded(data, profile, position + 1) } };
+}
+
+private fn yuv(data: String, profile: Int, depth: Int, space: Int, position: Int) -> Result<ColorRead, Error> effects {}
+  decreases 2;
+{
+  let range = av1_bits.bit(data, position);
+  let explicit_sampling = profile % 2 == 1;
+  let x = if (explicit_sampling) { av1_bits.bit(data, position + 1) } else { 1 };
+  let y = if (explicit_sampling) { av1_bits.bit(data, position + 2) } else { 1 };
+  let reserved = if (explicit_sampling) { av1_bits.bit(data, position + 3) } else { 0 };
+  return if (range < 0 || x < 0 || y < 0 || reserved != 0 || (explicit_sampling && x == 1 && y == 1)) {
+    Result::<ColorRead, Error>.Err(Error.Malformed)
+  } else { Result::<ColorRead, Error>.Ok(ColorRead.At(Color.Format(depth, space, range == 1, x == 1, y == 1),
+        position + if (explicit_sampling) { 4 } else { 1 })) };
+}
+
+private fn color(data: String, profile: Int, offset: Int) -> Result<ColorRead, Error> effects {}
+  decreases 35;
+{
+  let ten_or_twelve = if (profile >= 2) { av1_bits.bit(data, offset) } else { 0 };
+  let depth = if (profile >= 2) { 10 + 2 * ten_or_twelve } else { 8 };
+  let position = offset + if (profile >= 2) { 1 } else { 0 };
+  let space = av1_bits.value(data, position, 3);
+  return if (ten_or_twelve < 0 || space < 0) { Result::<ColorRead, Error>.Err(Error.Malformed) }
+  else { if (space == 7) {
+      if (profile % 2 == 0 || av1_bits.bit(data, position + 3) != 0) { Result::<ColorRead, Error>.Err(Error.Malformed) }
+      else { Result::<ColorRead, Error>.Ok(ColorRead.At(Color.Format(depth, 7, true, false, false), position + 4)) }
+    } else { yuv(data, profile, depth, space, position + 3) } };
+}
+
+private fn dimensions(data: String, color: Color, offset: Int) -> Result<Key, Error> effects {}
+  decreases 35;
+{
+  let width = av1_bits.value(data, offset, 16) + 1;
+  let height = av1_bits.value(data, offset + 16, 16) + 1;
+  let separate = av1_bits.bit(data, offset + 32);
+  let display_width = if (separate == 1) { av1_bits.value(data, offset + 33, 16) + 1 } else { width };
+  let display_height = if (separate == 1) { av1_bits.value(data, offset + 49, 16) + 1 } else { height };
+  return if (width <= 0 || height <= 0 || separate < 0 || display_width <= 0 || display_height <= 0) {
+    Result::<Key, Error>.Err(Error.Malformed)
+  } else { Result::<Key, Error>.Ok(Key.Picture(width, height, display_width, display_height, color,
+        offset + if (separate == 1) { 65 } else { 33 })) };
+}
+
+private fn key_at(data: String, profile: Int, offset: Int) -> Result<Key, Error> effects {}
+  decreases 36;
+{
+  return if (av1_bits.value(data, offset, 24) != 4817730) { Result::<Key, Error>.Err(Error.Malformed) }
+  else { match (color(data, profile, offset + 24)) {
+      Err(error) => Result::<Key, Error>.Err(error),
+      Ok(read) => match (read) { At(format, position) => dimensions(data, format, position) },
+  } };
+}
+
+fn key(data: String) -> Result<Key, Error> effects {}
+  decreases 38;
+{
+  return match (prefix(data)) {
+    Err(error) => Result::<Key, Error>.Err(error),
+    Ok(header) => match (header) {
+      Existing(profile, slot) => Result::<Key, Error>.Err(Error.Unsupported),
+      Coded(profile, key_frame, show, resilient, intra_only, position) => if (key_frame) { key_at(data, profile, position) }
+      else { Result::<Key, Error>.Err(Error.Unsupported) },
+    },
+  };
+}

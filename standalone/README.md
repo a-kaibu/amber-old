@@ -606,6 +606,10 @@ VarDCT は既定の XYB 変換を使う 1〜16 ビットの整数画像を、D65
 
 `ivf.write_header(info)` に続けて `ivf.write_packet(timestamp, payload)` の結果を連結すると、既に符号化されたフレームを IVF に格納できます。タイムスタンプは符号なし 64 ビットで、フレーム数が不明なときはヘッダーに `4294967295` を指定できます。 [FFmpeg の IVF マルチプレクサー](https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/ivfenc.c)
 
+`stdlib` に `vp9_packet` と `vp9_header` を指定すると、IVF・WebM・MP4 から取得した VP9 パケットのフレーム境界とヘッダーを読み取れます。`vp9_packet.open(data)` が返すインデックスを `frame(data, packet, index, byte_limit)` に渡すと、0 始まりの番号で `Coded(start, end, payload)` を取り出せます。インデックスのあるスーパーフレームは最大8フレームを格納でき、開始・終了位置は元のパケットに対するバイトオフセットです。
+
+`vp9_header.prefix(payload)` はプロファイル、キーフレーム・表示・誤り耐性・イントラ専用のフラグと次のビット位置を返します。参照済みフレームを再表示する場合は `Existing(profile, slot)` を返します。`key(payload)` は4つのプロファイルのキーフレームについて、符号化サイズ・表示サイズ・色空間・サブサンプリング・8／10／12ビットの画素深度を読みます。 [VP9 ビットストリーム仕様 §6.2・附属書 B](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf)
+
 `stdlib` に `vp8_containers` を指定すると、`open_ivf(data)`、`open_webm(data, ordinal)`、`open_mp4(data, ordinal)` で VP8 の映像を開けます。`Open.Ready(track, cursor)` が返すカーソルを `read(data, cursor, byte_limit, pixel_limit)` に渡すと、復号済みの Y・U・V、表示フラグ、時刻と次のカーソルが `Step.Frame(show, image, timing, next_cursor)` に入ります。IVF の `Ticks(timestamp)` はヘッダーの時刻単位を使用し、WebM の `Nanoseconds(timestamp, duration)` はナノ秒です。表示フラグが無効なフレームも参照状態を更新します。IVF と MP4 は毎回元データを渡し、WebM はカーソルがデータを保持するため空文字列を渡せます。
 
 MP4 は通常のサンプル表とフラグメントから `vp08` トラックを読み取ります。`MediaTicks(dts, pts, duration, timescale, sync)` の時刻と期間は、1 秒を `timescale` 単位とするメディア時刻です。`sync` はコンテナの同期サンプルフラグです。 [VP Codec ISO Media File Format Binding](https://www.webmproject.org/vp9/mp4/)
