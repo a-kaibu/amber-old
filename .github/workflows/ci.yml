@@ -99,6 +99,8 @@ jobs:
         run: python3 standalone/tests/stdlib-jpeg.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Compare AVIF, JPEG XL and MP4 container reads on native and Preview 3
         run: python3 standalone/tests/stdlib-bmff.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
+      - name: Decode AV1 from MP4 and WebM
+        run: python3 standalone/tests/stdlib-av1-containers.py standalone/target/release/amber-standalone build/wasmtime
       - name: Compare AVI and QuickTime Motion JPEG on native and Preview 3
         run: python3 standalone/tests/stdlib-video.py standalone/target/release/amber-standalone build/wasmtime standalone/target/wasm32-wasip3/release/amber-standalone.wasm
       - name: Check Zstandard frame interoperability on three backends

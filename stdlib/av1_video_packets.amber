@@ -1,0 +1,59 @@
+module av1_video_packets layer stdlib;
+
+enum Picture { Output(av1_video_pixels.Image, av1_video_pixels.Display) }
+enum Error { Invalid, MultiplePictures, Decoder(av1_video_pixels.Error) }
+enum Packet { Read(Option<Picture>, av1_video_pixels.State), Failed(Error) }
+
+private fn scan(data: String, position: Int, decoder: av1_video_pixels.State, limit: Int, shown: Option<Picture>) -> Packet effects {}
+  decreases 17 * text.length(data) - position + 64 * limit + 4572224585;
+  requires 0 <= position && position <= text.length(data) && limit >= 0;
+{
+  return match (av1_video_pixels.read(data, position, decoder, limit)) {
+    Failed(error) => Packet.Failed(Error.Decoder(error)),
+    End(next, finished) => Packet.Read(shown, next),
+    Frame(image, display, next, following) => if (following <= position || following > text.length(data)) {
+      Packet.Failed(Error.Invalid)
+    } else { match (display) {
+        Output(order, present, repeated, grain) => if (!present) { scan(data, following, next, limit, shown) }
+        else { match (shown) {
+            None => scan(data, following, next, limit, Option::<Picture>.Some(Picture.Output(image, display))),
+            Some(prior) => Packet.Failed(Error.MultiplePictures),
+        } },
+    } },
+  };
+}
+
+fn read(data: String, decoder: av1_video_pixels.State, pixel_limit: Int) -> Packet effects {}
+  decreases 17 * text.length(data) + 64 * (if (pixel_limit < 0) { 0 } else { pixel_limit }) + 4572224586;
+{
+  return if (pixel_limit < 0) { Packet.Failed(Error.Invalid) }
+  else { scan(data, 0, decoder, pixel_limit, Option::<Picture>.None) };
+}
+
+private fn config_obus(data: String, position: Int) -> Bool effects {}
+  decreases text.length(data) - position + 30;
+  requires 0 <= position && position <= text.length(data);
+{
+  return match (av1_obu.read(data, position)) {
+    Invalid => false,
+    End => true,
+    Payload(kind, temporal, spatial, first, end, sized) =>
+    if (!sized || (kind == 1 && position != 4) || end <= position || end > text.length(data)) { false }
+    else { config_obus(data, end) },
+  };
+}
+
+fn configure(record: String, pixel_limit: Int) -> Result<av1_video_pixels.State, Error> effects {}
+  decreases 17 * text.length(record) + 64 * (if (pixel_limit < 0) { 0 } else { pixel_limit }) + 4572224587;
+{
+  let delay = text.byte(record, 3);
+  return if (text.length(record) < 4 || text.byte(record, 0) != 129 || delay >= 32 ||
+    (delay < 16 && delay != 0) || pixel_limit < 0 || !config_obus(record, 4)) { Result::<av1_video_pixels.State, Error>.Err(Error.Invalid) }
+  else { match (scan(record, 4, av1_video_pixels.start(), pixel_limit, Option::<Picture>.None)) {
+      Failed(error) => Result::<av1_video_pixels.State, Error>.Err(error),
+      Read(shown, decoder) => match (shown) {
+        None => Result::<av1_video_pixels.State, Error>.Ok(decoder),
+        Some(picture) => Result::<av1_video_pixels.State, Error>.Err(Error.Invalid),
+      },
+  } };
+}

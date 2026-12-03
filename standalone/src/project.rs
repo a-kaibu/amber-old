@@ -287,6 +287,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("riff");
         names.insert("byteorder");
     }
+    if names.contains("av1_containers") {
+        names.insert("av1_video_packets");
+        names.insert("mp4");
+        names.insert("webm");
+    }
     if names.contains("webm") {
         names.insert("webm_track");
     }
@@ -432,6 +437,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("webp") || names.contains("webp_entropy") || names.contains("webp_prefix") {
         names.insert("byteorder");
+    }
+    if names.contains("av1_video_packets") {
+        names.insert("av1_obu");
+        names.insert("av1_video_pixels");
     }
     if names.contains("av1_video_pixels") {
         names.insert("av1_video_picture");
@@ -1450,6 +1459,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_video_header" => Ok(include_bytes!("../../stdlib/av1_video_header.amber").as_slice()),
             "av1_video_history" => Ok(include_bytes!("../../stdlib/av1_video_history.amber").as_slice()),
             "av1_video_picture" => Ok(include_bytes!("../../stdlib/av1_video_picture.amber").as_slice()),
+            "av1_containers" => Ok(include_bytes!("../../stdlib/av1_containers.amber").as_slice()),
+            "av1_video_packets" => Ok(include_bytes!("../../stdlib/av1_video_packets.amber").as_slice()),
             "av1_video_pixels" => {
                 Ok(include_bytes!("../../stdlib/av1_video_pixels.amber").as_slice())
             }
