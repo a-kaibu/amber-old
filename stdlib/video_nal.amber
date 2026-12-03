@@ -1,0 +1,155 @@
+module video_nal layer stdlib;
+
+enum Codec { Avc, Hevc }
+enum Error { Malformed, Unsupported, OutputLimit }
+enum Configuration { AnnexB(Int, String) }
+enum Units { Converted(Int, String) }
+
+fn codec(tag: String) -> Option<Codec> effects {}
+  decreases 0;
+{
+  return if (tag == "avc1" || tag == "avc3") { Option::<Codec>.Some(Codec.Avc) }
+  else { if (tag == "hvc1" || tag == "hev1") { Option::<Codec>.Some(Codec.Hevc) }
+    else { Option::<Codec>.None } };
+}
+
+private fn length_at(data: String, offset: Int, width: Int) -> Index<4294967296> effects {}
+  decreases 1;
+  requires 1 <= width && width <= 4 && 0 <= offset && offset + width <= text.length(data);
+{
+  return if (width == 1) { text.byte(data, offset) }
+  else { if (width == 2) { byteorder.decode_u16_be_at(data, offset) }
+    else { if (width == 3) { byteorder.decode_u16_be_at(data, offset) * 256 + text.byte(data, offset + 2) }
+      else { byteorder.decode_u32_be_at(data, offset) } } };
+}
+
+private fn unit_kind(codec: Codec, data: String, offset: Int, size: Int) -> Int effects {}
+  decreases 0;
+  requires 0 <= offset && 0 < size && offset + size <= text.length(data);
+{
+  let first = text.byte(data, offset);
+  return if (first >= 128) { -1 }
+  else { match (codec) {
+      Avc => if (first % 32 == 0) { -1 } else { first % 32 },
+      Hevc => if (size < 2 || text.byte(data, offset + 1) % 8 == 0) { -1 } else { first / 2 },
+  } };
+}
+
+private fn units(codec: Codec, data: String, cursor: Int, width: Int, count: Int, kind: Int, limit: Int, output: String)
+-> Result<Units, Error> effects {}
+  decreases text.length(data) - cursor + 2;
+  requires 0 <= cursor && cursor <= text.length(data) && 1 <= width && width <= 4;
+{
+  let size = if (cursor + width <= text.length(data)) { length_at(data, cursor, width) } else { 0 };
+  let first = cursor + width;
+  let end = first + size;
+  let actual = if (size > 0 && end <= text.length(data)) { unit_kind(codec, data, first, size) } else { -1 };
+  return if (count == 0 || (count == -1 && cursor == text.length(data))) {
+    Result::<Units, Error>.Ok(Units.Converted(cursor, output))
+  } else { if (size == 0 || end > text.length(data) || actual < 0 || (kind >= 0 && actual != kind)) {
+      Result::<Units, Error>.Err(Error.Malformed)
+    } else { if (text.length(output) + 4 + size > limit) { Result::<Units, Error>.Err(Error.OutputLimit) }
+      else { units(codec, data, end, width, if (count == -1) { -1 } else { count - 1 }, kind, limit,
+          output + "\x00\x00\x00\x01" + text.slice(data, first, end)) } } };
+}
+
+fn convert(codec: Codec, data: String, length_width: Int, byte_limit: Int) -> Result<String, Error> effects {}
+  decreases text.length(data) + 3;
+{
+  return if (text.length(data) == 0 || byte_limit < 0) { Result::<String, Error>.Err(Error.Malformed) }
+  else { if (length_width < 1 || length_width > 4 || (codec == Codec.Avc && length_width == 3)) {
+      Result::<String, Error>.Err(Error.Unsupported)
+    } else { match (units(codec, data, 0, length_width, -1, -1, byte_limit, "")) {
+        Ok(converted) => match (converted) { Converted(end, output) => Result::<String, Error>.Ok(output) },
+        Err(error) => Result::<String, Error>.Err(error),
+  } } };
+}
+
+private fn complete(data: String, width: Int, converted: Result<Units, Error>) -> Result<Configuration, Error> effects {}
+  decreases 0;
+{
+  return match (converted) {
+    Ok(value) => match (value) { Converted(end, output) => if (end == text.length(data)) {
+        Result::<Configuration, Error>.Ok(Configuration.AnnexB(width, output))
+      } else { Result::<Configuration, Error>.Err(Error.Malformed) } },
+    Err(error) => Result::<Configuration, Error>.Err(error),
+  };
+}
+
+private fn avc_extended_profile(profile: Int) -> Bool effects {}
+  decreases 0;
+{
+  return profile == 44 || profile == 83 || profile == 86 || profile == 100 || profile == 110
+  || profile == 118 || profile == 122 || profile == 128 || profile == 134 || profile == 135
+  || profile == 138 || profile == 139 || profile == 144 || profile == 244;
+}
+
+private fn avc_extensions(data: String, width: Int, limit: Int, picture: Result<Units, Error>) -> Result<Configuration, Error> effects {}
+  decreases text.length(data) + 4;
+  requires text.length(data) >= 2;
+{
+  return match (picture) {
+    Err(error) => Result::<Configuration, Error>.Err(error),
+    Ok(value) => match (value) { Converted(cursor, output) => if (cursor == text.length(data)) {
+        Result::<Configuration, Error>.Ok(Configuration.AnnexB(width, output))
+      } else { if (!avc_extended_profile(text.byte(data, 1)) || cursor < 0 || cursor + 4 > text.length(data)
+          || text.byte(data, cursor) < 252
+          || text.byte(data, cursor + 1) < 248 || text.byte(data, cursor + 2) < 248) {
+          Result::<Configuration, Error>.Err(Error.Malformed)
+        } else { complete(data, width, units(Codec.Avc, data, cursor + 4, 2, text.byte(data, cursor + 3), 13, limit, output)) } } },
+  };
+}
+
+private fn avc_pictures(data: String, width: Int, limit: Int, sequence: Result<Units, Error>) -> Result<Configuration, Error> effects {}
+  decreases text.length(data) + 5;
+  requires text.length(data) >= 2;
+{
+  return match (sequence) {
+    Err(error) => Result::<Configuration, Error>.Err(error),
+    Ok(value) => match (value) { Converted(cursor, output) => if (cursor < 0 || cursor >= text.length(data)) {
+        Result::<Configuration, Error>.Err(Error.Malformed)
+      } else { avc_extensions(data, width, limit, units(Codec.Avc, data, cursor + 1, 2, text.byte(data, cursor), 8, limit, output)) } },
+  };
+}
+
+private fn avc(data: String, limit: Int) -> Result<Configuration, Error> effects {}
+  decreases text.length(data) + 6;
+{
+  let flags = if (text.length(data) >= 7) { text.byte(data, 4) } else { 0 };
+  let width = flags % 4 + 1;
+  return if (text.length(data) < 7 || flags < 252 || text.byte(data, 5) < 224) {
+    Result::<Configuration, Error>.Err(Error.Malformed)
+  } else { if (width == 3) { Result::<Configuration, Error>.Err(Error.Unsupported) }
+    else { avc_pictures(data, width, limit, units(Codec.Avc, data, 6, 2, text.byte(data, 5) % 32, 7, limit, "")) } };
+}
+
+private fn hevc_arrays(data: String, cursor: Int, width: Int, remaining: Int, limit: Int, output: String) -> Result<Configuration, Error> effects {}
+  decreases text.length(data) + 6 + remaining;
+  requires 0 <= remaining;
+{
+  let valid = 0 <= cursor && cursor + 3 <= text.length(data);
+  let header = if (valid) { text.byte(data, cursor) } else { 64 };
+  let kind = header % 64;
+  let count = if (valid) { byteorder.decode_u16_be_at(data, cursor + 1) } else { 0 };
+  return if (remaining == 0) { complete(data, width, Result::<Units, Error>.Ok(Units.Converted(cursor, output))) }
+  else { if (cursor < 0 || cursor + 3 > text.length(data) || header % 128 >= 64) {
+      Result::<Configuration, Error>.Err(Error.Malformed)
+    } else { if (kind != 32 && kind != 33 && kind != 34 && kind != 39 && kind != 40) {
+        Result::<Configuration, Error>.Err(Error.Unsupported)
+      } else { match (units(Codec.Hevc, data, cursor + 3, 2, count, kind, limit, output)) {
+          Ok(value) => match (value) { Converted(end, next) => hevc_arrays(data, end, width, remaining - 1, limit, next) },
+          Err(error) => Result::<Configuration, Error>.Err(error),
+  } } } };
+}
+
+fn configuration(codec: Codec, data: String, byte_limit: Int) -> Result<Configuration, Error> effects {}
+  decreases text.length(data) + 263;
+{
+  return if (text.length(data) == 0 || byte_limit < 0) { Result::<Configuration, Error>.Err(Error.Malformed) }
+  else { if (text.byte(data, 0) != 1) { Result::<Configuration, Error>.Err(Error.Unsupported) }
+    else { match (codec) {
+        Avc => avc(data, byte_limit),
+        Hevc => if (text.length(data) < 23) { Result::<Configuration, Error>.Err(Error.Malformed) }
+        else { hevc_arrays(data, 23, text.byte(data, 21) % 4 + 1, text.byte(data, 22), byte_limit, "") },
+  } } };
+}

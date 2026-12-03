@@ -280,7 +280,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("vp8_video");
         names.insert("webm");
     }
-    if names.contains("ivf") {
+    if names.contains("ivf") || names.contains("video_nal") {
         names.insert("byteorder");
     }
     if names.contains("avi_writer") {
@@ -1405,6 +1405,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "avi_headers" => Ok(include_bytes!("../../stdlib/avi_headers.amber").as_slice()),
             "avi_writer" => Ok(include_bytes!("../../stdlib/avi_writer.amber").as_slice()),
             "ivf" => Ok(include_bytes!("../../stdlib/ivf.amber").as_slice()),
+            "video_nal" => Ok(include_bytes!("../../stdlib/video_nal.amber").as_slice()),
             "av1_bits" => Ok(include_bytes!("../../stdlib/av1_bits.amber").as_slice()),
             "av1_cdef_filter" => Ok(include_bytes!("../../stdlib/av1_cdef_filter.amber").as_slice()),
             "av1_cdef_plane" => Ok(include_bytes!("../../stdlib/av1_cdef_plane.amber").as_slice()),
