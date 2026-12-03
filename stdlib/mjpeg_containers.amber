@@ -1,0 +1,84 @@
+module mjpeg_containers layer stdlib;
+
+enum Track { Avi(Int, avi.Track), IsoMedia(Int, mp4.Track) }
+enum Timing { AviTicks(Int, Int, Int), MediaTicks(Int, Int, Int, Int, Bool) }
+enum Sample { Frame(jpeg.Image, Timing), Dropped(Timing) }
+enum Error { Avi(avi.Error), IsoMedia(mp4.Error), Decode(jpeg.DecodeError), Unsupported, Invalid, Dimensions }
+
+fn open_avi(data: String, ordinal: Int) -> Result<Track, Error> effects {} {
+  return match (avi.video_track(data, ordinal)) {
+    Err(error) => Result::<Track, Error>.Err(Error.Avi(error)),
+    Ok(track) => match (track) {
+      Video(_stream, codec, _width, _height, _rate, _scale, _start, _count) => if (codec == "MJPG") {
+        Result::<Track, Error>.Ok(Track.Avi(ordinal, track))
+      } else { Result::<Track, Error>.Err(Error.Unsupported) },
+    },
+  };
+}
+
+fn open_mp4(data: String, ordinal: Int) -> Result<Track, Error> effects {} {
+  return match (mp4.video_track(data, ordinal)) {
+    Err(error) => Result::<Track, Error>.Err(Error.IsoMedia(error)),
+    Ok(track) => match (track) {
+      Video(_id, codec, _width, _height, _timescale, _count, _config) => if (codec == "jpeg") {
+        Result::<Track, Error>.Ok(Track.IsoMedia(ordinal, track))
+      } else { Result::<Track, Error>.Err(Error.Unsupported) },
+    },
+  };
+}
+
+private fn decoded(outcome: Result<jpeg.Image, jpeg.DecodeError>, width: Int, height: Int, timing: Timing) -> Result<Sample, Error> effects {} {
+  return match (outcome) {
+    Err(error) => Result::<Sample, Error>.Err(Error.Decode(error)),
+    Ok(image) => match (image) {
+      Pixels(w, h, _channels, _pixels) => if (w == width && h == height) {
+        Result::<Sample, Error>.Ok(Sample.Frame(image, timing))
+      } else { Result::<Sample, Error>.Err(Error.Dimensions) },
+    },
+  };
+}
+
+// AVI DIB decoding can insert 420 default Huffman-table bytes before JPEG decoding.
+private fn read_avi(data: String, ordinal: Int, track: avi.Track, index: Int, byte_limit: Int, pixel_limit: Int) -> Result<Sample, Error> effects {}
+  decreases 15 * text.length(data) + 140006346;
+  requires byte_limit >= 0 && pixel_limit >= 0;
+{
+  return match (track) {
+    Video(_stream, _codec, width, height, rate, _scale, _start, _count) =>
+    match (avi.video_sample(data, ordinal, index, byte_limit)) {
+      Err(error) => Result::<Sample, Error>.Err(Error.Avi(error)),
+      Ok(sample) => match (sample) {
+        Coded(time, duration, payload) => if (text.length(payload) > text.length(data)) {
+          Result::<Sample, Error>.Err(Error.Avi(avi.Error.Malformed))
+        } else { if (text.length(payload) == 0) {
+            Result::<Sample, Error>.Ok(Sample.Dropped(Timing.AviTicks(time, duration, rate)))
+          } else { decoded(mjpeg.decode_frame(payload, pixel_limit), width, height, Timing.AviTicks(time, duration, rate)) } },
+      },
+    },
+  };
+}
+
+private fn read_mp4(data: String, ordinal: Int, track: mp4.Track, index: Int, byte_limit: Int, pixel_limit: Int) -> Result<Sample, Error> effects {}
+  decreases 15 * text.length(data) + 140000046;
+  requires byte_limit >= 0 && pixel_limit >= 0;
+{
+  return match (track) {
+    Video(_id, _codec, width, height, timescale, _count, _config) =>
+    match (mp4.video_sample(data, ordinal, index, byte_limit)) {
+      Err(error) => Result::<Sample, Error>.Err(Error.IsoMedia(error)),
+      Ok(sample) => match (sample) {
+        Coded(dts, pts, duration, sync, payload) => if (text.length(payload) > text.length(data)) {
+          Result::<Sample, Error>.Err(Error.IsoMedia(mp4.Error.Malformed))
+        } else { decoded(jpeg.decode(payload, pixel_limit), width, height, Timing.MediaTicks(dts, pts, duration, timescale, sync)) },
+      },
+    },
+  };
+}
+
+fn read(data: String, track: Track, index: Int, byte_limit: Int, pixel_limit: Int) -> Result<Sample, Error> effects {} {
+  return if (byte_limit < 0 || pixel_limit < 0) { Result::<Sample, Error>.Err(Error.Invalid) }
+  else { match (track) {
+      Avi(ordinal, container) => read_avi(data, ordinal, container, index, byte_limit, pixel_limit),
+      IsoMedia(ordinal, container) => read_mp4(data, ordinal, container, index, byte_limit, pixel_limit),
+  } };
+}

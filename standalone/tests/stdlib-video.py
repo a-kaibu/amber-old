@@ -38,6 +38,10 @@ def refused(error):
     return {"tag": "Err", "values": [error]}
 
 
+def variant(tag, *values):
+    return {"tag": tag, "values": list(values)}
+
+
 def octets(value):
     return bytes.fromhex(value["bytes"]) if isinstance(value, dict) else value.encode()
 
@@ -159,6 +163,10 @@ def synthetic(command, encoded, reference):
         assert octets(frame[5]) == reference
     assert ok(request(command, "avi_sample", data, 0, 1, 0), "Coded") == [3003, 1001, ""]
     assert request(command, "avi_frame", data, 0, 1, 0, 768) == refused("Dropped")
+    opened = variant("Avi", *ok(request(command, "open_avi", data, 0), "Avi"))
+    assert ok(request(command, "mjpeg_sample", data, opened, 1, 0, 0), "Dropped") == [
+        variant("AviTicks", 3003, 1001, 30000),
+    ]
     assert request(command, "avi_sample", data, 0, 3, 4096) == refused("OutOfRange")
     assert request(command, "avi_track", data[:-1], 0) == refused("Malformed")
 
@@ -172,6 +180,7 @@ def synthetic(command, encoded, reference):
 
     wrong_codec = chunk(b"RIFF", b"AVI " + headers(codec=b"XVID") + movi)
     assert request(command, "avi_frame", wrong_codec, 0, 0, len(encoded), 768) == refused("Unsupported")
+    assert request(command, "open_avi", wrong_codec, 0) == refused("Unsupported")
 
 
 def read_chunks(data, start, end):
@@ -234,10 +243,25 @@ def verify(command):
     # a lossless remux of the AVI video stream. FFprobe supplies packet ranges.
     avi = (fixtures / "mjpeg.avi").read_bytes()
     mov = (fixtures / "mjpeg.mov").read_bytes()
+    fragmented = (fixtures / "mjpeg-fragmented.mov").read_bytes()
     reference = (fixtures / "mjpeg.rgb").read_bytes()
-    assert ok(request(command, "avi_track", avi, 0), "Video") == [1, "MJPG", 32, 24, 5, 1, 0, 3]
-    assert ok(request(command, "mov_track", mov, 0), "Video") == [1, "jpeg", 32, 24, 10240, 3, ""]
+    avi_track = variant("Video", 1, "MJPG", 32, 24, 5, 1, 0, 3)
+    mov_track = variant("Video", 1, "jpeg", 32, 24, 10240, 3, "")
+    assert ok(request(command, "avi_track", avi, 0), "Video") == avi_track["values"]
+    assert ok(request(command, "mov_track", mov, 0), "Video") == mov_track["values"]
+    avi_opened = variant("Avi", 0, avi_track)
+    mov_opened = variant("IsoMedia", 0, mov_track)
+    assert request(command, "open_avi", avi, 0) == variant("Ok", avi_opened)
+    for data in (mov, fragmented):
+        assert request(command, "open_mp4", data, 0) == variant("Ok", mov_opened)
+        assert request(command, "mjpeg_sample", data, mov_opened, 0, 1487, 768) == refused(variant("IsoMedia", "OutputLimit"))
+        assert request(command, "mjpeg_sample", data, mov_opened, 0, 1488, 767) == refused(variant("Decode", "OutputLimit"))
+        assert request(command, "mjpeg_sample", data, mov_opened, 3, 4096, 768) == refused(variant("IsoMedia", "OutOfRange"))
     assert request(command, "avi_track", avi, 1) == refused("OutOfRange")
+    assert request(command, "open_avi", avi, 1) == refused(variant("Avi", "OutOfRange"))
+    assert request(command, "mjpeg_sample", avi, avi_opened, 0, -1, 768) == refused("Invalid")
+    assert request(command, "mjpeg_sample", avi, avi_opened, 0, 1487, 768) == refused(variant("Avi", "OutputLimit"))
+    assert request(command, "mjpeg_sample", avi, avi_opened, 0, 1488, 767) == refused(variant("Decode", "OutputLimit"))
     packets = ((11022, 36, 1488), (13550, 1524, 1489), (17112, 3013, 1491))
     for index, (avi_offset, mov_offset, size) in enumerate(packets):
         avi_sample = ok(request(command, "avi_sample", avi, 0, index, size), "Coded")
@@ -254,11 +278,25 @@ def verify(command):
         compare_rgb(pixels, reference[index*2304:(index+1)*2304])
         standalone_frame = ok(request(command, "decode", contents, 768), "Pixels")
         assert standalone_frame[:3] == [32, 24, 3] and octets(standalone_frame[3]) == pixels
+        image = variant("Pixels", *standalone_frame)
+        avi_timing = variant("AviTicks", index, 1, 5)
+        assert ok(request(command, "mjpeg_sample", avi, avi_opened, index, size, 768), "Frame") == [image, avi_timing]
+        mov_timing = variant("MediaTicks", ticks, ticks, 2048, 10240, True)
+        for data in (mov, fragmented):
+            assert ok(request(command, "mjpeg_sample", data, mov_opened, index, size, 768), "Frame") == [image, mov_timing]
         if index == 0:
             synthetic(command, contents, pixels)
             assert request(command, "decode", contents[:-1], 768) == refused("Malformed")
     assert request(command, "avi_frame", avi, 0, 0, 1487, 768) == refused("OutputLimit")
     assert request(command, "avi_frame", avi, 0, 0, 1488, 767) == refused("OutputLimit")
+    stsd = mov.index(b"stsd")
+    width_offset = stsd + 44
+    assert mov[width_offset:width_offset+4] == struct.pack(">HH", 32, 24)
+    wrong_size = mov[:width_offset] + struct.pack(">H", 31) + mov[width_offset+2:]
+    wrong_track = variant("IsoMedia", *ok(request(command, "open_mp4", wrong_size, 0), "IsoMedia"))
+    assert request(command, "mjpeg_sample", wrong_size, wrong_track, 0, 1488, 768) == refused("Dimensions")
+    avc = (fixtures.with_name("bmff-fixtures") / "avc-aac.mp4").read_bytes()
+    assert request(command, "open_mp4", avc, 0) == refused("Unsupported")
 
     solid = bytes((16, 100, 214)) * 64
     encoded = request(command, "encode", 8, 8, 3, solid, 90)
@@ -274,7 +312,7 @@ with tempfile.TemporaryDirectory(prefix="stdlib-video-", dir="build") as scratch
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["avi","avi_writer","ivf","mp4"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
+        '{"stdlib":["avi_writer","ivf","mjpeg_containers"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}'
     )
     (project / "video.amber").write_text("""module video layer app;
 
@@ -320,6 +358,18 @@ fn mov_sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp
   return mp4.video_sample(input, ordinal, number, limit);
 }
 
+fn open_avi(input: String, ordinal: Int) -> Result<mjpeg_containers.Track, mjpeg_containers.Error> effects {} {
+  return mjpeg_containers.open_avi(input, ordinal);
+}
+
+fn open_mp4(input: String, ordinal: Int) -> Result<mjpeg_containers.Track, mjpeg_containers.Error> effects {} {
+  return mjpeg_containers.open_mp4(input, ordinal);
+}
+
+fn mjpeg_sample(input: String, track: mjpeg_containers.Track, number: Int, byte_limit: Int, pixel_limit: Int) -> Result<mjpeg_containers.Sample, mjpeg_containers.Error> effects {} {
+  return mjpeg_containers.read(input, track, number, byte_limit, pixel_limit);
+}
+
 fn decode(input: String, limit: Int) -> Result<jpeg.Image, jpeg.DecodeError> effects {}
   requires limit >= 0;
 {
@@ -347,4 +397,4 @@ fn encode_avi(width: Int, height: Int, channels: Int, pixels: String, rate: Int,
         verify(command)
         ivf_tests(command)
 
-print("Amber AVI and QuickTime Motion JPEG reads match independent fixtures, AVI output preserves frames and index, and IVF packet timestamps and payloads round-trip")
+print("Amber AVI and QuickTime frames match independent fixtures across flat and fragmented containers, and AVI and IVF writes round-trip")

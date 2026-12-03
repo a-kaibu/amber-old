@@ -262,6 +262,10 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("gzip") {
         names.insert("strings");
     }
+    if names.contains("mjpeg_containers") {
+        names.insert("avi");
+        names.insert("mp4");
+    }
     if names.contains("avi") {
         names.insert("avi_data");
         names.insert("avi_headers");
@@ -1662,6 +1666,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "math" => Ok(include_bytes!("../../stdlib/math.amber").as_slice()),
             "metrics" => Ok(include_bytes!("../../stdlib/metrics.amber").as_slice()),
             "mjpeg" => Ok(include_bytes!("../../stdlib/mjpeg.amber").as_slice()),
+            "mjpeg_containers" => Ok(include_bytes!("../../stdlib/mjpeg_containers.amber").as_slice()),
             "mp4" => Ok(include_bytes!("../../stdlib/mp4.amber").as_slice()),
             "mp4_chunks" => Ok(include_bytes!("../../stdlib/mp4_chunks.amber").as_slice()),
             "mp4_fragment_header" => {
