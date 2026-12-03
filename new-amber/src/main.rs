@@ -1,0 +1,586 @@
+use amber_machine_poc::{
+    common::*,
+    evidence::{self, Decision, Input, Step},
+    machine::{Diagnostic, Obligation, Program, Status},
+    native, source, wasm,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v1";
+const REPLAY_SCHEMA: &str = "amber-machine-replay-v1";
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layout {
+    schema: String,
+    target: Target,
+    entries: BTreeMap<Role, (usize, usize)>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    machine: String,
+    abi: String,
+    loader: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expect {
+    schema: String,
+    package: String,
+    add: String,
+    copy: String,
+    copy_max: usize,
+    startup_status: u64,
+    targets: BTreeMap<Target, Profile>,
+}
+
+fn expect(bytes: &[u8]) -> Answer<Expect> {
+    let lock: Expect = parse_json(bytes)?;
+    require(
+        lock.schema == "amber-machine-contract-set-v1"
+            && lock.package == "amber-p0"
+            && lock.add == ADD
+            && lock.copy == COPY
+            && lock.copy_max == CAP
+            && lock.startup_status == 1
+            && lock.targets.len() == Target::ALL.len(),
+        "expected contract IDs, bounds, package or target set differ from the supported P0 policy",
+    )?;
+    for (target, model, abi, loader) in [
+        (
+            Target::Native,
+            "amd64-p0-v1",
+            "sysv-amd64-linux-entry-v1",
+            "elf64-fixed-rx-v1",
+        ),
+        (
+            Target::Wasm,
+            "wasm-core-p0-v1",
+            "wasm32-p0-signatures-v1",
+            "wasm-module-p0-v1",
+        ),
+    ] {
+        let profile = lock.targets.get(&target).ok_or("missing required target")?;
+        require(
+            profile.machine == model && profile.abi == abi && profile.loader == loader,
+            format!("unsupported or changed model, ABI or loader for {target:?}"),
+        )?;
+    }
+    Ok(lock)
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    artifact: String,
+    layout: String,
+    expected_contract_set: String,
+    model_release: String,
+    target: Target,
+    profile: Profile,
+}
+
+struct Candidate {
+    layout: Layout,
+    binding: Binding,
+    program: Program,
+}
+
+fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Candidate> {
+    let expected_bytes = read(expected)?;
+    let lock = expect(&expected_bytes)?;
+    let contents = read(artifact)?;
+    let layout_bytes = read(layout_path)?;
+    let layout: Layout = parse_json(&layout_bytes)?;
+    require(layout.schema == LAYOUT_SCHEMA, "unsupported layout schema")?;
+    let profile = lock
+        .targets
+        .get(&layout.target)
+        .ok_or("target missing from expected lock")?
+        .clone();
+    let program = match layout.target {
+        Target::Native => Program::Native(native::inspect(&contents, &layout.entries)?),
+        Target::Wasm => {
+            require(
+                layout.entries.is_empty(),
+                "Wasm entry selection comes from its actual exports",
+            )?;
+            Program::Wasm(wasm::inspect(&contents)?)
+        }
+    };
+    let model_release = digest(
+        &[
+            include_bytes!("machine.rs").as_slice(),
+            include_bytes!("native.rs").as_slice(),
+            include_bytes!("wasm.rs").as_slice(),
+            include_bytes!("evidence.rs").as_slice(),
+            include_bytes!("main.rs").as_slice(),
+        ]
+        .concat(),
+    );
+    let binding = Binding {
+        artifact: digest(&contents),
+        layout: digest(&layout_bytes),
+        expected_contract_set: digest(&expected_bytes),
+        model_release,
+        target: layout.target,
+        profile,
+    };
+    Ok(Candidate {
+        layout,
+        program,
+        binding,
+    })
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    schema: String,
+    binding: Binding,
+    generator: String,
+    obligations: Vec<Step>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replay {
+    schema: String,
+    binding: Binding,
+    diagnostic: Diagnostic,
+    input: Option<Input>,
+    fuel: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct Report {
+    proof: Status,
+    test: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<Diagnostic>,
+}
+
+impl Report {
+    fn success(proof: Status, test: &'static str, detail: Value) -> Self {
+        Self {
+            proof,
+            test,
+            detail: Some(detail),
+            diagnostic: None,
+        }
+    }
+    fn failure(diagnostic: Diagnostic) -> Self {
+        Self {
+            proof: diagnostic.status,
+            test: "not_run",
+            detail: None,
+            diagnostic: Some(diagnostic),
+        }
+    }
+}
+
+fn build(package: &source::Package, target: Target) -> Answer<(Vec<u8>, Layout)> {
+    let (bytes, entries) = match target {
+        Target::Native => native::link(package)?,
+        Target::Wasm => (wasm::link(package)?, BTreeMap::new()),
+    };
+    Ok((
+        bytes,
+        Layout {
+            schema: LAYOUT_SCHEMA.into(),
+            target,
+            entries,
+        },
+    ))
+}
+
+fn external_proof(
+    generator: &Path,
+    problems: &[Obligation],
+    limit: Duration,
+) -> Result<Decision, Diagnostic> {
+    if limit.is_zero() {
+        return Err(Diagnostic::error(
+            Status::Unknown,
+            "generator-timeout",
+            "proof generator has no time budget",
+        ));
+    }
+    let failure = |error| Diagnostic::error(Status::Error, "external-generator", error);
+    let input = serde_json::to_vec(problems).map_err(|e| failure(e.to_string()))?;
+    let mut child = Command::new(generator)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| failure(format!("cannot start generator: {e}")))?;
+    let start = Instant::now();
+    let mut writer = child.stdin.take().expect("piped stdin");
+    let reader = child.stdout.take().expect("piped stdout");
+    let (send, receive) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = writer.write_all(&input);
+    });
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let result = reader
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut output)
+            .map(|_| output);
+        let _ = send.send(result);
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => return Err(failure(format!("generator exited with {status}"))),
+            Ok(None) if start.elapsed() < limit => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Diagnostic::error(
+                    Status::Unknown,
+                    "generator-timeout",
+                    "proof generator timed out",
+                ));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failure(error.to_string()));
+            }
+        }
+    }
+    let bytes = receive
+        .recv_timeout(limit.saturating_sub(start.elapsed()))
+        .map_err(|_| {
+            Diagnostic::error(
+                Status::Unknown,
+                "generator-timeout",
+                "proof output did not close in time",
+            )
+        })?
+        .map_err(|e| failure(e.to_string()))?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(failure("proof output exceeds bound".into()));
+    }
+    parse_json(&bytes).map_err(failure)
+}
+
+fn suffix(path: &Path, extension: &str) -> PathBuf {
+    let mut text = path.as_os_str().to_os_string();
+    text.push(extension);
+    PathBuf::from(text)
+}
+
+fn record(
+    c: &Candidate,
+    output: &Path,
+    diagnostic: Diagnostic,
+    input: Option<Input>,
+    fuel: usize,
+) -> Answer<Report> {
+    let report = Replay {
+        schema: REPLAY_SCHEMA.into(),
+        binding: c.binding.clone(),
+        diagnostic: diagnostic.clone(),
+        input,
+        fuel,
+    };
+    let path = suffix(output, ".replay.json");
+    write_json(&path, &report)?;
+    let mut result = Report::failure(diagnostic);
+    result.detail = Some(json!({"replay":path}));
+    Ok(result)
+}
+
+fn verify(
+    c: &Candidate,
+    generator: &Path,
+    output: &Path,
+    fuel: usize,
+    timeout: Duration,
+) -> Answer<Report> {
+    let clock = Instant::now();
+    let problems = match c.program.derive(fuel) {
+        Ok(p) => p,
+        Err(d) => {
+            let input = if d.status == Status::Refuted {
+                match d.entry {
+                    Some(Role::Copy) => d.length.map(|len| Input::Copy {
+                        len,
+                        source: [0; CAP],
+                        prior_output: [0; CAP],
+                    }),
+                    Some(Role::Start) => Some(Input::ProcessEntry),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if d.status == Status::Refuted {
+                return record(c, output, d, input, fuel);
+            }
+            return Ok(Report::failure(d));
+        }
+    };
+    let vc_ms = clock.elapsed().as_secs_f64() * 1000.0;
+    let proving = Instant::now();
+    let generator =
+        fs::canonicalize(generator).map_err(|e| format!("invalid proof generator: {e}"))?;
+    let generator_hash = digest(&fs::read(&generator).map_err(|e| e.to_string())?);
+    let decision = match external_proof(&generator, &problems, timeout) {
+        Ok(decision) => decision,
+        Err(diagnostic) => return Ok(Report::failure(diagnostic)),
+    };
+    match decision {
+        Decision::Evidence { steps } => {
+            evidence::check(&problems, &steps)?;
+            write_json(
+                output,
+                &Evidence {
+                    schema: PROOF_SCHEMA.into(),
+                    binding: c.binding.clone(),
+                    generator: generator_hash,
+                    obligations: steps,
+                },
+            )?;
+            Ok(Report::success(
+                Status::Verified,
+                "not_run",
+                json!({"obligations":problems.len(),"binding":c.binding,"vc_ms":vc_ms,
+                    "proof_ms":proving.elapsed().as_secs_f64()*1000.0}),
+            ))
+        }
+        Decision::Counterexample { obligation, input } => {
+            let error = evidence::counterexample(&problems, &obligation, &input)?;
+            record(c, output, error, Some(input), fuel)
+        }
+    }
+}
+
+fn audit(c: &Candidate, proof: &Path) -> Answer<usize> {
+    let proof: Evidence = parse_json(&read(proof)?)?;
+    require(
+        proof.schema == PROOF_SCHEMA && proof.binding == c.binding,
+        "proof binding does not match the artifact, layout, contract set or model",
+    )?;
+    require(
+        proof.generator.len() == 64 && proof.generator.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid generator provenance",
+    )?;
+    let obligations = c.program.derive(FUEL).map_err(|d| d.message)?;
+    evidence::check(&obligations, &proof.obligations)?;
+    Ok(obligations.len())
+}
+
+fn replay(c: &Candidate, record: &Path) -> Answer<Report> {
+    let record: Replay = parse_json(&read(record)?)?;
+    require(
+        record.schema == REPLAY_SCHEMA
+            && record.binding == c.binding
+            && record.fuel <= FUEL
+            && record.diagnostic.status == Status::Refuted,
+        "invalid or stale counterexample binding",
+    )?;
+    let reproduced = match c.program.derive(record.fuel) {
+        Ok(problems) => evidence::counterexample(
+            &problems,
+            &record.diagnostic.obligation,
+            record.input.as_ref().ok_or("missing witness input")?,
+        )?,
+        Err(actual) => actual,
+    };
+    require(
+        reproduced == record.diagnostic,
+        "counterexample did not reproduce",
+    )?;
+    Ok(Report {
+        proof: Status::Refuted,
+        test: "not_run",
+        detail: Some(json!({"model_replayed":true, "input":record.input})),
+        diagnostic: None,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    schema: String,
+    artifact: String,
+    layout: String,
+    target: Target,
+    runner: String,
+    environment: String,
+    corpus: String,
+    test: String,
+    cases: usize,
+}
+
+fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
+    let corpus_digest = digest(&read(corpus)?);
+    let mut targets = BTreeMap::new();
+    for target in Target::ALL {
+        let file = directory.join(target.filename());
+        let c = candidate(&file, &suffix(&file, ".layout.json"), expected)?;
+        require(
+            c.layout.target == target,
+            "artifact target does not match release entry",
+        )?;
+        let count = audit(&c, &suffix(&file, ".proof.json"))?;
+        for (tag, runner) in [
+            ("model", "amber-model"),
+            (
+                "engine",
+                if target == Target::Native {
+                    "linux-x86-64"
+                } else {
+                    "node-webassembly"
+                },
+            ),
+        ] {
+            let receipt: Receipt = parse_json(&read(&suffix(&file, &format!(".{tag}.json")))?)?;
+            require(
+                receipt.schema == "amber-machine-test-v1"
+                    && receipt.artifact == c.binding.artifact
+                    && receipt.layout == c.binding.layout
+                    && receipt.target == target
+                    && receipt.runner == runner
+                    && receipt.corpus == corpus_digest
+                    && receipt.test == "passed"
+                    && receipt.cases >= 23
+                    && !receipt.environment.is_empty(),
+                format!("missing, mismatched or unsuccessful {runner} receipt"),
+            )?;
+        }
+        targets.insert(target, json!({"binding":c.binding,"obligations":count}));
+    }
+    Ok(Report::success(Status::Verified, "passed", json!(targets)))
+}
+
+fn model(c: &Candidate, path: &Path) -> Answer<Report> {
+    let case: Input = parse_json(&read(path)?)?;
+    let actual = match case {
+        Input::Add { a, b } => c
+            .program
+            .model_add(a, b)
+            .map(|result| json!({"value":result.to_string()})),
+        Input::Copy {
+            len,
+            source,
+            prior_output,
+        } => {
+            require(len <= CAP, "input length exceeds model contract")?;
+            c.program
+                .model_copy(len, &source, &prior_output)
+                .map(|result| json!({"output":result}))
+        }
+        Input::ProcessEntry => {
+            return Err("model entry fixture is checked through the exit-status obligation".into());
+        }
+    };
+    match actual {
+        Ok(value) => Ok(Report::success(Status::Unknown, "not_run", value)),
+        Err(failure) => Ok(Report::failure(failure)),
+    }
+}
+
+fn run(args: &[String]) -> Answer<Report> {
+    let path = |s: &str| PathBuf::from(s);
+    match args {
+        [mode, file] if mode == "check" => {
+            let contents = read(Path::new(file))?;
+            let package = source::parse(std::str::from_utf8(&contents).map_err(|e| e.to_string())?)?;
+            for target in Target::ALL {
+                let (bytes, layout) = build(&package, target)?;
+                match target {
+                    Target::Native => { native::inspect(&bytes, &layout.entries)?; }
+                    Target::Wasm => { wasm::inspect(&bytes)?; }
+                }
+            }
+            Ok(Report::success(Status::Unknown, "not_run", json!({"checked":true})))
+        }
+        [mode, file, target, output] if mode == "build" => {
+            let start = Instant::now();
+            let contents = read(Path::new(file))?;
+            let package = source::parse(std::str::from_utf8(&contents).map_err(|e| e.to_string())?)?;
+            let target = Target::parse(target)?;
+            let parse_ms = start.elapsed().as_secs_f64()*1000.0;
+            let clock = Instant::now();
+            let (bytes, layout) = build(&package, target)?;
+            let encode_link_ms = clock.elapsed().as_secs_f64()*1000.0;
+            let output = path(output);
+            fs::write(&output, &bytes).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            if target == Target::Native {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&output, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            }
+            write_json(&suffix(&output, ".layout.json"), &layout)?;
+            Ok(Report::success(Status::Unknown, "not_run",
+                json!({"size":bytes.len(),"artifact":digest(&bytes), "parse_ms":parse_ms, "encode_link_ms":encode_link_ms})))
+        }
+        [mode, file, layout, lock, generator, proof, options @ ..] if mode == "verify" => {
+            let mut fuel = FUEL;
+            let mut millis = 10_000;
+            for option in options.chunks(2) {
+                match option {
+                    [flag, value] if flag == "--fuel" => fuel = value.parse::<usize>().map_err(|_| "invalid fuel")?,
+                    [flag, value] if flag == "--timeout-ms" => millis = value.parse::<u64>().map_err(|_| "invalid timeout")?,
+                    _ => return Err("unknown verify option".into()),
+                }
+            }
+            require(fuel <= FUEL && millis <= 60_000, "verification resource limit exceeds the P0 maximum")?;
+            let c = match candidate(&path(file), &path(layout), &path(lock)) {
+                Ok(c) => c,
+                Err(error) => return Ok(Report::failure(Diagnostic::error(Status::Unsupported, "artifact-profile", error))),
+            };
+            verify(&c, &path(generator), &path(proof), fuel, Duration::from_millis(millis))
+        }
+        [mode, file, layout, lock, proof] if mode == "audit" => {
+            let start = Instant::now();
+            let c = candidate(&path(file), &path(layout), &path(lock))?;
+            let obligations = audit(&c, &path(proof))?;
+            Ok(Report::success(Status::Verified, "not_run", json!({"obligations":obligations,
+                "binding":c.binding,"audit_ms":start.elapsed().as_secs_f64()*1000.0})))
+        }
+        [mode, file, layout, lock, input] if mode == "model" => {
+            model(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
+        }
+        [mode, file, layout, lock, input] if mode == "replay" => {
+            replay(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
+        }
+        [mode, directory, lock, corpus] if mode == "gate" => gate(&path(directory), &path(lock), &path(corpus)),
+        _ => Err("usage: check SOURCE | build SOURCE TARGET OUTPUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
+    }
+}
+
+fn main() {
+    let options: Vec<String> = env::args().skip(1).collect();
+    let report = run(&options).unwrap_or_else(|error| {
+        Report::failure(Diagnostic::error(Status::Error, "command", error))
+    });
+    println!(
+        "{}",
+        serde_json::to_string(&report).expect("serializable report")
+    );
+    if report.diagnostic.is_some() {
+        std::process::exit(1);
+    }
+}

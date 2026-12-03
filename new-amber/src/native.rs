@@ -1,0 +1,322 @@
+use crate::{
+    common::*,
+    source::{self, Line, Package},
+};
+use std::collections::BTreeMap;
+
+pub const TEXT: usize = 120;
+const BASE: u64 = 0x400000;
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Reg {
+    A,
+    D,
+    S,
+    N,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum Op {
+    Mov(Reg, Reg),
+    Imm(Reg, u32),
+    Add,
+    Sub,
+    Test,
+    Inc(Reg),
+    Dec,
+    Load,
+    Store,
+    Jump(bool, usize),
+    Call(usize),
+    Ret,
+    Syscall,
+    Nop,
+}
+
+pub type Code = BTreeMap<usize, (Op, usize)>;
+
+fn target(next: usize, displacement: i64) -> Answer<usize> {
+    usize::try_from(next as i64 + displacement).map_err(|_| "negative branch target".into())
+}
+
+pub fn decode(bytes: &[u8], start: usize, end: usize) -> Answer<Code> {
+    let mut code = Code::new();
+    let mut at = start;
+    while at < end {
+        let b = &bytes[at..end];
+        let (op, size) = match b {
+            [0x48, 0x89, 0xf8, ..] => (Op::Mov(Reg::A, Reg::D), 3),
+            [0x48, 0x89, 0xc7, ..] => (Op::Mov(Reg::D, Reg::A), 3),
+            [0x48, 0x01, 0xf0, ..] => (Op::Add, 3),
+            [0x48, 0x29, 0xf0, ..] => (Op::Sub, 3),
+            [0x48, 0x85, 0xd2, ..] => (Op::Test, 3),
+            [0x48, 0xff, 0xc6, ..] => (Op::Inc(Reg::S), 3),
+            [0x48, 0xff, 0xc7, ..] => (Op::Inc(Reg::D), 3),
+            [0x48, 0xff, 0xca, ..] => (Op::Dec, 3),
+            [0x0f, 0xb6, 0x06, ..] => (Op::Load, 3),
+            [0x88, 0x07, ..] => (Op::Store, 2),
+            [0x74 | 0x75, disp, ..] => (
+                Op::Jump(b[0] == 0x74, target(at + 2, *disp as i8 as i64)?),
+                2,
+            ),
+            [0xe8, a, b, c, d, ..] => (
+                Op::Call(target(at + 5, i32::from_le_bytes([*a, *b, *c, *d]) as i64)?),
+                5,
+            ),
+            [0xb8 | 0xbe | 0xbf, a, c, d, e, ..] => {
+                let reg = match b[0] {
+                    0xb8 => Reg::A,
+                    0xbe => Reg::S,
+                    _ => Reg::D,
+                };
+                (Op::Imm(reg, u32::from_le_bytes([*a, *c, *d, *e])), 5)
+            }
+            [0xc3, ..] => (Op::Ret, 1),
+            [0x0f, 0x05, ..] => (Op::Syscall, 2),
+            [0x90, ..] => (Op::Nop, 1),
+            _ => {
+                return Err(format!(
+                    "unsupported x86-64 encoding at file byte {at}: {}",
+                    hex(&b[..b.len().min(6)])
+                ));
+            }
+        };
+        code.insert(at, (op, at + size));
+        at += size;
+    }
+    for (at, (op, _)) in &code {
+        if let Op::Jump(_, to) = op {
+            require(
+                code.contains_key(to),
+                format!("branch at file byte {at} leaves the entry or targets an operand"),
+            )?;
+        }
+    }
+    Ok(code)
+}
+
+enum Encoded<'a> {
+    Bytes(Vec<u8>),
+    Jump(u8, &'a str),
+    Call(Role),
+}
+
+impl Encoded<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(b) => b.len(),
+            Self::Jump(..) => 2,
+            Self::Call(_) => 5,
+        }
+    }
+}
+
+fn instruction(text: &str) -> Answer<Encoded<'_>> {
+    let bytes: &[u8] = match text {
+        "mov rax, rdi" => &[0x48, 0x89, 0xf8],
+        "mov rdi, rax" => &[0x48, 0x89, 0xc7],
+        "add rax, rsi" => &[0x48, 0x01, 0xf0],
+        "sub rax, rsi" => &[0x48, 0x29, 0xf0],
+        "test rdx, rdx" => &[0x48, 0x85, 0xd2],
+        "inc rsi" => &[0x48, 0xff, 0xc6],
+        "inc rdi" => &[0x48, 0xff, 0xc7],
+        "dec rdx" => &[0x48, 0xff, 0xca],
+        "movzx eax, byte [rsi]" => &[0x0f, 0xb6, 0x06],
+        "mov byte [rdi], al" => &[0x88, 0x07],
+        "ret" => &[0xc3],
+        "syscall" => &[0x0f, 0x05],
+        "nop" => &[0x90],
+        _ => {
+            if let Some(label) = text.strip_prefix("jz ") {
+                return Ok(Encoded::Jump(0x74, label));
+            }
+            if let Some(label) = text.strip_prefix("jnz ") {
+                return Ok(Encoded::Jump(0x75, label));
+            }
+            if let Some(role) = text.strip_prefix("call ") {
+                return Ok(Encoded::Call(Role::parse(role)?));
+            }
+            for (register, opcode) in [("edi", 0xbf), ("esi", 0xbe), ("eax", 0xb8)] {
+                if let Some(value) = text.strip_prefix(&format!("mov {register}, ")) {
+                    let value = value
+                        .parse::<u32>()
+                        .map_err(|_| "invalid imm32".to_owned())?;
+                    let mut result = vec![opcode];
+                    result.extend(value.to_le_bytes());
+                    return Ok(Encoded::Bytes(result));
+                }
+            }
+            return Err(format!("unsupported x86-64 instruction {text}"));
+        }
+    };
+    Ok(Encoded::Bytes(bytes.to_vec()))
+}
+
+struct Body<'a> {
+    instructions: Vec<(&'a Line, Encoded<'a>)>,
+    labels: BTreeMap<&'a str, usize>,
+    size: usize,
+}
+
+impl<'a> Body<'a> {
+    fn parse(lines: &'a [Line]) -> Answer<Self> {
+        let mut body = Self {
+            instructions: Vec::new(),
+            labels: BTreeMap::new(),
+            size: 0,
+        };
+        for line in lines {
+            if let Some(label) = line.text.strip_suffix(':') {
+                require(
+                    !label.is_empty()
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        && line.exact.is_none()
+                        && body.labels.insert(label, body.size).is_none(),
+                    "invalid or duplicate label",
+                )?;
+            } else {
+                let op =
+                    instruction(&line.text).map_err(|e| format!("line {}: {e}", line.number))?;
+                body.size += op.len();
+                require(body.size <= 4096, "native entry exceeds 4096 bytes")?;
+                body.instructions.push((line, op));
+            }
+        }
+        require(body.size > 0, "empty native entry")?;
+        Ok(body)
+    }
+
+    fn link(&self, at: usize, symbols: &BTreeMap<Role, (usize, usize)>) -> Answer<Vec<u8>> {
+        let mut result = Vec::with_capacity(self.size);
+        for (line, encoded) in &self.instructions {
+            let pos = result.len();
+            let bytes = match encoded {
+                Encoded::Bytes(b) => b.clone(),
+                Encoded::Jump(op, label) => {
+                    let dest = self
+                        .labels
+                        .get(label)
+                        .ok_or_else(|| format!("unresolved label {label}"))?;
+                    let disp = i8::try_from(*dest as i64 - (pos + 2) as i64)
+                        .map_err(|_| "short branch outside rel8 range")?;
+                    vec![*op, disp as u8]
+                }
+                Encoded::Call(role) => {
+                    let (dest, _) = symbols.get(role).ok_or("unresolved call")?;
+                    let disp = i32::try_from(*dest as i64 - (at + pos + 5) as i64)
+                        .map_err(|_| "call outside rel32 range")?;
+                    [vec![0xe8], disp.to_le_bytes().to_vec()].concat()
+                }
+            };
+            source::exact(line, &bytes)?;
+            result.extend(bytes);
+        }
+        Ok(result)
+    }
+}
+
+pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>)> {
+    let mut bodies = BTreeMap::new();
+    let mut symbols = BTreeMap::new();
+    let mut end = TEXT;
+    for role in [Role::Start, Role::Add, Role::Copy] {
+        let body = Body::parse(&package.entries[&(Target::Native, role)])?;
+        symbols.insert(role, (end, end + body.size));
+        end += body.size;
+        bodies.insert(role, body);
+    }
+    let mut file = Vec::with_capacity(end);
+    file.extend(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
+    file.extend(2u16.to_le_bytes());
+    file.extend(62u16.to_le_bytes());
+    file.extend(1u32.to_le_bytes());
+    file.extend((BASE + TEXT as u64).to_le_bytes());
+    file.extend(64u64.to_le_bytes());
+    file.extend(0u64.to_le_bytes());
+    file.extend(0u32.to_le_bytes());
+    for word in [64u16, 56, 1, 0, 0, 0] {
+        file.extend(word.to_le_bytes());
+    }
+    file.extend(1u32.to_le_bytes());
+    file.extend(5u32.to_le_bytes());
+    for word in [0, BASE, BASE, end as u64, end as u64, 4096] {
+        file.extend(word.to_le_bytes());
+    }
+    for (role, body) in &bodies {
+        file.extend(body.link(symbols[role].0, &symbols)?);
+    }
+    Ok((file, symbols))
+}
+
+pub fn inspect(
+    bytes: &[u8],
+    spans: &BTreeMap<Role, (usize, usize)>,
+) -> Answer<BTreeMap<Role, Code>> {
+    require(
+        bytes.len() >= TEXT && bytes.len() <= TEXT + 3 * 4096,
+        "invalid ELF length",
+    )?;
+    let u16_at = |i| u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap());
+    let u32_at = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    let u64_at = |i| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+    require(
+        &bytes[..16] == b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0"
+            && u16_at(16) == 2
+            && u16_at(18) == 62
+            && u32_at(20) == 1
+            && u64_at(32) == 64
+            && u64_at(40) == 0
+            && u32_at(48) == 0
+            && u16_at(52) == 64
+            && u16_at(54) == 56
+            && u16_at(56) == 1
+            && bytes[58..64] == [0; 6],
+        "unsupported ELF header",
+    )?;
+    require(
+        u32_at(64) == 1
+            && u32_at(68) == 5
+            && u64_at(72) == 0
+            && u64_at(80) == BASE
+            && u64_at(88) == BASE
+            && u64_at(96) == bytes.len() as u64
+            && u64_at(104) == u64_at(96)
+            && u64_at(112) == 4096,
+        "unsupported ELF load conditions",
+    )?;
+    require(
+        spans.len() == 3 && u64_at(24) == BASE + TEXT as u64,
+        "incorrect ELF entry or layout",
+    )?;
+    let mut out = BTreeMap::new();
+    let mut cursor = TEXT;
+    for role in [Role::Start, Role::Add, Role::Copy] {
+        let &(start, end) = spans.get(&role).ok_or("missing ELF entry")?;
+        require(
+            start == cursor && end > start && end <= bytes.len() && end - start <= 4096,
+            "ELF entry ranges must cover the loaded code consecutively",
+        )?;
+        out.insert(role, decode(bytes, start, end)?);
+        cursor = end;
+    }
+    require(cursor == bytes.len(), "unidentified executable bytes")?;
+    for (role, code) in &out {
+        for (at, (op, _)) in code {
+            if let Op::Call(to) = op {
+                require(
+                    *role == Role::Start && *to == spans[&Role::Add].0,
+                    format!("unapproved call target at file byte {at}"),
+                )?;
+            }
+            if *op == Op::Syscall {
+                require(
+                    *role == Role::Start,
+                    format!("syscall outside startup at file byte {at}"),
+                )?;
+            }
+        }
+    }
+    Ok(out)
+}

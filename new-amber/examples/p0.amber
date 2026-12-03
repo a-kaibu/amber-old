@@ -1,0 +1,69 @@
+package amber-p0
+contract add.u64.v1 = wrapping-add-u64
+contract copy.bytes.v1 = copy-disjoint-0-to-8
+require_target x86-64-linux
+require_target wasm32-core
+
+implementation x86-64-linux start {
+  mov edi, 255
+  mov esi, 2
+  call add
+  mov rdi, rax
+  mov eax, 60
+  syscall
+}
+
+implementation x86-64-linux add implements add.u64.v1 {
+  mov rax, rdi @ 4889f8
+  add rax, rsi @ 4801f0
+  ret @ c3
+}
+
+implementation x86-64-linux copy implements copy.bytes.v1 {
+  test rdx, rdx
+  jz done
+again:
+  movzx eax, byte [rsi]
+  mov byte [rdi], al
+  inc rsi
+  inc rdi
+  dec rdx
+  jnz again
+done:
+  ret
+}
+
+implementation wasm32-core add implements add.u64.v1 {
+  local.get 0
+  local.get 1
+  i64.add @ 7c
+  end
+}
+
+implementation wasm32-core copy implements copy.bytes.v1 {
+  local.get 2
+  i32.eqz
+  if
+    return
+  end
+  loop
+    local.get 0
+    local.get 1
+    i32.load8_u 0
+    i32.store8 0
+    local.get 0
+    i32.const 1
+    i32.add
+    local.set 0
+    local.get 1
+    i32.const 1
+    i32.add
+    local.set 1
+    local.get 2
+    i32.const 1
+    i32.sub
+    local.tee 2
+    br_if 0
+  end
+  end
+}

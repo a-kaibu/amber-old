@@ -1,0 +1,64 @@
+# Amber Machine PoC
+
+新設計の最初の実装。既存 Amber と同じリポジトリの `new-amber/` に置く。
+
+## 起点と再利用
+
+起点は `ec46f9e8eb58aece21b2fb1cbcb1b5d775a7d38e`。既存の Windows ネイティブの作業環境で開始した。既存の Rust 実行器には `gate`、証明証拠の検査、入力再生があり、Amber のバックエンドには静的 ELF 出力がある。既存の証明入力はソースとコンパイラの IR に結び付く。この PoC は最終ファイルの命令を読み直して義務を導出するため、既存の処理系と別の Rust crate にした。証拠と実行テストを分ける設計、表示用の JSON、ELF の固定配置は既存資産を参考にした。
+
+## 実行の流れ
+
+Rust 1.100.0、Python 3.11 以降、Node 26.14.0 で確認する。Rust はツールのビルドに使う。Node と Python は実行試験に使う。x86-64 Linux 上でテストを全部実行すると配布ゲートも検査できる。
+
+```sh
+cargo build --manifest-path new-amber/Cargo.toml --release --locked
+python3 new-amber/tests/p0.py \
+  --tool new-amber/target/release/amber-machine \
+  --prover new-amber/target/release/amber-prover \
+  --node "$(command -v node)" --out new-amber/target/p0
+```
+
+テストは候補、レイアウト、証拠、実行記録、反例を指定先に保存する。Windows で開発する場合は `--tool`、`--prover`、`--node` に各実行ファイルの絶対パスを渡す。Linux 実行は `not_run` となり、ゲートは失敗する。Wasm は同じ最終モジュールを Node の WebAssembly エンジンで実行する。Linux では最終 ELF を通常のローダーで起動し、同じファイルを RX マップして関数入口に境界入力を渡す。
+
+```text
+amber-machine check SOURCE
+amber-machine build SOURCE TARGET OUTPUT
+amber-machine verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N]
+amber-machine audit ARTIFACT LAYOUT LOCK PROOF
+amber-machine model ARTIFACT LAYOUT LOCK INPUT
+amber-machine replay ARTIFACT LAYOUT LOCK RECORD
+amber-machine gate ARTIFACT_DIR LOCK CORPUS
+```
+
+`build` は候補と `.layout.json` を出力する。承認する契約とターゲットは別入力の `examples/contract-set.json` で選ぶ。`verify` は独立したプロセスで `amber-prover` を起動する。`audit` は候補を読んで義務を再導出し、証拠を自分で検査する。Go、LLVM のプログラム向けコード生成、外部リンカー、外部ソルバーは通常の符号化・リンクと監査の経路に含まれない。
+
+## 形式検証の範囲
+
+| 対象 | 入口 | 保証する性質 |
+| --- | --- | --- |
+| x86-64 Linux 静的 ELF | `start` | Linux の初期スタック条件から、実際の相対 call を経て終了コード 1 を返す |
+| x86-64 Linux 静的 ELF | `add`、`copy` | SysV AMD64 ABI 下での全 u64 加算と、0〜8 バイトのコピー |
+| core Wasm | `add`、`copy` | i64 加算の全入力と、wasm32 の論理領域に対する 0〜8 バイトのコピー |
+
+コピーは、長さ以上の有効で非重複な領域、入力の初期化、呼出し中の寿命と排他、領域内と許可した一つ先のポインター計算がラップしないことを前提にする。長さゼロのポインターは参照しない。モデルは全バイト値を記号で保ち、各長さで書込み量、書き込んだ値、未使用部分の保存を確認する。制御フローは有限の各長さを実際の命令でたどり、残った実行経路を `unknown` にする。
+
+証拠形式は有限の P0 義務向けに選んだ。加算は mod 2⁶⁴ のアフィン式、コピーは記号バイトを用いる。別プロセスが差分ゼロの係数または一致するバイトを証拠として返し、独立検査は最終バイト列から再生成した義務に対して各規則を照合する。加算を減算に置き換えた場合は新しい成果物の digest に結び付く反例を保存し、モデルと各実行環境で再生できる。一般のビットベクトル、帰納的な状態証明、SMT/LRAT は未実装。
+
+信頼基盤にはデコーダー、Wasm 部分集合の型検査、ELF ローダーの解釈、命令モデル、義務生成、証拠規則の検査が含まれる。実行テストの記録は、信頼したドライバーが作った内容としてゲートが扱う。digest は結び付けに使う。記録の署名や外部発行者の検証は未実装。
+
+## 命令とロードの部分集合
+
+- x86-64 は `mov rax,rdi`、`mov rdi,rax`、`mov edi/esi/eax,imm32`、`add/sub rax,rsi`、`test rdx,rdx`、`jz/jnz rel8`、`call rel32`、`ret`、`movzx eax,byte [rsi]`、`mov byte [rdi],al`、`inc rsi/rdi`、`dec rdx`、`nop`、Linux `exit` の明示的な `syscall` を扱う。許可する正確な符号化は `src/native.rs` にある。モデルが読み取るフラグは ZF。ELF は固定ベースの単一 RX `PT_LOAD` で、配置と rel8/rel32 の計算は内部リンカーが行う。
+- Wasm は `local.get/set/tee`、小さい `i32.const`、32/64 ビットの `add/sub`、`i32.eqz`、`i32.load8_u/store8`、結果なしの `if/loop`、ループ向けの `br_if`、`return/end`、`nop` を扱う。シグネチャは加算とコピーの2つ。import、追加 locals、メモリ拡張を使わない。
+- ソースでは一行に一命令を記述する。ラベルと明示的な相対参照を解決し、`@` に続く 16 進符号化があればリンク後に一致を検査する。曖昧な命令拡張は行わない。
+
+参照資料
+[Intel の命令リファレンス](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+[x86-64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex)
+[WebAssembly の命令符号化](https://webassembly.github.io/spec/core/binary/instructions.html)
+
+## 進捗
+
+P0 の2対象向けに証拠を生成し、外部ソルバーのない監査、Wasm 実行、拒否試験 N01/N02/N03/N06/N07/N09/N12/N13/N14 の経路を実装した。Linux の実行結果とゲートは CI の記録で確認する。出力には、パース、符号化とリンクの合計、義務生成、証拠生成、監査にかかった時間とサイズを保存する。各段階のピークメモリ、符号化とリンクの個別時間、cold/warm 比較は未計測。
+
+P1 の Up フィルターと合成、P2 の SSE2、FFI、可視性とパッケージ解決、試験宣言の発見は未実装。

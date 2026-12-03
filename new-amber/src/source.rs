@@ -1,0 +1,125 @@
+use crate::common::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug)]
+pub struct Line {
+    pub number: usize,
+    pub text: String,
+    pub exact: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Package {
+    pub entries: BTreeMap<(Target, Role), Vec<Line>>,
+}
+
+pub fn parse(source: &str) -> Answer<Package> {
+    let mut entries = BTreeMap::new();
+    let mut targets = BTreeSet::new();
+    let mut contracts = BTreeSet::new();
+    let mut package = false;
+    let mut open: Option<(Target, Role)> = None;
+    for (index, source_line) in source.lines().enumerate() {
+        let number = index + 1;
+        let line = source_line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let result = (|| -> Answer<()> {
+            if let Some(key) = open {
+                if line == "}" {
+                    open = None;
+                    return Ok(());
+                }
+                let (text, exact) = match line.split_once('@') {
+                    Some((text, bytes)) => {
+                        let bytes = bytes.trim();
+                        require(
+                            !bytes.is_empty()
+                                && bytes.len() % 2 == 0
+                                && bytes.bytes().all(|b| b.is_ascii_hexdigit()),
+                            "invalid exact encoding",
+                        )?;
+                        (text.trim(), Some(bytes.to_ascii_lowercase()))
+                    }
+                    None => (line, None),
+                };
+                entries.entry(key).or_insert_with(Vec::new).push(Line {
+                    number,
+                    text: text.into(),
+                    exact,
+                });
+                return Ok(());
+            }
+            let tokens: Vec<_> = line.split_whitespace().collect();
+            match tokens.as_slice() {
+                ["package", "amber-p0"] => {
+                    require(!package, "duplicate package declaration")?;
+                    package = true;
+                }
+                ["contract", ADD, "=", "wrapping-add-u64"]
+                | ["contract", COPY, "=", "copy-disjoint-0-to-8"] => {
+                    require(
+                        contracts.insert(tokens[1]),
+                        "duplicate contract declaration",
+                    )?;
+                }
+                ["require_target", target] => {
+                    require(
+                        targets.insert(Target::parse(target)?),
+                        "duplicate required target",
+                    )?;
+                }
+                ["implementation", target, "start", "{"] => {
+                    require(
+                        Target::parse(target)? == Target::Native,
+                        "start requires the native profile",
+                    )?;
+                    open = Some((Target::Native, Role::Start));
+                }
+                ["implementation", target, role, "implements", id, "{"] => {
+                    let role = Role::parse(role)?;
+                    require(
+                        role.contract() == Some(*id),
+                        "contract does not match entry ABI",
+                    )?;
+                    open = Some((Target::parse(target)?, role));
+                }
+                _ => return Err("unsupported declaration".into()),
+            }
+            if let Some(key) = open {
+                require(
+                    !entries.contains_key(&key),
+                    "duplicate target implementation",
+                )?;
+                entries.insert(key, Vec::new());
+            }
+            Ok(())
+        })();
+        result.map_err(|error| format!("line {number}: {error}"))?;
+    }
+    require(open.is_none(), "unterminated implementation")?;
+    require(
+        package && contracts.len() == 2,
+        "package and both P0 contracts required",
+    )?;
+    require(
+        targets == BTreeSet::from(Target::ALL),
+        "both P0 targets are required",
+    )?;
+    require(
+        entries.len() == 5 && entries.values().all(|code| !code.is_empty()),
+        "all five distinct entry bodies are required",
+    )?;
+    Ok(Package { entries })
+}
+
+pub fn exact(line: &Line, encoded: &[u8]) -> Answer<()> {
+    if let Some(bytes) = &line.exact {
+        require(
+            bytes == &hex(encoded),
+            format!("line {}: exact encoding differs", line.number),
+        )?;
+    }
+    Ok(())
+}

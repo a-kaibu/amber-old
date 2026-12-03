@@ -1,0 +1,18 @@
+[package]
+name = "amber-machine-poc"
+version = "0.1.0"
+edition = "2024"
+autobins = false
+
+[[bin]]
+name = "amber-machine"
+path = "src/main.rs"
+
+[[bin]]
+name = "amber-prover"
+path = "src/bin/prover.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

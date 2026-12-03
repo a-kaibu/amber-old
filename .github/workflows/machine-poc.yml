@@ -1,0 +1,46 @@
+name: Machine-first Amber P0
+
+on:
+  push:
+    paths:
+      - "new-amber/**"
+      - ".github/workflows/machine-poc.yml"
+  pull_request:
+    paths:
+      - "new-amber/**"
+      - ".github/workflows/machine-poc.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  p0-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - name: Build the tool and external prover
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 build --manifest-path new-amber/Cargo.toml --release --locked
+      - name: Prove and execute the exact ELF and core Wasm
+        run: |
+          python3 new-amber/tests/p0.py \
+            --tool new-amber/target/release/amber-machine \
+            --prover new-amber/target/release/amber-prover \
+            --node "$(command -v node)" --out new-amber/target/p0-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-machine-p0-linux
+          path: |
+            new-amber/target/p0-linux/artifacts
+            new-amber/target/p0-linux/measurements-and-status.json
+            new-amber/target/p0-linux/negative-results.json
+            new-amber/target/p0-linux/n01.*
+            new-amber/examples/contract-set.json
+            new-amber/examples/corpus.json

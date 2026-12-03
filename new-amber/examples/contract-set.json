@@ -1,0 +1,12 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-p0",
+  "add": "add.u64.v1",
+  "copy": "copy.bytes.v1",
+  "copy_max": 8,
+  "startup_status": 1,
+  "targets": {
+    "x86-64-linux": {"machine": "amd64-p0-v1", "abi": "sysv-amd64-linux-entry-v1", "loader": "elf64-fixed-rx-v1"},
+    "wasm32-core": {"machine": "wasm-core-p0-v1", "abi": "wasm32-p0-signatures-v1", "loader": "wasm-module-p0-v1"}
+  }
+}
