@@ -76,6 +76,8 @@ struct StreamPolicy {
     reset: String,
     representation: String,
     operations: String,
+    #[serde(default)]
+    ffi_trace: Option<String>,
 }
 
 fn expect(bytes: &[u8]) -> Answer<Expect> {
@@ -90,6 +92,13 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 && stream.representation == "up-le88-v1"
                 && stream.operations.len() == 64
                 && stream.operations.bytes().all(|b| b.is_ascii_hexdigit())
+                && if lock.stage == Stage::P2Stream {
+                    stream.ffi_trace.as_ref().is_some_and(|digest| {
+                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                } else {
+                    stream.ffi_trace.is_none()
+                }
         }
         (None, Stage::P0 | Stage::P1 | Stage::P2Parts) => true,
         _ => false,
@@ -653,7 +662,7 @@ fn stream_receipt(
 fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
     let policy = expect(&read(expected)?)?;
     require(
-        matches!(policy.stage, Stage::P0 | Stage::P1Stream),
+        matches!(policy.stage, Stage::P0 | Stage::P1Stream | Stage::P2Stream),
         "release requires verified stream entry points and execution receipts",
     )?;
     let corpus_digest = digest(&read(corpus)?);
@@ -676,14 +685,14 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
     let mut targets = BTreeMap::new();
     for target in Target::ALL {
         let file = directory.join(match (policy.stage, target) {
-            (Stage::P1Stream, Target::Native) => "up-stream.elf",
-            (Stage::P1Stream, Target::Wasm) => "up-stream.wasm",
+            (Stage::P1Stream | Stage::P2Stream, Target::Native) => "up-stream.elf",
+            (Stage::P1Stream | Stage::P2Stream, Target::Wasm) => "up-stream.wasm",
             _ => target.filename(),
         });
         let c = candidate(&file, &suffix(&file, ".layout.json"), expected)?;
         require(
-            c.layout.target == target,
-            "artifact target does not match release entry",
+            c.layout.target == target && c.layout.format.is_none(),
+            "artifact target or format does not match release entry",
         )?;
         let count = audit(&c, &suffix(&file, ".proof.json"))?;
         let mut model_trace = None;
@@ -730,7 +739,92 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
         }
         targets.insert(target, json!({"binding":c.binding,"obligations":count}));
     }
+    if policy.stage == Stage::P2Stream {
+        let (cases, operations) = operations.ok_or("P2 release requires approved operations")?;
+        let digest = policy
+            .stream
+            .as_ref()
+            .and_then(|stream| stream.ffi_trace.as_deref())
+            .ok_or("P2 release requires an approved C ABI trace")?;
+        let info = gate_ffi(directory, expected, cases, operations, digest)?;
+        return Ok(Report::success(
+            Status::Verified,
+            "passed",
+            json!({"targets": targets, "ffi": info}),
+        ));
+    }
     Ok(Report::success(Status::Verified, "passed", json!(targets)))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FfiReceipt {
+    schema: String,
+    artifact: String,
+    proof: String,
+    expected_contract_set: String,
+    operations: String,
+    trace: String,
+    runner: String,
+    environment: String,
+    cases: usize,
+    test: String,
+    runner_ms: f64,
+}
+
+fn gate_ffi(
+    directory: &Path,
+    lock: &Path,
+    cases: usize,
+    operations: &str,
+    trace: &str,
+) -> Answer<Value> {
+    let mut verified = BTreeMap::new();
+    for (basename, format, runners) in [
+        (
+            "libamber_up.so",
+            Format::Shared,
+            &["cpp", "go", "python"][..],
+        ),
+        ("libamber_up.a", Format::Static, &[][..]),
+        ("static-client", Format::LinkedStatic, &["static-link"][..]),
+    ] {
+        let file = directory.join(basename);
+        let proof = suffix(&file, ".proof.json");
+        let c = candidate(&file, &suffix(&file, ".layout.json"), lock)?;
+        require(
+            c.layout.format == Some(format),
+            "incorrect FFI release artifact format",
+        )?;
+        let count = audit(&c, &proof)?;
+        let proof_digest = digest(&read(&proof)?);
+        for runner in runners {
+            let result: FfiReceipt =
+                parse_json(&read(&suffix(&file, &format!(".{runner}.json")))?)?;
+            let actual_trace = read(&suffix(&file, &format!(".{runner}.trace")))?;
+            require(
+                result.schema == "amber-ffi-receipt-v1"
+                    && result.artifact == c.binding.artifact
+                    && result.proof == proof_digest
+                    && result.expected_contract_set == c.binding.expected_contract_set
+                    && result.operations == operations
+                    && result.trace == trace
+                    && digest(&actual_trace) == trace
+                    && result.runner == *runner
+                    && result.cases == cases
+                    && result.test == "passed"
+                    && !result.environment.is_empty()
+                    && result.runner_ms.is_finite()
+                    && result.runner_ms >= 0.0,
+                format!("missing, mismatched or unsuccessful {runner} FFI receipt"),
+            )?;
+        }
+        verified.insert(
+            basename,
+            json!({"binding":c.binding, "obligations":count, "runners":runners}),
+        );
+    }
+    Ok(json!(verified))
 }
 
 fn model(c: &Candidate, path: &Path) -> Answer<Report> {
@@ -840,6 +934,17 @@ fn run(args: &[String]) -> Answer<Report> {
                 "artifact": digest(&bytes), "size": bytes.len(), "format": format
             })))
         }
+        [mode, host, archive, archive_layout, lock, output] if mode == "attach-static" => {
+            let archive = candidate(&path(archive), &path(archive_layout), &path(lock))?;
+            require(archive.layout.format == Some(Format::Static), "attach-static requires a static archive layout")?;
+            let bytes = read(&path(host))?;
+            let entries = elf_component::attach_static(&bytes, &archive.layout.entries, archive.layout.stage)?;
+            write_json(&path(output), &Layout {
+                schema: LAYOUT_SCHEMA.into(), target: Target::Native, stage: archive.layout.stage,
+                entries, format: Some(Format::LinkedStatic),
+            })?;
+            Ok(Report::success(Status::Unknown, "not_run", json!({"artifact": digest(&bytes), "format":"linked_static"})))
+        }
         [mode, file, layout, lock, generator, proof, options @ ..] if mode == "verify" => {
             let mut fuel = FUEL;
             let mut millis = 10_000;
@@ -877,7 +982,7 @@ fn run(args: &[String]) -> Answer<Report> {
             replay(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
         }
         [mode, directory, lock, corpus] if mode == "gate" => gate(&path(directory), &path(lock), &path(corpus)),
-        _ => Err("usage: oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
+        _ => Err("usage: oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
     }
 }
 

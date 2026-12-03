@@ -79,7 +79,7 @@ jobs:
           python3 new-amber/tests/p2_ffi.py \
             --tool new-amber/target/release/amber-machine \
             --prover new-amber/target/release/amber-prover \
-            --cxx "$(command -v g++)" --go "$(command -v go)" --out new-amber/target/p2-ffi
+            --cxx "$(command -v g++)" --go "$(command -v go)" --out new-amber/target/p2-stream --release
       - uses: actions/upload-artifact@v4
         with:
           name: amber-machine-p1-parts-linux
@@ -114,7 +114,7 @@ jobs:
         with:
           name: amber-machine-up-ffi-linux
           path: |
-            new-amber/target/p2-ffi/libamber_up.*
-            new-amber/target/p2-ffi/static-client
-            new-amber/target/p2-ffi/oracle-operations.json
-            new-amber/target/p2-ffi/expected.trace
+            new-amber/target/p2-stream/libamber_up.*
+            new-amber/target/p2-stream/static-client*
+            new-amber/target/p2-stream/oracle-operations.json
+            new-amber/target/p2-stream/expected.trace

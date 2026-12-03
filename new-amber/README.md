@@ -112,7 +112,7 @@ workspace の表現は 88 バイト、8 バイトアラインメントとした�
 
 状態付き P1 ストリームは1バイトずつ部品を呼ぶ。`examples/up-stream-sse2.amber` の x86-64 版は、残り入力・残り出力・残り行幅・残り処理予算がすべて16以上なら `up_commit` に16バイトを渡し、そのほかでは1バイトを渡す。Wasm 版は1バイトのまま、同じ公開契約に従う。検査器は各分岐の実際の被比較値と、選択された呼出し先・長さ、帰納ステップ、行末での列リセットを照合する。4つの条件を個別に外した成果物の証明も拒否する。
 
-`tests/p1_stream.py --simd --tool TOOL --prover PROVER --node NODE --out DIR` が P2 の状態付き ELF/Wasm を比較する。P2 の配布ゲートには FFI と外部静的リンク後の監査が残っている。
+`tests/p1_stream.py --simd --tool TOOL --prover PROVER --node NODE --out DIR` が P2 の状態付き ELF/Wasm を比較する。P2 の状態付き実装と FFI を含む成分ゲートの手順は後述。
 
 ### C ABI とライブラリ出力
 
@@ -120,4 +120,10 @@ workspace の表現は 88 バイト、8 バイトアラインメントとした�
 
 `ffi/amber_up.h` が C ABI を定義する。C++、Go、Python のクライアントは同一の共有ファイルを開き、同じ操作列の結果を返す。Go クライアントは workspace を C 側で確保し、Go のバイトスライスは同期呼び出しの間だけ渡す。[cgo のポインター規則](https://pkg.go.dev/cmd/cgo#hdr-Passing_pointers)
 
-`tests/p2_ffi.py --tool TOOL --prover PROVER --cxx CXX --go GO --out DIR` はライブラリのビルド・監査、Linux での3言語の実行、C++ ホストへの静的リンクを確認する。ビルド済みライブラリと監査器を通常使う際に C++ コンパイラや Go は不要。外部リンク済みホストの独立監査は続く工程。
+`tests/p2_ffi.py --tool TOOL --prover PROVER --cxx CXX --go GO --out DIR` はライブラリのビルド・監査、Linux での3言語の実行、C++ ホストへの静的リンクを確認する。ビルド済みライブラリと監査器を通常使う際に C++ コンパイラや Go は不要。外部リンク済みホストも Amber 成分を独立監査する。
+
+### 外部リンク後の成分監査と P2 配布ゲート
+
+`amber-machine attach-static HOST libamber_up.a libamber_up.a.layout.json LOCK HOST.layout.json` は、外部リンカーが残した `.amber.up` の実ファイル位置に入口を対応付ける。そのレイアウトで最終 `HOST` を `verify` と `audit` に渡す。対応するホスト形式は動的ローダーのない x86-64 ELF。実行・読込可能かつ書込不可のマッピング、4つの C エクスポート、Amber の領域と呼出し先、適用可能な再配置を再検査する。静的 glibc の IFUNC は書込み先とリゾルバーが Amber の範囲外の場合に限る。証明の範囲は最終ホスト中の Amber 成分とその呼出し契約であり、ホスト側の挙動は信頼の前提に含む。[ELF gABI](https://gabi.xinuos.com/elf/07-pheader.html)
+
+`tests/p1_stream.py --simd` と `tests/p2_ffi.py --release` を同じ出力ディレクトリに実行すると、P2 の成分ゲートが両ターゲットのバイナリ、共有ライブラリ、静的アーカイブ、最終静的ホストを再監査する。C++・Go・Python が同一の共有 ELF を使用した記録と静的ホストの実行記録は、承認済み操作列、最終バイナリ、対応する証明、公開トレースの digest に結び付く。外部リンク後に加算命令を減算へ置換した場合は実際のバイト列で反例が再現され、実行ページを書込可能に変更したホストは拒否される。

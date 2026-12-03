@@ -28,10 +28,11 @@ pub type Spans = BTreeMap<Role, (usize, usize)>;
 pub enum Format {
     Shared,
     Static,
+    LinkedStatic,
 }
 
 impl Format {
-    pub const ALL: [Self; 2] = [Self::Shared, Self::Static];
+    pub const ALL: [Self; 3] = [Self::Shared, Self::Static, Self::LinkedStatic];
 
     pub fn parse(name: &str) -> Answer<Self> {
         match name {
@@ -45,6 +46,7 @@ impl Format {
         match self {
             Self::Shared => "elf64-dyn-pic-v1",
             Self::Static => "elf64-ar-pic-v1",
+            Self::LinkedStatic => "elf64-linked-static-rx-v1",
         }
     }
 
@@ -52,6 +54,7 @@ impl Format {
         match self {
             Self::Shared => SHARED_ORIGIN,
             Self::Static => archive_object_start() + ELF_HEADER,
+            Self::LinkedStatic => unreachable!("linked executable defines its own text range"),
         }
     }
 }
@@ -348,12 +351,13 @@ fn wrap(format: Format, text: &[u8], spans: &Spans) -> Vec<u8> {
     match format {
         Format::Shared => shared(text, spans),
         Format::Static => archive(text, spans),
+        Format::LinkedStatic => unreachable!("linked executable is emitted by the host linker"),
     }
 }
 
 pub fn link(package: &source::Package, format: Format) -> Answer<(Vec<u8>, Spans)> {
     require(
-        package.stage == Stage::P2Stream,
+        package.stage == Stage::P2Stream && format != Format::LinkedStatic,
         "component output requires the P2 stream profile",
     )?;
     let (text, spans) = native::link_text(package, format.origin(), false)?;
@@ -370,6 +374,9 @@ pub fn inspect(
         stage == Stage::P2Stream,
         "component layout requires the P2 stream profile",
     )?;
+    if format == Format::LinkedStatic {
+        return inspect_linked(bytes, spans, stage);
+    }
     let end = spans
         .get(&Role::UpReset)
         .ok_or("missing final component entry")?
@@ -383,5 +390,304 @@ pub fn inspect(
         bytes == wrap(format, text, spans),
         "component ELF mappings, tables, exports or archive index are outside the expected profile",
     )?;
+    Ok(code)
+}
+
+#[derive(Clone, Copy)]
+struct View<'a>(&'a [u8]);
+
+impl<'a> View<'a> {
+    fn slice(self, at: usize, size: usize) -> Answer<Self> {
+        let end = at.checked_add(size).ok_or("ELF range overflow")?;
+        self.0
+            .get(at..end)
+            .map(Self)
+            .ok_or_else(|| "ELF table outside the file".into())
+    }
+
+    fn u16(self, at: usize) -> Answer<u16> {
+        Ok(u16::from_le_bytes(self.slice(at, 2)?.0.try_into().unwrap()))
+    }
+
+    fn u32(self, at: usize) -> Answer<u32> {
+        Ok(u32::from_le_bytes(self.slice(at, 4)?.0.try_into().unwrap()))
+    }
+
+    fn word(self, at: usize) -> Answer<usize> {
+        let value = u64::from_le_bytes(self.slice(at, 8)?.0.try_into().unwrap());
+        usize::try_from(value).map_err(|_| "ELF word too large for host".into())
+    }
+
+    fn c_string(self, at: usize) -> Answer<&'a [u8]> {
+        let data = self.0.get(at..).ok_or("ELF string index outside table")?;
+        let end = data
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or("unterminated ELF string")?;
+        Ok(&data[..end])
+    }
+}
+
+struct Linked<'a> {
+    file: View<'a>,
+    program: View<'a>,
+    pcount: usize,
+    sections: View<'a>,
+    scount: usize,
+    names: View<'a>,
+}
+
+struct Mapped {
+    section: usize,
+    off: usize,
+    addr: usize,
+    length: usize,
+}
+
+impl<'a> Linked<'a> {
+    fn read(bytes: &'a [u8]) -> Answer<Self> {
+        let file = View(bytes);
+        require(
+            file.slice(0, 7)?.0 == &MAGIC[..7]
+                && matches!(file.slice(7, 1)?.0[0], 0 | 3)
+                && file.slice(8, 8)?.0 == [0; 8]
+                && file.u16(16)? == 2
+                && file.u16(18)? == 62
+                && file.u32(20)? == 1
+                && file.u32(48)? == 0
+                && file.u16(52)? as usize == ELF_HEADER
+                && file.u16(54)? as usize == PROGRAM_HEADER
+                && file.u16(58)? as usize == SECTION_HEADER,
+            "linked artifact must be an x86-64 static ELF executable",
+        )?;
+        let pcount = file.u16(56)? as usize;
+        let scount = file.u16(60)? as usize;
+        let names_index = file.u16(62)? as usize;
+        require(
+            (1..=64).contains(&pcount)
+                && (1..=4096).contains(&scount)
+                && names_index > 0
+                && names_index < scount,
+            "unsupported ELF table count",
+        )?;
+        let program = file.slice(file.word(32)?, pcount * PROGRAM_HEADER)?;
+        let sections = file.slice(file.word(40)?, scount * SECTION_HEADER)?;
+        let names_section = sections.slice(names_index * SECTION_HEADER, SECTION_HEADER)?;
+        require(names_section.u32(4)? == 3, "invalid section names table")?;
+        let names = file.slice(names_section.word(24)?, names_section.word(32)?)?;
+        Ok(Self {
+            file,
+            program,
+            pcount,
+            sections,
+            scount,
+            names,
+        })
+    }
+
+    fn section(&self, index: usize) -> Answer<View<'a>> {
+        require(index < self.scount, "ELF section index outside table")?;
+        self.sections.slice(index * SECTION_HEADER, SECTION_HEADER)
+    }
+
+    fn locate(&self) -> Answer<Mapped> {
+        let mut area = None;
+        for index in 1..self.scount {
+            let section = self.section(index)?;
+            if self.names.c_string(section.u32(0)? as usize)? != TEXT_NAME.as_bytes() {
+                continue;
+            }
+            require(
+                area.is_none()
+                    && section.u32(4)? == 1
+                    && section.word(8)? == 6
+                    && section.word(48)? >= 16,
+                "invalid or duplicate linked component text section",
+            )?;
+            let off = section.word(24)?;
+            let addr = section.word(16)?;
+            let length = section.word(32)?;
+            require(
+                length > 0 && off % 16 == 0 && addr % 16 == 0 && addr.checked_add(length).is_some(),
+                "invalid linked component extent",
+            )?;
+            self.file.slice(off, length)?;
+            area = Some(Mapped {
+                section: index,
+                off,
+                addr,
+                length,
+            });
+        }
+        let area = area.ok_or("missing retained .amber.up text section")?;
+        self.check_mappings(&area)?;
+        self.check_relocations(&area)?;
+        Ok(area)
+    }
+
+    fn check_mappings(&self, area: &Mapped) -> Answer<()> {
+        let end = area.addr + area.length;
+        let start_page = area.addr & !(PAGE - 1);
+        let end_page = end
+            .checked_next_multiple_of(PAGE)
+            .ok_or("component address overflow")?;
+        let mut count = 0;
+        for index in 0..self.pcount {
+            let item = self.program.slice(index * PROGRAM_HEADER, PROGRAM_HEADER)?;
+            match item.u32(0)? {
+                2 | 3 => return Err(
+                    "post-link component requires a host without ELF interpreter or dynamic table"
+                        .into(),
+                ),
+                1 => {}
+                _ => continue,
+            }
+            let flags = item.u32(4)?;
+            let off = item.word(8)?;
+            let addr = item.word(16)?;
+            let file_len = item.word(32)?;
+            let mem_len = item.word(40)?;
+            let limit = addr.checked_add(mem_len).ok_or("load extent overflow")?;
+            require(
+                file_len <= mem_len && item.word(48)? == PAGE && off % PAGE == addr % PAGE,
+                "unsupported linked load alignment or extent",
+            )?;
+            self.file.slice(off, file_len)?;
+            let limit_page = limit
+                .checked_next_multiple_of(PAGE)
+                .ok_or("load page overflow")?;
+            if mem_len == 0 || (addr & !(PAGE - 1)) >= end_page || limit_page <= start_page {
+                continue;
+            }
+            require(
+                flags == 5
+                    && area.addr >= addr
+                    && end <= addr + file_len
+                    && area.off == off + (area.addr - addr),
+                "linked component pages lack an exclusive RX file-backed mapping",
+            )?;
+            count += 1;
+        }
+        require(count == 1, "linked component mapping is missing or aliased")
+    }
+
+    fn check_relocations(&self, area: &Mapped) -> Answer<()> {
+        let end = area.addr + area.length;
+        for index in 1..self.scount {
+            let section = self.section(index)?;
+            match section.u32(4)? {
+                4 => {}
+                9 | 19 => return Err("unsupported post-link relocation format".into()),
+                _ => continue,
+            }
+            require(
+                section.u32(44)? as usize != area.section && section.word(56)? == 24,
+                "relocation table refers to component text",
+            )?;
+            let data = self.file.slice(section.word(24)?, section.word(32)?)?;
+            require(
+                data.0.len() % 24 == 0,
+                "truncated post-link relocation table",
+            )?;
+            for entry in data.0.chunks_exact(24) {
+                let item = View(entry);
+                let where_to = item.word(0)?;
+                let info = item.word(8)?;
+                if info == 0 {
+                    continue;
+                }
+                // Fully static glibc may still resolve host IFUNCs during startup.
+                // Their exact eight-byte destination and resolver must be outside
+                // the component. The surrounding host implementation is trusted.
+                let resolver = item.word(16)?;
+                require(
+                    info == 37
+                        && where_to
+                            .checked_add(8)
+                            .is_some_and(|limit| limit <= area.addr || where_to >= end)
+                        && !(area.addr..end).contains(&resolver),
+                    "unsupported or component-targeting linked relocation",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_exports(&self, area: &Mapped, spans: &Spans) -> Answer<()> {
+        let mut found = [false; EXPORTS.len()];
+        let mut symtab_count = 0;
+        for index in 1..self.scount {
+            let section = self.section(index)?;
+            if section.u32(4)? != 2 {
+                continue;
+            }
+            symtab_count += 1;
+            require(
+                section.word(56)? == SYMBOL_SIZE,
+                "unsupported linked symbol size",
+            )?;
+            let strings = self.section(section.u32(40)? as usize)?;
+            require(strings.u32(4)? == 3, "invalid linked symbol names")?;
+            let strings = self.file.slice(strings.word(24)?, strings.word(32)?)?;
+            let symbols = self.file.slice(section.word(24)?, section.word(32)?)?;
+            require(
+                symbols.0.len() % SYMBOL_SIZE == 0,
+                "truncated linked symbol table",
+            )?;
+            for symbol in symbols.0.chunks_exact(SYMBOL_SIZE) {
+                let symbol = View(symbol);
+                let name = strings.c_string(symbol.u32(0)? as usize)?;
+                let Some(i) = EXPORTS.iter().position(|(_, key)| key.as_bytes() == name) else {
+                    continue;
+                };
+                let (start, end) = spans[&EXPORTS[i].0];
+                require(
+                    !found[i]
+                        && symbol.slice(4, 2)?.0 == [0x12, 0]
+                        && symbol.u16(6)? as usize == area.section
+                        && symbol.word(8)? == area.addr + (start - area.off)
+                        && symbol.word(16)? == end - start,
+                    format!(
+                        "linked C export has a different placement or ABI: {}",
+                        EXPORTS[i].1
+                    ),
+                )?;
+                found[i] = true;
+            }
+        }
+        require(
+            symtab_count == 1 && found.into_iter().all(|value| value),
+            "missing linked component C exports",
+        )
+    }
+}
+
+pub fn attach_static(host: &[u8], archive_spans: &Spans, stage: Stage) -> Answer<Spans> {
+    let linked = Linked::read(host)?;
+    let area = linked.locate()?;
+    let origin = Format::Static.origin();
+    let mut spans = Spans::new();
+    for (&role, &(lo, hi)) in archive_spans {
+        let relocate = |pos: usize| {
+            pos.checked_sub(origin)
+                .filter(|offset| *offset <= area.length)
+                .and_then(|offset| area.off.checked_add(offset))
+                .ok_or("linked component range differs from archive")
+        };
+        spans.insert(role, (relocate(lo)?, relocate(hi)?));
+    }
+    inspect_linked(host, &spans, stage)?;
+    Ok(spans)
+}
+
+fn inspect_linked(
+    bytes: &[u8],
+    spans: &Spans,
+    stage: Stage,
+) -> Answer<BTreeMap<Role, native::Code>> {
+    let linked = Linked::read(bytes)?;
+    let area = linked.locate()?;
+    let code = native::inspect_text(bytes, spans, stage, area.off..area.off + area.length, false)?;
+    linked.check_exports(&area, spans)?;
     Ok(code)
 }

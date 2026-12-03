@@ -73,6 +73,7 @@ def main():
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--cxx", type=Path)
     parser.add_argument("--go", type=Path)
+    parser.add_argument("--release", action="store_true")
     args = parser.parse_args()
     tool, prover, work = (p.resolve() for p in (args.tool, args.prover, args.out))
     work.mkdir(parents=True, exist_ok=True)
@@ -84,6 +85,7 @@ def main():
     trace = cli(tool, "oracle-up", input_path)["detail"]
     request, expected = wire(rows, trace)
     (work / "expected.trace").write_bytes(expected)
+    assert digest(work / "expected.trace") == json.loads(LOCK.read_bytes())["stream"]["ffi_trace"]
     (work / "ffi-operations.bin").write_bytes(request)
     shared, archive = work / "libamber_up.so", work / "libamber_up.a"
 
@@ -121,13 +123,68 @@ def main():
     subprocess.run([go, "build", "-trimpath", "-o", go_client, ABI / "go_client" / "main.go"],
                    env={**os.environ, "CGO_ENABLED": "1", "GO111MODULE": "off", "GOTOOLCHAIN": "local"},
                    check=True, timeout=90)
+    host_layout = sidecar(static_client, ".layout.json")
+    host_proof = sidecar(static_client, ".proof.json")
+    cli(tool, "attach-static", static_client, archive, sidecar(archive, ".layout.json"), LOCK, host_layout)
+    assert cli(tool, "verify", static_client, host_layout, LOCK, prover, host_proof)["proof"] == "verified"
+    checked = cli(tool, "audit", static_client, host_layout, LOCK, host_proof)
+    assert checked["proof"] == "verified" and checked["detail"]["binding"]["format"] == "linked_static"
+    validate_linked_mutations(tool, prover, static_client, host_layout, work)
+
     for command, artifact, runner in [
         ([cpp_client, shared], shared, "cpp"),
         ([go_client, shared], shared, "go"),
         ([sys.executable, ABI / "python_client.py", shared], shared, "python"),
-        ([static_client], archive, "static-link"),
+        ([static_client], static_client, "static-link"),
     ]:
         run_client(command, request, expected, artifact, sidecar(artifact, ".proof.json"), rows, input_path, runner)
+
+    if args.release:
+        result = cli(tool, "gate", work, LOCK, CORPUS)
+        assert result["proof"] == "verified" and result["test"] == "passed"
+        print("P2 component gate: passed")
+        proof = sidecar(shared, ".go.json")
+        prior = proof.read_bytes()
+        try:
+            altered = json.loads(prior)
+            altered["artifact"] = "0" * 64
+            frozen(proof, altered)
+            rejects = cli(tool, "gate", work, LOCK, CORPUS, code=1)
+            assert "go FFI receipt" in rejects["diagnostic"]["message"], rejects
+        finally:
+            proof.write_bytes(prior)
+
+
+def validate_linked_mutations(tool, prover, host, layout, work):
+    entries = json.loads(layout.read_bytes())["entries"]
+    original = host.read_bytes()
+    code = bytearray(original)
+    start, end = entries["up_span"]
+    add = bytes.fromhex("660ffcc1")
+    assert original[start:end].count(add) == 1
+    at = original.index(add, start, end)
+    code[at:at + 4] = bytes.fromhex("660ff8c1")
+    mutant = work / "N01-linked-subtract"
+    mutant.write_bytes(code)
+    failure = cli(tool, "verify", mutant, layout, LOCK, prover, sidecar(mutant, ".proof.json"), code=1)
+    assert failure["proof"] == "refuted" and failure["diagnostic"]["obligation"] == "up_span.length-16.byte-0"
+    assert cli(tool, "replay", mutant, layout, LOCK, failure["detail"]["replay"])["detail"]["model_replayed"]
+
+    mappings = bytearray(original)
+    phoff = struct.unpack_from("<Q", mappings, 32)[0]
+    ph_size, ph_count = struct.unpack_from("<HH", mappings, 54)
+    for i in range(ph_count):
+        pos = phoff + i * ph_size
+        kind, flags, offset, _, _, file_size = struct.unpack_from("<IIQQQQ", mappings, pos)
+        if kind == 1 and offset <= start < offset + file_size:
+            struct.pack_into("<I", mappings, pos + 4, flags | 2)
+            break
+    else:
+        raise AssertionError("linked text segment not found")
+    mutant = work / "N05-writable-link"
+    mutant.write_bytes(mappings)
+    failure = cli(tool, "verify", mutant, layout, LOCK, prover, sidecar(mutant, ".proof.json"), code=1)
+    assert "exclusive RX" in failure["diagnostic"]["message"], failure
 
 
 if __name__ == "__main__":

@@ -205,9 +205,10 @@ def main():
 
     frozen(work / "measurements-and-status.json", stats)
     p1_release = linux and not args.simd
-    result = cli(tool, "gate", work, lock, CORPUS, code=0 if p1_release else 1)
-    assert result["test"] == ("passed" if p1_release else "not_run")
-    print(f"{'P2' if args.simd else 'P1'} release gate: {result['test']}")
+    if not args.simd:
+        result = cli(tool, "gate", work, lock, CORPUS, code=0 if p1_release else 1)
+        assert result["test"] == ("passed" if p1_release else "not_run")
+        print(f"P1 release gate: {result['test']}")
     negatives(tool, prover, work, source, linux and not args.simd, lock, args.simd)
 
 
