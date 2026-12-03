@@ -75,3 +75,28 @@ fn apply(stages: av1_frame_filters.Stages, records: String, format: av1_cdef_pla
     },
   };
 }
+
+private fn pixels(w: Int, h: Int) -> Int effects {}
+  decreases 0;
+{
+  return w * h;
+}
+
+fn apply_scaled(stages: av1_frame_filters.Stages, records: String, coded: av1_cdef_plane.Format, width: Int, height: Int, upscaled: Int,
+  restoration: av1_filters.Restoration) -> av1_cdef_plane.Planes effects {}
+  decreases 6291459;
+{
+  let limit = pixels(upscaled, height);
+  return match (stages) {
+    Invalid => av1_cdef_plane.Planes.Invalid,
+    Prepared(before, after) => match (restoration) {
+      None => av1_superres.planes(after, coded, width, height, upscaled, limit),
+      Units(y, u, v, luma, chroma) => match (coded) {
+        Raster(pw, ph, depth, mono, sx, sy) => apply(av1_frame_filters.Stages.Prepared(
+            av1_superres.planes(before, coded, width, height, upscaled, limit),
+            av1_superres.planes(after, coded, width, height, upscaled, limit)),
+          records, av1_cdef_plane.Format.Raster(upscaled, height, depth, mono, sx, sy), restoration),
+      },
+    },
+  };
+}

@@ -3,7 +3,7 @@ module av1_inter_frame_pixels layer stdlib;
 enum Frame { Pixels(Int, Int, Int, Bool, Bool, Bool, av1_inter_reconstruct.Samples, av1_inter_tile.Models, Int), Failed(av1_inter_tile.Error) }
 enum Decoded { Picture(Frame, av1_mv_field.Field) }
 enum Tile { Decoded(av1_inter_tile.PaddedTile, av1_mv_field.Field), Failed(av1_inter_tile.Error) }
-enum Shape { Raster(Int, Int, Int, Int, Int, Bool, Bool, Bool, av1_frame_filters.Plan, av1_filters.Restoration) }
+enum Shape { Raster(Int, Int, Int, Int, Int, Bool, Bool, Bool, av1_frame_filters.Plan, av1_filters.Restoration, Int) }
 enum Source { Picture(av1_sequence.Header, av1_video_picture.Picture, String, av1_mv_spatial.Temporal, av1_inter_tile.References, av1_inter_tile.Models, Bool) }
 enum Band { Row(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band, av1_filter_grid.Bands, av1_filter_grid.ModeBands, String, av1_tile_raster.Band) }
 enum Image { Collected(av1_cdef_plane.Planes, av1_filter_grid.Cells, av1_filter_grid.ModeCells, String, String) }
@@ -94,25 +94,28 @@ private fn output(planes: av1_cdef_plane.Planes, w: Int, h: Int, depth: Int, mon
 
 private fn filtered(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, visible: av1_cdef_plane.Format, w: Int, h: Int,
   cells: av1_filter_grid.Cells, modes: av1_filter_grid.ModeCells, operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration,
-  records: String) -> av1_cdef_plane.Planes effects {}
+  records: String, upscaled: Int) -> av1_cdef_plane.Planes effects {}
   decreases 268435507;
 {
-  return match (restoration) {
-    None => av1_frame_filters.filter_inter(planes, format, w, h, cells, modes, operation),
-    Units(y, u, v, luma, chroma) => av1_frame_restoration.apply(av1_frame_filters.prepare_inter(planes, format, w, h, cells, modes, operation),
-      records, visible, restoration),
-  };
+  return if (w != upscaled) { av1_frame_restoration.apply_scaled(
+      av1_frame_filters.prepare_inter_coded(planes, format, w, h, cells, modes, operation, restoration != av1_filters.Restoration.None),
+      records, format, w, h, upscaled, restoration) }
+  else { match (restoration) {
+      None => av1_frame_filters.filter_inter(planes, format, w, h, cells, modes, operation),
+      Units(y, u, v, luma, chroma) => av1_frame_restoration.apply(av1_frame_filters.prepare_inter(planes, format, w, h, cells, modes, operation),
+        records, visible, restoration),
+  } };
 }
 
 private fn finish(image: Image, shape: Shape, models: av1_inter_tile.Models, blocks: Int) -> Decoded effects {}
   decreases 268435508;
 {
   return match (shape) {
-    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration) => match (image) {
+    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration, upscaled) => match (image) {
       Collected(planes, cells, modes, records, vectors) => Decoded.Picture(output(filtered(planes,
             av1_cdef_plane.Format.Raster(pw, ph, depth, mono, sx, sy), av1_cdef_plane.Format.Raster(w, h, depth, mono, sx, sy),
-            w, h, cells, modes, operation, restoration, records),
-          w, h, depth, mono, sx, sy, models, blocks), frame_field(vectors, pw / 8, ph / 8)),
+            w, h, cells, modes, operation, restoration, records, upscaled),
+          upscaled, h, depth, mono, sx, sy, models, blocks), frame_field(vectors, pw / 8, ph / 8)),
     },
   };
 }
@@ -121,7 +124,7 @@ private fn add_row(image: Image, band: Band, shape: Shape) -> Image effects {}
   decreases 3;
 {
   return match (shape) {
-    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration) => close(image, band, pw, if (mono) { 0 } else { sub(pw, sx) }, mono,
+    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration, upscaled) => close(image, band, pw, if (mono) { 0 } else { sub(pw, sx) }, mono,
       av1_frame_filters.active(operation)),
   };
 }
@@ -196,24 +199,23 @@ private fn sized(data: String, source: Source, sequence: av1_sequence.Header, si
   requires limit >= 0;
 {
   return match (size) {
-    Raster(w, h, upscaled, render_w, render_h, denominator) => if (denominator != 8 || upscaled != w) { failed(av1_inter_tile.Error.Unsupported) }
-    else { if (w < 1 || w > 65536 || h < 1 || h > 65536) { failed(av1_inter_tile.Error.Invalid) }
-      else { if (product(w, h) > limit) { failed(av1_inter_tile.Error.OutputLimit) }
-        else { match (sequence) {
-            Sequence(profile, still, short, dimensions, points, timing, features, color) => match (color) {
-              Channels(depth, mono, full, sx, sy, chroma, primaries, transfer, matrix, separate) => match (layout) {
-                Grid(cols, rows, cb, rb, xs, ys, context, width, uniform) => match (coding) {
-                  Tail(segments, filters, transform, motion, globals, end) => match (filters) {
-                    Invalid => failed(av1_inter_tile.Error.Invalid),
-                    Filters(loop, directional, restoration, final) => assemble(data, source,
-                      Shape.Raster(w, h, 8 * ((w + 7) / 8), 8 * ((h + 7) / 8), depth, mono, sx, sy, av1_frame_filters.plan(loop, directional), restoration),
-                      cols, rows, count, if (frozen) { -1 } else { context }, models, limit),
-                  },
+    Raster(w, h, upscaled, render_w, render_h, denominator) => if (w < 1 || upscaled < w || upscaled > 65536 || h < 1 || h > 65536) {
+      failed(av1_inter_tile.Error.Invalid)
+    } else { if (product(upscaled, h) > limit) { failed(av1_inter_tile.Error.OutputLimit) }
+      else { match (sequence) {
+          Sequence(profile, still, short, dimensions, points, timing, features, color) => match (color) {
+            Channels(depth, mono, full, sx, sy, chroma, primaries, transfer, matrix, separate) => match (layout) {
+              Grid(cols, rows, cb, rb, xs, ys, context, width, uniform) => match (coding) {
+                Tail(segments, filters, transform, motion, globals, end) => match (filters) {
+                  Invalid => failed(av1_inter_tile.Error.Invalid),
+                  Filters(loop, directional, restoration, final) => assemble(data, source,
+                    Shape.Raster(w, h, 8 * ((w + 7) / 8), 8 * ((h + 7) / 8), depth, mono, sx, sy, av1_frame_filters.plan(loop, directional), restoration, upscaled),
+                    cols, rows, count, if (frozen) { -1 } else { context }, models, limit),
                 },
               },
             },
-      } } }
-    },
+          },
+    } } },
   };
 }
 

@@ -446,6 +446,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_video_references") {
         names.insert("av1_inter_tile");
         names.insert("av1_mv_estimate");
+        names.insert("byteorder");
     }
     if names.contains("av1_inter_frame_pixels") {
         names.insert("av1_inter_tile");
@@ -503,13 +504,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_superres");
         names.insert("av1_tile_raster");
     }
-    if names.contains("av1_superres") {
-        names.insert("av1_cdef_plane");
-        names.insert("bytes");
-    }
     if names.contains("av1_frame_restoration") {
         names.insert("av1_frame_filters");
         names.insert("av1_restoration_plane");
+        names.insert("av1_superres");
+    }
+    if names.contains("av1_superres") {
+        names.insert("av1_cdef_plane");
+        names.insert("bytes");
     }
     if names.contains("av1_restoration_plane") {
         names.insert("av1_restoration_grid");

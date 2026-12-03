@@ -180,17 +180,16 @@ private fn project_motion(refs: av1_video_references.Table, size: av1_frame_size
 {
   return if (!reuse) { Projection.Ready(av1_mv_spatial.Temporal.Disabled) }
   else { match (size) {
-      Raster(w, h, upscaled, render_w, render_h, denominator) => if (denominator != 8 || upscaled != w) {
-        Projection.Failed(Error.Unsupported)
-      } else { if (w < 1 || h < 1 || w > 65536 || h > 65536) { Projection.Failed(Error.Invalid) }
-        else { if (dimensions(w, h) > limit) { Projection.Failed(Error.OutputLimit) }
-          else { match (av1_mv_estimate.estimate(av1_mv_estimate.Picture.Order((w + 7) / 8, (h + 7) / 8, order, period, hints),
-                av1_video_references.motion_sources(refs, slots), limit)) {
-              Invalid => Projection.Failed(Error.Invalid),
-              Grid(cols, rows, records) => Projection.Failed(Error.Invalid),
-              Grouped(cols, rows, records) => Projection.Ready(av1_mv_spatial.Temporal.Projected(
-                  av1_mv_field.Field.Grouped(cols, rows, records), hints, order, period)),
-      } } } },
+      Raster(w, h, upscaled, render_w, render_h, denominator) => if (w < 1 || h < 1 || upscaled < w || upscaled > 65536 || h > 65536) {
+        Projection.Failed(Error.Invalid)
+      } else { if (dimensions(upscaled, h) > limit) { Projection.Failed(Error.OutputLimit) }
+        else { match (av1_mv_estimate.estimate(av1_mv_estimate.Picture.Order((w + 7) / 8, (h + 7) / 8, order, period, hints),
+              av1_video_references.motion_sources(refs, slots), limit)) {
+            Invalid => Projection.Failed(Error.Invalid),
+            Grid(cols, rows, records) => Projection.Failed(Error.Invalid),
+            Grouped(cols, rows, records) => Projection.Ready(av1_mv_spatial.Temporal.Projected(
+                av1_mv_field.Field.Grouped(cols, rows, records), hints, order, period)),
+      } } },
   } };
 }
 

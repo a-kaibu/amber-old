@@ -3173,8 +3173,23 @@ def inter_frame_tests(command):
                         depth=10, subsampling=(True, False))
 
 
-def video_stream_fixture(command, stem, width, height, replay=None, frame_count=5, hidden_orders=(), repeated_orders=()):
-    stream, frames = av1_video_fixture(stem, width, height, True, True, frame_count=frame_count)
+def video_legacy_motion(state):
+    count = 0
+    for saved in state["values"][1]["values"]:
+        if saved == "Missing":
+            continue
+        movement = binary(saved["values"][2])
+        if movement and movement[0] >= 128:
+            assert len(movement) >= 16
+            packed = bytes((movement[0] - 128,)) + movement[1:8] + movement[16:]
+            saved["values"][2] = {"bytes": packed.hex()}
+            count += 1
+    return count
+
+
+def video_stream_fixture(command, stem, width, height, replay=None, frame_count=5, hidden_orders=(), repeated_orders=(),
+                         depth=8, legacy_motion=False, check_inter_limit=False):
+    stream, frames = av1_video_fixture(stem, width, height, True, True, depth=depth, frame_count=frame_count)
     expected = [(order, order in repeated_orders, pixels) for order, pixels in enumerate(frames)]
     if replay is not None:
         # The fixture uses no frame IDs or presentation-time fields. Slot N
@@ -3188,12 +3203,18 @@ def video_stream_fixture(command, stem, width, height, replay=None, frame_count=
     position = 0
     remaining = iter(expected)
     hidden = []
-    for ordinal in range(len(expected) + len(hidden_orders)):
+    legacy_fields = 0
+    steps = len(expected) + len(hidden_orders)
+    for ordinal in range(steps):
+        if ordinal == 1 and check_inter_limit:
+            assert request(command, "video_next", stream, position, state, limit - 1) == variant("Failed", "OutputLimit")
         decoded = request(command, "video_next", stream, position, state, limit)
         assert decoded["tag"] == "Frame", (stem, ordinal, decoded)
         image, display, state, next_offset = decoded["values"]
         assert position < next_offset <= len(stream)
-        assert image["tag"] == "Raster" and image["values"][:6] == [width, height, 8, False, True, True]
+        assert image["tag"] == "Raster" and image["values"][:6] == [width, height, depth, False, True, True]
+        if legacy_motion and ordinal + 1 < steps:
+            legacy_fields += video_legacy_motion(state)
         position = next_offset
         assert display["tag"] == "Output"
         if not display["values"][1]:
@@ -3204,6 +3225,7 @@ def video_stream_fixture(command, stem, width, height, replay=None, frame_count=
         assert display == variant("Output", order, True, repeated, "None")
         assert tuple(map(binary, image["values"][6]["values"])) == pixels, (stem, order)
     assert hidden == list(hidden_orders) and next(remaining, None) is None
+    assert not legacy_motion or legacy_fields > 0
     assert request(command, "video_next", stream, position, state, limit) == variant("End", state, len(stream))
     assert request(command, "video_next", stream, -1, initial, limit) == variant("Failed", "Invalid")
     assert request(command, "video_next", stream, 0, initial, -1) == variant("Failed", "Invalid")
@@ -3218,10 +3240,11 @@ def video_stream_fixture(command, stem, width, height, replay=None, frame_count=
         raise AssertionError("fixture contains no coded picture")
 
 
-def video_stream_motion_orders(command, stem, expected):
+def video_stream_headers(command, stem, expected_motion, expected_geometry=None):
     data = (fixtures / (stem + ".obu")).read_bytes()
     position = 0
     motion_orders = []
+    geometry = []
     while position < len(data):
         kind, _, _, start, end, _ = request(command, "obu", data, position)["values"]
         if kind == 1:
@@ -3229,11 +3252,17 @@ def video_stream_motion_orders(command, stem, expected):
         elif kind in (3, 6):
             picture, decoder, end = ok(request(command, "video_picture", data, decoder, position), "Read")
             if picture["tag"] == "Coded":
-                control, _, prediction, *_ = picture["values"][0]["values"]
+                header, coding, *_ = picture["values"]
+                control, raster, prediction, *_ = header["values"]
                 if prediction["tag"] == "Inter" and prediction["values"][-1]:
                     motion_orders.append(control["values"][1]["values"][-1])
+                coded, _, width, _, _, denominator = raster["values"]
+                restoration = coding["values"][1]["values"][2]
+                geometry.append((coded, width, denominator, restoration != "None"))
         position = end
-    assert motion_orders == list(expected), (stem, motion_orders)
+    assert motion_orders == list(expected_motion), (stem, motion_orders)
+    if expected_geometry is not None:
+        assert geometry == expected_geometry, (stem, geometry)
 
 
 def video_stream_tests(command):
@@ -3246,16 +3275,27 @@ def video_stream_tests(command):
                          hidden_orders=(16, 8, 4, 2, 6, 12, 10, 14, 23, 19, 21),
                          repeated_orders=(2, 4, 6, 8, 10, 12, 14, 16, 19, 21))
     # Compare temporal-motion streams against dav1d with multiple tiles and reordered frames.
-    video_stream_motion_orders(command, "av1-video-temporal-cdf", (1, 2, 3, 4))
-    video_stream_fixture(command, "av1-video-temporal-cdf", 128, 96)
-    video_stream_motion_orders(command, "av1-video-temporal-grid", (1, 2, 3, 4))
+    video_stream_headers(command, "av1-video-temporal-cdf", (1, 2, 3, 4))
+    video_stream_fixture(command, "av1-video-temporal-cdf", 128, 96, legacy_motion=True)
+    video_stream_headers(command, "av1-video-temporal-grid", (1, 2, 3, 4))
     video_stream_fixture(command, "av1-video-temporal-grid", 128, 128)
-    video_stream_motion_orders(command, "av1-video-temporal-reordered",
-                               (16, 8, 4, 2, 1, 3, 6, 5, 7, 12, 10, 9, 11, 14, 13, 15,
-                                23, 19, 17, 18, 21, 20, 22, 23))
+    video_stream_headers(command, "av1-video-temporal-reordered",
+                         (16, 8, 4, 2, 1, 3, 6, 5, 7, 12, 10, 9, 11, 14, 13, 15,
+                          23, 19, 17, 18, 21, 20, 22, 23))
     video_stream_fixture(command, "av1-video-temporal-reordered", 128, 96, frame_count=24,
                          hidden_orders=(16, 8, 4, 2, 6, 12, 10, 14, 23, 19, 21),
                          repeated_orders=(2, 4, 6, 8, 10, 12, 14, 16, 19, 21))
+    # The coded frame widths used for motion projection differ from the reference raster widths.
+    cases = (
+        ("av1-video-superres", 128, 96, 8, [(93, 128, 11, False)] * 5),
+        ("av1-video-superres-10", 128, 96, 10, [(79, 128, 13, False)] * 5),
+        ("av1-video-superres-key", 128, 96, 8, [(93, 128, 11, False)] + [(128, 128, 8, False)] * 4),
+        ("av1-video-superres-restored", 320, 256, 8, [(233, 320, 11, True)] * 3 + [(233, 320, 11, False)] * 2),
+    )
+    for name, width, height, depth, geometry in cases:
+        video_stream_headers(command, name, (4, 2, 1, 3), geometry)
+        video_stream_fixture(command, name, width, height, hidden_orders=(4, 2), repeated_orders=(2, 4), depth=depth,
+                             check_inter_limit=True)
 
 
 def inter_prediction_tests(command):

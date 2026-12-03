@@ -29,7 +29,8 @@ enum Prediction {
 }
 enum ChromaParts { Region(Int, Int, Int, Int, Int, Int, Bool, Bool) }
 enum Predicted { Samples(av1_inter_reconstruct.Samples), Failed(Error) }
-enum Plan { Tile(Frame, av1_tiles.Layout, String, Int, Int, av1_filters.Restoration), Failed(Error) }
+enum Restoration { Disabled, Layout(av1_filters.Restoration, Int, Int) }
+enum Plan { Tile(Frame, av1_tiles.Layout, String, Int, Int, Restoration), Failed(Error) }
 enum Superblock { At(Int, Int, Int, Bool) }
 
 private fn minimum(a: Int, b: Int) -> Int effects {}
@@ -733,7 +734,17 @@ private fn prefix(cursor: av1_tile_walk.Cursor, working: State, area: Area, fram
   };
 }
 
-private fn initial(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, cells: Int, filter_bits: Int, restoration: av1_filters.Restoration, capture: Bool)
+private fn restore_tile(restoration: Restoration, h: Int, x: Int, y: Int, sx: Bool, sy: Bool,
+  cdf: av1_restoration_unit.Models) -> av1_restoration_grid.Context effects {}
+  decreases 3;
+{
+  return match (restoration) {
+    Disabled => av1_restoration_grid.Context.Off,
+    Layout(parameters, width, denominator) => av1_restoration_grid.with_models_scaled(parameters, width, h, x, y, sx, sy, denominator, cdf),
+  };
+}
+
+private fn initial(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, cells: Int, filter_bits: Int, restoration: Restoration, capture: Bool)
 -> TileData effects {}
   decreases 64 * limit + 655367 + 8 * text.length(data);
   requires limit >= 0 && 0 <= cells && cells <= 4 * limit;
@@ -756,7 +767,7 @@ private fn initial(data: String, frame: Frame, area: Area, refs: References, mod
                   av1_inter_tile_filter.open(filter_bits, cols, rows, if (mono) { 0 } else { sub(cols, sx) },
                     if (mono) { 0 } else { sub(rows, sy) }, cells), empty_capture(capture, cols, rows, cells))),
               area, frame, refs, 2 * cells, 0, text.length(data),
-              av1_restoration_grid.with_models(restoration, w, h, left, top, sx, sy, restoration_cdf), Superblock.At(0, 0, sb, update)),
+              restore_tile(restoration, h, left, top, sx, sy, restoration_cdf), Superblock.At(0, 0, sb, update)),
           },
         },
       },
@@ -764,7 +775,7 @@ private fn initial(data: String, frame: Frame, area: Area, refs: References, mod
   };
 }
 
-private fn sized(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, width: Int, height: Int, filter_bits: Int, restoration: av1_filters.Restoration, capture: Bool)
+private fn sized(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, width: Int, height: Int, filter_bits: Int, restoration: Restoration, capture: Bool)
 -> TileData effects {}
   decreases 64 * limit + 655369 + 8 * text.length(data);
   requires limit >= 0;
@@ -784,7 +795,7 @@ private fn aligned(position: Int, sb: Int) -> Bool effects {}
   return if (sb == 16) { position % 16 == 0 } else { sb == 32 && position % 32 == 0 };
 }
 
-private fn bounded(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, w: Int, h: Int, cells: Int, filter_bits: Int, restoration: av1_filters.Restoration, capture: Bool)
+private fn bounded(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, w: Int, h: Int, cells: Int, filter_bits: Int, restoration: Restoration, capture: Bool)
 -> TileData effects {}
   decreases 64 * limit + 655368 + 8 * text.length(data);
   requires limit >= 0;
@@ -796,7 +807,7 @@ private fn bounded(data: String, frame: Frame, area: Area, refs: References, mod
 
 // Decode one tile of inter blocks to unfiltered planes. Caller supplies
 // reference pictures and the CDF snapshot selected by the frame header.
-private fn decode_tile(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, filter_bits: Int, restoration: av1_filters.Restoration, capture: Bool) -> TileData effects {}
+private fn decode_tile(data: String, frame: Frame, area: Area, refs: References, models: Models, limit: Int, filter_bits: Int, restoration: Restoration, capture: Bool) -> TileData effects {}
   decreases 64 * limit + 655370 + 8 * text.length(data);
   requires limit >= 0;
 {
@@ -813,7 +824,7 @@ fn decode(data: String, frame: Frame, area: Area, refs: References, models: Mode
   decreases 64 * limit + 655371 + 8 * text.length(data);
   requires limit >= 0;
 {
-  return visible(output(decode_tile(data, frame, area, refs, models, limit, -2, av1_filters.Restoration.None, false), false));
+  return visible(output(decode_tile(data, frame, area, refs, models, limit, -2, Restoration.Disabled, false), false));
 }
 
 private fn signs(hints: String, order: Int, period: Int, index: Int, left: Int) -> String effects {}
@@ -827,7 +838,7 @@ private fn signs(hints: String, order: Int, period: Int, index: Int, left: Int) 
 
 private fn settings(format: Format, quant: av1_quant.Parameters, mode: Int, reduced: Bool, lossless: Bool, update: Bool, intra_tools: IntraTools,
   tail: av1_inter_tail.Frame, precision: av1_mv.Precision, temporal: av1_mv_spatial.Temporal, compound: Bool, pair: av1_skip_mode.Pair,
-  layout: av1_tiles.Layout, directory: String, size: Int, filter_bits: Int, restoration: av1_filters.Restoration) -> Plan effects {}
+  layout: av1_tiles.Layout, directory: String, size: Int, filter_bits: Int, restoration: Restoration) -> Plan effects {}
   decreases 9;
 {
   return match (tail) {
@@ -847,7 +858,8 @@ private fn filter_bits(loop: av1_filters.Deblock, directional: av1_filters.Cdef)
 }
 
 private fn block_tools(coding: av1_video_picture.Coding, format: Format, quant: av1_quant.Parameters, update: Bool, intra_tools: IntraTools,
-  tail: av1_inter_tail.Frame, precision: av1_mv.Precision, temporal: av1_mv_spatial.Temporal, layout: av1_tiles.Layout, directory: String, sb: Int)
+  tail: av1_inter_tail.Frame, precision: av1_mv.Precision, temporal: av1_mv_spatial.Temporal, layout: av1_tiles.Layout, directory: String, sb: Int,
+  upscaled: Int, denominator: Int)
 -> Plan effects {}
   decreases 10;
 {
@@ -863,7 +875,8 @@ private fn block_tools(coding: av1_video_picture.Coding, format: Format, quant: 
             else { match (transform) {
                 Mode(mode, reduced) => match (motion) {
                   Prediction(compound, skip, pair, warp) => settings(format, quant, mode, reduced, lossless, update, intra_tools, tail, precision,
-                    temporal, compound, if (skip) { pair } else { av1_skip_mode.Pair.None }, layout, directory, sb, filter_bits(loop, directional), restoration),
+                    temporal, compound, if (skip) { pair } else { av1_skip_mode.Pair.None }, layout, directory, sb, filter_bits(loop, directional),
+                    Restoration.Layout(restoration, upscaled, denominator)),
                 },
             } },
           },
@@ -875,7 +888,7 @@ private fn block_tools(coding: av1_video_picture.Coding, format: Format, quant: 
 
 private fn frame_options(control: av1_frame_control.Frame, coding: av1_video_picture.Coding, format: Format, quant: av1_quant.Parameters,
   high: Bool, tail: av1_inter_tail.Frame, temporal: av1_mv_spatial.Temporal, layout: av1_tiles.Layout, directory: String, sb: Int,
-  edge_filter: Bool, filter_intra: Bool) -> Plan effects {}
+  edge_filter: Bool, filter_intra: Bool, upscaled: Int, denominator: Int) -> Plan effects {}
   decreases 11;
 {
   return match (control) {
@@ -886,19 +899,8 @@ private fn frame_options(control: av1_frame_control.Frame, coding: av1_video_pic
           Motion(disabled, screen, integer, id, override, order) => block_tools(coding, format, quant, !disabled,
             IntraTools.Enabled(edge_filter, filter_intra, screen), tail,
             if (integer) { av1_mv.Precision.Integer } else { if (high) { av1_mv.Precision.Eighth } else { av1_mv.Precision.Quarter } },
-            temporal, layout, directory, sb),
+            temporal, layout, directory, sb, upscaled, denominator),
       } },
-    },
-  };
-}
-
-private fn restores(coding: av1_video_picture.Coding) -> Bool effects {}
-  decreases 0;
-{
-  return match (coding) {
-    Tail(segments, filters, transform, motion, globals, end) => match (filters) {
-      Invalid => false,
-      Filters(loop, directional, restoration, final) => restoration != av1_filters.Restoration.None,
     },
   };
 }
@@ -915,9 +917,9 @@ private fn picture_options(sequence: av1_sequence.Header, header: av1_video_head
           Coded(control, raster, prediction, freeze, layout, quant, slots, start, end) => match (raster) {
             Raster(w, h, upscaled, render_w, render_h, denominator) => match (prediction) {
               Intra(copy) => Plan.Failed(Error.Unsupported),
-              Inter(high, filter, switchable, reuse) => if ((reuse && temporal == av1_mv_spatial.Temporal.Disabled) || (denominator != 8 && restores(coding))) { Plan.Failed(Error.Unsupported) }
+              Inter(high, filter, switchable, reuse) => if (reuse && temporal == av1_mv_spatial.Temporal.Disabled) { Plan.Failed(Error.Unsupported) }
               else { frame_options(control, coding, Format.Picture(w, h, depth, mono, sx, sy), quant, high, tail, temporal, layout,
-                  directory, if (intra >= 4) { 32 } else { 16 }, intra % 2 == 1, intra / 2 % 2 == 1) },
+                  directory, if (intra >= 4) { 32 } else { 16 }, intra % 2 == 1, intra / 2 % 2 == 1, upscaled, denominator) },
             },
           },
         },
@@ -939,7 +941,7 @@ private fn config(sequence: av1_sequence.Header, picture: av1_video_picture.Pict
 }
 
 private fn locate(data: String, bytes: av1_tile_group.Span, frame: Frame, bounds: av1_tile_walk.Bounds, sb: Int,
-  refs: References, models: Models, limit: Int, filter_bits: Int, restoration: av1_filters.Restoration, capture: Bool) -> TileData effects {}
+  refs: References, models: Models, limit: Int, filter_bits: Int, restoration: Restoration, capture: Bool) -> TileData effects {}
   decreases 64 * limit + 655371 + 8 * text.length(data);
   requires limit >= 0;
 {

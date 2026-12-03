@@ -237,11 +237,17 @@ private fn deblock_inter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.F
 }
 
 private fn inter_stages(deblocked: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, ymap: String,
-  indices: String, directional: av1_filters.Cdef, retain: Bool) -> Stages effects {}
+  indices: String, directional: av1_filters.Cdef, retain: Bool, crop: Bool) -> Stages effects {}
   decreases 268435504;
 {
-  return if (retain) { stages(deblocked, format, w, h, ymap, indices, directional, true) }
-  else { Stages.Prepared(av1_cdef_plane.Planes.Invalid, finish(cdef(deblocked, format, ymap, indices, directional), format, w, h)) };
+  return if (retain) { stages(deblocked, format, w, h, ymap, indices, directional, crop) }
+  else { inter_post(cdef(deblocked, format, ymap, indices, directional), format, w, h, crop) };
+}
+
+private fn inter_post(filtered: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, crop: Bool) -> Stages effects {}
+  decreases 65541;
+{
+  return Stages.Prepared(av1_cdef_plane.Planes.Invalid, if (crop) { finish(filtered, format, w, h) } else { filtered });
 }
 
 private fn unfiltered(planes: av1_cdef_plane.Planes) -> Stages effects {}
@@ -251,11 +257,11 @@ private fn unfiltered(planes: av1_cdef_plane.Planes) -> Stages effects {}
 }
 
 private fn prepare_adaptive(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
-  modes: av1_filter_grid.ModeCells, operation: Plan, retain: Bool) -> Stages effects {}
+  modes: av1_filter_grid.ModeCells, operation: Plan, retain: Bool, crop: Bool) -> Stages effects {}
   decreases 268435505;
 {
   return match (operation) {
-    Off => unfiltered(finish(planes, format, w, h)),
+    Off => unfiltered(if (crop) { finish(planes, format, w, h) } else { planes }),
     Active(loop, directional) => match (grid) {
       Invalid => Stages.Invalid,
       Empty => Stages.Invalid,
@@ -263,7 +269,7 @@ private fn prepare_adaptive(planes: av1_cdef_plane.Planes, format: av1_cdef_plan
         Invalid => Stages.Invalid,
         Empty => Stages.Invalid,
         Data(ymodes, uvmodes) => inter_stages(deblock_inter(planes, format, w, h, ymap, uvmap, ymodes, uvmodes, loop),
-          format, w, h, ymap, indices, directional, retain),
+          format, w, h, ymap, indices, directional, retain, crop),
       },
     },
   };
@@ -273,7 +279,7 @@ fn filter_inter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w:
   modes: av1_filter_grid.ModeCells, operation: Plan) -> av1_cdef_plane.Planes effects {}
   decreases 268435506;
 {
-  return match (prepare_adaptive(planes, format, w, h, grid, modes, operation, false)) {
+  return match (prepare_adaptive(planes, format, w, h, grid, modes, operation, false, true)) {
     Invalid => av1_cdef_plane.Planes.Invalid,
     Prepared(before, after) => after,
   };
@@ -283,5 +289,12 @@ fn prepare_inter(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w
   modes: av1_filter_grid.ModeCells, operation: Plan) -> Stages effects {}
   decreases 268435506;
 {
-  return prepare_adaptive(planes, format, w, h, grid, modes, operation, true);
+  return prepare_adaptive(planes, format, w, h, grid, modes, operation, true, true);
+}
+
+fn prepare_inter_coded(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+  modes: av1_filter_grid.ModeCells, operation: Plan, retain: Bool) -> Stages effects {}
+  decreases 268435506;
+{
+  return prepare_adaptive(planes, format, w, h, grid, modes, operation, retain, false);
 }

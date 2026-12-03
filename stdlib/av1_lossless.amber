@@ -519,18 +519,6 @@ private fn finish_filtered(planes: av1_cdef_plane.Planes, w: Int, h: Int, depth:
   };
 }
 
-private fn upscale_stages(stages: av1_frame_filters.Stages, format: av1_cdef_plane.Format, w: Int, h: Int, output: Int)
--> av1_frame_filters.Stages effects {}
-  decreases 131087;
-{
-  let limit = mult(output, h);
-  return match (stages) {
-    Invalid => stages,
-    Prepared(before, after) => av1_frame_filters.Stages.Prepared(av1_superres.planes(before, format, w, h, output, limit),
-      av1_superres.planes(after, format, w, h, output, limit)),
-  };
-}
-
 private fn filter_raster(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, cells: av1_filter_grid.Cells,
   operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration, records: String, output: Int) -> av1_cdef_plane.Planes effects {}
   decreases 268435506;
@@ -539,10 +527,11 @@ private fn filter_raster(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.F
     None => if (w == output) { av1_frame_filters.filter(planes, format, w, h, cells, operation) }
     else { av1_superres.planes(av1_frame_filters.filter_coded(planes, format, w, h, cells, operation), format, w, h, output, mult(output, h)) },
     Units(y, u, v, luma, chroma) => match (format) {
-      Raster(pw, ph, depth, mono, sx, sy) => av1_frame_restoration.apply(
-        if (w == output) { av1_frame_filters.prepare(planes, format, w, h, cells, operation) }
-        else { upscale_stages(av1_frame_filters.prepare_coded(planes, format, w, h, cells, operation), format, w, h, output) },
-        records, av1_cdef_plane.Format.Raster(output, h, depth, mono, sx, sy), restoration),
+      Raster(pw, ph, depth, mono, sx, sy) => if (w == output) {
+        av1_frame_restoration.apply(av1_frame_filters.prepare(planes, format, w, h, cells, operation),
+          records, av1_cdef_plane.Format.Raster(w, h, depth, mono, sx, sy), restoration)
+      } else { av1_frame_restoration.apply_scaled(av1_frame_filters.prepare_coded(planes, format, w, h, cells, operation),
+          records, format, w, h, output, restoration) },
     },
   };
 }

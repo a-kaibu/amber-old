@@ -84,33 +84,45 @@ private fn cell_bytes(cols: Int, rows: Int) -> Int effects {}
   return 5 * cols * rows;
 }
 
-// A saved field starts with the picture kind and seven reference order hints.
+// The high bit marks fields that store coded dimensions after the order hints.
 fn pack_motion(kind: Int, hints: String, field: av1_mv_field.Field) -> String effects {}
   decreases 1;
 {
   return match (field) {
     Grid(cols, rows, records) => if ((kind != 1 && kind != 3) || text.length(hints) != 7
-      || cols < 1 || rows < 1 || text.length(records) != cell_bytes(cols, rows)) { "" }
-    else { bytes.from_byte(kind % 256) + hints + records },
+      || cols < 1 || cols > 8192 || rows < 1 || rows > 8192 || text.length(records) != cell_bytes(cols, rows)) { "" }
+    else { bytes.from_byte((kind + 128) % 256) + hints
+      + byteorder.encode_u32_le(cols % 4294967296) + byteorder.encode_u32_le(rows % 4294967296) + records },
     Grouped(cols, rows, records) => "",
     Invalid => "",
   };
 }
 
-private fn read_motion(reference: av1_inter_tile.Reference, data: String) -> av1_mv_estimate.Saved effects {}
+private fn motion_grid(data: String, kind: Int, cols: Int, rows: Int, start: Int) -> av1_mv_estimate.Saved effects {}
   decreases 1;
 {
+  return if (cols < 1 || cols > 8192 || rows < 1 || rows > 8192 || start < 8 || start > text.length(data)
+    || text.length(data) - start != cell_bytes(cols, rows)) {
+    av1_mv_estimate.Saved.Missing
+  } else { av1_mv_estimate.Saved.Frame(kind, text.slice(data, 1, 8),
+      av1_mv_field.Field.Grid(cols, rows, text.slice(data, start, text.length(data)))) };
+}
+
+private fn read_motion(reference: av1_inter_tile.Reference, data: String) -> av1_mv_estimate.Saved effects {}
+  decreases 2;
+{
+  let kind = text.byte(data, 0);
   return match (reference) {
     Missing => av1_mv_estimate.Saved.Missing,
-    Picture(w, h, samples) => if (w < 1 || h < 1 || w > 65536 || h > 65536 || text.length(data) < 8
-      || text.length(data) - 8 != cell_bytes((w + 7) / 8, (h + 7) / 8)) { av1_mv_estimate.Saved.Missing }
-    else { av1_mv_estimate.Saved.Frame(text.byte(data, 0), text.slice(data, 1, 8),
-        av1_mv_field.Field.Grid((w + 7) / 8, (h + 7) / 8, text.slice(data, 8, text.length(data)))) },
+    Picture(w, h, samples) => if (w < 1 || h < 1 || w > 65536 || h > 65536 || text.length(data) < 8) { av1_mv_estimate.Saved.Missing }
+    else { if (kind < 128) { motion_grid(data, kind, (w + 7) / 8, (h + 7) / 8, 8) }
+      else { if (text.length(data) < 16) { av1_mv_estimate.Saved.Missing }
+        else { motion_grid(data, kind - 128, byteorder.decode_u32_le_at(data, 8), byteorder.decode_u32_le_at(data, 12), 16) } } },
   };
 }
 
 private fn motion(table: Table, slot: Int) -> av1_mv_estimate.Saved effects {}
-  decreases 2;
+  decreases 3;
 {
   return match (lookup(table, slot)) {
     Missing => av1_mv_estimate.Saved.Missing,
@@ -119,7 +131,7 @@ private fn motion(table: Table, slot: Int) -> av1_mv_estimate.Saved effects {}
 }
 
 fn motion_sources(table: Table, slots: String) -> av1_mv_estimate.References effects {}
-  decreases 3;
+  decreases 4;
 {
   return av1_mv_estimate.References.Sources(motion(table, text.byte(slots, 0)), motion(table, text.byte(slots, 1)),
     motion(table, text.byte(slots, 4)), motion(table, text.byte(slots, 5)), motion(table, text.byte(slots, 6)));
