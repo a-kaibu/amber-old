@@ -16,8 +16,8 @@ private fn render(input: av1_color_block.Cursor, block: Block, format: Format, c
         Picture(depth, mono, sx, sy, edge_filter, filter_intra, screen) => match (config) {
           Coding(quant, tx_mode, reduced, lossless, update) => match (quant) {
             Values(qindex, deltas, matrix) => if (lossless) {
-              av1_color_block.read(av1_color_block.Cursor.Ready(selected, coefficients, surfaces), x, y, w, h, mode,
-                av1_color_block.Tools.Settings(depth, mono, sx, sy, edge_filter, update))
+              av1_color_block.read_lossless(av1_color_block.Cursor.Ready(selected, coefficients, surfaces), x, y, w, h, mode,
+                av1_color_block.Tools.Settings(depth, mono, sx, sy, edge_filter, update), qindex, quant)
             } else {
               av1_color_block.read_quantized(av1_color_block.Cursor.Ready(selected, coefficients, surfaces), x, y, w, h, mode,
                 av1_color_block.Tools.Settings(depth, mono, sx, sy, edge_filter, update), tx, qindex, quant, reduced)

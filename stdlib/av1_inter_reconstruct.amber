@@ -75,7 +75,7 @@ private fn coefficient(cursor: Cursor, frame: Settings, geometry: Geometry, col:
       Invalid => Cursor.Invalid,
       Block(plane, kinds, decoder, models, context) => match (frame) {
         Frame(depth, qindex, quant, reduced, lossless, skip, update) => commit(
-          av1_coeff_stream.read(decoder, transform, qindex, syntax, skip, models, context,
+          av1_coeff_stream.read(decoder, transform, if (lossless) { 0 } else { qindex }, syntax, skip, models, context,
             x + col, y + row, width == tw && height == th, update),
           plane, kinds, transform, col, row, tw, th, width, channel, frame),
       },

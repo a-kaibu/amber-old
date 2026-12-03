@@ -19,7 +19,7 @@ enum KeyModels { Saved(String, String, String, av1_coeff_stream.Models, av1_rest
   SavedWithDelta(String, String, String, av1_coeff_stream.Models, av1_restoration_unit.Models, String),
   SavedWithBlockDeltas(String, String, String, av1_coeff_stream.Models, av1_restoration_unit.Models, String, av1_lf_delta.Models),
   Defaults }
-enum Decoded { Picture(Frame, KeyModels), Invalid, Unsupported, OutputLimit }
+enum Decoded { Picture(Frame, KeyModels), Segmented(Frame, KeyModels, av1_segment_map.Grid), Invalid, Unsupported, OutputLimit }
 enum Tile { Decoded(Frame, av1_filter_grid.Cells, String, KeyModels, av1_lf_grid.Grid, av1_segment_map.Grid), Invalid, Unsupported }
 enum Packed { Raster(Planes, av1_filter_grid.Cells, String, Int, KeyModels, av1_lf_grid.Grid, av1_segment_map.Grid) }
 enum Layout { Grid(Int, Int, Int) }
@@ -482,6 +482,15 @@ private fn key_models(partition: String, modes: String, transform: String, coeff
   };
 }
 
+private fn segment_bank(segment: Segmentation) -> String effects {}
+  decreases 0;
+{
+  return match (segment) {
+    Disabled => "",
+    Tile(map, grid, bank, id, flags) => bank,
+  };
+}
+
 private fn capture(partition: av1_partition_context.Context, modes: Modes, coefficients: av1_coeff_stream.Models,
   restoration: av1_restoration_grid.Context) -> KeyModels effects {}
   decreases 2;
@@ -489,7 +498,7 @@ private fn capture(partition: av1_partition_context.Context, modes: Modes, coeff
   return match (partition) {
     Invalid => KeyModels.Defaults,
     Edges(partition_above, partition_left, partition_tables) => match (modes) {
-      Strips(mode_tables, above, left, uv_above, uv_left, transforms, current_q, loop_delta, segment) => key_models(partition_tables, mode_tables,
+      Strips(mode_tables, above, left, uv_above, uv_left, transforms, current_q, loop_delta, segment) => key_models(partition_tables, mode_tables + segment_bank(segment),
         match (transforms) {
           Fixed => av1_transform.defaults(),
           Adaptive(table, tx_above, tx_left, layout) => table,
@@ -668,6 +677,13 @@ private fn segment_settings(profile: Profile) -> av1_segments.Map effects {}
   };
 }
 
+private fn decoded_frame(frame: Frame, models: KeyModels, segments: av1_segment_map.Grid) -> Decoded effects {}
+  decreases 0;
+{
+  return if (segments == av1_segment_map.Grid.Empty) { Decoded.Picture(frame, models) }
+  else { Decoded.Segmented(frame, models, segments) };
+}
+
 private fn assembled(grid: Grid, tools: Tools, packed: Packed) -> Decoded effects {}
   decreases 268435509;
 {
@@ -675,10 +691,10 @@ private fn assembled(grid: Grid, tools: Tools, packed: Packed) -> Decoded effect
   return match (grid) {
     Bounds(w, h, cols, rows, xs, ys, upscaled, denominator) => match (tools) {
       Settings(depth, mono, subx, suby, edges, filter, screen, update, profile) => match (packed) {
-        Raster(image, cells, records, target, models, offsets, segments) => Decoded.Picture(
+        Raster(image, cells, records, target, models, offsets, segments) => decoded_frame(
           finish_raster(image, cells, w, h, extent(operation, w, upscaled != w), extent(operation, h, upscaled != w),
             depth, mono, subx, suby, operation, restoration_plan(tools), records, upscaled, offsets, segments, segment_settings(profile)),
-          models),
+          models, segments),
       },
     },
   };
@@ -917,16 +933,15 @@ private fn quantized(data: String, picture: av1_picture.Picture, q: av1_frame.Qu
   return match (q) {
     Key(header, quantizer, segmentation, all_lossless) => match (segmentation) {
       Coding(map, block, flags, coded_lossless, end) =>
-      if (mode == Mode.Video && map != av1_segments.Map.Disabled) { Setup.Unsupported }
-      else { if (coded_lossless && all_lossless) { match (quantizer) {
-            Values(base, deltas, matrix) => settings(data, picture, sequence, header, limit, mono_mode(mode), Profile.Reversible(map, base)),
-        } } else { match (mode) {
-            Lossless(mono) => Setup.Unsupported,
-            Picture => lossy(data, picture, sequence, header, quantizer, transform, block, limit, operation, restoration,
-              !coded_lossless && !all_lossless, map, flags),
-            Video => lossy(data, picture, sequence, header, quantizer, transform, block, limit, operation, restoration,
-              !coded_lossless && !all_lossless, map, flags),
-      } } },
+      if (coded_lossless && all_lossless) { match (quantizer) {
+          Values(base, deltas, matrix) => settings(data, picture, sequence, header, limit, mono_mode(mode), Profile.Reversible(map, base)),
+      } } else { match (mode) {
+          Lossless(mono) => Setup.Unsupported,
+          Picture => lossy(data, picture, sequence, header, quantizer, transform, block, limit, operation, restoration,
+            !coded_lossless && !all_lossless, map, flags),
+          Video => lossy(data, picture, sequence, header, quantizer, transform, block, limit, operation, restoration,
+            !coded_lossless && !all_lossless, map, flags),
+      } },
     },
   };
 }
@@ -984,6 +999,7 @@ private fn decode_frame(data: String, pixel_limit: Int, mode: Mode) -> Frame eff
     Unsupported => Frame.Unsupported,
     OutputLimit => Frame.OutputLimit,
     Picture(frame, models) => frame,
+    Segmented(frame, models, segments) => frame,
   };
 }
 

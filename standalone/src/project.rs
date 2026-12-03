@@ -468,6 +468,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_video_pixels") {
         names.insert("av1_video_picture");
+        names.insert("av1_segment_map");
         names.insert("av1_video_references");
         names.insert("av1_video_cdf");
         names.insert("av1_inter_frame_pixels");
@@ -475,17 +476,22 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_video_cdf") {
         names.insert("av1_block_delta");
         names.insert("av1_lf_delta");
+        names.insert("av1_segment_symbols");
         names.insert("av1_lossless");
         names.insert("av1_inter_tile");
     }
     if names.contains("av1_video_references") {
         names.insert("av1_inter_tile");
         names.insert("av1_mv_estimate");
+        names.insert("av1_segment_map");
         names.insert("byteorder");
     }
     if names.contains("av1_inter_frame_pixels") {
         names.insert("av1_inter_tile");
         names.insert("av1_frame_restoration");
+        names.insert("av1_inter_segment");
+        names.insert("av1_segment_map");
+        names.insert("av1_segments");
     }
     if names.contains("av1_inter_tile") {
         names.insert("av1_block_delta");
@@ -496,11 +502,20 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_inter_intra");
         names.insert("av1_inter_pixels");
         names.insert("av1_inter_reconstruct");
+        names.insert("av1_inter_segment");
         names.insert("av1_inter_tile_edges");
         names.insert("av1_inter_tile_filter");
         names.insert("av1_restoration_grid");
         names.insert("av1_tile_group");
         names.insert("av1_tile_walk");
+    }
+    if names.contains("av1_inter_segment") {
+        names.insert("av1_entropy");
+        names.insert("av1_inter_block_header");
+        names.insert("av1_segment_features");
+        names.insert("av1_segment_map");
+        names.insert("av1_segment_symbols");
+        names.insert("av1_segments");
     }
     if names.contains("av1_inter_tile_filter") {
         names.insert("av1_filter_grid");
@@ -1465,6 +1480,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_inter_motion" => Ok(include_bytes!("../../stdlib/av1_inter_motion.amber").as_slice()),
             "av1_inter_pixels" => Ok(include_bytes!("../../stdlib/av1_inter_pixels.amber").as_slice()),
             "av1_inter_reconstruct" => Ok(include_bytes!("../../stdlib/av1_inter_reconstruct.amber").as_slice()),
+            "av1_inter_segment" => Ok(include_bytes!("../../stdlib/av1_inter_segment.amber").as_slice()),
             "av1_inter_tail" => Ok(include_bytes!("../../stdlib/av1_inter_tail.amber").as_slice()),
             "av1_inter_tile" => Ok(include_bytes!("../../stdlib/av1_inter_tile.amber").as_slice()),
             "av1_inter_tile_edges" => Ok(include_bytes!("../../stdlib/av1_inter_tile_edges.amber").as_slice()),

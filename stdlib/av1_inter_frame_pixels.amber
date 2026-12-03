@@ -1,12 +1,11 @@
 module av1_inter_frame_pixels layer stdlib;
 
 enum Frame { Pixels(Int, Int, Int, Bool, Bool, Bool, av1_inter_reconstruct.Samples, av1_inter_tile.Models, Int), Failed(av1_inter_tile.Error) }
-enum Decoded { Picture(Frame, av1_mv_field.Field) }
-enum Tile { Decoded(av1_inter_tile.PaddedTile, av1_mv_field.Field), Failed(av1_inter_tile.Error) }
-enum Shape { Raster(Int, Int, Int, Int, Int, Bool, Bool, Bool, av1_frame_filters.Plan, av1_filters.Restoration, Int) }
-enum Source { Picture(av1_sequence.Header, av1_video_picture.Picture, String, av1_mv_spatial.Temporal, av1_inter_tile.References, av1_inter_tile.Models, Bool) }
-enum Band { Row(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band, av1_filter_grid.Bands, av1_filter_grid.ModeBands, String, av1_tile_raster.Band, av1_lf_grid.Row) }
-enum Image { Collected(av1_cdef_plane.Planes, av1_filter_grid.Cells, av1_filter_grid.ModeCells, String, String, av1_lf_grid.Grid) }
+enum Decoded { Picture(Frame, av1_mv_field.Field), WithSegments(Frame, av1_mv_field.Field, av1_segment_map.Grid) }
+enum Shape { Raster(Int, Int, Int, Int, Int, Bool, Bool, Bool, av1_frame_filters.Plan, av1_filters.Restoration, Int, av1_segments.Updated) }
+enum Source { Picture(av1_sequence.Header, av1_video_picture.Picture, String, av1_mv_spatial.Temporal, av1_inter_tile.References, av1_inter_tile.Models, Bool, av1_segment_map.Grid) }
+enum Band { Row(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band, av1_filter_grid.Bands, av1_filter_grid.ModeBands, String, av1_tile_raster.Band, av1_lf_grid.Row, av1_segment_map.TileRow) }
+enum Image { Collected(av1_cdef_plane.Planes, av1_filter_grid.Cells, av1_filter_grid.ModeCells, String, String, av1_lf_grid.Grid, av1_segment_map.Grid) }
 
 private fn product(a: Int, b: Int) -> Int effects {}
   decreases 0;
@@ -24,30 +23,30 @@ private fn empty() -> Band effects {}
   decreases 1;
 {
   return Band.Row(av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty,
-    av1_filter_grid.empty(), av1_filter_grid.empty_modes(), "", av1_tile_raster.Band.Empty, av1_lf_grid.Row.Empty);
+    av1_filter_grid.empty(), av1_filter_grid.empty_modes(), "", av1_tile_raster.Band.Empty, av1_lf_grid.Row.Empty, av1_segment_map.TileRow.Empty);
 }
 
 private fn append_maps(band: Band, tile: av1_inter_reconstruct.Samples, cells: av1_filter_grid.Cells, modes: av1_filter_grid.ModeCells,
-  records: String, offsets: av1_lf_grid.Grid, w: Int, h: Int, cw: Int, ch: Int, mono: Bool, field: av1_mv_field.Field) -> Band effects {}
+  records: String, offsets: av1_lf_grid.Grid, w: Int, h: Int, cw: Int, ch: Int, mono: Bool, field: av1_mv_field.Field, segment_grid: av1_segment_map.Grid) -> Band effects {}
   decreases 65540;
 {
   return match (band) {
-    Row(a, b, c, geometry, prediction, prior, movement, filters) => match (tile) {
+    Row(a, b, c, geometry, prediction, prior, movement, filters, segments) => match (tile) {
       Planes(y, u, v) => Band.Row(av1_tile_raster.append(a, y, w, h),
         if (mono) { b } else { av1_tile_raster.append(b, u, cw, ch) }, if (mono) { c } else { av1_tile_raster.append(c, v, cw, ch) },
         av1_filter_grid.append(geometry, cells, w, h, cw, ch, mono), av1_filter_grid.append_modes(prediction, modes, w, h, cw, ch, mono),
-        prior + records, add_motion(movement, field), av1_lf_grid.append(filters, offsets)),
+        prior + records, add_motion(movement, field), av1_lf_grid.append(filters, offsets), av1_segment_map.append(segments, segment_grid)),
     },
   };
 }
 
 private fn append(band: Band, tile: av1_inter_reconstruct.Samples, metadata: av1_inter_tile_filter.Metadata, w: Int, h: Int,
-  cw: Int, ch: Int, mono: Bool, field: av1_mv_field.Field) -> Band effects {}
+  cw: Int, ch: Int, mono: Bool, field: av1_mv_field.Field, segment_grid: av1_segment_map.Grid) -> Band effects {}
   decreases 65541;
 {
   return match (metadata) {
-    Maps(cells, modes, records) => append_maps(band, tile, cells, modes, records, av1_lf_grid.Grid.Empty, w, h, cw, ch, mono, field),
-    WithOffsets(cells, modes, records, offsets) => append_maps(band, tile, cells, modes, records, offsets, w, h, cw, ch, mono, field),
+    Maps(cells, modes, records) => append_maps(band, tile, cells, modes, records, av1_lf_grid.Grid.Empty, w, h, cw, ch, mono, field, segment_grid),
+    WithOffsets(cells, modes, records, offsets) => append_maps(band, tile, cells, modes, records, offsets, w, h, cw, ch, mono, field, segment_grid),
   };
 }
 
@@ -80,14 +79,14 @@ private fn below(planes: av1_cdef_plane.Planes, a: Option<String>, b: Option<Str
 }
 
 private fn close(image: Image, band: Band, width: Int, cw: Int, mono: Bool, active: Bool) -> Image effects {}
-  decreases 2;
+  decreases 3;
 {
   return match (band) {
-    Row(y, u, v, cells, modes, records, vector_band, filters) => match (image) {
-      Collected(planes, prior, old, units, vectors, offsets) => Image.Collected(below(planes, plane(y, width), plane(u, cw), plane(v, cw)),
+    Row(y, u, v, cells, modes, records, vector_band, filters, segment_row) => match (image) {
+      Collected(planes, prior, old, units, vectors, offsets, segments) => Image.Collected(below(planes, plane(y, width), plane(u, cw), plane(v, cw)),
         av1_filter_grid.join(prior, av1_filter_grid.close(cells, width, cw, mono, active)),
         av1_filter_grid.join_modes(old, av1_filter_grid.close_modes(modes, width, cw, mono, active)), units + records, vectors + band_data(vector_band, width / 8),
-        av1_lf_grid.join(offsets, filters)),
+        av1_lf_grid.join(offsets, filters), av1_segment_map.join(segments, segment_row)),
     },
   };
 }
@@ -104,10 +103,10 @@ private fn output(planes: av1_cdef_plane.Planes, w: Int, h: Int, depth: Int, mon
 
 private fn filtered(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, visible: av1_cdef_plane.Format, w: Int, h: Int,
   cells: av1_filter_grid.Cells, modes: av1_filter_grid.ModeCells, operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration,
-  records: String, upscaled: Int, offsets: av1_lf_grid.Grid) -> av1_cdef_plane.Planes effects {}
+  records: String, upscaled: Int, offsets: av1_lf_grid.Grid, grid: av1_segment_map.Grid, map: av1_segments.Map) -> av1_cdef_plane.Planes effects {}
   decreases 268435508;
 {
-  return match (av1_frame_filters.adjust(planes, format, w, h, cells, modes, operation, offsets)) {
+  return match (av1_frame_filters.adjust_with_segments(planes, format, w, h, cells, modes, operation, offsets, grid, map)) {
     Ready(pixels, plan) => filtered_ready(pixels, format, visible, w, h, cells, modes, plan, restoration, records, upscaled),
   };
 }
@@ -127,55 +126,69 @@ private fn filtered_ready(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.
   } };
 }
 
-private fn finish(image: Image, shape: Shape, models: av1_inter_tile.Models, blocks: Int) -> Decoded effects {}
+private fn retained_segments(source: Source, parsing: av1_segments.Updated, grid: av1_segment_map.Grid) -> av1_segment_map.Grid effects {}
+  decreases 1;
+{
+  return match (parsing) {
+    Invalid => av1_segment_map.Grid.Invalid,
+    Revision(parameters, update, temporal, data) => match (source) {
+      Picture(sequence, picture, hints, motion, refs, models, retain, previous) => av1_inter_segment.retained(grid, previous, update),
+    },
+  };
+}
+
+private fn completed(frame: Frame, field: av1_mv_field.Field, source: Source, segmentation: av1_segments.Updated,
+  segments: av1_segment_map.Grid) -> Decoded effects {}
+  decreases 2;
+{
+  return if (segments == av1_segment_map.Grid.Empty) { Decoded.Picture(frame, field) }
+  else { Decoded.WithSegments(frame, field, retained_segments(source, segmentation, segments)) };
+}
+
+private fn finish(image: Image, shape: Shape, source: Source, models: av1_inter_tile.Models, blocks: Int) -> Decoded effects {}
   decreases 268435509;
 {
   return match (shape) {
-    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration, upscaled) => match (image) {
-      Collected(planes, cells, modes, records, vectors, offsets) => Decoded.Picture(output(filtered(planes,
+    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration, upscaled, segmentation) => match (image) {
+      Collected(planes, cells, modes, records, vectors, offsets, segments) => completed(output(filtered(planes,
             av1_cdef_plane.Format.Raster(pw, ph, depth, mono, sx, sy), av1_cdef_plane.Format.Raster(w, h, depth, mono, sx, sy),
-            w, h, cells, modes, operation, restoration, records, upscaled, offsets),
-          upscaled, h, depth, mono, sx, sy, models, blocks), frame_field(vectors, pw / 8, ph / 8)),
+            w, h, cells, modes, operation, restoration, records, upscaled, offsets, segments, segment_map(segmentation)),
+          upscaled, h, depth, mono, sx, sy, models, blocks), frame_field(vectors, pw / 8, ph / 8), source, segmentation, segments),
     },
   };
 }
 
 private fn add_row(image: Image, band: Band, shape: Shape) -> Image effects {}
-  decreases 3;
+  decreases 4;
 {
   return match (shape) {
-    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration, upscaled) => close(image, band, pw, if (mono) { 0 } else { sub(pw, sx) }, mono,
+    Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration, upscaled, segmentation) => close(image, band, pw, if (mono) { 0 } else { sub(pw, sx) }, mono,
       av1_frame_filters.active(operation)),
   };
 }
 
-private fn read_tile(data: String, source: Source, ordinal: Int, limit: Int) -> Tile effects {}
+private fn read_tile(data: String, source: Source, ordinal: Int, limit: Int) -> av1_inter_tile.Segmented effects {}
   decreases 64 * limit + 655375 + 8 * text.length(data);
   requires limit >= 0;
 {
   return match (source) {
-    Picture(sequence, picture, hints, temporal, refs, initial, retain) => if (retain) {
-      match (av1_inter_tile.read_tracked(data, sequence, picture, ordinal, hints, temporal, refs, initial, limit)) {
-        Failed(error) => Tile.Failed(error),
-        Tile(pixels, field) => Tile.Decoded(pixels, field),
-      }
-    } else { Tile.Decoded(av1_inter_tile.read_padded(data, sequence, picture, ordinal,
-          hints, temporal, refs, initial, limit), av1_mv_field.Field.Invalid) },
+    Picture(sequence, picture, hints, temporal, refs, initial, retain, previous) =>
+    av1_inter_tile.read_segmented(data, sequence, picture, ordinal, hints, temporal, refs, initial, limit, retain, previous),
   };
 }
 
 private fn advance(data: String, source: Source, shape: Shape, image: Image, band: Band, columns: Int, ordinal: Int, left: Int,
-  context: Int, models: av1_inter_tile.Models, blocks: Int, limit: Int, tile: Tile) -> Decoded effects {}
+  context: Int, models: av1_inter_tile.Models, blocks: Int, limit: Int, tile: av1_inter_tile.Segmented) -> Decoded effects {}
   decreases 3 * left + 269000001 + 64 * limit + 8 * text.length(data);
   requires left >= 0 && limit >= 0 && columns >= 1;
 {
   return match (tile) {
     Failed(error) => failed(error),
-    Decoded(padded, field) => match (padded) {
+    Tile(padded, field, segments) => match (padded) {
       Failed(error) => failed(error),
       Pixels(samples, raster, metadata, decoder, after, leaves) => match (raster) {
         Area(pw, ph, w, h, mono, sx, sy) => push(data, source, shape, image,
-          append(band, samples, metadata, pw, ph, sub(pw, sx), sub(ph, sy), mono, field), columns, ordinal, left, context,
+          append(band, samples, metadata, pw, ph, sub(pw, sx), sub(ph, sy), mono, field, segments), columns, ordinal, left, context,
           if (ordinal == context) { after } else { models }, blocks + leaves, limit),
       },
     },
@@ -197,7 +210,7 @@ private fn scan(data: String, source: Source, shape: Shape, image: Image, band: 
   decreases 3 * left + 268999999 + 64 * limit + 8 * text.length(data);
   requires left >= 0 && limit >= 0 && columns >= 1;
 {
-  return if (left == 0) { finish(image, shape, models, blocks) }
+  return if (left == 0) { finish(image, shape, source, models, blocks) }
   else { advance(data, source, shape, image, band, columns, ordinal, left - 1, context, models, blocks, limit,
       read_tile(data, source, ordinal, limit)) };
 }
@@ -210,7 +223,18 @@ private fn assemble(data: String, source: Source, shape: Shape, columns: Int, ro
   return if (columns < 1 || rows < 1 || count < 1 || count > 4096 || product(columns, rows) != count) {
     failed(av1_inter_tile.Error.Invalid)
   } else { scan(data, source, shape, Image.Collected(av1_cdef_plane.Planes.Pixels("", "", ""), av1_filter_grid.Cells.Empty,
-        av1_filter_grid.ModeCells.Empty, "", "", av1_lf_grid.Grid.Empty), empty(), columns, 0, count, context, models, 0, limit) };
+        av1_filter_grid.ModeCells.Empty, "", "", av1_lf_grid.Grid.Empty, av1_segment_map.Grid.Empty), empty(), columns, 0, count, context, models, 0, limit) };
+}
+
+private fn segment_map(parsed: av1_segments.Updated) -> av1_segments.Map effects {}
+  decreases 0;
+{
+  return match (parsed) {
+    Invalid => av1_segments.Map.Disabled,
+    Revision(parameters, update, temporal, data) => match (parameters) {
+      Coding(map, deltas, flags, lossless, stop) => map,
+    },
+  };
 }
 
 private fn sized(data: String, source: Source, sequence: av1_sequence.Header, size: av1_frame_size.Size, layout: av1_tiles.Layout,
@@ -229,7 +253,7 @@ private fn sized(data: String, source: Source, sequence: av1_sequence.Header, si
                 Tail(segments, filters, transform, motion, globals, end) => match (filters) {
                   Invalid => failed(av1_inter_tile.Error.Invalid),
                   Filters(loop, directional, restoration, final) => assemble(data, source,
-                    Shape.Raster(w, h, 8 * ((w + 7) / 8), 8 * ((h + 7) / 8), depth, mono, sx, sy, av1_frame_filters.plan(loop, directional), restoration, upscaled),
+                    Shape.Raster(w, h, 8 * ((w + 7) / 8), 8 * ((h + 7) / 8), depth, mono, sx, sy, av1_frame_filters.plan(loop, directional), restoration, upscaled, segments),
                     cols, rows, count, if (frozen) { -1 } else { context }, models, limit),
                 },
               },
@@ -241,7 +265,7 @@ private fn sized(data: String, source: Source, sequence: av1_sequence.Header, si
 
 // Decode every tile, then filter the joined raster before returning reference pixels.
 private fn decode(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, hints: String, temporal: av1_mv_spatial.Temporal,
-  refs: av1_inter_tile.References, models: av1_inter_tile.Models, limit: Int, retain: Bool) -> Decoded effects {}
+  refs: av1_inter_tile.References, models: av1_inter_tile.Models, limit: Int, retain: Bool, previous: av1_segment_map.Grid) -> Decoded effects {}
   decreases 269012290 + 64 * limit + 8 * text.length(data);
   requires limit >= 0;
 {
@@ -250,7 +274,7 @@ private fn decode(data: String, sequence: av1_sequence.Header, picture: av1_vide
     Coded(header, coding, grain, count, directory) => match (header) {
       Existing(control, size) => failed(av1_inter_tile.Error.Unsupported),
       Coded(control, size, prediction, frozen, layout, quant, slots, first, end) => sized(data,
-        Source.Picture(sequence, picture, hints, temporal, refs, models, retain), sequence, size, layout, coding, count, frozen, models, limit),
+        Source.Picture(sequence, picture, hints, temporal, refs, models, retain, previous), sequence, size, layout, coding, count, frozen, models, limit),
     },
   };
 }
@@ -292,8 +316,9 @@ fn read(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.
   decreases 269012291 + 64 * limit + 8 * text.length(data);
   requires limit >= 0;
 {
-  return match (decode(data, sequence, picture, hints, temporal, refs, models, limit, false)) {
+  return match (decode(data, sequence, picture, hints, temporal, refs, models, limit, false, av1_segment_map.Grid.Empty)) {
     Picture(frame, field) => frame,
+    WithSegments(frame, field, segments) => frame,
   };
 }
 
@@ -302,5 +327,13 @@ fn read_tracked(data: String, sequence: av1_sequence.Header, picture: av1_video_
   decreases 269012291 + 64 * limit + 8 * text.length(data);
   requires limit >= 0;
 {
-  return decode(data, sequence, picture, hints, temporal, refs, models, limit, retain);
+  return decode(data, sequence, picture, hints, temporal, refs, models, limit, retain, av1_segment_map.Grid.Empty);
+}
+
+fn read_segmented(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, hints: String, temporal: av1_mv_spatial.Temporal,
+  refs: av1_inter_tile.References, models: av1_inter_tile.Models, limit: Int, retain: Bool, previous: av1_segment_map.Grid) -> Decoded effects {}
+  decreases 269012291 + 64 * limit + 8 * text.length(data);
+  requires limit >= 0;
+{
+  return decode(data, sequence, picture, hints, temporal, refs, models, limit, retain, previous);
 }

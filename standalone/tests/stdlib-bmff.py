@@ -3311,9 +3311,11 @@ def video_legacy_motion(state):
 
 
 def video_stream_fixture(command, stem, width, height, replay=None, frame_count=5, hidden_orders=(), repeated_orders=(),
-                         depth=8, legacy_motion=False, check_inter_limit=False):
+                         depth=8, legacy_motion=False, check_inter_limit=False,
+                         display_orders=None, expected_segment_ids=()):
     stream, frames = av1_video_fixture(stem, width, height, True, True, depth=depth, frame_count=frame_count)
-    expected = [(order, order in repeated_orders, pixels) for order, pixels in enumerate(frames)]
+    orders = range(frame_count) if display_orders is None else display_orders
+    expected = [(order, order in repeated_orders, pixels) for order, pixels in zip(orders, frames, strict=True)]
     if replay is not None:
         # The fixture uses no frame IDs or presentation-time fields. Slot N
         # holds inter frame N. dav1d displays these same saved samples again.
@@ -3327,6 +3329,7 @@ def video_stream_fixture(command, stem, width, height, replay=None, frame_count=
     remaining = iter(expected)
     hidden = []
     legacy_fields = 0
+    segment_ids = set()
     steps = len(expected) + len(hidden_orders)
     for ordinal in range(steps):
         if ordinal == 1 and check_inter_limit:
@@ -3338,6 +3341,17 @@ def video_stream_fixture(command, stem, width, height, replay=None, frame_count=
         assert image["tag"] == "Raster" and image["values"][:6] == [width, height, depth, False, True, True]
         if legacy_motion and ordinal + 1 < steps:
             legacy_fields += video_legacy_motion(state)
+        if expected_segment_ids:
+            slots = state["values"][1]["values"]
+            for snapshot in slots:
+                if not isinstance(snapshot, dict) or snapshot["tag"] != "Segmented":
+                    continue
+                grid = snapshot["values"][3]
+                assert grid["tag"] == "Cells"
+                assert grid["values"][:4] == [0, 0, width // 4, height // 4]
+                cells = binary(grid["values"][4])
+                assert len(cells) == limit // 16 and all(cell < 16 for cell in cells)
+                segment_ids.update(cell % 8 for cell in cells)
         position = next_offset
         assert display["tag"] == "Output"
         if not display["values"][1]:
@@ -3348,6 +3362,7 @@ def video_stream_fixture(command, stem, width, height, replay=None, frame_count=
         assert display == variant("Output", order, True, repeated, "None")
         assert tuple(map(binary, image["values"][6]["values"])) == pixels, (stem, order)
     assert hidden == list(hidden_orders) and next(remaining, None) is None
+    assert set(expected_segment_ids) <= segment_ids, (stem, segment_ids)
     assert not legacy_motion or legacy_fields > 0
     assert request(command, "video_next", stream, position, state, limit) == variant("End", state, len(stream))
     assert request(command, "video_next", stream, -1, initial, limit) == variant("Failed", "Invalid")
@@ -3436,7 +3451,21 @@ def video_masked_prediction_tests(command):
                          repeated_orders=(3, 5, 10, 15, 17, 19))
 
 
+def video_segmentation_tests(command):
+    # These libaom streams use deterministic synthetic inputs. The dav1d
+    # reference retains all output samples in display order, including replays.
+    video_stream_fixture(command, "av1-video-segments-10bit", 192, 96, frame_count=24, depth=10,
+                         hidden_orders=(16, 8, 4, 2, 6, 12, 10, 14, 23, 19, 21),
+                         repeated_orders=(2, 4, 6, 8, 10, 12, 14, 16, 19, 21, 23),
+                         check_inter_limit=True, expected_segment_ids=(0, 1))
+    video_stream_fixture(command, "av1-video-segments-skip", 128, 96, frame_count=16,
+                         expected_segment_ids=(0, 1))
+    video_stream_fixture(command, "av1-video-segments-mixed", 16, 240, frame_count=12,
+                         display_orders=(0,) * 12, expected_segment_ids=(0, 2))
+
+
 def video_stream_tests(command):
+    video_segmentation_tests(command)
     video_delta_q_tests(command)
     video_delta_lf_tests(command)
     video_masked_prediction_tests(command)

@@ -53,17 +53,19 @@ private fn pack_restoration(models: av1_restoration_unit.Models) -> String effec
 }
 
 private fn pack_intra(models: av1_inter_tile.IntraBanks) -> String effects {}
-  decreases 1;
+  decreases 2;
 {
+  let modes = av1_inter_tile.intra_modes(models);
+  let segments = av1_inter_tile.stored_segments(models);
   return match (models) {
-    Tables(mode, transform) => mode + transform,
-    WithDeltaQ(mode, transform, delta) => mode + transform + delta,
-    WithBlockDeltas(mode, transform, quant, filter) => mode + transform + quant + av1_lf_delta.pack(filter),
+    Tables(raw, transform) => modes + transform + segments,
+    WithDeltaQ(raw, transform, delta) => modes + transform + delta + segments,
+    WithBlockDeltas(raw, transform, quant, filter) => modes + transform + quant + av1_lf_delta.pack(filter) + segments,
   };
 }
 
 fn pack(models: av1_inter_tile.Models) -> String effects {}
-  decreases 2;
+  decreases 3;
 {
   return match (models) {
     Banks(partition, header, motion, prediction, tx, coeff, restoration, intra) =>
@@ -120,6 +122,12 @@ private fn read_restoration(data: String, offset: Int, defaults: av1_restoration
   };
 }
 
+private fn suffix(size: Int, delta: Int, filter: Int) -> Bool effects {}
+  decreases 0;
+{
+  return size == 0 || size == delta || size == delta + filter;
+}
+
 private fn read_intra(data: String, offset: Int, defaults: av1_inter_tile.IntraBanks) -> av1_inter_tile.IntraBanks effects {}
   decreases 32771;
 {
@@ -127,15 +135,21 @@ private fn read_intra(data: String, offset: Int, defaults: av1_inter_tile.IntraB
   let transform = av1_inter_tile.intra_transform(defaults);
   let tx_offset = offset + text.length(mode);
   let delta_offset = tx_offset + text.length(transform);
-  let modes = read_bank(data, offset, mode);
   let tx = read_bank(data, tx_offset, transform);
   let quant_default = av1_block_delta.defaults();
+  let filter_default = av1_lf_delta.pack(av1_lf_delta.defaults());
   let filter_offset = delta_offset + text.length(quant_default);
   let quant = read_bank(data, delta_offset, quant_default);
-  return if (text.length(data) == delta_offset) { av1_inter_tile.IntraBanks.Tables(modes, tx) }
-  else { if (text.length(data) == filter_offset) { av1_inter_tile.IntraBanks.WithDeltaQ(modes, tx, quant) }
+  let segment_default = av1_segment_symbols.defaults();
+  let remain = text.length(data) - delta_offset;
+  let end = if (suffix(remain, text.length(quant_default), text.length(filter_default))) { text.length(data) }
+  else { text.length(data) - text.length(segment_default) };
+  let modes = read_bank(data, offset, mode)
+  + (if (end == text.length(data)) { "" } else { read_bank(data, end, segment_default) });
+  return if (end == delta_offset) { av1_inter_tile.IntraBanks.Tables(modes, tx) }
+  else { if (end == filter_offset) { av1_inter_tile.IntraBanks.WithDeltaQ(modes, tx, quant) }
     else { av1_inter_tile.IntraBanks.WithBlockDeltas(modes, tx, quant,
-        av1_lf_delta.unpack(read_bank(data, filter_offset, av1_lf_delta.pack(av1_lf_delta.defaults())))) } };
+        av1_lf_delta.unpack(read_bank(data, filter_offset, filter_default))) } };
 }
 
 private fn decode_banks(data: String, partition: String, header: String, motion: av1_inter_motion.Models, prediction: av1_inter_tail.Models,
@@ -167,17 +181,18 @@ fn inherited(data: String, defaults: av1_inter_tile.Models) -> Option<av1_inter_
 }
 
 private fn compatible(data: String, defaults: av1_inter_tile.Models, intra: av1_inter_tile.IntraBanks) -> Bool effects {}
-  decreases 3;
+  decreases 4;
 {
-  let suffix = match (intra) {
+  let delta_suffix = match (intra) {
     Tables(mode, tx) => 0,
     WithDeltaQ(mode, tx, quant) => text.length(quant),
     WithBlockDeltas(mode, tx, quant, filter) => text.length(quant) + text.length(av1_lf_delta.pack(filter)),
   };
-  let size = text.length(pack(defaults)) - suffix;
+  let size = text.length(pack(defaults)) - delta_suffix - text.length(av1_inter_tile.stored_segments(intra));
   let quant_size = text.length(av1_block_delta.defaults());
   let filter_size = text.length(av1_lf_delta.pack(av1_lf_delta.defaults()));
-  return text.length(data) == size || text.length(data) == size + quant_size || text.length(data) == size + quant_size + filter_size;
+  let remain = text.length(data) - size;
+  return suffix(remain, quant_size, filter_size) || suffix(remain - text.length(av1_segment_symbols.defaults()), quant_size, filter_size);
 }
 
 private fn with_coefficients(key: av1_coeff_stream.Models, defaults: av1_coeff_stream.Models) -> Option<av1_coeff_stream.Models> effects {}
@@ -204,20 +219,23 @@ private fn key_intra(modes: String, transform: String, delta: String, filter: Op
 
 private fn key_banks(partition: String, modes: String, transform: String, coefficients: av1_coeff_stream.Models,
   restoration: av1_restoration_unit.Models, defaults: av1_inter_tile.Models, delta: String, filter: Option<av1_lf_delta.Models>) -> Option<av1_inter_tile.Models> effects {}
-  decreases 1;
+  decreases 2;
 {
   let video_modes = match (defaults) {
     Banks(partition_table, flags, motion, tail, inter_tx, coeff, lr, intra) => av1_inter_tile.intra_modes(intra),
   };
+  let segmented = text.length(modes) == 2176;
+  let picture_modes = if (segmented) { text.slice(modes, 0, 2104) } else { modes };
+  let segments = if (segmented) { text.slice(modes, 2104, 2176) } else { "" };
   return match (defaults) {
-    Banks(p, flags, motion, tail, inter_tx, coeff, lr, intra) => if (text.length(flags) < 36 || text.length(modes) < 18
-      || text.length(modes) > text.length(video_modes)) { Option::<av1_inter_tile.Models>.None }
+    Banks(p, flags, motion, tail, inter_tx, coeff, lr, intra) => if (text.length(flags) < 36 || text.length(picture_modes) < 18
+      || text.length(picture_modes) > text.length(video_modes)) { Option::<av1_inter_tile.Models>.None }
     else { match (with_coefficients(coefficients, coeff)) {
         None => Option::<av1_inter_tile.Models>.None,
         Some(shared) => Option::<av1_inter_tile.Models>.Some(av1_inter_tile.Models.Banks(partition,
-            text.slice(flags, 0, 18) + text.slice(modes, 0, 18) + text.slice(flags, 36, text.length(flags)),
+            text.slice(flags, 0, 18) + text.slice(picture_modes, 0, 18) + text.slice(flags, 36, text.length(flags)),
             motion, tail, inter_tx, shared, restoration,
-            key_intra(modes + text.slice(video_modes, text.length(modes), text.length(video_modes)), transform, delta, filter))),
+            key_intra(picture_modes + text.slice(video_modes, text.length(picture_modes), text.length(video_modes)) + segments, transform, delta, filter))),
     } },
   };
 }
@@ -225,7 +243,7 @@ private fn key_banks(partition: String, modes: String, transform: String, coeffi
 // Intra pictures adapt the shared skip, coefficient and prediction rows.
 // The inter-only rows retain their defaults.
 fn from_key(active: av1_lossless.KeyModels, defaults: av1_inter_tile.Models) -> Option<av1_inter_tile.Models> effects {}
-  decreases 2;
+  decreases 3;
 {
   return match (active) {
     Defaults => Option::<av1_inter_tile.Models>.Some(defaults),

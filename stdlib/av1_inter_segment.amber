@@ -1,0 +1,145 @@
+module av1_inter_segment layer stdlib;
+
+enum Update { Spatial, Temporal(av1_segment_map.Grid), Inherited(av1_segment_map.Grid) }
+enum Models { Banks(String, String) }
+enum Context { Skips(Bool, Int, Int) }
+enum Rules { Ordinary, Reference(Int, Bool, av1_inter_block_header.Force) }
+enum Step { Mode(Bool, Bool, av1_entropy.Decoder, Models, av1_segment_map.Grid, Int, Rules), Invalid }
+enum Features { Settings(Rules, Bool), Invalid }
+
+private fn restrictions(reference: av1_segment_features.Value, skip: av1_segment_features.Value,
+  global: av1_segment_features.Value) -> Features effects {}
+  decreases 0;
+{
+  let forced_skip = skip != av1_segment_features.Value.Absent;
+  let forced_global = global != av1_segment_features.Value.Absent;
+  let global_motion = forced_skip || forced_global;
+  return if (skip == av1_segment_features.Value.Invalid || global == av1_segment_features.Value.Invalid) { Features.Invalid }
+  else { match (reference) {
+      Invalid => Features.Invalid,
+      Active(index) => if (index < 0 || index > 7) { Features.Invalid }
+      else { Features.Settings(Rules.Reference(index, global_motion,
+            if (index == 0) { av1_inter_block_header.Force.Intra } else { av1_inter_block_header.Force.Inter }), forced_skip) },
+      Absent => Features.Settings(if (global_motion) { Rules.Reference(1, true,
+            if (forced_global) { av1_inter_block_header.Force.Inter } else { av1_inter_block_header.Force.Infer }) } else { Rules.Ordinary }, forced_skip),
+  } };
+}
+
+private fn features(map: av1_segments.Map, segment: Int) -> Features effects {}
+  decreases 7;
+{
+  return restrictions(av1_segment_features.value(map, segment, 5), av1_segment_features.value(map, segment, 6),
+    av1_segment_features.value(map, segment, 7));
+}
+
+private fn prior(grid: av1_segment_map.Grid, region: av1_segment_map.Region) -> Int effects {}
+  decreases 69;
+{
+  return match (av1_segment_map.previous(grid, region)) {
+    Invalid => -1,
+    Id(id) => id,
+  };
+}
+
+private fn prediction(update: Update, region: av1_segment_map.Region, above: Bool, left: Bool) -> av1_segment_symbols.Prediction effects {}
+  decreases 70;
+{
+  return match (update) {
+    Spatial => av1_segment_symbols.Prediction.Spatial,
+    Temporal(previous) => av1_segment_symbols.Prediction.Temporal(prior(previous, region), above, left),
+    Inherited(previous) => av1_segment_symbols.Prediction.Inherited(prior(previous, region)),
+  };
+}
+
+private fn choose(decoder: av1_entropy.Decoder, bank: String, current: av1_segment_map.Grid, region: av1_segment_map.Region,
+  mode: Update, active: Int, skip: Bool, adapt: Bool) -> av1_segment_symbols.Decoded effects {}
+  decreases 71;
+{
+  return match (region) {
+    Block(x, y, w, h) => match (av1_segment_map.adjacent(current, x, y)) {
+      At(ids, above, left) => av1_segment_symbols.read(decoder, bank, ids, active, prediction(mode, region, above, left), skip, adapt),
+    },
+  };
+}
+
+private fn save(header: av1_inter_block_header.Skip, segments: String, id: Int, predicted: Bool, grid: av1_segment_map.Grid,
+  region: av1_segment_map.Region, rules: Rules) -> Step effects {}
+  decreases 35;
+{
+  return match (header) {
+    Invalid => Step.Invalid,
+    Flags(skip_mode, skip, next, model) => match (av1_segment_map.record(grid, region, id, predicted)) {
+      Invalid => Step.Invalid,
+      Empty => Step.Invalid,
+      Cells(x, y, w, h, data) => Step.Mode(skip_mode, skip, next, Models.Banks(model, segments),
+        av1_segment_map.Grid.Cells(x, y, w, h, data), id, rules),
+    },
+  };
+}
+
+private fn before_flags(decoded: av1_segment_symbols.Decoded, map: av1_segments.Map, header: String, context: Context,
+  grid: av1_segment_map.Grid, region: av1_segment_map.Region, adapt: Bool) -> Step effects {}
+  decreases 42;
+{
+  return match (decoded) {
+    Invalid => Step.Invalid,
+    Segment(id, predicted, decoder, bank) => match (features(map, id)) {
+      Invalid => Step.Invalid,
+      Settings(rules, skip) => match (context) {
+        Skips(allowed, skip_mode, ordinary) => save(av1_inter_block_header.skip(decoder, header, adapt,
+            allowed && rules == Rules.Ordinary, skip, skip_mode, ordinary), bank, id, predicted, grid, region, rules),
+      },
+    },
+  };
+}
+
+private fn after_flags(header: av1_inter_block_header.Skip, bank: String, current: av1_segment_map.Grid,
+  region: av1_segment_map.Region, mode: Update, active: Int, adapt: Bool) -> Step effects {}
+  decreases 72;
+{
+  return match (header) {
+    Invalid => Step.Invalid,
+    Flags(skip_mode, skip, decoder, changed) => match (choose(decoder, bank, current, region, mode, active, skip, adapt)) {
+      Invalid => Step.Invalid,
+      Segment(id, predicted, next, segments) =>
+      save(av1_inter_block_header.Skip.Flags(skip_mode, skip, next, changed), segments, id, predicted, current, region, Rules.Ordinary),
+    },
+  };
+}
+
+private fn inherited(mode: Update) -> Bool effects {}
+  decreases 0;
+{
+  return match (mode) {
+    Inherited(grid) => true,
+    Spatial => false,
+    Temporal(grid) => false,
+  };
+}
+
+fn read(decoder: av1_entropy.Decoder, models: Models, map: av1_segments.Map, grid: av1_segment_map.Grid,
+  region: av1_segment_map.Region, mode: Update, context: Context, adapt: Bool) -> Step effects {}
+  decreases 73;
+{
+  return match (map) {
+    Disabled => Step.Invalid,
+    Features(data, last, early) => match (models) {
+      Banks(header, segments) => if (early || inherited(mode)) {
+        before_flags(choose(decoder, segments, grid, region, mode, last + 1, false, adapt), map, header, context, grid, region, adapt)
+      } else { match (context) {
+          Skips(allowed, skip_mode, ordinary) => after_flags(
+            av1_inter_block_header.skip(decoder, header, adapt, allowed, false, skip_mode, ordinary),
+            segments, grid, region, mode, last + 1, adapt),
+      } },
+    },
+  };
+}
+
+
+// With update_map=0 the reference map is copied cell for cell. Reconstruction
+// still uses the minimum ID within each current block.
+fn retained(current: av1_segment_map.Grid, previous: av1_segment_map.Grid, update: Bool) -> av1_segment_map.Grid effects {}
+  decreases 0;
+{
+  return if (update || previous == av1_segment_map.Grid.Empty) { current } else { previous };
+}

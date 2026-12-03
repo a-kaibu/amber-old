@@ -1,6 +1,10 @@
 module av1_video_references layer stdlib;
 
-enum Snapshot { Saved(av1_inter_tile.Reference, String, String), Missing }
+enum Snapshot {
+  Saved(av1_inter_tile.Reference, String, String),
+  Segmented(av1_inter_tile.Reference, String, String, av1_segment_map.Grid),
+  Missing,
+}
 enum Table { Slots(Snapshot, Snapshot, Snapshot, Snapshot, Snapshot, Snapshot, Snapshot, Snapshot) }
 enum Inputs { Mapped(av1_inter_tile.References, String), Missing, Invalid }
 
@@ -41,13 +45,20 @@ fn lookup(table: Table, index: Int) -> Snapshot effects {}
   };
 }
 
+fn pixels(snapshot: Snapshot) -> av1_inter_tile.Reference effects {}
+  decreases 0;
+{
+  return match (snapshot) {
+    Missing => av1_inter_tile.Reference.Missing,
+    Saved(pixels, models, motion) => pixels,
+    Segmented(pixels, models, motion, grid) => pixels,
+  };
+}
+
 private fn reference(table: Table, slots: String, offset: Int) -> av1_inter_tile.Reference effects {}
   decreases 1;
 {
-  return match (lookup(table, text.byte(slots, offset))) {
-    Missing => av1_inter_tile.Reference.Missing,
-    Saved(pixels, models, motion) => pixels,
-  };
+  return pixels(lookup(table, text.byte(slots, offset)));
 }
 
 private fn mapped(table: Table, slots: String, models: String) -> Inputs effects {}
@@ -75,6 +86,7 @@ fn inputs(table: Table, slots: String, primary: Int) -> Inputs effects {}
       else { match (lookup(table, text.byte(slots, primary))) {
           Missing => Inputs.Missing,
           Saved(pixels, models, motion) => mapped(table, slots, models),
+          Segmented(pixels, models, motion, grid) => mapped(table, slots, models),
   } } } };
 }
 
@@ -127,6 +139,7 @@ private fn motion(table: Table, slot: Int) -> av1_mv_estimate.Saved effects {}
   return match (lookup(table, slot)) {
     Missing => av1_mv_estimate.Saved.Missing,
     Saved(pixels, models, data) => read_motion(pixels, data),
+    Segmented(pixels, models, data, grid) => read_motion(pixels, data),
   };
 }
 
@@ -135,4 +148,22 @@ fn motion_sources(table: Table, slots: String) -> av1_mv_estimate.References eff
 {
   return av1_mv_estimate.References.Sources(motion(table, text.byte(slots, 0)), motion(table, text.byte(slots, 1)),
     motion(table, text.byte(slots, 4)), motion(table, text.byte(slots, 5)), motion(table, text.byte(slots, 6)));
+}
+
+// Segmentation is indexed at the coded resolution, before super-resolution.
+fn primary_segments(table: Table, slots: String, primary: Int, width: Int, height: Int) -> av1_segment_map.Grid effects {}
+  decreases 1;
+{
+  return if (text.length(slots) != 7 || primary < 0 || primary > 7 || width < 1 || height < 1) { av1_segment_map.Grid.Invalid }
+  else { if (primary == 7) { av1_segment_map.Grid.Empty }
+    else { match (lookup(table, text.byte(slots, primary))) {
+        Missing => av1_segment_map.Grid.Invalid,
+        Saved(pixels, models, motion) => av1_segment_map.Grid.Empty,
+        Segmented(pixels, models, motion, grid) => match (grid) {
+          Empty => av1_segment_map.Grid.Empty,
+          Invalid => av1_segment_map.Grid.Invalid,
+          Cells(x, y, cols, rows, data) => if (x != 0 || y != 0 || cols < 1 || rows < 1) { av1_segment_map.Grid.Invalid }
+          else { if (cols == 2 * ((width + 7) / 8) && rows == 2 * ((height + 7) / 8)) { grid } else { av1_segment_map.Grid.Empty } },
+        },
+  } } };
 }

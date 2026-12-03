@@ -43,7 +43,7 @@ fn read(decoder: av1_entropy.Decoder, working: State, region: Region, skip: Bool
   };
 }
 
-fn record(working: State, region: Region, kind: Block, skip: Bool, uv: av1_chroma_layout.Block, sub: Subsampling) -> State effects {}
+fn record_with_lossless(working: State, region: Region, kind: Block, skip: Bool, uv: av1_chroma_layout.Block, sub: Subsampling, lossless: Bool) -> State effects {}
   decreases 67;
 {
   return match (working) {
@@ -51,14 +51,20 @@ fn record(working: State, region: Region, kind: Block, skip: Bool, uv: av1_chrom
     Collect(bits, grid, modes) => match (region) {
       Block(x, y, w, h) => match (sub) {
         Planes(sx, sy) => match (kind) {
-          Intra(tw, th) => State.Collect(bits, av1_filter_grid.transforms(grid, x, y, w, h, tw, th, skip, uv, sx, sy),
+          Intra(tw, th) => State.Collect(bits, av1_filter_grid.transforms_with_lossless(grid, x, y, w, h, tw, th, skip, uv, sx, sy, lossless),
             av1_filter_grid.mark(modes, x, y, w, h, 0, 0, skip, uv)),
-          Inter(sizes, first, mode) => State.Collect(bits, av1_filter_grid.variable(grid, x, y, w, h, sizes, skip, uv, sx, sy, false),
+          Inter(sizes, first, mode) => State.Collect(bits, av1_filter_grid.variable(grid, x, y, w, h, sizes, skip, uv, sx, sy, lossless),
             av1_filter_grid.mark(modes, x, y, w, h, first, mode, skip, uv)),
         },
       },
     },
   };
+}
+
+fn record(working: State, region: Region, kind: Block, skip: Bool, uv: av1_chroma_layout.Block, sub: Subsampling) -> State effects {}
+  decreases 68;
+{
+  return record_with_lossless(working, region, kind, skip, uv, sub, false);
 }
 
 fn maps(working: State, restoration: String) -> Metadata effects {}
