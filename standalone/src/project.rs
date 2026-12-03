@@ -272,6 +272,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("vp8_containers") {
         names.insert("ivf");
+        names.insert("mp4");
         names.insert("vp8_video");
         names.insert("webm");
     }

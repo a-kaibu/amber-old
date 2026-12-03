@@ -105,6 +105,87 @@ def exercise_ivf_video(command, manifest):
         assert call(command, "read_vp8", wire, initial, 32, -1) == variant("Failed", "Invalid")
 
 
+def mp4_video(packets, width, height, fragmented):
+    def words(*values):
+        return struct.pack(f">{len(values)}I", *values)
+
+    def box(kind, payload):
+        return words(8 + len(payload)) + kind + payload
+
+    def full(kind, flags, payload):
+        return box(kind, words(flags) + payload)
+
+    config = bytes.fromhex("010000000000820202020000")
+    sample_entry = bytes(6) + struct.pack(">H", 1) + bytes(16) + struct.pack(">HH", width, height) + bytes(50)
+    description = full(b"stsd", 0, words(1) + box(b"vp08", sample_entry + box(b"vpcC", config)))
+    sizes = [len(packet) for packet in packets]
+    sync_samples = [index for index, packet in enumerate(packets, 1) if not packet[0] & 1]
+    duration = 100
+    tracks = full(b"tkhd", 3, words(0, 0, 1) + bytes(68))
+    clock = full(b"mdhd", 0, words(0, 0, 1000, len(packets) * duration) + bytes(4))
+    handler = full(b"hdlr", 0, bytes(4) + b"vide" + bytes(13))
+    data_info = box(b"dinf", full(b"dref", 0, words(1) + full(b"url ", 1, b"")))
+
+    def movie(tables, extensions=b""):
+        media = box(b"minf", data_info + box(b"stbl", description + tables))
+        return box(b"moov", box(b"trak", tracks + box(b"mdia", clock + handler + media)) + extensions)
+
+    media_data = box(b"mdat", b"".join(packets))
+    if not fragmented:
+        tables = (full(b"stsz", 0, words(0, len(sizes), *sizes))
+                  + full(b"stsc", 0, words(1, 1, len(packets), 1))
+                  + full(b"stco", 0, words(1, 8))
+                  + full(b"stts", 0, words(1, len(packets), duration))
+                  + full(b"ctts", 1 << 24, words(1, len(packets), 0xFFFFFFFB))
+                  + full(b"stss", 0, words(len(sync_samples), *sync_samples)))
+        return media_data + movie(tables), config
+
+    defaults = box(b"mvex", full(b"trex", 0, words(1, 1, duration, 0, 0)))
+    init = movie(full(b"stsz", 0, words(0, 0)), defaults)
+    sample_fields = b"".join(words(size, 0 if index in sync_samples else 0x10000, 0xFFFFFFFB)
+                             for index, size in enumerate(sizes, 1))
+
+    def fragment(offset):
+        header = full(b"tfhd", 0x20000, words(1))
+        decode_time = full(b"tfdt", 0, words(0))
+        run = full(b"trun", (1 << 24) | 0xE01, words(len(packets), offset) + sample_fields)
+        return box(b"moof", full(b"mfhd", 0, words(1)) + box(b"traf", header + decode_time + run))
+
+    return init + fragment(len(fragment(0)) + 8) + media_data, config
+
+
+def exercise_mp4_video(command, references):
+    source = (fixtures.with_name("vp8-fixtures") / "inter-video.ivf").read_bytes()
+    width, height = struct.unpack_from("<HH", source, 12)
+    packets = []
+    position = 32
+    while position < len(source):
+        size, _ = struct.unpack_from("<IQ", source, position)
+        packets.append(source[position + 12:position + 12 + size])
+        position += 12 + size
+
+    limit = width * height
+    for fragmented in (False, True):
+        data, config = mp4_video(packets, width, height, fragmented)
+        wire = value(data)
+        opened = call(command, "open_vp8_mp4", wire, 0)
+        assert opened["tag"] == "Ready", opened
+        track, cursor = opened["values"]
+        assert track == variant("IsoMedia", variant("Video", 1, "vp08", width, height, 1000, len(packets), value(config)))
+        assert call(command, "open_vp8_mp4", wire, 1) == variant("Failed", variant("IsoMedia", "OutOfRange"))
+        assert call(command, "read_vp8", wire, cursor, len(packets[0]) - 1, limit) == variant("Failed", variant("IsoMedia", "OutputLimit"))
+        assert call(command, "read_vp8", wire, cursor, len(packets[0]), limit - 1) == variant("Failed", variant("Decode", "OutputLimit"))
+        for index, (packet, digest) in enumerate(zip(packets, references, strict=True)):
+            step = call(command, "read_vp8", wire, cursor, len(packet), limit)
+            assert step["tag"] == "Frame", (fragmented, index, step)
+            shown, image, timing, cursor = step["values"]
+            assert shown and frame_hash(image, width, height) == digest
+            assert timing == variant("MediaTicks", 100 * index, 100 * index - 5, 100, 1000, not packet[0] & 1)
+        assert call(command, "read_vp8", wire, cursor, 0, 0) == "End"
+        unsupported = data.replace(b"vp08", b"vp09", 1)
+        assert call(command, "open_vp8_mp4", value(unsupported), 0) == variant("Failed", "Unsupported")
+
+
 def element(id, payload, unknown=False):
     if unknown:
         size = b"\xff"
@@ -139,6 +220,7 @@ def exercise(command):
     manifest = json.loads((fixtures.parent / "vp8-fixtures" / "playback.json").read_text())
     rendered = manifest["inter-video.ivf"]
     exercise_ivf_video(command, manifest)
+    exercise_mp4_video(command, rendered)
     for name, expected in references.items():
         data = value((fixtures / name).read_bytes())
         track = ok(call(command, "track", data, 0), "Video")["values"]
@@ -208,6 +290,9 @@ with tempfile.TemporaryDirectory(prefix="stdlib-webm-", dir="build") as scratch:
     (project / "video.amber").write_text("""module video layer app;
 fn open_ivf(data: String) -> vp8_containers.Open effects {} {
   return vp8_containers.open_ivf(data);
+}
+fn open_vp8_mp4(data: String, ordinal: Int) -> vp8_containers.Open effects {} {
+  return vp8_containers.open_mp4(data, ordinal);
 }
 fn open_vp8_webm(data: String, ordinal: Int) -> vp8_containers.Open effects {} {
   return vp8_containers.open_webm(data, ordinal);

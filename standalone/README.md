@@ -594,7 +594,7 @@ VarDCT は既定の XYB 変換を使う 1〜16 ビットの整数画像を、D65
 
 `stdlib` に `mp4` を指定すると、`mp4.video_track(data, ordinal)` は `Track.Video(id, codec, width, height, timescale, sample_count, configuration)` を返します。`mp4.video_sample(data, ordinal, number, byte_limit)` は `Sample.Coded(dts, pts, duration, sync, bytes)` を返します。動画トラックとサンプルの番号は 0 から始まり、サンプルは復号順です。時刻と期間は編集リスト適用前のメディア時刻で、1 秒は `timescale` 単位です。設定とサンプルは MP4 に格納されたバイト列で返します。対象はファイル内にデータを持ち、サンプル記述が一つの AVC、HEVC、AV1、VP8、VP9 動画トラックです。
 
-通常のサンプル表、フラグメント MP4、両者が混在するファイルを読み取れます。フラグメントは初期化情報の `moov` と一緒に渡します。`trex`・`tfhd` の既定値、`trun` のサンプル情報と符号付き表示時刻オフセット、`tfdt` の復号時刻を扱います。QuickTime の `jpeg` トラックでは空の `configuration` を返し、取り出したサンプルを `mjpeg.decode_frame` で復号できます。AVC・HEVC・VP8・VP9 の MP4 サンプルからの画素復号、音声トラックの取り出し、暗号化サンプルの処理は今後の対応です。 [ISO Base Media File Format](https://www.iso.org/standard/85596.html) [AV1 の格納仕様](https://aomediacodec.github.io/av1-isobmff/) [QuickTime の動画サンプル](https://developer.apple.com/documentation/quicktime-file-format/video_sample_data)
+通常のサンプル表、フラグメント MP4、両者が混在するファイルを読み取れます。フラグメントは初期化情報の `moov` と一緒に渡します。`trex`・`tfhd` の既定値、`trun` のサンプル情報と符号付き表示時刻オフセット、`tfdt` の復号時刻を扱います。QuickTime の `jpeg` トラックでは空の `configuration` を返し、取り出したサンプルを `mjpeg.decode_frame` で復号できます。AVC・HEVC・VP9 の MP4 サンプルからの画素復号、音声トラックの取り出し、暗号化サンプルの処理は今後の対応です。 [ISO Base Media File Format](https://www.iso.org/standard/85596.html) [AV1 の格納仕様](https://aomediacodec.github.io/av1-isobmff/) [QuickTime の動画サンプル](https://developer.apple.com/documentation/quicktime-file-format/video_sample_data)
 
 `stdlib` に `av1_containers` を指定すると、`open_mp4(data, ordinal, pixel_limit)` または `open_webm(data, ordinal, pixel_limit)` で AV1 映像トラックを開けます。`Open.Ready(track, cursor)` のカーソルを `read(data, cursor, byte_limit, pixel_limit)` に順に渡すと、復号順に `Step.Packet(picture, timing, sync, next_cursor)` が返ります。MP4 では開いたときと同じデータを渡します。WebM の入力はカーソルが保持するため、`read` のデータには空文字列を渡せます。
 
@@ -604,7 +604,9 @@ VarDCT は既定の XYB 変換を使う 1〜16 ビットの整数画像を、D65
 
 `ivf.write_header(info)` に続けて `ivf.write_packet(timestamp, payload)` の結果を連結すると、既に符号化されたフレームを IVF に格納できます。タイムスタンプは符号なし 64 ビットで、フレーム数が不明なときはヘッダーに `4294967295` を指定できます。 [FFmpeg の IVF マルチプレクサー](https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/ivfenc.c)
 
-`stdlib` に `vp8_containers` を指定すると、`open_ivf(data)` または `open_webm(data, ordinal)` で VP8 の映像を開けます。`Open.Ready(track, cursor)` が返すカーソルを `read(data, cursor, byte_limit, pixel_limit)` に渡すと、復号済みの Y・U・V、表示フラグ、時刻と次のカーソルが `Step.Frame(show, image, timing, next_cursor)` に入ります。IVF の `Ticks(timestamp)` はヘッダーの時刻単位を使用し、WebM の `Nanoseconds(timestamp, duration)` はナノ秒です。表示フラグが無効なフレームも参照状態を更新します。IVF は毎回元データを渡し、WebM はカーソルがデータを保持するため空文字列を渡せます。
+`stdlib` に `vp8_containers` を指定すると、`open_ivf(data)`、`open_webm(data, ordinal)`、`open_mp4(data, ordinal)` で VP8 の映像を開けます。`Open.Ready(track, cursor)` が返すカーソルを `read(data, cursor, byte_limit, pixel_limit)` に渡すと、復号済みの Y・U・V、表示フラグ、時刻と次のカーソルが `Step.Frame(show, image, timing, next_cursor)` に入ります。IVF の `Ticks(timestamp)` はヘッダーの時刻単位を使用し、WebM の `Nanoseconds(timestamp, duration)` はナノ秒です。表示フラグが無効なフレームも参照状態を更新します。IVF と MP4 は毎回元データを渡し、WebM はカーソルがデータを保持するため空文字列を渡せます。
+
+MP4 は通常のサンプル表とフラグメントから `vp08` トラックを読み取ります。`MediaTicks(dts, pts, duration, timescale, sync)` の時刻と期間は、1 秒を `timescale` 単位とするメディア時刻です。`sync` はコンテナの同期サンプルフラグです。 [VP Codec ISO Media File Format Binding](https://www.webmproject.org/vp9/mp4/)
 
 `stdlib` に `avi` を指定すると、`avi.video_track(data, ordinal)` は `Track.Video(stream, codec, width, height, timescale, frame_duration, start_time, sample_count)` を返します。`ordinal` は映像トラック内の 0 始まりの番号で、`stream` は音声などを含むファイル内のストリーム番号です。`avi.video_sample(data, ordinal, number, byte_limit)` は `Sample.Coded(time, duration, bytes)` を返します。`avi.video_frame(data, ordinal, number, byte_limit, pixel_limit)` は `MJPG` を復号し、`Frame.Pixels(time, duration, width, height, channels, pixels)` を返します。ドロップされたフレームは生サンプルでは空のバイト列、画素の取得では `Dropped` になります。時刻は `timescale` 単位です。
 
