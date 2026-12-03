@@ -46,6 +46,7 @@ struct Expect {
     copy: String,
     copy_max: usize,
     startup_status: u64,
+    test_corpus: String,
     targets: BTreeMap<Target, Profile>,
 }
 
@@ -58,6 +59,8 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.copy == COPY
             && lock.copy_max == CAP
             && lock.startup_status == 1
+            && lock.test_corpus.len() == 64
+            && lock.test_corpus.bytes().all(|b| b.is_ascii_hexdigit())
             && lock.targets.len() == Target::ALL.len(),
         "expected contract IDs, bounds, package or target set differ from the supported P0 policy",
     )?;
@@ -425,6 +428,7 @@ struct Receipt {
     schema: String,
     artifact: String,
     layout: String,
+    expected_contract_set: String,
     target: Target,
     runner: String,
     environment: String,
@@ -435,6 +439,10 @@ struct Receipt {
 
 fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
     let corpus_digest = digest(&read(corpus)?);
+    require(
+        corpus_digest == expect(&read(expected)?)?.test_corpus,
+        "test corpus differs from the independently approved contract set",
+    )?;
     let mut targets = BTreeMap::new();
     for target in Target::ALL {
         let file = directory.join(target.filename());
@@ -460,6 +468,7 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
                 receipt.schema == "amber-machine-test-v1"
                     && receipt.artifact == c.binding.artifact
                     && receipt.layout == c.binding.layout
+                    && receipt.expected_contract_set == c.binding.expected_contract_set
                     && receipt.target == target
                     && receipt.runner == runner
                     && receipt.corpus == corpus_digest

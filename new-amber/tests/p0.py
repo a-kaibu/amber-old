@@ -65,6 +65,7 @@ def receipt(path, layout, target, tag, runner, environment, count):
     write(sidecar(path, f".{tag}.json"), {
         "schema": "amber-machine-test-v1",
         "artifact": checksum(path), "layout": checksum(layout), "target": target,
+        "expected_contract_set": checksum(LOCK),
         "runner": runner, "environment": environment,
         "corpus": checksum(CORPUS), "test": "passed", "cases": count,
     })
@@ -184,6 +185,13 @@ def negatives(tool, prover, node, work, artifacts, linux):
     error = verify(incorrect_call, elf, "unsupported")["diagnostic"]
     assert "unapproved call target" in error["message"]
     results["N04"] = error
+    discarded = work / "n04-return.amber"
+    discarded.write_text(SOURCE.read_text().replace("mov rdi, rax", "mov edi, 1"), encoding="utf-8")
+    discarded_elf = work / "n04-return.elf"
+    cli(tool, "build", discarded, "x86-64-linux", discarded_elf)
+    error = verify(discarded_elf, discarded_elf, "refuted")["diagnostic"]
+    assert error["obligation"] == "entry-call-result"
+    results["N04-unused-return"] = error
 
     wrong_proof = work / "n06.proof.json"
     evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
@@ -239,6 +247,11 @@ def negatives(tool, prover, node, work, artifacts, linux):
         results["N14-not-run"] = failed["diagnostic"]
     finally:
         receipt_path.write_bytes(saved)
+    unapproved = work / "changed-corpus.json"
+    write(unapproved, {"seed": 0})
+    failure = cli(tool, "gate", artifacts, LOCK, unapproved, code=1)
+    assert "independently approved" in failure["diagnostic"]["message"]
+    results["N14-unapproved-corpus"] = failure["diagnostic"]
     if linux:
         assert cli(tool, "gate", artifacts, LOCK, CORPUS)["test"] == "passed"
     write(work / "negative-results.json", results)

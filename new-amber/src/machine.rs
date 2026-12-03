@@ -305,6 +305,8 @@ fn native_run(
     // the Linux entry stack. The only direct call pushes its actual continuation.
     // No admitted instruction can otherwise access rsp or callee-saved registers.
     let mut continuation = None;
+    let mut call_result = [false; 4];
+    let mut called_add = false;
     let (a, d, s, n) = (
         Reg::A as usize,
         Reg::D as usize,
@@ -328,12 +330,19 @@ fn native_run(
         })?;
         let mut next = *next;
         match *op {
-            Mov(to, from) => regs[to as usize] = regs[from as usize],
-            Imm(to, value) => regs[to as usize] = Value::number(value.into()),
+            Mov(to, from) => {
+                regs[to as usize] = regs[from as usize];
+                call_result[to as usize] = call_result[from as usize];
+            }
+            Imm(to, value) => {
+                regs[to as usize] = Value::number(value.into());
+                call_result[to as usize] = false;
+            }
             Add | Sub => {
                 regs[a] = regs[a]
                     .arithmetic(regs[s], matches!(op, Sub), u64::MAX, len)
                     .map_err(unsupported)?;
+                call_result[a] = false;
                 zero = regs[a].constant().ok().map(|value| value == 0);
             }
             Test => zero = Some(regs[n].constant().map_err(unsupported)? == 0),
@@ -342,6 +351,7 @@ fn native_run(
                 regs[index] = regs[index]
                     .arithmetic(Value::number(1), false, u64::MAX, len)
                     .map_err(unsupported)?;
+                call_result[index] = false;
                 // Valid regions do not wrap. For abstract bases, the zero flag
                 // is unavailable rather than guessing the pointer's bits.
                 zero = regs[index].constant().ok().map(|value| value == 0);
@@ -350,9 +360,13 @@ fn native_run(
                 regs[n] = regs[n]
                     .arithmetic(Value::number(1), true, u64::MAX, len)
                     .map_err(unsupported)?;
+                call_result[n] = false;
                 zero = regs[n].constant().ok().map(|value| value == 0);
             }
-            Load => regs[a] = memory.load(regs[s], 0, role, pc)?,
+            Load => {
+                regs[a] = memory.load(regs[s], 0, role, pc)?;
+                call_result[a] = false;
+            }
             Store => memory.store(regs[d], regs[a], 0, role, pc)?,
             Jump(on_zero, to) => {
                 if zero.ok_or_else(|| unsupported("undefined or symbolic ZF at branch"))? == on_zero
@@ -361,15 +375,17 @@ fn native_run(
                 }
             }
             Call(to) => {
-                if role != Role::Start || continuation.is_some() {
+                if role != Role::Start || continuation.is_some() || called_add {
                     return Err(unsupported("unmodeled call or stack alignment"));
                 }
+                called_add = true;
                 continuation = Some(next);
                 role = Role::Add;
                 next = to;
             }
             Ret => {
                 if let Some(restore) = continuation.take() {
+                    call_result[a] = true;
                     role = Role::Start;
                     next = restore;
                 } else {
@@ -402,6 +418,16 @@ fn native_run(
                 {
                     return Err(unsupported(
                         "only Linux exit from the startup entry is supported",
+                    ));
+                }
+                if !call_result[d] {
+                    return Err(Diagnostic::machine(
+                        Status::Refuted,
+                        "entry-call-result",
+                        role,
+                        pc,
+                        len,
+                        "Linux exit status must come from the reached add entry's return value",
                     ));
                 }
                 let result = regs[d].constant().map_err(unsupported)? & 255;
