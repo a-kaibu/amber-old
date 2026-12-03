@@ -1075,6 +1075,12 @@ jobs:
           cached="$(PATH= build/wasmtime run --dir . "$wasm" certify "$project" build/billing-check-cert.json --cache build/module-check-proofs)"
           test "$cached" = '{"proved":0,"reused":48}'
           printf '%s\n' 'fn broken() -> Int effects {} ensures result == 5; { return 7; }' >> "$project/empty.amber"
+          printf '%s\n' 'module failing_after layer application;' \
+            'fn broken() -> Int effects {} ensures result == 3; { return 4; }' > "$project/failing_after.amber"
+          if PATH= "$amber" check "$project" 2>build/module-check-error; then
+            exit 1
+          fi
+          grep -q 'contract or call obligation failed for empty.broken' build/module-check-error
           if PATH= "$amber" build "$project" --target wasm32-wasip3 --runtime-template "$wasm" -o build/missing-module.wasm 2>build/module-error; then
             exit 1
           fi

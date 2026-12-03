@@ -1,5 +1,6 @@
 use super::{Answer, Path, Program, with_cache};
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SCHEMA: &str = "a_verified_project_schema";
 const EMIT: &str = "a_verified_module_plan";
@@ -37,6 +38,8 @@ struct Project {
     modules: Vec<Vec<u8>>,
 }
 
+type ModuleResult = (usize, Answer<Vec<u8>>);
+
 fn execute(
     program: &Program,
     source: &[u8],
@@ -69,13 +72,17 @@ fn execute(
     let schema = with_cache(cache, |solver| {
         program.text_entry(SCHEMA, &[source], solver)
     })?;
-    let modules = std::thread::scope(|scope| {
+    let next = AtomicUsize::new(0);
+    let modules = std::thread::scope(|scope| -> Answer<Vec<Vec<u8>>> {
         let schema = &schema;
+        let ranges = &ranges;
+        let next = &next;
+        let workers = workers.min(ranges.len());
         let mut tasks = Vec::with_capacity(workers);
-        for batch in ranges.chunks(ranges.len().div_ceil(workers)) {
+        for _ in 0..workers {
             let worker = std::thread::Builder::new()
                 .spawn_scoped(scope, move || {
-                    module_results(source, schema, batch, cache, entry)
+                    module_results(source, schema, ranges, next, cache, entry)
                 })
                 .map_err(|error| format!("could not start a module verifier: {error}"))?;
             tasks.push(worker);
@@ -84,7 +91,8 @@ fn execute(
         for task in tasks {
             modules.extend(task.join().map_err(|_| "module verifier panicked")??);
         }
-        Ok::<_, String>(modules)
+        modules.sort_unstable_by_key(|(index, _)| *index);
+        modules.into_iter().map(|(_, result)| result).collect()
     })?;
     Ok(Some(Project { schema, modules }))
 }
@@ -93,25 +101,31 @@ fn module_results(
     source: &[u8],
     schema: &[u8],
     ranges: &[Range<usize>],
+    next: &AtomicUsize,
     cache: Option<&Path>,
     entry: &str,
-) -> Answer<Vec<Vec<u8>>> {
+) -> Answer<Vec<ModuleResult>> {
     let compiler = crate::seed::compiler()?;
     with_cache(cache, |solver| {
-        ranges
-            .iter()
-            .map(|range| {
-                compiler.text_entry(
-                    entry,
-                    &[
-                        source,
-                        schema,
-                        range.start.to_string().as_bytes(),
-                        range.end.to_string().as_bytes(),
-                    ],
-                    solver,
-                )
-            })
-            .collect()
+        Ok(std::iter::from_fn(|| {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let range = ranges.get(index)?;
+            let result = compiler.text_entry(
+                entry,
+                &[
+                    source,
+                    schema,
+                    range.start.to_string().as_bytes(),
+                    range.end.to_string().as_bytes(),
+                ],
+                solver,
+            );
+            if result.is_err() {
+                // Source-order assignment means all earlier modules are already in flight or finished.
+                next.fetch_max(ranges.len(), Ordering::Relaxed);
+            }
+            Some((index, result))
+        })
+        .collect())
     })
 }
