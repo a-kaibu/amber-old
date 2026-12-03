@@ -1,0 +1,3 @@
+module memory
+
+test copy_boundaries contract copy_bytes corpus stdlib/copy.json

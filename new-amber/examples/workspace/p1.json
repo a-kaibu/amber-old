@@ -1,0 +1,146 @@
+{
+  "schema": "amber-workspace-v1",
+  "profile": "amber-p1-stream",
+  "entry": "amber-up::recipe",
+  "packages": [
+    {
+      "name": "amber-up",
+      "sources": [
+        "stream/contracts.amber",
+        "stream/recipe.amber",
+        "stream/native.amber",
+        "stream/core-wasm.amber"
+      ],
+      "dependencies": [
+        "std-memory",
+        "alternate"
+      ],
+      "test_dependencies": [
+        "case-book"
+      ]
+    },
+    {
+      "name": "std-memory",
+      "sources": [
+        "stdlib/contracts.amber",
+        "stdlib/copy.amber",
+        "stdlib/cases.note"
+      ]
+    },
+    {
+      "name": "alternate",
+      "sources": [
+        "vendor/copy.amber"
+      ],
+      "dependencies": [
+        "std-memory"
+      ]
+    },
+    {
+      "name": "case-book",
+      "sources": [
+        "tests/trace-catalog.data"
+      ],
+      "dependencies": [
+        "amber-up"
+      ]
+    }
+  ],
+  "targets": [
+    {
+      "target": "x86-64-linux",
+      "entries": [
+        {
+          "role": "start",
+          "provider": "amber-up::machine::x86_start",
+          "contract": null
+        },
+        {
+          "role": "add",
+          "provider": "amber-up::machine::x86_add",
+          "contract": "amber-up::core::sum"
+        },
+        {
+          "role": "copy",
+          "provider": "std-memory::memory::x86_copy",
+          "contract": "std-memory::memory::copy_bytes"
+        },
+        {
+          "role": "up_span",
+          "provider": "amber-up::machine::x86_up_span",
+          "contract": "amber-up::core::span"
+        },
+        {
+          "role": "up_commit",
+          "provider": "amber-up::machine::x86_up_commit",
+          "contract": "amber-up::core::commit"
+        },
+        {
+          "role": "up_requirements",
+          "provider": "amber-up::machine::x86_up_requirements",
+          "contract": "amber-up::core::requirements"
+        },
+        {
+          "role": "up_init",
+          "provider": "amber-up::machine::x86_up_init",
+          "contract": "amber-up::core::init_up"
+        },
+        {
+          "role": "up_reset",
+          "provider": "amber-up::machine::x86_up_reset",
+          "contract": "amber-up::core::reset_up"
+        },
+        {
+          "role": "up_step",
+          "provider": "amber-up::machine::x86_up_step",
+          "contract": "amber-up::core::step_up"
+        }
+      ]
+    },
+    {
+      "target": "wasm32-core",
+      "entries": [
+        {
+          "role": "add",
+          "provider": "amber-up::machine::wasm32_add",
+          "contract": "amber-up::core::sum"
+        },
+        {
+          "role": "copy",
+          "provider": "std-memory::memory::wasm32_copy",
+          "contract": "std-memory::memory::copy_bytes"
+        },
+        {
+          "role": "up_span",
+          "provider": "amber-up::machine::wasm32_up_span",
+          "contract": "amber-up::core::span"
+        },
+        {
+          "role": "up_commit",
+          "provider": "amber-up::machine::wasm32_up_commit",
+          "contract": "amber-up::core::commit"
+        },
+        {
+          "role": "up_requirements",
+          "provider": "amber-up::machine::wasm32_up_requirements",
+          "contract": "amber-up::core::requirements"
+        },
+        {
+          "role": "up_init",
+          "provider": "amber-up::machine::wasm32_up_init",
+          "contract": "amber-up::core::init_up"
+        },
+        {
+          "role": "up_reset",
+          "provider": "amber-up::machine::wasm32_up_reset",
+          "contract": "amber-up::core::reset_up"
+        },
+        {
+          "role": "up_step",
+          "provider": "amber-up::machine::wasm32_up_step",
+          "contract": "amber-up::core::step_up"
+        }
+      ]
+    }
+  ]
+}

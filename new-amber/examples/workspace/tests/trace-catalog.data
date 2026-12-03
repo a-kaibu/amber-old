@@ -1,0 +1,3 @@
+module fixture
+
+test trace_cases contract amber-up::core::step_up corpus tests/up.json

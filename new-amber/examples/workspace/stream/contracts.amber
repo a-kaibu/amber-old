@@ -1,0 +1,9 @@
+module core
+
+pub contract sum : add.u64.v1 = wrapping-add-u64
+pub contract span : up.span.v1 = up-add-0-to-64
+pub contract commit : up.commit.v1 = up-add-and-save-0-to-64
+pub contract requirements : up.requirements.v1 = up-workspace-requirements
+pub contract init_up : up.init.v1 = up-initialize
+pub contract step_up : up.step.v1 = up-step
+pub contract reset_up : up.reset.v1 = up-reset

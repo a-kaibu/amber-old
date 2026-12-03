@@ -3,7 +3,7 @@ use amber_machine_poc::{
     elf_component::{self, Format},
     evidence::{self, Decision, Input, Step},
     machine::{Diagnostic, Obligation, Program, Status},
-    native, source, up, wasm,
+    native, up, wasm, workspace, workspace_test,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +32,8 @@ struct Layout {
     format: Option<Format>,
     #[serde(default, skip_serializing_if = "Stage::is_p0")]
     stage: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -65,6 +67,10 @@ struct Expect {
     targets: BTreeMap<Target, Profile>,
     #[serde(default)]
     component_loaders: BTreeMap<Format, String>,
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    workspace_tests: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,6 +118,13 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.up_span.as_deref() == has_up.then_some(SPAN)
             && lock.up_commit.as_deref() == has_up.then_some(COMMIT)
             && stream_valid
+            && match (&lock.workspace, &lock.workspace_tests) {
+                (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {
+                    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                }),
+                (None, None) => true,
+                _ => false,
+            }
             && lock.startup_status == 1
             && lock.test_corpus.len() == 64
             && lock.test_corpus.bytes().all(|b| b.is_ascii_hexdigit())
@@ -130,78 +143,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
         lock.component_loaders == expected_loaders,
         "component loader policy mismatch",
     )?;
-    let profiles = match lock.stage {
-        Stage::P0 => [
-            (
-                Target::Native,
-                "amd64-p0-v1",
-                "sysv-amd64-linux-entry-v1",
-                "elf64-fixed-rx-v1",
-            ),
-            (
-                Target::Wasm,
-                "wasm-core-p0-v1",
-                "wasm32-p0-signatures-v1",
-                "wasm-module-p0-v1",
-            ),
-        ],
-        Stage::P1 => [
-            (
-                Target::Native,
-                "amd64-p1-parts-v1",
-                "sysv-amd64-linux-entry-v1",
-                "elf64-fixed-rx-v1",
-            ),
-            (
-                Target::Wasm,
-                "wasm-core-p1-parts-v1",
-                "wasm32-p1-parts-signatures-v1",
-                "wasm-module-p1-parts-v1",
-            ),
-        ],
-        Stage::P2Parts => [
-            (
-                Target::Native,
-                "amd64-sse2-p2-parts-v1",
-                "sysv-amd64-linux-entry-v1",
-                "elf64-fixed-rx-v1",
-            ),
-            (
-                Target::Wasm,
-                "wasm-core-p1-parts-v1",
-                "wasm32-p1-parts-signatures-v1",
-                "wasm-module-p1-parts-v1",
-            ),
-        ],
-        Stage::P2Stream => [
-            (
-                Target::Native,
-                "amd64-sse2-p2-stream-v1",
-                "sysv-amd64-linux-entry-v1",
-                "elf64-fixed-rx-v1",
-            ),
-            (
-                Target::Wasm,
-                "wasm-core-p1-stream-v1",
-                "wasm32-p1-stream-signatures-v1",
-                "wasm-module-p1-stream-v1",
-            ),
-        ],
-        Stage::P1Stream => [
-            (
-                Target::Native,
-                "amd64-p1-stream-v1",
-                "sysv-amd64-linux-entry-v1",
-                "elf64-fixed-rx-v1",
-            ),
-            (
-                Target::Wasm,
-                "wasm-core-p1-stream-v1",
-                "wasm32-p1-stream-signatures-v1",
-                "wasm-module-p1-stream-v1",
-            ),
-        ],
-    };
+    let profiles = machine_profiles(lock.stage);
     for (target, model, abi, loader) in profiles {
         let profile = lock.targets.get(&target).ok_or("missing required target")?;
         let features: &[&str] = if lock.stage.has_sse2() && target == Target::Native {
@@ -233,6 +175,8 @@ struct Binding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     format: Option<Format>,
     profile: Profile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
 }
 
 struct Candidate {
@@ -250,6 +194,10 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
     require(
         layout.schema == LAYOUT_SCHEMA && layout.stage == lock.stage,
         "layout schema or stage differs from expected contract set",
+    )?;
+    require(
+        layout.workspace == lock.workspace,
+        "workspace lock differs from approved contract set",
     )?;
     let mut profile = lock
         .targets
@@ -287,6 +235,8 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
     let model_release = digest(
         &[
             include_bytes!("common.rs").as_slice(),
+            include_bytes!("workspace.rs").as_slice(),
+            include_bytes!("workspace_test.rs").as_slice(),
             include_bytes!("machine.rs").as_slice(),
             include_bytes!("native.rs").as_slice(),
             include_bytes!("elf_component.rs").as_slice(),
@@ -308,6 +258,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         target: layout.target,
         format: layout.format,
         profile,
+        workspace: layout.workspace.clone(),
     };
     Ok(Candidate {
         layout,
@@ -364,7 +315,8 @@ impl Report {
     }
 }
 
-fn build(package: &source::Package, target: Target) -> Answer<(Vec<u8>, Layout)> {
+fn build(input: &workspace::Loaded, target: Target) -> Answer<(Vec<u8>, Layout)> {
+    let package = &input.package;
     let (bytes, entries) = match target {
         Target::Native => native::link(package)?,
         Target::Wasm => (wasm::link(package)?, BTreeMap::new()),
@@ -377,6 +329,7 @@ fn build(package: &source::Package, target: Target) -> Answer<(Vec<u8>, Layout)>
             entries,
             format: None,
             stage: package.stage,
+            workspace: input.seal.clone(),
         },
     ))
 }
@@ -659,6 +612,14 @@ fn stream_receipt(
     Ok(trace_digest)
 }
 
+fn artifact_filename(stage: Stage, target: Target) -> &'static str {
+    match (stage, target) {
+        (Stage::P1Stream | Stage::P2Stream, Target::Native) => "up-stream.elf",
+        (Stage::P1Stream | Stage::P2Stream, Target::Wasm) => "up-stream.wasm",
+        _ => target.filename(),
+    }
+}
+
 fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
     let policy = expect(&read(expected)?)?;
     require(
@@ -684,11 +645,7 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
     };
     let mut targets = BTreeMap::new();
     for target in Target::ALL {
-        let file = directory.join(match (policy.stage, target) {
-            (Stage::P1Stream | Stage::P2Stream, Target::Native) => "up-stream.elf",
-            (Stage::P1Stream | Stage::P2Stream, Target::Wasm) => "up-stream.wasm",
-            _ => target.filename(),
-        });
+        let file = directory.join(artifact_filename(policy.stage, target));
         let c = candidate(&file, &suffix(&file, ".layout.json"), expected)?;
         require(
             c.layout.target == target && c.layout.format.is_none(),
@@ -739,6 +696,9 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
         }
         targets.insert(target, json!({"binding":c.binding,"obligations":count}));
     }
+    if let (Some(seal), Some(plan)) = (&policy.workspace, &policy.workspace_tests) {
+        gate_workspace_tests(directory, expected, policy.stage, seal, plan)?;
+    }
     if policy.stage == Stage::P2Stream {
         let (cases, operations) = operations.ok_or("P2 release requires approved operations")?;
         let digest = policy
@@ -754,6 +714,74 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
         ));
     }
     Ok(Report::success(Status::Verified, "passed", json!(targets)))
+}
+
+fn gate_workspace_tests(
+    directory: &Path,
+    lock: &Path,
+    stage: Stage,
+    workspace: &str,
+    plan: &str,
+) -> Answer<()> {
+    let expected = digest(&read(lock)?);
+    let mut model = None;
+    for kind in ["model", "engine"] {
+        let path = directory.join(format!("workspace-tests.{kind}.json"));
+        let result: WorkspaceTests = parse_json(&read(&path)?)?;
+        require(
+            result.schema == format!("amber-workspace-{kind}-tests-v1")
+                && result.workspace == workspace
+                && result.plan == plan
+                && result.expected_contract_set == expected
+                && result.targets.len() == Target::ALL.len(),
+            format!("missing or stale workspace {kind} receipts"),
+        )?;
+        for target in Target::ALL {
+            let row = result
+                .targets
+                .get(&target)
+                .ok_or("missing workspace test target")?;
+            let file = directory.join(artifact_filename(stage, target));
+            let proof = suffix(&file, ".proof.json");
+            require(
+                row.artifact == digest(&read(&file)?)
+                    && row.proof == digest(&read(&proof)?)
+                    && !row.cases.is_empty()
+                    && row.cases.values().all(|count| *count > 0)
+                    && !row.environment.is_empty()
+                    && row.runner
+                        == if kind == "model" {
+                            "amber-model"
+                        } else {
+                            match target {
+                                Target::Native => "linux-x86-64",
+                                Target::Wasm => "node-webassembly",
+                            }
+                        },
+                format!("missing or mismatched workspace {kind} test record"),
+            )?;
+        }
+        if let Some(model) = &model {
+            require(
+                model
+                    == &result
+                        .targets
+                        .iter()
+                        .map(|(target, row)| (*target, row.cases.clone()))
+                        .collect::<BTreeMap<_, _>>(),
+                "workspace execution cases differ from the model test plan",
+            )?;
+        } else {
+            model = Some(
+                result
+                    .targets
+                    .into_iter()
+                    .map(|(target, row)| (target, row.cases))
+                    .collect::<BTreeMap<_, _>>(),
+            );
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -878,6 +906,83 @@ fn model(c: &Candidate, path: &Path) -> Answer<Report> {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceTests {
+    schema: String,
+    workspace: String,
+    plan: String,
+    expected_contract_set: String,
+    targets: BTreeMap<Target, WorkspaceTargetTests>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceTargetTests {
+    artifact: String,
+    proof: String,
+    runner: String,
+    environment: String,
+    cases: BTreeMap<String, usize>,
+}
+
+fn model_workspace_tests(manifest: &Path, directory: &Path, lock: &Path) -> Answer<Report> {
+    let loaded = workspace::load(manifest)?;
+    let seal = loaded
+        .seal
+        .as_ref()
+        .ok_or("test requires a local workspace")?;
+    require(
+        !loaded.tests.is_empty(),
+        "workspace has no test declarations",
+    )?;
+    let expected_lock = digest(&read(lock)?);
+    let mut targets = BTreeMap::new();
+    for target in Target::ALL {
+        let artifact = directory.join(artifact_filename(loaded.package.stage, target));
+        let proof = suffix(&artifact, ".proof.json");
+        let c = candidate(&artifact, &suffix(&artifact, ".layout.json"), lock)?;
+        require(
+            c.layout.workspace.as_ref() == Some(seal)
+                && c.layout.target == target
+                && c.layout.format.is_none(),
+            "test artifact was not built from this workspace lock and target",
+        )?;
+        audit(&c, &proof)?;
+        let mut cases = BTreeMap::new();
+        for test in &loaded.tests {
+            let count = workspace_test::run(&c.program, test, &loaded.corpus(test)?)?;
+            cases.insert(test.name.clone(), count);
+        }
+        targets.insert(
+            target,
+            WorkspaceTargetTests {
+                artifact: c.binding.artifact,
+                proof: digest(&read(&proof)?),
+                runner: "amber-model".into(),
+                environment: format!("{} {}", env::consts::OS, env::consts::ARCH),
+                cases,
+            },
+        );
+    }
+    let plan = digest(&serde_json::to_vec(&loaded.tests).map_err(|e| e.to_string())?);
+    let policy = expect(&read(lock)?)?;
+    require(
+        policy.workspace_tests.as_deref() == Some(&plan),
+        "workspace test plan is not approved in the contract set",
+    )?;
+    let receipt = WorkspaceTests {
+        schema: "amber-workspace-model-tests-v1".into(),
+        workspace: seal.clone(),
+        plan,
+        expected_contract_set: expected_lock,
+        targets,
+    };
+    write_json(&directory.join("workspace-tests.model.json"), &receipt)?;
+    let report = serde_json::to_value(receipt).map_err(|e| e.to_string())?;
+    Ok(Report::success(Status::Verified, "passed", report))
+}
+
 fn run(args: &[String]) -> Answer<Report> {
     let path = |s: &str| PathBuf::from(s);
     match args {
@@ -886,9 +991,22 @@ fn run(args: &[String]) -> Answer<Report> {
             let trace = serde_json::to_value(up::trace(operations)?).map_err(|error| error.to_string())?;
             Ok(Report::success(Status::Unknown, "not_run", trace))
         }
+        [mode, file] if mode == "lock" => {
+            let manifest = path(file);
+            let seal = workspace::lock(&manifest)?;
+            Ok(Report::success(Status::Unknown, "not_run",
+                json!({"workspace": seal, "file": workspace::lock_path(&manifest)})))
+        }
+        [mode, file] if mode == "test-plan" => {
+            let input = workspace::load(&path(file))?;
+            require(input.seal.is_some(), "test-plan requires a local workspace")?;
+            Ok(Report::success(Status::Unknown, "not_run", json!({"workspace": input.seal, "tests": input.tests})))
+        }
+        [mode, file, directory, lock] if mode == "test" => model_workspace_tests(&path(file), &path(directory), &path(lock)),
+        [mode, ..] if mode == "get" => Ok(Report::failure(Diagnostic::error(Status::Unsupported,
+            "network-package", "network package retrieval is outside the local workspace profile"))),
         [mode, file] if mode == "check" => {
-            let contents = read(Path::new(file))?;
-            let package = source::parse(std::str::from_utf8(&contents).map_err(|e| e.to_string())?)?;
+            let package = workspace::load(Path::new(file))?;
             for target in Target::ALL {
                 let (bytes, layout) = build(&package, target)?;
                 match target {
@@ -896,12 +1014,11 @@ fn run(args: &[String]) -> Answer<Report> {
                     Target::Wasm => { wasm::inspect(&bytes, layout.stage)?; }
                 }
             }
-            Ok(Report::success(Status::Unknown, "not_run", json!({"checked":true})))
+            Ok(Report::success(Status::Unknown, "not_run", json!({"checked":true, "workspace":package.seal, "tests": package.tests})))
         }
         [mode, file, target, output] if mode == "build" => {
             let start = Instant::now();
-            let contents = read(Path::new(file))?;
-            let package = source::parse(std::str::from_utf8(&contents).map_err(|e| e.to_string())?)?;
+            let package = workspace::load(Path::new(file))?;
             let target = Target::parse(target)?;
             let parse_ms = start.elapsed().as_secs_f64()*1000.0;
             let clock = Instant::now();
@@ -920,13 +1037,14 @@ fn run(args: &[String]) -> Answer<Report> {
         }
         [mode, source_path, kind, output] if mode == "build-lib" => {
             let format = Format::parse(kind)?;
-            let source = fs::read_to_string(path(source_path)).map_err(|e| e.to_string())?;
-            let package = source::parse(&source)?;
+            let input = workspace::load(&path(source_path))?;
+            input.require_c_exports()?;
+            let package = input.package;
             let (bytes, entries) = elf_component::link(&package, format)?;
             let output = path(output);
             let layout = Layout {
                 schema: LAYOUT_SCHEMA.into(), target: Target::Native, stage: package.stage,
-                entries, format: Some(format),
+                entries, format: Some(format), workspace: input.seal,
             };
             fs::write(&output, &bytes).map_err(|e| e.to_string())?;
             write_json(&suffix(&output, ".layout.json"), &layout)?;
@@ -941,7 +1059,7 @@ fn run(args: &[String]) -> Answer<Report> {
             let entries = elf_component::attach_static(&bytes, &archive.layout.entries, archive.layout.stage)?;
             write_json(&path(output), &Layout {
                 schema: LAYOUT_SCHEMA.into(), target: Target::Native, stage: archive.layout.stage,
-                entries, format: Some(Format::LinkedStatic),
+                entries, format: Some(Format::LinkedStatic), workspace: archive.layout.workspace,
             })?;
             Ok(Report::success(Status::Unknown, "not_run", json!({"artifact": digest(&bytes), "format":"linked_static"})))
         }
@@ -982,7 +1100,7 @@ fn run(args: &[String]) -> Answer<Report> {
             replay(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
         }
         [mode, directory, lock, corpus] if mode == "gate" => gate(&path(directory), &path(lock), &path(corpus)),
-        _ => Err("usage: oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
+        _ => Err("usage: lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
     }
 }
 

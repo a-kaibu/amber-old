@@ -127,3 +127,23 @@ workspace の表現は 88 バイト、8 バイトアラインメントとした�
 `amber-machine attach-static HOST libamber_up.a libamber_up.a.layout.json LOCK HOST.layout.json` は、外部リンカーが残した `.amber.up` の実ファイル位置に入口を対応付ける。そのレイアウトで最終 `HOST` を `verify` と `audit` に渡す。対応するホスト形式は動的ローダーのない x86-64 ELF。実行・読込可能かつ書込不可のマッピング、4つの C エクスポート、Amber の領域と呼出し先、適用可能な再配置を再検査する。静的 glibc の IFUNC は書込み先とリゾルバーが Amber の範囲外の場合に限る。証明の範囲は最終ホスト中の Amber 成分とその呼出し契約であり、ホスト側の挙動は信頼の前提に含む。[ELF gABI](https://gabi.xinuos.com/elf/07-pheader.html)
 
 `tests/p1_stream.py --simd` と `tests/p2_ffi.py --release` を同じ出力ディレクトリに実行すると、P2 の成分ゲートが両ターゲットのバイナリ、共有ライブラリ、静的アーカイブ、最終静的ホストを再監査する。C++・Go・Python が同一の共有 ELF を使用した記録と静的ホストの実行記録は、承認済み操作列、最終バイナリ、対応する証明、公開トレースの digest に結び付く。外部リンク後に加算命令を減算へ置換した場合は実際のバイト列で反例が再現され、実行ページを書込可能に変更したホストは拒否される。
+
+## ローカルワークスペース
+
+`examples/workspace/p1.json` と `p2.json` は、同じ契約・テスト・標準コピー部品から、スカラー版と SSE2 版を選ぶ。manifest はパッケージごとのソース、通常依存とテスト専用依存、対象ごとの実装と名義契約を指定する。実装名と契約名は `package::module::name` で区別される。別ファイルを同じモジュールに置ける。
+
+- 省略時は同一モジュール、`pub(package)` は同一パッケージ、`pub` は明示した依存パッケージへの参照を許す。target recipe と実装が呼ぶ実際の ABI 入口の両方にこの制限を適用する。
+- C ABI はエントリーモジュールの `export up_step as amber_up_step` などの4宣言を使う。宣言がないワークスペースから C ライブラリを作るとエラーになる。
+- `test NAME contract CONTRACT corpus PATH` は宣言を含むファイルの拡張子に関係なく発見され、製品リンクの入口にならない。コピーと Up ストリームのコーパス形式を検査する。
+- `lock` は manifest、入力ファイル、モデルと ABI、実装選択、C エクスポート、テストを固定する。通常の `check`、`build`、`build-lib` はそのロックと再解決結果が一致したときだけ進む。監査では成果物のレイアウトが承認済み契約セットに結び付く。ロックは名前解決の入力を固定し、最終命令列の安全性は独立した成果物証明で検査する。
+
+```text
+amber-machine lock examples/workspace/p2.json
+amber-machine check examples/workspace/p2.json
+amber-machine build examples/workspace/p2.json x86-64-linux DIR/up-stream.elf
+amber-machine build examples/workspace/p2.json wasm32-core DIR/up-stream.wasm
+amber-machine test-plan examples/workspace/p2.json
+amber-machine test examples/workspace/p2.json DIR examples/workspace/p2.contract-set.json
+```
+
+`test` の入力は証明済み成果物。組込みのモデル実行と `tests/workspace_runner.py` の Linux・Wasm 実行が同じ宣言とコーパスを使い、ゲートは両記録を要求する。標準の `memory.copy` は `std-memory` の公開契約とターゲット実装として定義され、別パッケージの提供する同じ名義契約の実装を明示選択できる。ネットワーク取得、汎用の `record`・`enum`・`pub use` はこの構文範囲外。

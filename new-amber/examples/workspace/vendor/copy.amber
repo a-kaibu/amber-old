@@ -1,0 +1,16 @@
+module memory
+
+pub implementation x86-64-linux vendor_copy implements std-memory::memory::copy_bytes {
+  test rdx, rdx
+  jz done
+again:
+  movzx eax, byte [rsi]
+  mov byte [rdi], al
+  inc rsi
+  inc rdi
+  dec rdx
+  jnz again
+done:
+  nop
+  ret
+}

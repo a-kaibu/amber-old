@@ -31,6 +31,16 @@ pub enum Stage {
 }
 
 impl Stage {
+    pub fn parse(name: &str) -> Answer<Self> {
+        match name {
+            "amber-p0" => Ok(Self::P0),
+            "amber-p1" => Ok(Self::P1),
+            "amber-p1-stream" => Ok(Self::P1Stream),
+            "amber-p2-parts" => Ok(Self::P2Parts),
+            "amber-p2-stream" => Ok(Self::P2Stream),
+            _ => Err("unsupported package profile".into()),
+        }
+    }
     pub fn is_p0(&self) -> bool {
         *self == Self::P0
     }
@@ -167,6 +177,81 @@ impl Role {
             Self::UpReset => "up_reset",
             Self::UpCommit => "up_commit",
         }
+    }
+}
+
+pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &'static str); 2] {
+    match stage {
+        Stage::P0 => [
+            (
+                Target::Native,
+                "amd64-p0-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p0-v1",
+                "wasm32-p0-signatures-v1",
+                "wasm-module-p0-v1",
+            ),
+        ],
+        Stage::P1 => [
+            (
+                Target::Native,
+                "amd64-p1-parts-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p1-parts-v1",
+                "wasm32-p1-parts-signatures-v1",
+                "wasm-module-p1-parts-v1",
+            ),
+        ],
+        Stage::P2Parts => [
+            (
+                Target::Native,
+                "amd64-sse2-p2-parts-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p1-parts-v1",
+                "wasm32-p1-parts-signatures-v1",
+                "wasm-module-p1-parts-v1",
+            ),
+        ],
+        Stage::P2Stream => [
+            (
+                Target::Native,
+                "amd64-sse2-p2-stream-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p1-stream-v1",
+                "wasm32-p1-stream-signatures-v1",
+                "wasm-module-p1-stream-v1",
+            ),
+        ],
+        Stage::P1Stream => [
+            (
+                Target::Native,
+                "amd64-p1-stream-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p1-stream-v1",
+                "wasm32-p1-stream-signatures-v1",
+                "wasm-module-p1-stream-v1",
+            ),
+        ],
     }
 }
 

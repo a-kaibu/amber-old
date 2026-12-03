@@ -8,3 +8,5 @@ pub mod source;
 mod stream_proof;
 pub mod up;
 pub mod wasm;
+pub mod workspace;
+pub mod workspace_test;

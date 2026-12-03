@@ -14,7 +14,7 @@ const AR_HEADER: usize = 60;
 const SHARED_ORIGIN: usize = ELF_HEADER + 4 * PROGRAM_HEADER;
 const MAGIC: &[u8] = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0";
 pub const TEXT_NAME: &str = ".amber.up";
-const EXPORTS: [(Role, &str); 4] = [
+pub const EXPORTS: [(Role, &str); 4] = [
     (Role::UpRequirements, "amber_up_requirements"),
     (Role::UpInit, "amber_up_init"),
     (Role::UpStep, "amber_up_step"),

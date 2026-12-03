@@ -80,6 +80,20 @@ jobs:
             --tool new-amber/target/release/amber-machine \
             --prover new-amber/target/release/amber-prover \
             --cxx "$(command -v g++)" --go "$(command -v go)" --out new-amber/target/p2-stream --release
+      - name: Resolve, prove and exercise workspace providers and declared tests
+        run: |
+          python3 new-amber/tests/p1_stream.py --simd --workspace \
+            --tool new-amber/target/release/amber-machine \
+            --prover new-amber/target/release/amber-prover \
+            --node "$(command -v node)" --out new-amber/target/p2-workspace
+          python3 new-amber/tests/workspace_runner.py --regressions \
+            --tool new-amber/target/release/amber-machine \
+            --prover new-amber/target/release/amber-prover \
+            --node "$(command -v node)" --out new-amber/target/p2-workspace
+          python3 new-amber/tests/p2_ffi.py --workspace --release \
+            --tool new-amber/target/release/amber-machine \
+            --prover new-amber/target/release/amber-prover \
+            --cxx "$(command -v g++)" --go "$(command -v go)" --out new-amber/target/p2-workspace
       - uses: actions/upload-artifact@v4
         with:
           name: amber-machine-p1-parts-linux
@@ -118,3 +132,15 @@ jobs:
             new-amber/target/p2-stream/static-client*
             new-amber/target/p2-stream/oracle-operations.json
             new-amber/target/p2-stream/expected.trace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-machine-p2-workspace-linux
+          path: |
+            new-amber/target/p2-workspace/up-stream.elf*
+            new-amber/target/p2-workspace/up-stream.wasm*
+            new-amber/target/p2-workspace/libamber_up.*
+            new-amber/target/p2-workspace/static-client*
+            new-amber/target/p2-workspace/oracle-operations.json
+            new-amber/target/p2-workspace/workspace-tests.*.json
+            new-amber/target/p2-workspace/workspace-negative-results.json
+            new-amber/examples/workspace/p2*.json

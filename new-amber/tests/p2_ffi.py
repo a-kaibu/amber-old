@@ -40,7 +40,7 @@ def wire(rows, trace):
     return request, expected
 
 
-def run_client(argv, request, expected, artifact, proof, rows, input_path, runner):
+def run_client(argv, request, expected, artifact, proof, rows, input_path, runner, lock):
     started = time.perf_counter()
     process = subprocess.run([str(arg) for arg in argv], input=request,
                              capture_output=True, timeout=20, env={**os.environ, "PATH": ""})
@@ -55,7 +55,7 @@ def run_client(argv, request, expected, artifact, proof, rows, input_path, runne
         "schema": "amber-ffi-receipt-v1",
         "artifact": digest(artifact),
         "proof": digest(proof),
-        "expected_contract_set": digest(LOCK),
+        "expected_contract_set": digest(lock),
         "operations": digest(input_path),
         "trace": digest(raw),
         "runner": runner,
@@ -74,28 +74,31 @@ def main():
     parser.add_argument("--cxx", type=Path)
     parser.add_argument("--go", type=Path)
     parser.add_argument("--release", action="store_true")
+    parser.add_argument("--workspace", action="store_true")
     args = parser.parse_args()
     tool, prover, work = (p.resolve() for p in (args.tool, args.prover, args.out))
+    lock = ROOT / "examples/workspace/p2.contract-set.json" if args.workspace else LOCK
+    source = ROOT / "examples/workspace/p2.json" if args.workspace else SOURCE
     work.mkdir(parents=True, exist_ok=True)
     rows = list(operations(json.loads(CORPUS.read_bytes())))
     partition_pairs(rows)
     input_path = work / "oracle-operations.json"
     frozen(input_path, rows)
-    assert digest(input_path) == json.loads(LOCK.read_bytes())["stream"]["operations"]
+    assert digest(input_path) == json.loads(lock.read_bytes())["stream"]["operations"]
     trace = cli(tool, "oracle-up", input_path)["detail"]
     request, expected = wire(rows, trace)
     (work / "expected.trace").write_bytes(expected)
-    assert digest(work / "expected.trace") == json.loads(LOCK.read_bytes())["stream"]["ffi_trace"]
+    assert digest(work / "expected.trace") == json.loads(lock.read_bytes())["stream"]["ffi_trace"]
     (work / "ffi-operations.bin").write_bytes(request)
     shared, archive = work / "libamber_up.so", work / "libamber_up.a"
 
     for kind, file in [("shared", shared), ("static", archive)]:
-        cli(tool, "build-lib", SOURCE, kind, file)
+        cli(tool, "build-lib", source, kind, file)
         layout = sidecar(file, ".layout.json")
         proof = sidecar(file, ".proof.json")
-        assert cli(tool, "verify", file, layout, LOCK, prover, proof)["proof"] == "verified"
-        assert cli(tool, "audit", file, layout, LOCK, proof)["proof"] == "verified"
-        model = cli(tool, "model-up", file, layout, LOCK, input_path)["detail"]
+        assert cli(tool, "verify", file, layout, lock, prover, proof)["proof"] == "verified"
+        assert cli(tool, "audit", file, layout, lock, proof)["proof"] == "verified"
+        model = cli(tool, "model-up", file, layout, lock, input_path)["detail"]
         for row in model["observations"]:
             row["workspace"] = row.pop("state") or [0xa5] * model["workspace_size"]
         compare(trace, model, rows)
@@ -106,7 +109,7 @@ def main():
     assert content[4096:4104] == (4).to_bytes(8, "little")
     content[4096:4104] = (22).to_bytes(8, "little")
     edited.write_bytes(content)
-    failure = cli(tool, "verify", edited, sidecar(shared, ".layout.json"), LOCK, prover,
+    failure = cli(tool, "verify", edited, sidecar(shared, ".layout.json"), lock, prover,
                   work / "N05-modified-dynamic.proof.json", code=1)
     assert failure["diagnostic"]["obligation"] == "artifact-profile"
 
@@ -125,11 +128,11 @@ def main():
                    check=True, timeout=90)
     host_layout = sidecar(static_client, ".layout.json")
     host_proof = sidecar(static_client, ".proof.json")
-    cli(tool, "attach-static", static_client, archive, sidecar(archive, ".layout.json"), LOCK, host_layout)
-    assert cli(tool, "verify", static_client, host_layout, LOCK, prover, host_proof)["proof"] == "verified"
-    checked = cli(tool, "audit", static_client, host_layout, LOCK, host_proof)
+    cli(tool, "attach-static", static_client, archive, sidecar(archive, ".layout.json"), lock, host_layout)
+    assert cli(tool, "verify", static_client, host_layout, lock, prover, host_proof)["proof"] == "verified"
+    checked = cli(tool, "audit", static_client, host_layout, lock, host_proof)
     assert checked["proof"] == "verified" and checked["detail"]["binding"]["format"] == "linked_static"
-    validate_linked_mutations(tool, prover, static_client, host_layout, work)
+    validate_linked_mutations(tool, prover, static_client, host_layout, work, lock)
 
     for command, artifact, runner in [
         ([cpp_client, shared], shared, "cpp"),
@@ -137,10 +140,10 @@ def main():
         ([sys.executable, ABI / "python_client.py", shared], shared, "python"),
         ([static_client], static_client, "static-link"),
     ]:
-        run_client(command, request, expected, artifact, sidecar(artifact, ".proof.json"), rows, input_path, runner)
+        run_client(command, request, expected, artifact, sidecar(artifact, ".proof.json"), rows, input_path, runner, lock)
 
     if args.release:
-        result = cli(tool, "gate", work, LOCK, CORPUS)
+        result = cli(tool, "gate", work, lock, CORPUS)
         assert result["proof"] == "verified" and result["test"] == "passed"
         print("P2 component gate: passed")
         proof = sidecar(shared, ".go.json")
@@ -149,13 +152,25 @@ def main():
             altered = json.loads(prior)
             altered["artifact"] = "0" * 64
             frozen(proof, altered)
-            rejects = cli(tool, "gate", work, LOCK, CORPUS, code=1)
+            rejects = cli(tool, "gate", work, lock, CORPUS, code=1)
             assert "go FFI receipt" in rejects["diagnostic"]["message"], rejects
         finally:
             proof.write_bytes(prior)
+        if args.workspace:
+            receipt = work / "workspace-tests.engine.json"
+            prior = receipt.read_bytes()
+            try:
+                altered = json.loads(prior)
+                altered["plan"] = "0" * 64
+                frozen(receipt, altered)
+                rejects = cli(tool, "gate", work, lock, CORPUS, code=1)
+                assert "workspace engine receipts" in rejects["diagnostic"]["message"], rejects
+            finally:
+                receipt.write_bytes(prior)
 
 
-def validate_linked_mutations(tool, prover, host, layout, work):
+
+def validate_linked_mutations(tool, prover, host, layout, work, lock):
     entries = json.loads(layout.read_bytes())["entries"]
     original = host.read_bytes()
     code = bytearray(original)
@@ -166,9 +181,9 @@ def validate_linked_mutations(tool, prover, host, layout, work):
     code[at:at + 4] = bytes.fromhex("660ff8c1")
     mutant = work / "N01-linked-subtract"
     mutant.write_bytes(code)
-    failure = cli(tool, "verify", mutant, layout, LOCK, prover, sidecar(mutant, ".proof.json"), code=1)
+    failure = cli(tool, "verify", mutant, layout, lock, prover, sidecar(mutant, ".proof.json"), code=1)
     assert failure["proof"] == "refuted" and failure["diagnostic"]["obligation"] == "up_span.length-16.byte-0"
-    assert cli(tool, "replay", mutant, layout, LOCK, failure["detail"]["replay"])["detail"]["model_replayed"]
+    assert cli(tool, "replay", mutant, layout, lock, failure["detail"]["replay"])["detail"]["model_replayed"]
 
     mappings = bytearray(original)
     phoff = struct.unpack_from("<Q", mappings, 32)[0]
@@ -183,7 +198,7 @@ def validate_linked_mutations(tool, prover, host, layout, work):
         raise AssertionError("linked text segment not found")
     mutant = work / "N05-writable-link"
     mutant.write_bytes(mappings)
-    failure = cli(tool, "verify", mutant, layout, LOCK, prover, sidecar(mutant, ".proof.json"), code=1)
+    failure = cli(tool, "verify", mutant, layout, lock, prover, sidecar(mutant, ".proof.json"), code=1)
     assert "exclusive RX" in failure["diagnostic"]["message"], failure
 
 

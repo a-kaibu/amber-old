@@ -32,57 +32,24 @@ pub fn parse(source: &str) -> Answer<Package> {
                     open = None;
                     return Ok(());
                 }
-                let (text, exact) = match line.split_once('@') {
-                    Some((text, bytes)) => {
-                        let bytes = bytes.trim();
-                        require(
-                            !bytes.is_empty()
-                                && bytes.len() % 2 == 0
-                                && bytes.bytes().all(|b| b.is_ascii_hexdigit()),
-                            "invalid exact encoding",
-                        )?;
-                        (text.trim(), Some(bytes.to_ascii_lowercase()))
-                    }
-                    None => (line, None),
-                };
-                entries.entry(key).or_insert_with(Vec::new).push(Line {
-                    number,
-                    text: text.into(),
-                    exact,
-                });
+                entries
+                    .entry(key)
+                    .or_insert_with(Vec::new)
+                    .push(instruction(line, number)?);
                 return Ok(());
             }
             let tokens: Vec<_> = line.split_whitespace().collect();
             match tokens.as_slice() {
                 ["package", name] => {
                     require(package.is_none(), "duplicate package declaration")?;
-                    package = Some(match *name {
-                        "amber-p0" => Stage::P0,
-                        "amber-p1" => Stage::P1,
-                        "amber-p1-stream" => Stage::P1Stream,
-                        "amber-p2-parts" => Stage::P2Parts,
-                        "amber-p2-stream" => Stage::P2Stream,
-                        _ => return Err("unsupported package profile".into()),
-                    });
+                    package = Some(Stage::parse(name)?);
                 }
-                ["contract", ADD, "=", "wrapping-add-u64"]
-                | ["contract", COPY, "=", "copy-disjoint-0-to-8"]
-                | ["contract", COPY64, "=", "copy-disjoint-0-to-64"]
-                | ["contract", SPAN, "=", "up-add-0-to-64"]
-                | ["contract", COMMIT, "=", "up-add-and-save-0-to-64"]
-                | [
-                    "contract",
-                    UP_REQUIREMENTS,
-                    "=",
-                    "up-workspace-requirements",
-                ]
-                | ["contract", UP_INIT, "=", "up-initialize"]
-                | ["contract", UP_STEP, "=", "up-step"]
-                | ["contract", UP_RESET, "=", "up-reset"] => {
+                ["contract", id, "=", definition] => {
                     require(
-                        contracts.insert(tokens[1]),
-                        "duplicate contract declaration",
+                        contract_definition(id, definition),
+                        "unsupported contract model",
                     )?;
+                    require(contracts.insert(*id), "duplicate contract declaration")?;
                 }
                 ["require_target", target] => {
                     require(
@@ -148,6 +115,42 @@ pub fn parse(source: &str) -> Answer<Package> {
         "missing, extra, or empty implementation",
     )?;
     Ok(Package { stage, entries })
+}
+
+pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
+    matches!(
+        (id, definition),
+        (ADD, "wrapping-add-u64")
+            | (COPY, "copy-disjoint-0-to-8")
+            | (COPY64, "copy-disjoint-0-to-64")
+            | (SPAN, "up-add-0-to-64")
+            | (COMMIT, "up-add-and-save-0-to-64")
+            | (UP_REQUIREMENTS, "up-workspace-requirements")
+            | (UP_INIT, "up-initialize")
+            | (UP_STEP, "up-step")
+            | (UP_RESET, "up-reset")
+    )
+}
+
+pub(crate) fn instruction(line: &str, number: usize) -> Answer<Line> {
+    let (text, exact) = match line.split_once('@') {
+        Some((text, bytes)) => {
+            let bytes = bytes.trim();
+            require(
+                !bytes.is_empty()
+                    && bytes.len() % 2 == 0
+                    && bytes.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid exact encoding",
+            )?;
+            (text.trim(), Some(bytes.to_ascii_lowercase()))
+        }
+        None => (line, None),
+    };
+    Ok(Line {
+        number,
+        text: text.into(),
+        exact,
+    })
 }
 
 pub fn exact(line: &Line, encoded: &[u8]) -> Answer<()> {

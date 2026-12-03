@@ -1,0 +1,306 @@
+module machine
+
+pub(package) implementation wasm32-core wasm32_add implements amber-up::core::sum {
+  local.get 0
+  local.get 1
+  i64.add @ 7c
+  end
+}
+
+pub(package) implementation wasm32-core wasm32_up_span implements amber-up::core::span {
+  local.get 3
+  i32.eqz
+  if
+    return
+  end
+  loop
+    local.get 0
+    local.get 1
+    i32.load8_u 0
+    local.get 2
+    i32.load8_u 0
+    i32.add
+    i32.store8 0
+    local.get 0
+    i32.const 1
+    i32.add
+    local.set 0
+    local.get 1
+    i32.const 1
+    i32.add
+    local.set 1
+    local.get 2
+    i32.const 1
+    i32.add
+    local.set 2
+    local.get 3
+    i32.const 1
+    i32.sub
+    local.tee 3
+    br_if 0
+  end
+  end
+}
+
+pub(package) implementation wasm32-core wasm32_up_commit implements amber-up::core::commit {
+  local.get 0
+  local.get 1
+  local.get 2
+  local.get 3
+  call up_span
+  local.get 2
+  local.get 0
+  local.get 3
+  call copy
+  end
+}
+
+pub(package) implementation wasm32-core wasm32_up_requirements implements amber-up::core::requirements {
+  # 88 bytes, 8-byte alignment, packed as (alignment << 16) | size.
+  i32.const 524376
+  end
+}
+
+pub(package) implementation wasm32-core wasm32_up_init implements amber-up::core::init_up {
+  # workspace (0), width (1), max_rows (2)
+  local.get 1
+  i32.const 1
+  i32.sub
+  i32.const 63
+  i32.gt_u
+  if
+    i32.const 36
+    return
+  end
+  local.get 2
+  i64.const -1
+  local.get 1
+  i64.extend_i32_u
+  i64.div_u
+  i64.gt_u
+  if
+    i32.const 36
+    return
+  end
+  local.get 0
+  local.get 2
+  local.get 1
+  i64.extend_i32_u
+  i64.mul
+  i64.store 0
+  # The width word includes a zero column, Active phase and reserved bytes.
+  local.get 0
+  local.get 1
+  i64.extend_i32_u
+  i64.store 16
+  local.get 0
+  i64.const 0
+  i64.store 8
+  local.get 0
+  i64.const 0
+  i64.store 24
+  local.get 0
+  i64.const 0
+  i64.store 32
+  local.get 0
+  i64.const 0
+  i64.store 40
+  local.get 0
+  i64.const 0
+  i64.store 48
+  local.get 0
+  i64.const 0
+  i64.store 56
+  local.get 0
+  i64.const 0
+  i64.store 64
+  local.get 0
+  i64.const 0
+  i64.store 72
+  local.get 0
+  i64.const 0
+  i64.store 80
+  i32.const 0
+  end
+}
+
+pub(package) implementation wasm32-core wasm32_up_reset implements amber-up::core::reset_up {
+  # Preserve budget at offset 0 and width at offset 16.
+  local.get 0
+  local.get 0
+  i32.load8_u 16
+  i64.extend_i32_u
+  i64.store 16
+  local.get 0
+  i64.const 0
+  i64.store 8
+  local.get 0
+  i64.const 0
+  i64.store 24
+  local.get 0
+  i64.const 0
+  i64.store 32
+  local.get 0
+  i64.const 0
+  i64.store 40
+  local.get 0
+  i64.const 0
+  i64.store 48
+  local.get 0
+  i64.const 0
+  i64.store 56
+  local.get 0
+  i64.const 0
+  i64.store 64
+  local.get 0
+  i64.const 0
+  i64.store 72
+  local.get 0
+  i64.const 0
+  i64.store 80
+  i32.const 0
+  end
+}
+
+pub(package) implementation wasm32-core wasm32_up_step implements amber-up::core::step_up {
+  # workspace (0), input (1), input.len (2), output (3), output.len (4), final (5)
+  # processed (6), width (7), column (8), budget (9), total (10)
+  local.get 0
+  i32.load8_u 18
+  if
+    i32.const 20
+    return
+  end
+  local.get 2
+  i32.const 64
+  i32.gt_u
+  local.get 4
+  i32.const 64
+  i32.gt_u
+  i32.or
+  if
+    local.get 0
+    i32.const 2
+    i32.store8 18
+    i32.const 36
+    return
+  end
+  local.get 0
+  i32.load8_u 16
+  local.set 7
+  local.get 0
+  i32.load8_u 17
+  local.set 8
+  local.get 0
+  i64.load 0
+  local.set 9
+  local.get 0
+  i64.load 8
+  local.set 10
+  loop
+    # Input exhaustion precedes budget and output-capacity checks.
+    local.get 6
+    local.get 2
+    i32.eq
+    if
+      local.get 5
+      i32.eqz
+      if
+        local.get 6
+        i32.const 65792
+        i32.mul
+        i32.const 1
+        i32.add
+        return
+      end
+      local.get 8
+      i32.eqz
+      if
+        local.get 0
+        i32.const 1
+        i32.store8 18
+        local.get 6
+        i32.const 65792
+        i32.mul
+        i32.const 3
+        i32.add
+        return
+      end
+      local.get 0
+      i32.const 2
+      i32.store8 18
+      local.get 6
+      i32.const 65792
+      i32.mul
+      i32.const 52
+      i32.add
+      return
+    end
+    local.get 10
+    local.get 9
+    i64.eq
+    if
+      local.get 0
+      i32.const 2
+      i32.store8 18
+      local.get 6
+      i32.const 65792
+      i32.mul
+      i32.const 68
+      i32.add
+      return
+    end
+    local.get 6
+    local.get 4
+    i32.eq
+    if
+      local.get 6
+      i32.const 65792
+      i32.mul
+      i32.const 2
+      i32.add
+      return
+    end
+    # The span is one byte. Each remaining bound is positive at this point.
+    local.get 3
+    local.get 6
+    i32.add
+    local.get 1
+    local.get 6
+    i32.add
+    local.get 0
+    local.get 8
+    i32.add
+    i32.const 24
+    i32.add
+    i32.const 1
+    call up_commit
+    local.get 0
+    local.get 10
+    i64.const 1
+    i64.add
+    local.tee 10
+    i64.store 8
+    local.get 8
+    i32.const 1
+    i32.add
+    local.tee 8
+    local.get 7
+    i32.eq
+    if
+      i32.const 0
+      local.set 8
+    end
+    local.get 0
+    local.get 8
+    i32.store8 17
+    local.get 6
+    i32.const 1
+    i32.add
+    local.set 6
+    i32.const 1
+    br_if 0
+  end
+  i32.const 4
+  end
+}

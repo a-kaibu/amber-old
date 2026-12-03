@@ -144,11 +144,16 @@ def main():
     for name in ("tool", "prover", "node", "out"):
         parser.add_argument(f"--{name}", required=True, type=Path)
     parser.add_argument("--simd", action="store_true")
+    parser.add_argument("--workspace", action="store_true")
     args = parser.parse_args()
     tool, prover, node, work = (p.resolve() for p in (args.tool, args.prover, args.node, args.out))
     work.mkdir(parents=True, exist_ok=True)
     source = ROOT / "examples" / ("up-stream-sse2.amber" if args.simd else "up-stream.amber")
     lock = ROOT / "examples/p2-stream-contract-set.json" if args.simd else STREAM_LOCK
+    if args.workspace:
+        profile = "p2" if args.simd else "p1"
+        source = ROOT / "examples/workspace" / f"{profile}.json"
+        lock = source.with_suffix(".contract-set.json")
     cli(tool, "check", source)
 
     rows = list(operations(json.loads(CORPUS.read_bytes())))
@@ -205,11 +210,12 @@ def main():
 
     frozen(work / "measurements-and-status.json", stats)
     p1_release = linux and not args.simd
-    if not args.simd:
+    if not args.simd and not args.workspace:
         result = cli(tool, "gate", work, lock, CORPUS, code=0 if p1_release else 1)
         assert result["test"] == ("passed" if p1_release else "not_run")
         print(f"P1 release gate: {result['test']}")
-    negatives(tool, prover, work, source, linux and not args.simd, lock, args.simd)
+    if not args.workspace:
+        negatives(tool, prover, work, source, linux and not args.simd, lock, args.simd)
 
 
 def negatives(tool, prover, work, source, p1_release, policy_path, simd):
