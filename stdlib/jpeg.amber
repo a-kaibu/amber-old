@@ -3,6 +3,7 @@ module jpeg layer stdlib;
 enum Error { InvalidImage, InvalidQuality, EncodingFailed }
 enum DecodeError { Malformed, Unsupported, OutputLimit }
 enum Image { Pixels(Int, Int, Int, String) }
+enum Sampling { Y444, Y422, Y420 }
 enum Frame { Pixels(String, Int, Int, Int, String, String) }
 enum Predictors { Prior(Int, Int, Int) }
 enum Scan { Encoded(jpeg_entropy.Writer, Predictors) }
@@ -77,31 +78,58 @@ private fn pixel(data: String, x: Int, y: Int, width: Int, height: Int, componen
       else { convert(text.byte(data, offset), text.byte(data, offset + 1), text.byte(data, offset + 2), channel) } } };
 }
 
-private fn samples(data: String, left: Int, top: Int, width: Int, height: Int, components: Int, channel: Int, index: Int) -> String effects {}
+private fn chroma_sample(data: String, x: Int, y: Int, width: Int, height: Int, channel: Int, sampling: Sampling) -> Index<256> effects {}
+  decreases 3;
+{
+  let first = pixel(data, x, y, width, height, 3, channel);
+  let right = pixel(data, x + 1, y, width, height, 3, channel);
+  return match (sampling) {
+    Y444 => first,
+    Y422 => (first + right + 1) / 2,
+    Y420 => (first + right + pixel(data, x, y + 1, width, height, 3, channel)
+      + pixel(data, x + 1, y + 1, width, height, 3, channel) + 2) / 4,
+  };
+}
+
+private fn sample(data: String, left: Int, top: Int, width: Int, height: Int, components: Int, channel: Int, index: Int,
+  sampling: Sampling) -> Index<256> effects {}
+  decreases 4;
+{
+  let x = index % 8;
+  let y = index / 8;
+  return if (channel == 0 || sampling == Sampling.Y444) {
+    pixel(data, left + x, top + y, width, height, components, channel)
+  } else { chroma_sample(data, left + 2 * x, top + (if (sampling == Sampling.Y420) { 2 * y } else { y }),
+      width, height, channel, sampling) };
+}
+
+private fn samples(data: String, left: Int, top: Int, width: Int, height: Int, components: Int, channel: Int, index: Int,
+  sampling: Sampling) -> String effects {}
   decreases 68 - index;
   requires 0 <= index && index <= 64;
   ensures text.length(result) == 64 - index;
 {
   return if (index == 64) { "" }
-  else { bytes.from_byte(pixel(data, left + index % 8, top + index / 8, width, height, components, channel))
-    + samples(data, left, top, width, height, components, channel, index + 1) };
+  else { bytes.from_byte(sample(data, left, top, width, height, components, channel, index, sampling))
+    + samples(data, left, top, width, height, components, channel, index + 1, sampling) };
 }
 
-private fn block(frame: Frame, left: Int, top: Int, channel: Int, previous: Int, writer: jpeg_entropy.Writer) -> jpeg_entropy.Block effects {}
+private fn block(frame: Frame, left: Int, top: Int, channel: Int, sampling: Sampling,
+  previous: Int, writer: jpeg_entropy.Writer) -> jpeg_entropy.Block effects {}
   decreases 244;
 {
   return match (frame) {
     Pixels(data, width, height, components, luma, chroma) => block_samples(data, left, top, width, height, components,
-      channel, previous, writer, if (channel == 0) { luma } else { chroma }),
+      channel, sampling, previous, writer, if (channel == 0) { luma } else { chroma }),
   };
 }
 
 private fn block_samples(data: String, left: Int, top: Int, width: Int, height: Int, components: Int,
-  channel: Int, previous: Int, writer: jpeg_entropy.Writer, quant: String) -> jpeg_entropy.Block effects {}
+  channel: Int, sampling: Sampling, previous: Int, writer: jpeg_entropy.Writer, quant: String) -> jpeg_entropy.Block effects {}
   decreases 243;
 {
   return if (text.length(quant) != 64) { jpeg_entropy.Block.Encoded(jpeg_entropy.Writer.Failed, 0) }
-  else { encode_block(samples(data, left, top, width, height, components, channel, 0), quant, previous, writer) };
+  else { encode_block(samples(data, left, top, width, height, components, channel, 0, sampling), quant, previous, writer) };
 }
 
 private fn encode_block(data: String, quant: String, previous: Int, writer: jpeg_entropy.Writer) -> jpeg_entropy.Block effects {}
@@ -111,54 +139,82 @@ private fn encode_block(data: String, quant: String, previous: Int, writer: jpeg
   return jpeg_entropy.block(jpeg_dct.forward(data), quant, previous, writer);
 }
 
-private fn blue(frame: Frame, left: Int, top: Int, writer: jpeg_entropy.Writer, y: Int, cb: Int, cr: Int) -> Scan effects {}
+private fn blue(frame: Frame, left: Int, top: Int, sampling: Sampling,
+  writer: jpeg_entropy.Writer, y: Int, cb: Int, cr: Int) -> Scan effects {}
   decreases 250;
 {
-  return match (block(frame, left, top, 1, cb, writer)) {
-    Encoded(next, current) => red(frame, left, top, next, y, current, cr),
+  return match (block(frame, left, top, 1, sampling, cb, writer)) {
+    Encoded(next, current) => red(frame, left, top, sampling, next, y, current, cr),
   };
 }
 
-private fn red(frame: Frame, left: Int, top: Int, writer: jpeg_entropy.Writer, y: Int, cb: Int, cr: Int) -> Scan effects {}
+private fn red(frame: Frame, left: Int, top: Int, sampling: Sampling,
+  writer: jpeg_entropy.Writer, y: Int, cb: Int, cr: Int) -> Scan effects {}
   decreases 249;
 {
-  return match (block(frame, left, top, 2, cr, writer)) {
+  return match (block(frame, left, top, 2, sampling, cr, writer)) {
     Encoded(next, current) => Scan.Encoded(next, Predictors.Prior(y, cb, current)),
   };
 }
 
-private fn unit(frame: Frame, left: Int, top: Int, writer: jpeg_entropy.Writer, predictors: Predictors) -> Scan effects {}
+private fn luminance(frame: Frame, left: Int, top: Int, index: Int, count: Int,
+  writer: jpeg_entropy.Writer, previous: Int, cb: Int, cr: Int) -> Scan effects {}
+  decreases 255 + count - index;
+  requires 0 <= index && index <= count && count <= 4;
+{
+  return if (index == count) { Scan.Encoded(writer, Predictors.Prior(previous, cb, cr)) }
+  else { match (block(frame, left + 8 * (index % 2), top + 8 * (index / 2), 0, Sampling.Y444, previous, writer)) {
+      Encoded(next, value) => luminance(frame, left, top, index + 1, count, next, value, cb, cr),
+  } };
+}
+
+private fn chrominance(frame: Frame, left: Int, top: Int, sampling: Sampling, before: Scan) -> Scan effects {}
   decreases 251;
 {
-  return match (predictors) {
-    Prior(old_y, cb, cr) => match (block(frame, left, top, 0, old_y, writer)) {
-      Encoded(next, y) => match (frame) {
-        Pixels(_data, _width, _height, components, _luma, _chroma) => if (components == 1) {
-          Scan.Encoded(next, Predictors.Prior(y, cb, cr))
-        } else { blue(frame, left, top, next, y, cb, cr) },
-      },
-    },
+  return match (frame) {
+    Pixels(_data, _width, _height, components, _luma, _chroma) => if (components == 1) { before }
+    else { match (before) {
+        Encoded(writer, predictors) => match (predictors) {
+          Prior(y, cb, cr) => blue(frame, left, top, sampling, writer, y, cb, cr),
+        },
+    } },
   };
 }
 
-private fn range(frame: Frame, columns: Int, first: Int, count: Int, writer: jpeg_entropy.Writer, predictors: Predictors) -> Scan effects {}
-  decreases 2 * count + 254;
+private fn unit(frame: Frame, left: Int, top: Int, sampling: Sampling,
+  writer: jpeg_entropy.Writer, predictors: Predictors) -> Scan effects {}
+  decreases 260;
+{
+  let blocks = match (sampling) { Y444 => 1, Y422 => 2, Y420 => 4, };
+  return match (predictors) {
+    Prior(y, cb, cr) => chrominance(frame, left, top, sampling, luminance(frame, left, top, 0, blocks, writer, y, cb, cr)),
+  };
+}
+
+private fn range(frame: Frame, columns: Int, first: Int, count: Int, sampling: Sampling,
+  writer: jpeg_entropy.Writer, predictors: Predictors) -> Scan effects {}
+  decreases 2 * count + 262;
   requires columns > 0 && count >= 0;
 {
   let half = count / 2;
+  let width = if (sampling == Sampling.Y444) { 8 } else { 16 };
+  let height = if (sampling == Sampling.Y420) { 16 } else { 8 };
   return if (count == 0) { Scan.Encoded(writer, predictors) }
-  else { if (count == 1) { unit(frame, 8 * (first % columns), 8 * (first / columns), writer, predictors) }
-    else { append_range(frame, columns, first + half, count - half, range(frame, columns, first, half, writer, predictors)) } };
+  else { if (count == 1) {
+      unit(frame, jpeg_dct.mul(width, first % columns), jpeg_dct.mul(height, first / columns), sampling, writer, predictors)
+    } else { append_range(frame, columns, first + half, count - half, sampling,
+        range(frame, columns, first, half, sampling, writer, predictors)) } };
 }
 
-private fn append_range(frame: Frame, columns: Int, first: Int, count: Int, before: Scan) -> Scan effects {}
-  decreases 2 * count + 255;
+private fn append_range(frame: Frame, columns: Int, first: Int, count: Int, sampling: Sampling, before: Scan) -> Scan effects {}
+  decreases 2 * count + 263;
   requires columns > 0 && count >= 0;
 {
   return match (before) {
     Encoded(writer, predictors) => match (writer) {
       Failed => before,
-      Pending(prefix, pending, bits) => merge(prefix, range(frame, columns, first, count, jpeg_entropy.Writer.Pending("", pending, bits), predictors)),
+      Pending(prefix, pending, bits) => merge(prefix,
+        range(frame, columns, first, count, sampling, jpeg_entropy.Writer.Pending("", pending, bits), predictors)),
     },
   };
 }
@@ -186,60 +242,71 @@ private fn huffman_tables() -> String effects {} {
   + "\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa";
 }
 
-private fn headers(width: Index<65536>, height: Index<65536>, components: Int, luma: String, chroma: String) -> String effects {} {
+private fn headers(width: Index<65536>, height: Index<65536>, components: Int, sampling: Sampling, luma: String, chroma: String) -> String effects {} {
   let jfif = "\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00";
   let quant = if (components == 1) { "\xff\xdb\x00\x43\x00" + luma }
   else { "\xff\xdb\x00\x84\x00" + luma + "\x01" + chroma };
   let shape = u16(height) + u16(width);
+  let factors = match (sampling) { Y444 => "\x11", Y422 => "\x21", Y420 => "\x22", };
   let frame = if (components == 1) { "\xff\xc0\x00\x0b\x08" + shape + "\x01\x01\x11\x00" }
-  else { "\xff\xc0\x00\x11\x08" + shape + "\x03\x01\x11\x00\x02\x11\x01\x03\x11\x01" };
+  else { "\xff\xc0\x00\x11\x08" + shape + "\x03\x01" + factors + "\x00\x02\x11\x01\x03\x11\x01" };
   let scan = if (components == 1) { "\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00" }
   else { "\xff\xda\x00\x0c\x03\x01\x00\x02\x00\x03\x00\x00\x3f\x00" };
   return jfif + quant + frame + huffman_tables() + scan;
 }
 
-private fn finish_file(width: Index<65536>, height: Index<65536>, components: Int, luma: String, chroma: String, scan: Scan) -> Result<String, Error> effects {}
+private fn finish_file(width: Index<65536>, height: Index<65536>, components: Int, sampling: Sampling, luma: String, chroma: String, scan: Scan) -> Result<String, Error> effects {}
   decreases 12;
 {
   return match (scan) {
     Encoded(writer, _prior) => match (jpeg_entropy.finish(writer)) {
-      Some(payload) => Result::<String, Error>.Ok(headers(width, height, components, luma, chroma) + payload + "\xff\xd9"),
+      Some(payload) => Result::<String, Error>.Ok(headers(width, height, components, sampling, luma, chroma) + payload + "\xff\xd9"),
       None => Result::<String, Error>.Err(Error.EncodingFailed),
     },
   };
 }
 
 private fn encode_scan(width: Index<65536>, height: Index<65536>, components: Int, pixels: String,
-  luma: String, chroma: String, columns: Int, total: Int) -> Result<String, Error> effects {}
-  decreases 2 * 8192 * 8192 + 255;
+  sampling: Sampling, luma: String, chroma: String, columns: Int, total: Int) -> Result<String, Error> effects {}
+  decreases 2 * 8192 * 8192 + 263;
   requires columns > 0 && total > 0 && total <= 8192 * 8192;
 {
-  return finish_file(width, height, components, luma, chroma,
+  return finish_file(width, height, components, sampling, luma, chroma,
     range(Frame.Pixels(pixels, width, height, components, luma, chroma),
-      columns, 0, total, jpeg_entropy.Writer.Pending("", 0, 0), Predictors.Prior(0, 0, 0)));
+      columns, 0, total, sampling, jpeg_entropy.Writer.Pending("", 0, 0), Predictors.Prior(0, 0, 0)));
 }
 
-private fn file(width: Index<65536>, height: Index<65536>, components: Int, pixels: String, scale: Int) -> Result<String, Error> effects {}
-  decreases 2 * 8192 * 8192 + 256;
+private fn file(width: Index<65536>, height: Index<65536>, components: Int, pixels: String, scale: Int, sampling: Sampling) -> Result<String, Error> effects {}
+  decreases 2 * 8192 * 8192 + 264;
   requires width > 0 && height > 0;
 {
   let luma = quant_table(quant_base(false), 0, scale);
   let chroma = quant_table(quant_base(true), 0, scale);
-  let columns = (width + 7) / 8;
-  let total = jpeg_dct.mul(columns, (height + 7) / 8);
+  let unit_width = if (sampling == Sampling.Y444) { 8 } else { 16 };
+  let unit_height = if (sampling == Sampling.Y420) { 16 } else { 8 };
+  let columns = (width + unit_width - 1) / unit_width;
+  let total = jpeg_dct.mul(columns, (height + unit_height - 1) / unit_height);
   // Even the largest 16-bit dimensions fit in 8192 by 8192 blocks of eight pixels.
   return if (total <= 0 || total > 8192 * 8192) { Result::<String, Error>.Err(Error.EncodingFailed) }
-  else { encode_scan(width, height, components, pixels, luma, chroma, columns, total) };
+  else { encode_scan(width, height, components, pixels, sampling, luma, chroma, columns, total) };
 }
 
-fn encode_quality(width: Int, height: Int, components: Int, pixels: String, quality: Int) -> Result<String, Error> effects {}
-  decreases 2 * 8192 * 8192 + 257;
+private fn encode_image(width: Int, height: Int, components: Int, pixels: String, quality: Int, sampling: Sampling) -> Result<String, Error> effects {}
+  decreases 2 * 8192 * 8192 + 265;
 {
   let expected = jpeg_dct.mul(jpeg_dct.mul(width, height), components);
   return if (width <= 0 || width > 65535 || height <= 0 || height > 65535 || (components != 1 && components != 3)
     || text.length(pixels) != expected) { Result::<String, Error>.Err(Error.InvalidImage) }
   else { if (quality < 1 || quality > 100) { Result::<String, Error>.Err(Error.InvalidQuality) }
-    else { file(width, height, components, pixels, quality_scale(quality)) } };
+    else { file(width, height, components, pixels, quality_scale(quality), sampling) } };
+}
+
+fn encode_quality(width: Int, height: Int, components: Int, pixels: String, quality: Int) -> Result<String, Error> effects {} {
+  return encode_image(width, height, components, pixels, quality, Sampling.Y444);
+}
+
+fn encode_rgb(width: Int, height: Int, pixels: String, quality: Int, sampling: Sampling) -> Result<String, Error> effects {} {
+  return encode_image(width, height, 3, pixels, quality, sampling);
 }
 
 fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {

@@ -150,7 +150,7 @@ def block(bits, quant, dc, ac, previous):
     return predictor, pixels
 
 
-def decode(encoded):
+def decode(encoded, luma_sampling=0x11):
     assert encoded[:2] == b"\xff\xd8" and encoded[2:4] == b"\xff\xe0"
     huffman, quantization, components, selectors = {}, {}, {}, []
     offset, width, height = 2, None, None
@@ -174,15 +174,16 @@ def decode(encoded):
             assert precision == 8 and count in (1, 3) and len(data) == 6 + 3 * count
             for position in range(6, len(data), 3):
                 number, sampling, quant = data[position:position + 3]
-                assert sampling == 0x11 and number not in components
-                components[number] = quant
+                assert sampling == (luma_sampling if number == 1 else 0x11) and number not in components
+                components[number] = (quant, sampling >> 4, sampling & 15)
         elif marker == 0xFFDA:
             assert width and height and data[0] == len(components)
             assert data[-3:] == b"\x00\x3f\x00" and len(data) == 4 + 2 * data[0]
             for position in range(1, len(data) - 3, 2):
                 number, lookup = data[position:position + 2]
-                selectors.append((number, quantization[components[number]], huffman[lookup >> 4],
-                                  huffman[0x10 + (lookup & 15)]))
+                quant, horizontal, vertical = components[number]
+                selectors.append((number, quantization[quant], huffman[lookup >> 4],
+                                  huffman[0x10 + (lookup & 15)], horizontal, vertical))
         else:
             raise AssertionError(f"unexpected JPEG marker {marker:#06x}")
 
@@ -190,15 +191,25 @@ def decode(encoded):
     channels = len(selectors)
     previous = {number: 0 for number in components}
     output = bytearray(width * height * channels)
-    for row in range(0, height, 8):
-        for col in range(0, width, 8):
+    max_h, max_v = luma_sampling >> 4, luma_sampling & 15
+    for row in range(0, height, 8 * max_v):
+        for col in range(0, width, 8 * max_h):
             planes = []
-            for number, table, dc, ac in selectors:
-                previous[number], values = block(bits, table, dc, ac, previous[number])
-                planes.append(values)
-            for y in range(min(8, height - row)):
-                for x in range(min(8, width - col)):
-                    Y, *chroma = (plane[8 * y + x] for plane in planes)
+            for number, table, dc, ac, horizontal, vertical in selectors:
+                blocks = []
+                for _ in range(horizontal * vertical):
+                    previous[number], values = block(bits, table, dc, ac, previous[number])
+                    blocks.append(values)
+                planes.append((horizontal, vertical, blocks))
+            for y in range(min(8 * max_v, height - row)):
+                for x in range(min(8 * max_h, width - col)):
+                    values = []
+                    for horizontal, vertical, blocks in planes:
+                        row_y = y * vertical // max_v
+                        col_x = x * horizontal // max_h
+                        tile = blocks[row_y // 8 * horizontal + col_x // 8]
+                        values.append(tile[8 * (row_y % 8) + col_x % 8])
+                    Y, *chroma = values
                     position = ((row + y) * width + col + x) * channels
                     if chroma:
                         cb, cr = (value - 128 for value in chroma)
@@ -259,6 +270,61 @@ def exercise(hosts):
             assert call(host, "encode_quality", 1, 1, 1, b"A", quality) == {
                 "tag": "Err", "values": ["InvalidQuality"]
             }
+
+
+def encode_rgb(host, width, height, pixels, quality, sampling):
+    args = [width, height, {"bytes": pixels.hex()}, quality, sampling]
+    request = json.dumps({"function": "picture.encode_rgb", "args": args}).encode()
+    return json.loads(invoke(host, request=request))
+
+
+def reconstructed_rgb(width, height, rgb, dx, dy):
+    planes = [
+        (sample(0.299 * r + 0.587 * g + 0.114 * b),
+         sample(128 - 0.168736 * r - 0.331264 * g + 0.5 * b),
+         sample(128 + 0.5 * r - 0.418688 * g - 0.081312 * b))
+        for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3], strict=True)
+    ]
+    ideal = bytearray()
+    for y in range(height):
+        for x in range(width):
+            left, top = x // dx * dx, y // dy * dy
+            region = [
+                planes[min(top + sy, height - 1) * width + min(left + sx, width - 1)]
+                for sy in range(dy) for sx in range(dx)
+            ]
+            cb, cr = (sum(p[channel] for p in region) / len(region) - 128 for channel in (1, 2))
+            y_value = planes[y * width + x][0]
+            ideal.extend((sample(y_value + 1.402 * cr),
+                          sample(y_value - 0.34414 * cb - 0.71414 * cr),
+                          sample(y_value + 1.772 * cb)))
+    return ideal
+
+
+def exercise_sampled(hosts):
+    for width, height in ((1, 1), (1, 17), (19, 1), (19, 21), (32, 16), (33, 25)):
+        pixels = bytes(value for y in range(height) for x in range(width) for value in (
+            24 + (x * 29 + y * 7) % 192, 24 + (x * 5 + y * 17) % 192, 24 + (x * 11 + y * 3) % 192))
+        for name, factor, dx, dy in (("Y444", 0x11, 1, 1), ("Y422", 0x21, 2, 1), ("Y420", 0x22, 2, 2)):
+            replies = [encode_rgb(host, width, height, pixels, 100, name) for host in hosts]
+            assert replies[0] == replies[1] and replies[0]["tag"] == "Ok", (width, height, name)
+            image = octets(replies[0]["values"][0])
+            shape, reference, _ = decode(image, luma_sampling=factor)
+            assert shape == (width, height, 3)
+            ideal = reconstructed_rgb(width, height, pixels, dx, dy)
+            assert max(abs(a - b) for a, b in zip(reference, ideal, strict=True)) <= 6, (width, height, name)
+            for host in hosts:
+                if name == "Y444":
+                    assert image == encode(host, width, height, 3, pixels, 100)
+                result = decode_amber(host, image, width * height)
+                assert result["tag"] == "Ok"
+                *dimensions, wire = result["values"][0]["values"]
+                assert dimensions == [width, height, 3]
+                assert max(abs(a - b) for a, b in zip(octets(wire), reference, strict=True)) <= 4
+
+    for host in hosts:
+        assert encode_rgb(host, 1, 1, b"ab", 85, "Y420") == {"tag": "Err", "values": ["InvalidImage"]}
+        assert encode_rgb(host, 1, 1, b"abc", 101, "Y422") == {"tag": "Err", "values": ["InvalidQuality"]}
 
 
 # ImageMagick produced these fixtures with independent Huffman and quantization tables.
@@ -555,6 +621,10 @@ fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<St
 fn encode_quality(width: Int, height: Int, components: Int, pixels: String, quality: Int) -> Result<String, jpeg.Error> effects {} {
   return jpeg.encode_quality(width, height, components, pixels, quality);
 }
+fn encode_rgb(width: Int, height: Int, pixels: String, quality: Int, sampling: jpeg.Sampling) -> Result<String, jpeg.Error> effects {} {
+  return jpeg.encode_rgb(width, height, pixels, quality, sampling);
+}
+
 fn decode(value: String, limit: Int) -> Result<jpeg.Image, jpeg.DecodeError> effects {}
   requires limit >= 0;
 {
@@ -569,9 +639,10 @@ fn decode(value: String, limit: Int) -> Result<jpeg.Image, jpeg.DecodeError> eff
            "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix())
     hosts = ([str(machine)], [wasmtime, "run", "--dir", ".", str(guest)])
     exercise(hosts)
+    exercise_sampled(hosts)
     exercise_external(hosts)
     exercise_progressive(hosts)
     exercise_sequential(hosts)
     exercise_cmyk(hosts)
 
-print("Native and Preview 3 agree on baseline encoding, sequential and progressive decoding, CMYK/YCCK, and restart markers")
+print("Native and Preview 3 agree on baseline and subsampled encoding, sequential and progressive decoding, CMYK/YCCK, and restart markers")
