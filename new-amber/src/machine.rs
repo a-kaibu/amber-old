@@ -250,6 +250,7 @@ struct Memory {
     output: [Byte; CAP],
     initialized: [bool; CAP],
     calls: Vec<CallSite>,
+    vector_spans: Vec<(usize, usize)>,
 }
 
 impl Memory {
@@ -260,6 +261,7 @@ impl Memory {
             output: std::array::from_fn(|at| Byte::from_region(Region::Output, at)),
             initialized: [false; CAP],
             calls: Vec::new(),
+            vector_spans: Vec::new(),
         }
     }
 
@@ -454,6 +456,9 @@ pub enum Claim {
         actual: Byte,
         expected: Byte,
     },
+    VectorDispatch {
+        blocks: usize,
+    },
     Callee {
         role: Role,
     },
@@ -496,6 +501,8 @@ fn native_run(
         regs[reg as usize] = input;
     }
     let mut zero = None;
+    let mut below = None;
+    let mut vectors = [None; 2];
     // Linux process entry has an aligned stack and a writable return slot.
     // The SysV UpCommit entry has its caller's return address at rsp and an
     // exclusive stack frame below it. Only admitted push, pop and call use it.
@@ -525,6 +532,12 @@ fn native_run(
             )
         })?;
         let mut next = *next;
+        if matches!(
+            op,
+            Add | Sub | Test(_) | Inc(_) | Dec(_) | AddByte | Call(_) | VectorAdvance(_)
+        ) {
+            below = None;
+        }
         match *op {
             Mov(to, from) => {
                 regs[to as usize] = regs[from as usize];
@@ -715,6 +728,60 @@ fn native_run(
                 });
             }
             Nop => {}
+            VectorCompare => {
+                let value = regs[Reg::C as usize].constant().map_err(unsupported)?;
+                below = Some(value < native::VECTOR_BYTES);
+                zero = Some(value == native::VECTOR_BYTES);
+            }
+            VectorJump {
+                below: conditional,
+                to,
+            } => {
+                if !conditional
+                    || below.ok_or_else(|| unsupported("undefined carry flag at vector branch"))?
+                {
+                    next = to;
+                }
+            }
+            VectorLoad { bank, base } => {
+                let mut lanes = [Byte::literal(0); native::VECTOR_BYTES as usize];
+                for (i, lane) in lanes.iter_mut().enumerate() {
+                    *lane = memory
+                        .load(regs[base as usize], i as u32, role, pc)?
+                        .byte()
+                        .map_err(unsupported)?;
+                }
+                vectors[bank] = Some(lanes);
+            }
+            VectorStore => {
+                let lanes = vectors[0].ok_or_else(|| unsupported("uninitialized XMM0"))?;
+                let (_, offset) = memory.address(regs[d], true, 0, role, pc)?;
+                memory.vector_spans.push((pc, offset));
+                for (i, lane) in lanes.into_iter().enumerate() {
+                    memory.store(regs[d], Value::Byte(lane), i as u32, role, pc)?;
+                }
+            }
+            VectorAdd { subtract } => {
+                let mut lanes = vectors[0].ok_or_else(|| unsupported("uninitialized XMM0"))?;
+                let rhs = vectors[1].ok_or_else(|| unsupported("uninitialized XMM1"))?;
+                for (l, r) in lanes.iter_mut().zip(rhs) {
+                    *l = l.combine(r, subtract).map_err(unsupported)?;
+                }
+                vectors[0] = Some(lanes);
+            }
+            VectorAdvance(reg) => {
+                let i = reg as usize;
+                regs[i] = regs[i]
+                    .arithmetic(
+                        Value::number(native::VECTOR_BYTES),
+                        reg == Reg::C,
+                        u64::MAX,
+                        len,
+                    )
+                    .map_err(unsupported)?;
+                zero = regs[i].constant().ok().map(|value| value == 0);
+                call_result[i] = false;
+            }
             NearJump(..) | Stream(_) => {
                 return Err(unsupported("no proof semantics for stream instruction"));
             }
@@ -900,6 +967,39 @@ impl Program {
                     },
                 });
             }
+        }
+        if role == Role::UpSpan
+            && matches!(self, Self::Native(entries)
+            if entries[&Role::UpSpan].values().any(|(op, _)| *op == native::Op::VectorStore))
+        {
+            let blocks = len / native::VECTOR_BYTES as usize;
+            if !value
+                .memory
+                .vector_spans
+                .iter()
+                .map(|(_, offset)| *offset)
+                .eq((0..blocks).map(|index| index * native::VECTOR_BYTES as usize))
+            {
+                return Err(Diagnostic::machine(
+                    Status::Unsupported,
+                    "vector-dispatch",
+                    role,
+                    value
+                        .memory
+                        .vector_spans
+                        .last()
+                        .map_or(value.offset, |(at, _)| *at),
+                    len,
+                    "executed vector stores do not cover the required complete 16-byte blocks",
+                ));
+            }
+            result.push(Obligation {
+                id: format!("up_span.length-{len}.sse2-dispatch"),
+                entry: role,
+                offset: value.offset,
+                length: Some(len),
+                claim: Claim::VectorDispatch { blocks },
+            });
         }
         for site in &value.memory.calls {
             result.push(Obligation {

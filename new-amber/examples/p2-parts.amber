@@ -1,0 +1,162 @@
+package amber-p2-parts
+contract add.u64.v1 = wrapping-add-u64
+contract copy.bytes64.v1 = copy-disjoint-0-to-64
+contract up.span.v1 = up-add-0-to-64
+contract up.commit.v1 = up-add-and-save-0-to-64
+require_target x86-64-linux
+require_target wasm32-core
+
+implementation x86-64-linux start {
+  mov edi, 255
+  mov esi, 2
+  call add
+  mov rdi, rax
+  mov eax, 60
+  syscall
+}
+
+implementation x86-64-linux add implements add.u64.v1 {
+  mov rax, rdi @ 4889f8
+  add rax, rsi @ 4801f0
+  ret @ c3
+}
+
+implementation x86-64-linux copy implements copy.bytes64.v1 {
+  test rdx, rdx
+  jz done
+again:
+  movzx eax, byte [rsi]
+  mov byte [rdi], al
+  inc rsi
+  inc rdi
+  dec rdx
+  jnz again
+done:
+  ret
+}
+
+implementation wasm32-core add implements add.u64.v1 {
+  local.get 0
+  local.get 1
+  i64.add @ 7c
+  end
+}
+
+implementation wasm32-core copy implements copy.bytes64.v1 {
+  local.get 2
+  i32.eqz
+  if
+    return
+  end
+  loop
+    local.get 0
+    local.get 1
+    i32.load8_u 0
+    i32.store8 0
+    local.get 0
+    i32.const 1
+    i32.add
+    local.set 0
+    local.get 1
+    i32.const 1
+    i32.add
+    local.set 1
+    local.get 2
+    i32.const 1
+    i32.sub
+    local.tee 2
+    br_if 0
+  end
+  end
+}
+
+implementation x86-64-linux up_span implements up.span.v1 {
+vector:
+  cmp rcx, 16
+  jb scalar
+  movdqu xmm0, [rsi]
+  movdqu xmm1, [rdx]
+  paddb xmm0, xmm1
+  movdqu [rdi], xmm0
+  add rsi, 16
+  add rdx, 16
+  add rdi, 16
+  sub rcx, 16
+  jmp vector
+scalar:
+  test rcx, rcx
+  jz done
+again:
+  movzx eax, byte [rsi]
+  add al, byte [rdx]
+  mov byte [rdi], al
+  inc rsi
+  inc rdx
+  inc rdi
+  dec rcx
+  jnz again
+done:
+  ret
+}
+
+implementation x86-64-linux up_commit implements up.commit.v1 {
+  push rdi
+  push rdx
+  push rcx
+  call up_span
+  pop rdx
+  pop rdi
+  pop rsi
+  push rsi
+  call copy
+  pop rsi
+  ret
+}
+
+implementation wasm32-core up_span implements up.span.v1 {
+  local.get 3
+  i32.eqz
+  if
+    return
+  end
+  loop
+    local.get 0
+    local.get 1
+    i32.load8_u 0
+    local.get 2
+    i32.load8_u 0
+    i32.add
+    i32.store8 0
+    local.get 0
+    i32.const 1
+    i32.add
+    local.set 0
+    local.get 1
+    i32.const 1
+    i32.add
+    local.set 1
+    local.get 2
+    i32.const 1
+    i32.add
+    local.set 2
+    local.get 3
+    i32.const 1
+    i32.sub
+    local.tee 3
+    br_if 0
+  end
+  end
+}
+
+implementation wasm32-core up_commit implements up.commit.v1 {
+  local.get 0
+  local.get 1
+  local.get 2
+  local.get 3
+  call up_span
+  local.get 2
+  local.get 0
+  local.get 3
+  call copy
+  end
+}

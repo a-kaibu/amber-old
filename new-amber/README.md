@@ -103,3 +103,11 @@ workspace の表現は 88 バイト、8 バイトアラインメントとした�
 `model-up ARTIFACT LAYOUT LOCK OPERATIONS.json` は復号した命令を対象に、その操作列の物理 workspace と公開結果を出す。`tests/p1_stream.py --tool TOOL --prover PROVER --node NODE --out DIR` はモデル、実際の Linux ELF と Wasm、逐次参照仕様を照合する。幅の境界、複数の分割方法、呼出し先・状態表現・初期化・保存レジスター・出力範囲の変異も試験する。
 
 `amber-machine gate DIR p1-stream-contract-set.json p1-stream-corpus.json` は両成果物の証明を再監査し、各モデルと実行環境が作成した操作列とトレースの digest を照合する。操作列は契約セットに含まれ、実行記録の作成者は信頼された試験ドライバーとする。Linux を実行していない出力ではゲートは通らない。
+
+### SSE2 の行処理部品
+
+`examples/p2-parts.amber` は x86-64 の `up_span` に SSE2 実装を追加する。コード中の比較と分岐で、残りが16バイト以上なら未整列ロードと `PADDB` で1ブロックを復元し、残りが16未満になったらスカラーで処理する。Wasm は同じ契約のスカラー実装を使う。[Intel の命令リファレンス](https://cdrdv2-public.intel.com/782151/253667-sdm-vol-2b.pdf#page=208)
+
+`p2-parts-contract-set.json` はネイティブ側の SSE2 利用条件を固定する。監査では0〜64の各長さについて、読み書きした16レーンを独立した記号バイトとして追跡し、復元式と完全な16バイトブロックの選択を確認する。`tests/p1_parts.py --simd` はスカラー経路、15/16/17バイトの境界、複数ブロック、ガードページ、上位ビットあふれを試験する。減算への書換えは反例を再生でき、ガードの削除、ベクトル経路を常に迂回する分岐、SSE2 要件の欠落は拒否する。
+
+状態付き P1 ストリームは引き続き1バイトずつ部品を呼ぶ。ストリームからの16バイト呼出し、FFI、外部静的リンク後の監査は残っている。

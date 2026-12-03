@@ -13,6 +13,9 @@ pub enum Rule {
     SameByte {
         atom: Byte,
     },
+    CheckedDispatch {
+        blocks: usize,
+    },
     VerifiedCallee {
         role: Role,
     },
@@ -126,6 +129,7 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                 Rule::SameByte { atom: actual }
             }
             Claim::Callee { role } => Rule::VerifiedCallee { role },
+            Claim::VectorDispatch { blocks } => Rule::CheckedDispatch { blocks },
             Claim::Transition { lemma, case } => Rule::CheckedTransition { lemma, case },
         };
         steps.push(Step {
@@ -162,6 +166,9 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
             (Claim::Callee { role }, Rule::VerifiedCallee { role: checked }) => role == *checked,
             (Claim::Transition { lemma, case }, Rule::CheckedTransition { lemma: l, case: c }) => {
                 lemma == *l && case == *c
+            }
+            (Claim::VectorDispatch { blocks }, Rule::CheckedDispatch { blocks: checked }) => {
+                blocks == *checked
             }
             _ => false,
         };

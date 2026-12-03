@@ -13,7 +13,7 @@ const EXPORTS: &[u8] = b"\x03\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00";
 fn profile(stage: Stage) -> [&'static [u8]; 4] {
     match stage {
         Stage::P0 => [TYPES, FUNCTIONS, MEMORY, EXPORTS],
-        Stage::P1 => [
+        Stage::P1 | Stage::P2Parts => [
             b"\x03\x60\x02\x7e\x7e\x01\x7e\x60\x03\x7f\x7f\x7f\x00\x60\x04\x7f\x7f\x7f\x7f\x00",
             b"\x04\x00\x01\x02\x02",
             MEMORY,

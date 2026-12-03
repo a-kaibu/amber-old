@@ -52,6 +52,12 @@ jobs:
             --tool new-amber/target/release/amber-machine \
             --prover new-amber/target/release/amber-prover \
             --node "$(command -v node)" --out new-amber/target/p1-parts-linux
+      - name: Prove and exercise SSE2 and scalar dispatch
+        run: |
+          python3 new-amber/tests/p1_parts.py --simd \
+            --tool new-amber/target/release/amber-machine \
+            --prover new-amber/target/release/amber-prover \
+            --node "$(command -v node)" --out new-amber/target/p2-parts-linux
       - name: Prove, exercise and gate the Linux and Wasm streams
         run: |
           python3 new-amber/tests/p1_stream.py \
@@ -74,3 +80,11 @@ jobs:
             new-amber/target/p1-stream/negative-results.json
             new-amber/examples/p1-stream-contract-set.json
             new-amber/examples/p1-stream-corpus.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-machine-sse2-parts-linux
+          path: |
+            new-amber/target/p2-parts-linux/p2-parts.*
+            new-amber/target/p2-parts-linux/measurements-and-status.json
+            new-amber/target/p2-parts-linux/*.replay.json
+            new-amber/examples/p2-parts-contract-set.json

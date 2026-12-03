@@ -1,0 +1,27 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-p2-parts",
+  "add": "add.u64.v1",
+  "copy": "copy.bytes64.v1",
+  "copy_max": 64,
+  "startup_status": 1,
+  "test_corpus": "856249b8c2ed43f58d3a3359376207b350e5fd45aead0361c084335760628c8d",
+  "targets": {
+    "x86-64-linux": {
+      "machine": "amd64-sse2-p2-parts-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1",
+      "cpu_features": [
+        "sse2"
+      ]
+    },
+    "wasm32-core": {
+      "machine": "wasm-core-p1-parts-v1",
+      "abi": "wasm32-p1-parts-signatures-v1",
+      "loader": "wasm-module-p1-parts-v1"
+    }
+  },
+  "stage": "p2_parts",
+  "up_span": "up.span.v1",
+  "up_commit": "up.commit.v1"
+}

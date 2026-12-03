@@ -60,6 +60,7 @@ pub fn parse(source: &str) -> Answer<Package> {
                         "amber-p0" => Stage::P0,
                         "amber-p1" => Stage::P1,
                         "amber-p1-stream" => Stage::P1Stream,
+                        "amber-p2-parts" => Stage::P2Parts,
                         _ => return Err("unsupported package profile".into()),
                     });
                 }

@@ -24,6 +24,8 @@ pub enum Stage {
     P1,
     #[serde(rename = "p1_stream")]
     P1Stream,
+    #[serde(rename = "p2_parts")]
+    P2Parts,
 }
 
 impl Stage {
@@ -35,18 +37,19 @@ impl Stage {
             Self::P0 => "amber-p0",
             Self::P1 => "amber-p1",
             Self::P1Stream => "amber-p1-stream",
+            Self::P2Parts => "amber-p2-parts",
         }
     }
     pub fn copy_contract(self) -> &'static str {
         match self {
             Self::P0 => COPY,
-            Self::P1 | Self::P1Stream => COPY64,
+            Self::P1 | Self::P1Stream | Self::P2Parts => COPY64,
         }
     }
     pub fn capacity(self) -> usize {
         match self {
             Self::P0 => 8,
-            Self::P1 | Self::P1Stream => CAP,
+            Self::P1 | Self::P1Stream | Self::P2Parts => CAP,
         }
     }
     pub fn roles(self, target: Target) -> Vec<Role> {

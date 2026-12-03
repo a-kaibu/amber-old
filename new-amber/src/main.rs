@@ -37,6 +37,8 @@ struct Profile {
     machine: String,
     abi: String,
     loader: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cpu_features: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,7 +86,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 && stream.operations.len() == 64
                 && stream.operations.bytes().all(|b| b.is_ascii_hexdigit())
         }
-        (None, Stage::P0 | Stage::P1) => true,
+        (None, Stage::P0 | Stage::P1 | Stage::P2Parts) => true,
         _ => false,
     };
     require(
@@ -131,6 +133,20 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 "wasm-module-p1-parts-v1",
             ),
         ],
+        Stage::P2Parts => [
+            (
+                Target::Native,
+                "amd64-sse2-p2-parts-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p1-parts-v1",
+                "wasm32-p1-parts-signatures-v1",
+                "wasm-module-p1-parts-v1",
+            ),
+        ],
         Stage::P1Stream => [
             (
                 Target::Native,
@@ -148,9 +164,17 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
     };
     for (target, model, abi, loader) in profiles {
         let profile = lock.targets.get(&target).ok_or("missing required target")?;
+        let features: &[&str] = if lock.stage == Stage::P2Parts && target == Target::Native {
+            &["sse2"]
+        } else {
+            &[]
+        };
         require(
-            profile.machine == model && profile.abi == abi && profile.loader == loader,
-            format!("unsupported or changed model, ABI or loader for {target:?}"),
+            profile.machine == model
+                && profile.abi == abi
+                && profile.loader == loader
+                && profile.cpu_features == features,
+            format!("unsupported or changed model, ABI, loader or CPU features for {target:?}"),
         )?;
     }
     Ok(lock)
@@ -575,8 +599,8 @@ fn stream_receipt(
 fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
     let policy = expect(&read(expected)?)?;
     require(
-        policy.stage != Stage::P1,
-        "P1 release requires verified stream entry points and execution receipts",
+        matches!(policy.stage, Stage::P0 | Stage::P1Stream),
+        "release requires verified stream entry points and execution receipts",
     )?;
     let corpus_digest = digest(&read(corpus)?);
     require(

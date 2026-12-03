@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 pub const TEXT: usize = 120;
 const BASE: u64 = 0x400000;
+pub const VECTOR_BYTES: u64 = 16;
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Reg {
@@ -59,6 +60,12 @@ pub enum Op {
     Pop(Reg),
     Jump(bool, usize),
     NearJump(Branch, usize),
+    VectorCompare,
+    VectorJump { below: bool, to: usize },
+    VectorLoad { bank: usize, base: Reg },
+    VectorStore,
+    VectorAdd { subtract: bool },
+    VectorAdvance(Reg),
     Stream(&'static str),
     Call(usize),
     Ret,
@@ -66,13 +73,64 @@ pub enum Op {
     Nop,
 }
 
+const SSE2: &[(&str, &[u8], Op)] = &[
+    ("cmp rcx, 16", b"\x48\x83\xf9\x10", Op::VectorCompare),
+    (
+        "movdqu xmm0, [rsi]",
+        b"\xf3\x0f\x6f\x06",
+        Op::VectorLoad {
+            bank: 0,
+            base: Reg::S,
+        },
+    ),
+    (
+        "movdqu xmm1, [rdx]",
+        b"\xf3\x0f\x6f\x0a",
+        Op::VectorLoad {
+            bank: 1,
+            base: Reg::N,
+        },
+    ),
+    (
+        "paddb xmm0, xmm1",
+        b"\x66\x0f\xfc\xc1",
+        Op::VectorAdd { subtract: false },
+    ),
+    (
+        "psubb xmm0, xmm1",
+        b"\x66\x0f\xf8\xc1",
+        Op::VectorAdd { subtract: true },
+    ),
+    ("movdqu [rdi], xmm0", b"\xf3\x0f\x7f\x07", Op::VectorStore),
+    (
+        "add rsi, 16",
+        b"\x48\x83\xc6\x10",
+        Op::VectorAdvance(Reg::S),
+    ),
+    (
+        "add rdx, 16",
+        b"\x48\x83\xc2\x10",
+        Op::VectorAdvance(Reg::N),
+    ),
+    (
+        "add rdi, 16",
+        b"\x48\x83\xc7\x10",
+        Op::VectorAdvance(Reg::D),
+    ),
+    (
+        "sub rcx, 16",
+        b"\x48\x83\xe9\x10",
+        Op::VectorAdvance(Reg::C),
+    ),
+];
+
 pub type Code = BTreeMap<usize, (Op, usize)>;
 
 fn target(next: usize, displacement: i64) -> Answer<usize> {
     usize::try_from(next as i64 + displacement).map_err(|_| "negative branch target".into())
 }
 
-fn decode(bytes: &[u8], start: usize, end: usize, role: Role) -> Answer<Code> {
+fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Answer<Code> {
     let mut code = Code::new();
     let mut at = start;
     while at < end {
@@ -127,6 +185,18 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role) -> Answer<Code> {
             [0xc3, ..] => (Op::Ret, 1),
             [0x0f, 0x05, ..] => (Op::Syscall, 2),
             [0x90, ..] => (Op::Nop, 1),
+            [0x72 | 0xeb, displacement, ..] if sse2 && role == Role::UpSpan => (
+                Op::VectorJump {
+                    below: b[0] == 0x72,
+                    to: target(at + 2, *displacement as i8 as i64)?,
+                },
+                2,
+            ),
+            _ if sse2 && role == Role::UpSpan => SSE2
+                .iter()
+                .find(|(_, prefix, _)| b.starts_with(prefix))
+                .map(|(_, prefix, op)| (op.clone(), prefix.len()))
+                .ok_or_else(|| format!("unsupported SSE2 instruction at file byte {at}"))?,
             _ if role.is_stream() => decode_stream(b, at)?,
             _ => {
                 return Err(format!(
@@ -139,7 +209,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role) -> Answer<Code> {
         at += size;
     }
     for (at, (op, _)) in &code {
-        if let Op::Jump(_, to) | Op::NearJump(_, to) = op {
+        if let Op::Jump(_, to) | Op::NearJump(_, to) | Op::VectorJump { to, .. } = op {
             require(
                 code.contains_key(to),
                 format!("branch at file byte {at} leaves the entry or targets an operand"),
@@ -190,7 +260,18 @@ impl Encoded<'_> {
     }
 }
 
-fn instruction(text: &str, role: Role) -> Answer<Encoded<'_>> {
+fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
+    if sse2 && role == Role::UpSpan {
+        if let Some((_, encoding, _)) = SSE2.iter().find(|(name, _, _)| text == *name) {
+            return Ok(Encoded::Bytes(encoding.to_vec()));
+        }
+        if let Some(label) = text.strip_prefix("jb ") {
+            return Ok(Encoded::Jump(0x72, label));
+        }
+        if let Some(label) = text.strip_prefix("jmp ") {
+            return Ok(Encoded::Jump(0xeb, label));
+        }
+    }
     if role.is_stream() {
         for &(mnemonic, branch) in STREAM_BRANCHES {
             if let Some(label) = text.strip_prefix(mnemonic) {
@@ -260,7 +341,7 @@ struct Body<'a> {
 }
 
 impl<'a> Body<'a> {
-    fn parse(lines: &'a [Line], role: Role) -> Answer<Self> {
+    fn parse(lines: &'a [Line], role: Role, sse2: bool) -> Answer<Self> {
         let mut body = Self {
             instructions: Vec::new(),
             labels: BTreeMap::new(),
@@ -278,7 +359,7 @@ impl<'a> Body<'a> {
                     "invalid or duplicate label",
                 )?;
             } else {
-                let op = instruction(&line.text, role)
+                let op = instruction(&line.text, role, sse2)
                     .map_err(|e| format!("line {}: {e}", line.number))?;
                 body.size += op.len();
                 require(body.size <= 4096, "native entry exceeds 4096 bytes")?;
@@ -332,7 +413,11 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)
     let mut symbols = BTreeMap::new();
     let mut end = TEXT;
     for role in package.stage.roles(Target::Native) {
-        let body = Body::parse(&package.entries[&(Target::Native, role)], role)?;
+        let body = Body::parse(
+            &package.entries[&(Target::Native, role)],
+            role,
+            package.stage == Stage::P2Parts,
+        )?;
         symbols.insert(role, (end, end + body.size));
         end += body.size;
         bodies.insert(role, body);
@@ -410,8 +495,19 @@ pub fn inspect(
             start == cursor && end > start && end <= bytes.len() && end - start <= 4096,
             "ELF entry ranges must cover the loaded code consecutively",
         )?;
-        out.insert(role, decode(bytes, start, end, role)?);
+        out.insert(
+            role,
+            decode(bytes, start, end, role, stage == Stage::P2Parts)?,
+        );
         cursor = end;
+    }
+    if stage == Stage::P2Parts {
+        require(
+            out[&Role::UpSpan]
+                .values()
+                .any(|(op, _)| *op == Op::VectorStore),
+            "SSE2 profile requires an executable vector store in up_span",
+        )?;
     }
     require(cursor == bytes.len(), "unidentified executable bytes")?;
     for (role, code) in &out {
