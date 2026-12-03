@@ -2766,6 +2766,14 @@ def inter_tools_tests(command):
 
 
 def inter_luma_tests(command):
+    # A skipped inter block keeps its 4x4 transforms for reconstruction. The
+    # neighboring split context uses the skipped block's width or height.
+    for skip in (False, True):
+        below = request(command, "inter_neighbor_transform", bytes(8), skip, False)
+        right = request(command, "inter_neighbor_transform", bytes(8), skip, True)
+        assert binary(below["values"][4]) == bytes([4 if skip else 1]) * 4
+        assert binary(right["values"][5]) == bytes([2 if skip else 1]) * 2
+
     block = variant("Block", 8, 4, 5, 3, "\x10" * 8, "\x10" * 4, False)
     grid = bytes((2, 2, 2, 2, 1, 1, 1, 1)) * 4
     units, = request(command, "inter_tx_units", grid, block, False)["values"]
@@ -4639,6 +4647,15 @@ fn inter_tx_units(data: String, window: av1_inter_tx.Window, lossless: Bool) -> 
   decreases 2751;
 {
   return av1_inter_tx.units(data, window, lossless);
+}
+
+fn inter_neighbor_transform(data: String, skip: Bool, right: Bool) -> av1_inter_tx.Window effects {}
+  decreases 16386;
+{
+  let working = av1_inter_tile_edges.record(av1_inter_tile_edges.open(8, 8), av1_inter_tile_edges.Block.Shape(0, 0, 4, 2),
+    data, av1_inter_tail.Neighbor.Inter(1, 0, 0, 0, 0, 0), false, skip);
+  return av1_inter_tile_edges.transforms(working,
+    if (right) { av1_inter_tile_edges.Block.Shape(4, 0, 4, 2) } else { av1_inter_tile_edges.Block.Shape(0, 2, 4, 2) }, true);
 }
 
 fn reconstruct_inter_luma(data: String, decoder: av1_entropy.Decoder, context: av1_coeff_context.Context, col: Int, row: Int,

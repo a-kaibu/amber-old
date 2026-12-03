@@ -211,7 +211,9 @@ fn record(working: State, block: Block, grid: String, neighbor: av1_inter_tail.N
     Invalid => State.Invalid,
     Strips(above, side, tx_above, tx_side, uv_above, uv_left) => match (block) {
       Shape(x, y, w, h) => if (x < 0 || y < 0 || w < 1 || w > 32 || h < 1 || h > 32 || text.length(grid) != product(w, h)) { State.Invalid }
-      else { update(working, block, Sizes.Grid(grid), code(neighbor, skip_mode, skip, false), minimum(w, text.length(tx_above) - x),
+      // A skipped inter neighbor supplies its block dimensions to the transform context.
+      else { update(working, block, if (skip) { Sizes.Uniform(w, h) } else { Sizes.Grid(grid) },
+          code(neighbor, skip_mode, skip, false), minimum(w, text.length(tx_above) - x),
           minimum(h, text.length(tx_side) - y)) },
     },
   };
