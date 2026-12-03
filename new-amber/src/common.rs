@@ -7,6 +7,10 @@ pub const ADD: &str = "add.u64.v1";
 pub const COPY: &str = "copy.bytes.v1";
 pub const COPY64: &str = "copy.bytes64.v1";
 pub const SPAN: &str = "up.span.v1";
+pub const UP_REQUIREMENTS: &str = "up.requirements.v1";
+pub const UP_INIT: &str = "up.init.v1";
+pub const UP_STEP: &str = "up.step.v1";
+pub const UP_RESET: &str = "up.reset.v1";
 pub const COMMIT: &str = "up.commit.v1";
 pub const CAP: usize = 64;
 pub const MAX_WIRE: usize = 16 * 1024 * 1024;
@@ -18,6 +22,8 @@ pub enum Stage {
     #[default]
     P0,
     P1,
+    #[serde(rename = "p1_stream")]
+    P1Stream,
 }
 
 impl Stage {
@@ -28,18 +34,25 @@ impl Stage {
         match self {
             Self::P0 => "amber-p0",
             Self::P1 => "amber-p1",
+            Self::P1Stream => "amber-p1-stream",
         }
     }
     pub fn copy_contract(self) -> &'static str {
         match self {
             Self::P0 => COPY,
-            Self::P1 => COPY64,
+            Self::P1 | Self::P1Stream => COPY64,
         }
     }
     pub fn capacity(self) -> usize {
         match self {
             Self::P0 => 8,
-            Self::P1 => CAP,
+            Self::P1 | Self::P1Stream => CAP,
+        }
+    }
+    pub fn targets(self) -> &'static [Target] {
+        match self {
+            Self::P0 | Self::P1 => &Target::ALL,
+            Self::P1Stream => &[Target::Wasm],
         }
     }
     pub fn roles(self, target: Target) -> Vec<Role> {
@@ -48,8 +61,16 @@ impl Stage {
             roles.push(Role::Start);
         }
         roles.extend([Role::Add, Role::Copy]);
-        if self == Self::P1 {
+        if !self.is_p0() {
             roles.extend([Role::UpSpan, Role::UpCommit]);
+        }
+        if self == Self::P1Stream && target == Target::Wasm {
+            roles.extend([
+                Role::UpRequirements,
+                Role::UpInit,
+                Role::UpStep,
+                Role::UpReset,
+            ]);
         }
         roles
     }
@@ -88,6 +109,10 @@ pub enum Role {
     Copy,
     UpSpan,
     UpCommit,
+    UpRequirements,
+    UpInit,
+    UpStep,
+    UpReset,
 }
 
 impl Role {
@@ -97,6 +122,10 @@ impl Role {
             "add" => Ok(Self::Add),
             "copy" => Ok(Self::Copy),
             "up_span" => Ok(Self::UpSpan),
+            "up_requirements" => Ok(Self::UpRequirements),
+            "up_init" => Ok(Self::UpInit),
+            "up_step" => Ok(Self::UpStep),
+            "up_reset" => Ok(Self::UpReset),
             "up_commit" => Ok(Self::UpCommit),
             _ => Err(format!("unknown entry role {s}")),
         }
@@ -107,8 +136,18 @@ impl Role {
             Self::Add => Some(ADD),
             Self::Copy => Some(stage.copy_contract()),
             Self::UpSpan => Some(SPAN),
+            Self::UpRequirements => Some(UP_REQUIREMENTS),
+            Self::UpInit => Some(UP_INIT),
+            Self::UpStep => Some(UP_STEP),
+            Self::UpReset => Some(UP_RESET),
             Self::UpCommit => Some(COMMIT),
         }
+    }
+    pub fn is_stream(self) -> bool {
+        matches!(
+            self,
+            Self::UpRequirements | Self::UpInit | Self::UpStep | Self::UpReset
+        )
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -116,6 +155,10 @@ impl Role {
             Self::Add => "add",
             Self::Copy => "copy",
             Self::UpSpan => "up_span",
+            Self::UpRequirements => "up_requirements",
+            Self::UpInit => "up_init",
+            Self::UpStep => "up_step",
+            Self::UpReset => "up_reset",
             Self::UpCommit => "up_commit",
         }
     }

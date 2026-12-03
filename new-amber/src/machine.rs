@@ -434,6 +434,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
             Pointer(Previous, 0),
             Value::number(len as u64),
         ],
+        _ => unreachable!("no proof execution for stream entries"),
     }
 }
 #[derive(Debug)]
@@ -802,6 +803,9 @@ fn wasm_run(code: &wasm::Code, root: Role, memory: Memory, fuel: usize) -> Run<R
                 });
             }
             Loop | End | Nop => {}
+            Const64(_) | WordMemory { .. } | StreamNumber(_) => {
+                return Err(unsupported("no proof semantics for stream instruction"));
+            }
         }
         pc = next;
     }

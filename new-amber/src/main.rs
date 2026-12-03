@@ -61,6 +61,10 @@ struct Expect {
 fn expect(bytes: &[u8]) -> Answer<Expect> {
     let lock: Expect = parse_json(bytes)?;
     require(
+        lock.stage != Stage::P1Stream,
+        "stream instructions have no artifact proof model yet",
+    )?;
+    require(
         lock.schema == "amber-machine-contract-set-v1"
             && lock.package == lock.stage.package()
             && lock.add == ADD
@@ -103,6 +107,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 "wasm-module-p1-parts-v1",
             ),
         ],
+        Stage::P1Stream => unreachable!("rejected by proof policy"),
     };
     for (target, model, abi, loader) in profiles {
         let profile = lock.targets.get(&target).ok_or("missing required target")?;
@@ -234,6 +239,10 @@ impl Report {
 }
 
 fn build(package: &source::Package, target: Target) -> Answer<(Vec<u8>, Layout)> {
+    require(
+        package.stage.targets().contains(&target),
+        "target is outside the package profile",
+    )?;
     let (bytes, entries) = match target {
         Target::Native => native::link(package)?,
         Target::Wasm => (wasm::link(package)?, BTreeMap::new()),
@@ -595,7 +604,7 @@ fn run(args: &[String]) -> Answer<Report> {
         [mode, file] if mode == "check" => {
             let contents = read(Path::new(file))?;
             let package = source::parse(std::str::from_utf8(&contents).map_err(|e| e.to_string())?)?;
-            for target in Target::ALL {
+            for &target in package.stage.targets() {
                 let (bytes, layout) = build(&package, target)?;
                 match target {
                     Target::Native => { native::inspect(&bytes, &layout.entries, layout.stage)?; }

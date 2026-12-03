@@ -19,6 +19,22 @@ fn profile(stage: Stage) -> [&'static [u8]; 4] {
             MEMORY,
             b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x07up_span\x00\x02\x09up_commit\x00\x03",
         ],
+        Stage::P1Stream => [
+            b"\x07\
+              \x60\x02\x7e\x7e\x01\x7e\
+              \x60\x03\x7f\x7f\x7f\x00\
+              \x60\x04\x7f\x7f\x7f\x7f\x00\
+              \x60\x00\x01\x7f\
+              \x60\x03\x7f\x7f\x7e\x01\x7f\
+              \x60\x06\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f\
+              \x60\x01\x7f\x01\x7f",
+            b"\x08\x00\x01\x02\x02\x03\x04\x05\x06",
+            MEMORY,
+            b"\x09\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\
+              \x07up_span\x00\x02\x09up_commit\x00\x03\
+              \x0fup_requirements\x00\x04\x07up_init\x00\x05\
+              \x07up_step\x00\x06\x08up_reset\x00\x07",
+        ],
     }
 }
 
@@ -28,6 +44,9 @@ pub enum Op {
     Set(usize),
     Tee(usize),
     I32Const(u32),
+    Const64(u64),
+    WordMemory { offset: u32, store: bool },
+    StreamNumber(u8),
     I32Add,
     I32Sub,
     I32Eqz,
@@ -58,6 +77,19 @@ fn leb(mut n: u32) -> Vec<u8> {
         n >>= 7;
         out.push(low | if n == 0 { 0 } else { 128 });
         if n == 0 {
+            return out;
+        }
+    }
+}
+
+fn sleb(mut n: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let low = (n as u8) & 127;
+        n >>= 7;
+        let done = (n == 0 && low < 64) || (n == -1 && low >= 64);
+        out.push(low | if done { 0 } else { 128 });
+        if done {
             return out;
         }
     }
@@ -105,6 +137,29 @@ impl<'a> Reader<'a> {
         }
         Err("invalid Wasm u32 LEB".into())
     }
+
+    fn signed(&mut self, width: usize) -> Answer<i64> {
+        let start = self.pos;
+        let mut value = 0i128;
+        for shift in (0..width).step_by(7) {
+            let b = self.byte()?;
+            value |= i128::from(b & 127) << shift;
+            if b < 128 {
+                if b & 64 != 0 {
+                    value -= 1i128 << (shift + 7);
+                }
+                let bound = 1i128 << (width - 1);
+                require((-bound..bound).contains(&value), "Wasm signed LEB overflow")?;
+                let value = value as i64;
+                require(
+                    self.data[start..self.pos] == sleb(value),
+                    "non-canonical Wasm signed LEB",
+                )?;
+                return Ok(value);
+            }
+        }
+        Err("invalid Wasm signed LEB".into())
+    }
     fn vector(&mut self) -> Answer<Reader<'a>> {
         let len = self.number()? as usize;
         let base = self.offset();
@@ -122,7 +177,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn encode_line(line: &Line, roles: &[Role]) -> Answer<Vec<u8>> {
+fn encode_line(line: &Line, roles: &[Role], role: Role) -> Answer<Vec<u8>> {
     let text = line.text.as_str();
     if let Some(symbol) = text.strip_prefix("call ") {
         let callee = Role::parse(symbol)?;
@@ -134,6 +189,48 @@ fn encode_line(line: &Line, roles: &[Role]) -> Answer<Vec<u8>> {
         bytes.extend(leb(index as u32));
         source::exact(line, &bytes)?;
         return Ok(bytes);
+    }
+
+    if role.is_stream() {
+        if let Some(op) = STREAM_NUMBERS.iter().find(|number| number.name == text) {
+            let bytes = vec![op.code];
+            source::exact(line, &bytes)?;
+            return Ok(bytes);
+        }
+        if let Some((op, immediate)) = text.split_once(' ') {
+            let bytes = match op {
+                "i32.const" => Some((
+                    0x41,
+                    sleb(i64::from(
+                        immediate
+                            .parse::<i32>()
+                            .map_err(|_| "invalid i32.const value")?,
+                    )),
+                )),
+                "i64.const" => Some((
+                    0x42,
+                    sleb(
+                        immediate
+                            .parse::<i64>()
+                            .map_err(|_| "invalid i64.const value")?,
+                    ),
+                )),
+                "i64.load" | "i64.store" => {
+                    let mut memarg = vec![0];
+                    memarg.extend(leb(immediate
+                        .parse::<u32>()
+                        .map_err(|_| "invalid i64 memory offset")?));
+                    Some((if op == "i64.load" { 0x29 } else { 0x37 }, memarg))
+                }
+                _ => None,
+            };
+            if let Some((opcode, operands)) = bytes {
+                let mut encoded = vec![opcode];
+                encoded.extend(operands);
+                source::exact(line, &encoded)?;
+                return Ok(encoded);
+            }
+        }
     }
     let bytes: &[u8] = match text {
         "i32.add" => &[0x6a],
@@ -197,9 +294,9 @@ pub fn link(package: &Package) -> Answer<Vec<u8>> {
     let roles = package.stage.roles(Target::Wasm);
     let mut bodies = leb(roles.len() as u32);
     for &role in &roles {
-        let mut code = vec![0];
+        let mut code = local_declarations(role).to_vec();
         for line in &package.entries[&(Target::Wasm, role)] {
-            code.extend(encode_line(line, &roles)?);
+            code.extend(encode_line(line, &roles, role)?);
             require(code.len() <= 4096, "Wasm entry exceeds 4096 bytes")?;
         }
         sized(&mut bodies, &code);
@@ -215,6 +312,80 @@ enum Type {
     I64,
 }
 
+struct StreamNumber {
+    name: &'static str,
+    code: u8,
+    operands: &'static [Type],
+    output: Type,
+}
+
+use Type::{I32, I64};
+
+const STREAM_NUMBERS: &[StreamNumber] = &[
+    StreamNumber {
+        name: "i32.eq",
+        code: 0x46,
+        operands: &[I32, I32],
+        output: I32,
+    },
+    StreamNumber {
+        name: "i32.gt_u",
+        code: 0x4b,
+        operands: &[I32, I32],
+        output: I32,
+    },
+    StreamNumber {
+        name: "i32.mul",
+        code: 0x6c,
+        operands: &[I32, I32],
+        output: I32,
+    },
+    StreamNumber {
+        name: "i32.or",
+        code: 0x72,
+        operands: &[I32, I32],
+        output: I32,
+    },
+    StreamNumber {
+        name: "i64.eq",
+        code: 0x51,
+        operands: &[I64, I64],
+        output: I32,
+    },
+    StreamNumber {
+        name: "i64.gt_u",
+        code: 0x56,
+        operands: &[I64, I64],
+        output: I32,
+    },
+    StreamNumber {
+        name: "i64.mul",
+        code: 0x7e,
+        operands: &[I64, I64],
+        output: I64,
+    },
+    StreamNumber {
+        name: "i64.div_u",
+        code: 0x80,
+        operands: &[I64, I64],
+        output: I64,
+    },
+    StreamNumber {
+        name: "i64.extend_i32_u",
+        code: 0xad,
+        operands: &[I32],
+        output: I64,
+    },
+];
+
+fn local_declarations(role: Role) -> &'static [u8] {
+    if role == Role::UpStep {
+        b"\x02\x03\x7f\x02\x7e"
+    } else {
+        b"\x00"
+    }
+}
+
 #[derive(Debug, Copy, Clone)]
 struct Frame {
     entry: usize,
@@ -228,15 +399,24 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
         Role::Copy => (&[Type::I32; 3], &[]),
         Role::UpSpan | Role::UpCommit => (&[Type::I32; 4], &[]),
         Role::Start => (&[], &[]),
+        Role::UpRequirements => (&[], &[I32]),
+        Role::UpInit => (&[I32, I32, I64], &[I32]),
+        Role::UpStep => (&[I32; 6], &[I32]),
+        Role::UpReset => (&[I32], &[I32]),
     }
 }
 
 fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
+    let declared = local_declarations(role);
     require(
-        reader.data.len() <= 4096 && reader.number()? == 0,
+        reader.data.len() <= 4096 && reader.take(declared.len())? == declared,
         "unsupported Wasm locals or body size",
     )?;
-    let (locals, result) = signature(role);
+    let (parameters, result) = signature(role);
+    let mut locals = parameters.to_vec();
+    if role == Role::UpStep {
+        locals.extend([I32, I32, I32, I64, I64]);
+    }
     let mut stack = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
     let mut code: Code = Vec::new();
@@ -277,6 +457,14 @@ fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
                     }
                 }
             }
+            0x41 if role.is_stream() => Op::I32Const({
+                stack.push(I32);
+                reader.signed(32)? as u32
+            }),
+            0x42 if role.is_stream() => {
+                stack.push(I64);
+                Op::Const64(reader.signed(64)? as u64)
+            }
             0x41 => {
                 let n = reader.byte()?;
                 require(n <= 63, format!("unsupported i32.const at byte {offset}"))?;
@@ -299,6 +487,25 @@ fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
                 pop(&mut stack, Type::I32)?;
                 stack.push(Type::I32);
                 Op::I32Eqz
+            }
+            0x29 | 0x37 if role.is_stream() => {
+                require(
+                    reader.number()? == 0,
+                    format!("unsupported i64 alignment at byte {offset}"),
+                )?;
+                let store = opcode == 0x37;
+                let displacement = reader.number()?;
+                if store {
+                    pop(&mut stack, I64)?;
+                }
+                pop(&mut stack, I32)?;
+                if !store {
+                    stack.push(I64);
+                }
+                Op::WordMemory {
+                    offset: displacement,
+                    store,
+                }
             }
             0x2d | 0x3a => {
                 require(
@@ -349,7 +556,11 @@ fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
                 let to = reader.number()? as usize;
                 let callee = *roles.get(to).ok_or("invalid Wasm function index")?;
                 require(
-                    role == Role::UpCommit && matches!(callee, Role::UpSpan | Role::Copy),
+                    matches!(
+                        (role, callee),
+                        (Role::UpCommit, Role::UpSpan | Role::Copy)
+                            | (Role::UpStep, Role::UpCommit)
+                    ),
                     format!("unapproved Wasm call target at file byte {offset}"),
                 )?;
                 let (inputs, outputs) = signature(callee);
@@ -396,6 +607,19 @@ fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
             }
             0x01 => Op::Nop,
             _ => {
+                if role.is_stream()
+                    && let Some(number) = STREAM_NUMBERS.iter().find(|number| number.code == opcode)
+                {
+                    for ty in number.operands {
+                        pop(&mut stack, *ty)?;
+                    }
+                    stack.push(number.output);
+                    code.push(Instruction {
+                        offset,
+                        op: Op::StreamNumber(opcode),
+                    });
+                    continue;
+                }
                 return Err(format!(
                     "unsupported Wasm opcode 0x{opcode:02x} at file byte {offset}"
                 ));

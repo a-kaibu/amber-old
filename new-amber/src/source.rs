@@ -54,19 +54,29 @@ pub fn parse(source: &str) -> Answer<Package> {
             }
             let tokens: Vec<_> = line.split_whitespace().collect();
             match tokens.as_slice() {
-                ["package", name @ ("amber-p0" | "amber-p1")] => {
+                ["package", name] => {
                     require(package.is_none(), "duplicate package declaration")?;
-                    package = Some(if *name == "amber-p0" {
-                        Stage::P0
-                    } else {
-                        Stage::P1
+                    package = Some(match *name {
+                        "amber-p0" => Stage::P0,
+                        "amber-p1" => Stage::P1,
+                        "amber-p1-stream" => Stage::P1Stream,
+                        _ => return Err("unsupported package profile".into()),
                     });
                 }
                 ["contract", ADD, "=", "wrapping-add-u64"]
                 | ["contract", COPY, "=", "copy-disjoint-0-to-8"]
                 | ["contract", COPY64, "=", "copy-disjoint-0-to-64"]
                 | ["contract", SPAN, "=", "up-add-0-to-64"]
-                | ["contract", COMMIT, "=", "up-add-and-save-0-to-64"] => {
+                | ["contract", COMMIT, "=", "up-add-and-save-0-to-64"]
+                | [
+                    "contract",
+                    UP_REQUIREMENTS,
+                    "=",
+                    "up-workspace-requirements",
+                ]
+                | ["contract", UP_INIT, "=", "up-initialize"]
+                | ["contract", UP_STEP, "=", "up-step"]
+                | ["contract", UP_RESET, "=", "up-reset"] => {
                     require(
                         contracts.insert(tokens[1]),
                         "duplicate contract declaration",
@@ -110,11 +120,13 @@ pub fn parse(source: &str) -> Answer<Package> {
     require(open.is_none(), "unterminated implementation")?;
     let stage = package.ok_or("missing package declaration")?;
     require(
-        targets == BTreeSet::from(Target::ALL),
-        "both supported targets are required",
+        targets == stage.targets().iter().copied().collect(),
+        "required targets differ from the package profile",
     )?;
-    let required: BTreeSet<_> = Target::ALL
-        .into_iter()
+    let required: BTreeSet<_> = stage
+        .targets()
+        .iter()
+        .copied()
         .flat_map(|target| {
             stage
                 .roles(target)
