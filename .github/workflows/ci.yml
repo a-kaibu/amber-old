@@ -1069,6 +1069,10 @@ jobs:
           PATH= "$amber" build "$project" --target wasm32-wasip3 --runtime-template "$wasm" --cache build/module-proofs -o build/billing-parallel.wasm
           PATH= build/wasmtime run --dir . "$wasm" build "$project" --runtime-template "$wasm" -o build/billing-serial.wasm
           cmp build/billing-parallel.wasm build/billing-serial.wasm
+          PATH= "$amber" snapshot "$project" build/billing-modules.approved
+          PATH= "$amber" gate "$project" build/billing-modules.approved build/billing-gate.ir
+          PATH= build/wasmtime run --dir . "$wasm" emit-core "$project" build/billing-serial.ir
+          cmp build/billing-gate.ir build/billing-serial.ir
           cached="$(PATH= build/wasmtime run --dir . "$wasm" certify "$project" build/billing-module-cert.json --cache build/module-proofs)"
           test "$cached" = '{"proved":0,"reused":48}'
           PATH= "$amber" check "$project" --cache build/module-check-proofs

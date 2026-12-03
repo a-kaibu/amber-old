@@ -370,7 +370,7 @@ fn certify(source: &Path, output: &Path, cache: Option<&Path>) -> Answer<()> {
 
 fn emit_core(source: &Path, output: &Path, cache: Option<&Path>) -> Answer<()> {
     let input = project::verification_source(source)?;
-    let image = proof::Executable::emit(&seed::compiler()?, &input, cache)?;
+    let image = proof::Executable::emit_project(&seed::compiler()?, &input, cache)?;
     filesystem::atomic_write(output, &image, None)
 }
 

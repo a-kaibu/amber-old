@@ -30,7 +30,7 @@ pub fn run(project: &Path, baseline: &Path, options: &[PathBuf]) -> Answer<()> {
         let implementation = without_tests(&input);
         atomic_write(
             output,
-            &Executable::emit(&compiler, &implementation, None)?,
+            &Executable::emit_project(&compiler, &implementation, None)?,
             None,
         )?;
     }
