@@ -462,7 +462,7 @@ JSON コマンドの `--aot` は、検査付き外部関数が使う Amber の�
 
 `stdlib` に `png` を指定すると、`png.decode(input, pixel_limit)` と `png.decode_native(input, pixel_limit)` を使えます。画素は上から行順に並び、各行に余白はありません。チャネル数 1、2、3、4 は順にグレースケール、グレースケールとアルファ、RGB、RGBA を表します。`decode` は 8 ビットの `Image.Pixels(width, height, channels, pixels)` を返し、16 ビット入力は最も近い 8 ビット値へ丸めます。`decode_native` は `Raster.Native(width, height, channels, depth, pixels)` を返します。16 ビット入力にはビッグエンディアンの 16 ビットサンプルを返し、1・2・4 ビットのグレースケールとパレットは 8 ビットに展開します。`tRNS` は元のサンプル精度で適用し、パレット画像は RGB または RGBA になります。Adam7 の各パスを個別にフィルター解除し、行順に復元します。走査線フィルターの全 5 種類と分割された `IDAT` に対応し、チャンクの CRC、展開後の長さ、画素数の上限を検査します。 [PNG 第3版](https://www.w3.org/TR/png/)
 
-`png.encode(width, height, channels, pixels)` は 8 ビット PNG を生成します。`png.encode16(width, height, channels, pixels)` はビッグエンディアンの 16 ビットサンプルを受け取り、16 ビット PNG を生成します。どちらも非インターレースです。
+`png.encode(width, height, channels, pixels)` は 8 ビット PNG を生成します。`png.encode16(width, height, channels, pixels)` はビッグエンディアンの 16 ビットサンプルを受け取り、16 ビット PNG を生成します。どちらも非インターレースです。`png.encode_interlaced(width, height, channels, pixels)` と `png.encode16_interlaced(width, height, channels, pixels)` は、同じ画素形式から Adam7 のインターレース PNG を生成します。 [PNG 仕様](https://www.w3.org/TR/png/)
 
 `stdlib` に `jpeg` を指定すると、`jpeg.encode(width, height, channels, pixels)` と `jpeg.encode_quality(width, height, channels, pixels, quality)` を使えます。画素は上から行順に並べた 8 ビットのグレースケール（1 チャネル）または RGB（3 チャネル）です。出力はベースライン JPEG の JFIF で、RGB は YCbCr 4:4:4 になります。品質は 1〜100 で、`encode` の既定値は 85 です。 [JPEG T.81](https://www.itu.int/rec/T-REC-T.81-199209-I/en) [JFIF](https://www.w3.org/Graphics/JPEG/jfif3.pdf)
 

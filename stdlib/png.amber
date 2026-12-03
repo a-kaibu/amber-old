@@ -36,12 +36,12 @@ private fn scanlines(pixels: String, start: Int, stride: Int) -> String effects 
   else { "\x00" + text.slice(pixels, start, start + stride) + scanlines(pixels, start + stride, stride) };
 }
 
-private fn file(width: Index<2147483648>, height: Index<2147483648>, components: Int, sixteen: Bool, data: String) -> Result<String, Error> effects {}
+private fn file(width: Index<2147483648>, height: Index<2147483648>, components: Int, sixteen: Bool, interlaced: Bool, data: String) -> Result<String, Error> effects {}
   decreases text.length(data) + 32;
 {
   let depth = if (sixteen) { "\x10" } else { "\x08" };
   let header = byteorder.encode_u32_be(width) + byteorder.encode_u32_be(height) + depth
-  + bytes.from_byte(color(components)) + "\x00\x00\x00";
+  + bytes.from_byte(color(components)) + "\x00\x00" + (if (interlaced) { "\x01" } else { "\x00" });
   return if (text.length(data) >= 2147483648) { Result::<String, Error>.Err(Error.OutputLimit) }
   else { Result::<String, Error>.Ok("\x89PNG\x0d\x0a\x1a\x0a" + chunk("IHDR", header)
       + chunk("IDAT", data) + "\x00\x00\x00\x00IEND\xae\x42\x60\x82") };
@@ -53,21 +53,30 @@ private fn product(left: Int, right: Int) -> Int effects {}
   return left * right;
 }
 
-private fn encode_samples(width: Int, height: Int, components: Int, pixels: String, sixteen: Bool) -> Result<String, Error> effects {} {
-  let row_samples = product(width, components);
-  let stride = if (sixteen) { 2 * row_samples } else { row_samples };
+private fn encode_samples(width: Int, height: Int, components: Int, pixels: String, sixteen: Bool, interlaced: Bool) -> Result<String, Error> effects {} {
+  let step = if (sixteen) { 2 * components } else { components };
+  let stride = product(width, step);
   return if (width <= 0 || height <= 0 || width >= 2147483648 || height >= 2147483648
     || components < 1 || components > 4 || stride <= 0 || text.length(pixels) != product(height, stride)) {
     Result::<String, Error>.Err(Error.Malformed)
-  } else { file(width, height, components, sixteen, zlib.compress(scanlines(pixels, 0, stride))) };
+  } else { file(width, height, components, sixteen, interlaced, zlib.compress(
+        if (interlaced) { interlaced_scanlines(pixels, width, height, step) } else { scanlines(pixels, 0, stride) })) };
 }
 
 fn encode(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {
-  return encode_samples(width, height, components, pixels, false);
+  return encode_samples(width, height, components, pixels, false, false);
 }
 
 fn encode16(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {
-  return encode_samples(width, height, components, pixels, true);
+  return encode_samples(width, height, components, pixels, true, false);
+}
+
+fn encode_interlaced(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {
+  return encode_samples(width, height, components, pixels, false, true);
+}
+
+fn encode16_interlaced(width: Int, height: Int, components: Int, pixels: String) -> Result<String, Error> effects {} {
+  return encode_samples(width, height, components, pixels, true, true);
 }
 
 private fn magnitude(value: Int) -> Int effects {}
@@ -431,6 +440,10 @@ private fn inflate_pixels(payload: String, width: Int, height: Int, kind: Int, d
   };
 }
 
+type PassPeriod = Int where self > 0;
+
+enum PassPattern { Layout(Int, Int, PassPeriod, PassPeriod) }
+
 enum Geometry { Pass(Int, Int, Int, Int) }
 enum Plane { Data(Int, String), Invalid }
 enum Planes { Adam7(Plane, Plane, Plane, Plane, Plane, Plane, Plane) }
@@ -448,15 +461,98 @@ private fn stride_for(width: Int, depth: Int, step: Int) -> Int effects {}
   return if (depth >= 8) { product(width, step) } else { (product(width, depth) + 7) / 8 };
 }
 
-private fn geometry(width: Int, height: Int, x: Int, y: Int, dx: Int, dy: Int, depth: Int, step: Int) -> Geometry effects {}
+private fn pass_pattern(index: Index<7>) -> PassPattern effects {}
+  decreases 0;
+{
+  return if (index == 0) { PassPattern.Layout(0, 0, 8, 8) }
+  else { if (index == 1) { PassPattern.Layout(4, 0, 8, 8) }
+    else { if (index == 2) { PassPattern.Layout(0, 4, 4, 8) }
+      else { if (index == 3) { PassPattern.Layout(2, 0, 4, 4) }
+        else { if (index == 4) { PassPattern.Layout(0, 2, 2, 4) }
+          else { if (index == 5) { PassPattern.Layout(1, 0, 2, 2) }
+            else { PassPattern.Layout(0, 1, 1, 2) } } } } } };
+}
+
+private fn geometry(width: Int, height: Int, pattern: PassPattern, depth: Int, step: Int) -> Geometry effects {}
+  decreases 3;
+{
+  return match (pattern) {
+    Layout(x, y, dx, dy) => plane_geometry(width, height, x, y, dx, dy, depth, step),
+  };
+}
+
+private fn plane_geometry(width: Int, height: Int, x: Int, y: Int, dx: PassPeriod, dy: PassPeriod, depth: Int, step: Int) -> Geometry effects {}
   decreases 2;
-  requires dx > 0 && dy > 0;
 {
   let columns = extent(width, x, dx);
   let rows = extent(height, y, dy);
   let stride = stride_for(columns, depth, step);
   let size = if (columns == 0 || rows == 0) { 0 } else { product(stride + 1, rows) };
   return Geometry.Pass(columns, rows, stride, size);
+}
+
+private fn gather(pixels: String, first: Int, size: Int) -> String effects {}
+  decreases 0;
+{
+  return if (first < 0 || size <= 0 || first + size > text.length(pixels)) { "" }
+  else { text.slice(pixels, first, first + size) };
+}
+
+private fn gather_row(pixels: String, first: Int, step: Int, period: Int, count: Int) -> String effects {}
+  decreases count + 1;
+  requires count >= 0;
+{
+  let half = count / 2;
+  return if (count == 0) { "" }
+  else { if (count == 1) { gather(pixels, first, step) }
+    else { gather_row(pixels, first, step, period, half)
+      + gather_row(pixels, first + product(half, period), step, period, count - half) } };
+}
+
+private fn gather_pass(pixels: String, first: Int, step: Int, row_step: Int,
+  column_step: Int, columns: Int, rows: Int) -> String effects {}
+  decreases columns + rows + 3;
+  requires columns >= 0 && rows >= 0;
+{
+  let half = rows / 2;
+  return if (rows == 0 || columns == 0) { "" }
+  else { if (rows == 1) {
+      "\x00" + (if (column_step == step) { gather(pixels, first, product(columns, step)) }
+        else { gather_row(pixels, first, step, column_step, columns) })
+    } else { gather_pass(pixels, first, step, row_step, column_step, columns, half)
+      + gather_pass(pixels, first + product(half, row_step), step, row_step, column_step, columns, rows - half) } };
+}
+
+private fn interlaced_pass(pixels: String, width: Int, height: Int, step: Int, pattern: PassPattern) -> String effects {}
+  decreases width + height + 7;
+  requires width >= 0 && height >= 0;
+{
+  return match (pattern) {
+    Layout(x, y, dx, dy) => interlaced_grid(pixels, width, height, step, x, y, dx, dy),
+  };
+}
+
+private fn interlaced_grid(pixels: String, width: Int, height: Int, step: Int,
+  x: Int, y: Int, dx: PassPeriod, dy: PassPeriod) -> String effects {}
+  decreases width + height + 6;
+  requires width >= 0 && height >= 0;
+{
+  let columns = extent(width, x, dx);
+  let rows = extent(height, y, dy);
+  let stride = product(width, step);
+  let first = product(y, stride) + product(x, step);
+  return if (columns < 0 || columns > width || rows < 0 || rows > height) { "" }
+  else { gather_pass(pixels, first, step, product(dy, stride), product(dx, step), columns, rows) };
+}
+
+private fn interlaced_scanlines(pixels: String, width: Int, height: Int, step: Int) -> String effects {}
+  decreases width + height + 8;
+  requires width >= 0 && height >= 0;
+{
+  return interlaced_pass(pixels, width, height, step, pass_pattern(0)) + interlaced_pass(pixels, width, height, step, pass_pattern(1))
+  + interlaced_pass(pixels, width, height, step, pass_pattern(2)) + interlaced_pass(pixels, width, height, step, pass_pattern(3))
+  + interlaced_pass(pixels, width, height, step, pass_pattern(4)) + interlaced_pass(pixels, width, height, step, pass_pattern(5))
+  + interlaced_pass(pixels, width, height, step, pass_pattern(6));
 }
 
 private fn pass_size(geometry: Geometry) -> Int effects {}
@@ -598,13 +694,13 @@ private fn inflate_passes(payload: String, width: Int, height: Int, kind: Int, d
 private fn adam7(payload: String, width: Int, height: Int, kind: Int, depth: Int, step: Int, palette: String, transparency: Transparency) -> Result<Raster, Error> effects {}
   requires width >= 0 && height >= 0;
 {
-  let first = geometry(width, height, 0, 0, 8, 8, depth, step);
-  let second = geometry(width, height, 4, 0, 8, 8, depth, step);
-  let third = geometry(width, height, 0, 4, 4, 8, depth, step);
-  let fourth = geometry(width, height, 2, 0, 4, 4, depth, step);
-  let fifth = geometry(width, height, 0, 2, 2, 4, depth, step);
-  let sixth = geometry(width, height, 1, 0, 2, 2, depth, step);
-  let seventh = geometry(width, height, 0, 1, 1, 2, depth, step);
+  let first = geometry(width, height, pass_pattern(0), depth, step);
+  let second = geometry(width, height, pass_pattern(1), depth, step);
+  let third = geometry(width, height, pass_pattern(2), depth, step);
+  let fourth = geometry(width, height, pass_pattern(3), depth, step);
+  let fifth = geometry(width, height, pass_pattern(4), depth, step);
+  let sixth = geometry(width, height, pass_pattern(5), depth, step);
+  let seventh = geometry(width, height, pass_pattern(6), depth, step);
   let expected = pass_size(first) + pass_size(second) + pass_size(third) + pass_size(fourth) + pass_size(fifth) + pass_size(sixth) + pass_size(seventh);
   return if (expected <= 0) { Result::<Raster, Error>.Err(Error.Malformed) }
   else { inflate_passes(payload, width, height, kind, depth, step, palette, transparency, expected,

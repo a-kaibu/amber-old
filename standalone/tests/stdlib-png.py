@@ -225,7 +225,7 @@ adam7_grid = (
 )
 
 
-def adam7_stream(rows, depth):
+def adam7_stream(rows, depth, filtered=True):
     passes = []
     for left, top, columns, lines in adam7_grid:
         selected = [row[left::columns] for row in rows[top::lines]]
@@ -237,7 +237,11 @@ def adam7_stream(rows, depth):
         else:
             pixel_size = len(selected[0][0])
             raw = b"".join(pixel for row in selected for pixel in row)
-        passes.append(filtered_rows(len(raw) // (len(selected) * pixel_size), len(selected), pixel_size, raw))
+        stride = len(raw) // len(selected)
+        if filtered:
+            passes.append(filtered_rows(stride // pixel_size, len(selected), pixel_size, raw))
+        else:
+            passes.append(b"\0" + b"\0".join(raw[i:i + stride] for i in range(0, len(raw), stride)))
     return passes
 
 
@@ -262,6 +266,21 @@ def adam7_tests(host):
         expected = original if depth == 8 else word_preview(original)
         assert decoded_pixels(host, image, width, height, channels) == expected
         assert call(host, "decode", image, width * height - 1) == error("OutputLimit")
+
+        encoder = "encode_interlaced" if depth == 8 else "encode16_interlaced"
+        encoded = call(host, encoder, width, height, channels, original)
+        assert encoded["tag"] == "Ok", encoded
+        encoded = binary(encoded["values"][0])
+        parts = read_chunks(encoded)
+        assert [tag for tag, _ in parts] == [b"IHDR", b"IDAT", b"IEND"]
+        assert parts[0][1] == struct.pack(">IIBBBBB", width, height, depth, colors[channels], 0, 0, 1)
+        assert zlib.decompress(parts[1][1]) == b"".join(adam7_stream(rows, depth, filtered=False))
+        assert call(host, "decode_native", encoded, width * height)["values"][0]["values"] == fields
+        assert call(host, encoder, width, height, channels, original[:-1]) == error("Malformed")
+
+    for encoder in ("encode_interlaced", "encode16_interlaced"):
+        for invalid in ((0, 1, 3, b""), (1, -1, 1, b""), (1, 1, 5, b"abcde"), (2147483648, 1, 4, b"")):
+            assert call(host, encoder, *invalid) == error("Malformed")
 
     width, height = 13, 11
     for depth in (1, 2, 4):
@@ -356,6 +375,14 @@ fn encode16(width: Int, height: Int, channels: Int, pixels: String) -> Result<St
   return png.encode16(width, height, channels, pixels);
 }
 
+fn encode_interlaced(width: Int, height: Int, channels: Int, pixels: String) -> Result<String, png.Error> effects {} {
+  return png.encode_interlaced(width, height, channels, pixels);
+}
+
+fn encode16_interlaced(width: Int, height: Int, channels: Int, pixels: String) -> Result<String, png.Error> effects {} {
+  return png.encode16_interlaced(width, height, channels, pixels);
+}
+
 fn decode_native(value: String, limit: Int) -> Result<png.Raster, png.Error> effects {}
   requires limit >= 0;
 {
@@ -371,4 +398,4 @@ fn decode_native(value: String, limit: Int) -> Result<png.Raster, png.Error> eff
     exercise([str(machine)])
     exercise([wasmtime, "run", "--dir", ".", str(guest)])
 
-print("Amber PNG handles packed and 16-bit samples, transparency and Adam7 on native and Preview 3")
+print("Amber PNG handles packed and 16-bit samples, transparency and Adam7 encoding and decoding on native and Preview 3")
