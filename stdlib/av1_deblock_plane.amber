@@ -3,7 +3,8 @@ module av1_deblock_plane layer stdlib;
 enum Plane { Pixels(String), Invalid }
 enum Grid { Raster(Int, Int, String) }
 enum Filter { Edge(Int, Int, Int, Int, Int, Int, Int) }
-enum Levels { Uniform, Adaptive(String, Bool, String), Adjusted(Coding, Bool, String, av1_lf_grid.Grid, Bool, Bool) }
+enum Modifiers { Blocks(av1_lf_grid.Grid), Segments(av1_lf_grid.Grid, av1_segment_map.Grid, av1_segments.Map) }
+enum Levels { Uniform, Adaptive(String, Bool, String), Adjusted(Coding, Bool, String, Modifiers, Bool, Bool) }
 enum Coding { Intra, Inter(String) }
 enum StrengthCell { At(Int, Int, Int, Int, Int, Bool, Int) }
 
@@ -138,20 +139,26 @@ private fn choose_level(current: Int, base: Int, previous: Int, enabled: Bool, d
   return if (current == 0) { adaptive_level(base, previous, enabled, deltas) } else { current };
 }
 
-private fn filter_base(base: Int, offsets: av1_lf_grid.Grid, x: Int, y: Int, sx: Bool, sy: Bool, plane: Int, horizontal: Bool) -> Int effects {}
-  decreases 3;
+private fn filter_base(base: Int, modifiers: Modifiers, x: Int, y: Int, sx: Bool, sy: Bool, plane: Int, horizontal: Bool) -> Int effects {}
+  decreases 4;
 {
-  return clip(base + av1_lf_grid.lookup(offsets, av1_lf_grid.Position.Cell(x, y, sx, sy), plane, horizontal), 64);
+  let position = av1_lf_grid.Position.Cell(x, y, sx, sy);
+  return match (modifiers) {
+    Blocks(offsets) => clip(base + av1_lf_grid.lookup(offsets, position, plane, horizontal), 64),
+    Segments(offsets, segments, map) => av1_segment_features.level(map,
+      av1_segment_map.at_cell(segments, if (plane > 0 && sx) { 2 * x + 1 } else { x }, if (plane > 0 && sy) { 2 * y + 1 } else { y }),
+      plane, horizontal, base, av1_lf_grid.lookup(offsets, position, plane, horizontal)),
+  };
 }
 
 private fn effective_block(coding: Coding, enabled: Bool, deltas: String, current: Int, previous: Int, at_cell: Int, prior_cell: Int,
   pos: Int, horizontal: Bool) -> Int effects {}
   decreases 5;
 {
-  return match (coding) {
-    Intra => choose_level(adaptive_level(current, 0, enabled, deltas), previous, 0, enabled, deltas),
-    Inter(data) => effective_inter(data, enabled, deltas, current, previous, at_cell, prior_cell, pos, horizontal),
-  };
+  return if (current < 0 || previous < 0) { -1 } else { match (coding) {
+      Intra => choose_level(adaptive_level(current, 0, enabled, deltas), previous, 0, enabled, deltas),
+      Inter(data) => effective_inter(data, enabled, deltas, current, previous, at_cell, prior_cell, pos, horizontal),
+  } };
 }
 
 private fn effective(levels: Levels, base: Int, cell: StrengthCell) -> Int effects {}
@@ -244,13 +251,32 @@ fn filter_adaptive(data: String, cells: String, modes: String, w: Int, h: Int, v
   else { filter_with(data, cells, w, h, visible_w, visible_h, plane, vert, horiz, sharp, depth, Levels.Adaptive(modes, enabled, deltas)) };
 }
 
-fn filter_adjusted(data: String, cells: String, coding: Coding, w: Int, h: Int, visible_w: Int, visible_h: Int,
-  plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int, enabled: Bool, deltas: String, offsets: av1_lf_grid.Grid,
+private fn modifiers_valid(modifiers: Modifiers) -> Bool effects {}
+  decreases 0;
+{
+  return match (modifiers) {
+    Blocks(offsets) => offsets != av1_lf_grid.Grid.Invalid,
+    Segments(offsets, segments, map) => offsets != av1_lf_grid.Grid.Invalid && segments != av1_segment_map.Grid.Invalid
+    && segments != av1_segment_map.Grid.Empty && map != av1_segments.Map.Disabled,
+  };
+}
+
+fn filter_modified(data: String, cells: String, coding: Coding, w: Int, h: Int, visible_w: Int, visible_h: Int,
+  plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int, enabled: Bool, deltas: String, modifiers: Modifiers,
   sx: Bool, sy: Bool) -> Plane effects {}
   decreases 268435500;
 {
   let valid = match (coding) { Intra => true, Inter(modes) => text.length(modes) == text.length(cells) };
-  return if (!valid || (enabled && text.length(deltas) != 10) || offsets == av1_lf_grid.Grid.Invalid) { Plane.Invalid }
+  return if (!valid || (enabled && text.length(deltas) != 10) || !modifiers_valid(modifiers)) { Plane.Invalid }
   else { filter_with(data, cells, w, h, visible_w, visible_h, plane, vert, horiz, sharp, depth,
-      Levels.Adjusted(coding, enabled, deltas, offsets, sx, sy)) };
+      Levels.Adjusted(coding, enabled, deltas, modifiers, sx, sy)) };
+}
+
+fn filter_adjusted(data: String, cells: String, coding: Coding, w: Int, h: Int, visible_w: Int, visible_h: Int,
+  plane: Int, vert: Int, horiz: Int, sharp: Int, depth: Int, enabled: Bool, deltas: String, offsets: av1_lf_grid.Grid,
+  sx: Bool, sy: Bool) -> Plane effects {}
+  decreases 268435501;
+{
+  return filter_modified(data, cells, coding, w, h, visible_w, visible_h, plane, vert, horiz, sharp, depth, enabled, deltas,
+    Modifiers.Blocks(offsets), sx, sy);
 }

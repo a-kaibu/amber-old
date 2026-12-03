@@ -332,3 +332,59 @@ fn read_inter(decoder: av1_entropy.Decoder, model: String, block: Block, skip: B
     else { enter_inter(decoder, model, w, h, chroma, allow_cfl, skip, palette_context, tools, geometry(w, h, 0), update) },
   };
 }
+
+enum KeySegment { Coding(av1_segments.Map, Int, Bool, av1_segment_symbols.Adjacent, String) }
+enum SegmentPrefix { Read(BlockPrefix, Int, String), Invalid }
+enum SegmentedBlock { Mode(BlockMode, Int, String), Invalid }
+
+private fn known_segment(parsed: av1_segment_symbols.Decoded, model: String, skip: Int, bits: Int) -> SegmentPrefix effects {}
+  decreases 74;
+{
+  return match (parsed) {
+    Invalid => SegmentPrefix.Invalid,
+    Segment(id, predicted, next, bank) => SegmentPrefix.Read(cdef(next, model, skip, bits), id, bank),
+  };
+}
+
+private fn before_skip(parsed: av1_segment_symbols.Decoded, map: av1_segments.Map, model: String, skip: Int, bits: Int, update: Bool)
+-> SegmentPrefix effects {}
+  decreases 75;
+{
+  return match (parsed) {
+    Invalid => SegmentPrefix.Invalid,
+    Segment(id, predicted, next, bank) => match (av1_segment_features.value(map, id, 6)) {
+      Invalid => SegmentPrefix.Invalid,
+      Active(value) => SegmentPrefix.Read(cdef(next, model, 1, bits), id, bank),
+      Absent => SegmentPrefix.Read(prefix(next, model, skip, bits, update), id, bank),
+    },
+  };
+}
+
+private fn segment_prefix(decoder: av1_entropy.Decoder, model: String, skip: Int, bits: Int, segment: KeySegment, update: Bool)
+-> SegmentPrefix effects {}
+  decreases 76;
+{
+  return match (segment) {
+    Coding(map, active, pre_skip, adjacent, bank) => if (pre_skip) {
+      before_skip(av1_segment_symbols.read(decoder, bank, adjacent, active, av1_segment_symbols.Prediction.Spatial, false, update),
+        map, model, skip, bits, update)
+    } else { match (symbol(decoder, model, 6 * skip, 6, update)) {
+        Invalid => SegmentPrefix.Invalid,
+        Value(flag, next, tables) => known_segment(av1_segment_symbols.read(next, bank, adjacent, active,
+            av1_segment_symbols.Prediction.Spatial, flag == 1, update), tables, flag, bits),
+    } },
+  };
+}
+
+fn read_segmented_block(decoder: av1_entropy.Decoder, model: String, block: Block, neighbors: Neighbors, tools: Tools, update: Bool,
+  quantizer: av1_block_delta.Quantizer, loop: av1_lf_delta.Reader, first: Bool, segment: KeySegment) -> SegmentedBlock effects {}
+  decreases 83;
+{
+  return match (parameters(model, block, neighbors, tools)) {
+    Invalid => SegmentedBlock.Invalid,
+    Ready(shape, row, skip, bits, allow_cfl) => match (segment_prefix(decoder, model, skip, bits, segment, update)) {
+      Invalid => SegmentedBlock.Invalid,
+      Read(fields, id, bank) => SegmentedBlock.Mode(after_prefix(fields, shape, row, allow_cfl, block, update, quantizer, loop, first), id, bank),
+    },
+  };
+}

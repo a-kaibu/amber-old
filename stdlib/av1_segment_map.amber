@@ -1,0 +1,212 @@
+module av1_segment_map layer stdlib;
+
+// Lower bits store the segment ID and bit 3 stores the current tile's prediction flag.
+// The sentinel 16 marks a location where no block has yet been written.
+enum Grid { Cells(Int, Int, Int, Int, String), Empty, Invalid }
+enum Region { Block(Int, Int, Int, Int) }
+enum Neighbors { At(av1_segment_symbols.Adjacent, Bool, Bool) }
+enum RegionMin { Id(Int), Invalid }
+
+private fn area(w: Int, h: Int) -> Int effects {}
+  decreases 0;
+{
+  return w * h;
+}
+
+private fn min(a: Int, b: Int) -> Int effects {}
+{
+  return if (a < b) { a } else { b };
+}
+
+private fn repeat(value: String, count: Int, depth: Int) -> String effects {}
+  decreases depth;
+  requires depth >= 0;
+{
+  return if (count < 1) { "" } else { if (count == 1) { value }
+    else { if (depth == 0) { "" }
+      else { repeat(value, count / 2, depth - 1) + repeat(value, count - count / 2, depth - 1) } } };
+}
+
+fn open(left: Int, top: Int, width: Int, height: Int) -> Grid effects {}
+  decreases 29;
+{
+  return if (left < 0 || top < 0 || width < 1 || height < 1 || left + width > 16384 || top + height > 16384) { Grid.Invalid }
+  else { Grid.Cells(left, top, width, height, repeat("\x10", area(width, height), 28)) };
+}
+
+private fn raw(grid: Grid, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  return match (grid) {
+    Empty => 16,
+    Invalid => 16,
+    Cells(left, top, width, height, data) =>
+    if (x < left || y < top || x >= left + width || y >= top + height || text.length(data) != area(width, height)) { 16 }
+    else { text.byte(data, area(y - top, width) + x - left) },
+  };
+}
+
+private fn id(raw: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (raw >= 16) { -1 } else { raw % 8 };
+}
+
+fn adjacent(grid: Grid, x: Int, y: Int) -> Neighbors effects {}
+  decreases 2;
+{
+  let upper = raw(grid, x, y - 1);
+  let left = raw(grid, x - 1, y);
+  return Neighbors.At(av1_segment_symbols.Adjacent.Ids(id(raw(grid, x - 1, y - 1)), id(upper), id(left)),
+    upper >= 8 && upper < 16, left >= 8 && left < 16);
+}
+
+private fn replace(data: String, first: Int, pixels: String) -> String effects {}
+  decreases 0;
+{
+  let end = first + text.length(pixels);
+  return if (first < 0 || end > text.length(data)) { "" }
+  else { text.slice(data, 0, first) + pixels + text.slice(data, end, text.length(data)) };
+}
+
+private fn write_rows(data: String, offset: Int, stride: Int, line: String, rows: Int) -> String effects {}
+  decreases rows;
+  requires rows >= 0;
+{
+  return if (rows == 0) { data }
+  else { write_rows(replace(data, offset, line), offset + stride, stride, line, rows - 1) };
+}
+
+private fn placed(grid: Grid, x: Int, y: Int, w: Int, h: Int, code: String) -> Grid effects {}
+  decreases 33;
+{
+  return match (grid) {
+    Empty => Grid.Empty,
+    Invalid => Grid.Invalid,
+    Cells(left, top, width, height, data) => if (x < left || y < top || x >= left + width || y >= top + height || h < 1 || h > 32
+      || text.length(data) != area(width, height)) {
+      Grid.Invalid
+    } else { Grid.Cells(left, top, width, height,
+        write_rows(data, area(width, y - top) + x - left, width, repeat(code, min(w, left + width - x), 5), min(h, top + height - y))) },
+  };
+}
+
+fn record(grid: Grid, region: Region, segment: Int, predicted: Bool) -> Grid effects {}
+  decreases 34;
+{
+  return match (region) {
+    Block(x, y, w, h) => if (segment < 0 || segment > 7 || w < 1 || w > 32) { Grid.Invalid }
+    else { placed(grid, x, y, w, h, bytes.from_byte(segment + if (predicted) { 8 } else { 0 })) },
+  };
+}
+
+private fn visible(raw: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (raw >= 16) { 8 } else { raw % 8 };
+}
+
+private fn row_min(grid: Grid, x: Int, y: Int, count: Int, value: Int) -> Int effects {}
+  decreases count + 2;
+  requires count >= 0;
+{
+  return if (count == 0) { value }
+  else { row_min(grid, x + 1, y, count - 1, min(visible(raw(grid, x, y)), value)) };
+}
+
+private fn rows_min(grid: Grid, x: Int, y: Int, width: Int, count: Int, value: Int) -> Int effects {}
+  decreases count + 34;
+  requires width >= 1 && width <= 32 && count >= 0;
+{
+  return if (count == 0) { value }
+  else { rows_min(grid, x, y + 1, width, count - 1, row_min(grid, x, y, width, value)) };
+}
+
+private fn queried(grid: Grid, x: Int, y: Int, w: Int, h: Int) -> RegionMin effects {}
+  decreases 67;
+  requires 1 <= w && w <= 32 && 1 <= h && h <= 32;
+{
+  let value = rows_min(grid, x, y, w, h, 8);
+  return if (value > 7) { RegionMin.Invalid } else { RegionMin.Id(value) };
+}
+
+fn previous(grid: Grid, region: Region) -> RegionMin effects {}
+  decreases 68;
+{
+  return match (region) {
+    Block(x, y, w, h) => if (w < 1 || w > 32 || h < 1 || h > 32) { RegionMin.Invalid }
+    else { if (grid == Grid.Empty) { RegionMin.Id(0) } else { queried(grid, x, y, w, h) } },
+  };
+}
+
+enum TileRow { Band(Int, Int, av1_tile_raster.Band), Empty, Invalid }
+
+private fn append_at(row: TileRow, left: Int, top: Int, width: Int, height: Int, content: String) -> TileRow effects {}
+  decreases 65538;
+{
+  return match (row) {
+    Invalid => TileRow.Invalid,
+    Empty => TileRow.Band(left, top, av1_tile_raster.append_records(av1_tile_raster.Band.Empty, content, width, height, 1)),
+    Band(x, y, band) => match (band) {
+      Pixels(w, h, preceding) => if (x + w != left || y != top || h != height) { TileRow.Invalid }
+      else { TileRow.Band(x, y, av1_tile_raster.append_records(band, content, width, height, 1)) },
+      Empty => TileRow.Invalid,
+      Invalid => TileRow.Invalid,
+    },
+  };
+}
+
+fn append(row: TileRow, tile: Grid) -> TileRow effects {}
+  decreases 65539;
+{
+  return match (tile) {
+    Invalid => TileRow.Invalid,
+    Empty => if (row == TileRow.Empty) { row } else { TileRow.Invalid },
+    Cells(x, y, width, height, data) => append_at(row, x, y, width, height, data),
+  };
+}
+
+private fn join_at(above: Grid, x: Int, y: Int, w: Int, h: Int, data: String) -> Grid effects {}
+  decreases 1;
+{
+  return if (x < 0 || y < 0 || w < 1 || h < 1 || x + w > 16384 || y + h > 16384
+    || text.length(data) != area(w, h)) { Grid.Invalid }
+  else { match (above) {
+      Empty => Grid.Cells(x, y, w, h, data),
+      Invalid => Grid.Invalid,
+      Cells(left, top, width, height, preceding) => if (left != x || top + height != y || w != width
+        || text.length(preceding) != area(width, height)) { Grid.Invalid }
+      else { Grid.Cells(left, top, width, height + h, preceding + data) },
+  } };
+}
+
+fn join(above: Grid, row: TileRow) -> Grid effects {}
+  decreases 2;
+{
+  return match (row) {
+    Empty => above,
+    Invalid => Grid.Invalid,
+    Band(x, y, band) => match (band) {
+      Pixels(w, h, data) => join_at(above, x, y, w, h, data),
+      Empty => Grid.Invalid,
+      Invalid => Grid.Invalid,
+    },
+  };
+}
+
+fn at_cell(grid: Grid, x: Int, y: Int) -> Int effects {}
+  decreases 2;
+{
+  return id(raw(grid, x, y));
+}
+
+fn rebase(grid: Grid, x: Int, y: Int) -> Grid effects {}
+  decreases 0;
+{
+  return match (grid) {
+    Empty => grid,
+    Invalid => grid,
+    Cells(left, top, w, h, data) => if (x < 0 || y < 0 || w < 1 || h < 1 || x + w > 16384 || y + h > 16384) { Grid.Invalid }
+    else { Grid.Cells(x, y, w, h, data) },
+  };
+}

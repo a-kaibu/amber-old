@@ -1,0 +1,74 @@
+module av1_segment_features layer stdlib;
+
+enum Value { Active(Int), Absent, Invalid }
+
+private fn signed(raw: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (raw >= 32768) { raw - 65536 } else { raw };
+}
+
+private fn valid(value: Int, feature: Int) -> Bool effects {}
+  decreases 0;
+{
+  return if (feature == 0) { -255 <= value && value <= 255 }
+  else { if (feature <= 4) { -63 <= value && value <= 63 }
+    else { if (feature == 5) { 0 <= value && value <= 7 } else { value == 0 } } };
+}
+
+private fn number(data: String, start: Int, feature: Int) -> Value effects {}
+  decreases 1;
+{
+  let flag = text.byte(data, start);
+  let value = signed(256 * text.byte(data, start + 1) + text.byte(data, start + 2));
+  return if (flag == 0) { Value.Absent }
+  else { if (flag != 1 || !valid(value, feature)) { Value.Invalid } else { Value.Active(value) } };
+}
+
+fn value(map: av1_segments.Map, segment: Int, feature: Int) -> Value effects {}
+  decreases 2;
+{
+  return if (segment < 0 || segment > 7 || feature < 0 || feature > 7) { Value.Invalid }
+  else { match (map) {
+      Disabled => Value.Absent,
+      Features(data, last, pre_skip) => if (text.length(data) != 192) { Value.Invalid }
+      else { number(data, 24 * segment + 3 * feature, feature) },
+  } };
+}
+
+private fn clamp(input: Int, limit: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (input < 0) { 0 } else { if (input > limit) { limit } else { input } };
+}
+
+private fn apply(input: Int, limit: Int, change: Value) -> Int effects {}
+  decreases 1;
+{
+  return match (change) {
+    Active(delta) => clamp(input + delta, limit),
+    Absent => clamp(input, limit),
+    Invalid => -1,
+  };
+}
+
+fn quantizer(map: av1_segments.Map, segment: Int, current: Int) -> Int effects {}
+  decreases 3;
+{
+  return if (current < 0 || current > 255) { -1 }
+  else { apply(current, 255, value(map, segment, 0)) };
+}
+
+private fn filter_type(plane: Int, horizontal: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (plane == 0) { if (horizontal) { 2 } else { 1 } } else { plane + 2 };
+}
+
+// Block-level Delta LF is clipped before a segment offset changes the base.
+fn level(map: av1_segments.Map, segment: Int, plane: Int, horizontal: Bool, base: Int, block_delta: Int) -> Int effects {}
+  decreases 3;
+{
+  return if (plane < 0 || plane > 2 || base < 0 || base > 63 || block_delta < -63 || block_delta > 63) { -1 }
+  else { apply(clamp(base + block_delta, 63), 63, value(map, segment, filter_type(plane, horizontal))) };
+}

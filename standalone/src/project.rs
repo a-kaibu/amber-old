@@ -510,6 +510,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_lossless");
     }
     if names.contains("av1_lossless") {
+        names.insert("av1_segment_features");
+        names.insert("av1_segment_map");
         names.insert("av1_block_delta");
         names.insert("av1_lf_grid");
         names.insert("av1_tile");
@@ -552,6 +554,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_intra_edges");
     }
     if names.contains("av1_frame_filters") {
+        names.insert("av1_segment_map");
+        names.insert("av1_segments");
         names.insert("av1_cdef_plane");
         names.insert("av1_deblock_plane");
         names.insert("av1_filter_grid");
@@ -563,6 +567,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_tile_raster");
     }
     if names.contains("av1_deblock_plane") {
+        names.insert("av1_segment_features");
+        names.insert("av1_segment_map");
         names.insert("av1_lf_grid");
         names.insert("av1_transform");
         names.insert("av1_deblock_edge");
@@ -833,6 +839,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_partition");
     }
     if names.contains("av1_intra") {
+        names.insert("av1_segment_features");
+        names.insert("av1_segment_symbols");
         names.insert("av1_block_delta");
         names.insert("av1_intra_tables");
         names.insert("av1_lf_delta");
@@ -910,6 +918,17 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_coeff") {
         names.insert("av1_coeff_tables");
+    }
+    if names.contains("av1_segment_map") {
+        names.insert("av1_segment_symbols");
+        names.insert("av1_tile_raster");
+        names.insert("bytes");
+    }
+    if names.contains("av1_segment_symbols") {
+        names.insert("av1_entropy");
+    }
+    if names.contains("av1_segment_features") {
+        names.insert("av1_segments");
     }
     if names.contains("av1_entropy") {
         names.insert("av1_bits");
@@ -1462,6 +1481,9 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_restoration_plane" => Ok(include_bytes!("../../stdlib/av1_restoration_plane.amber").as_slice()),
             "av1_restoration_unit" => Ok(include_bytes!("../../stdlib/av1_restoration_unit.amber").as_slice()),
             "av1_scan" => Ok(include_bytes!("../../stdlib/av1_scan.amber").as_slice()),
+            "av1_segment_features" => Ok(include_bytes!("../../stdlib/av1_segment_features.amber").as_slice()),
+            "av1_segment_map" => Ok(include_bytes!("../../stdlib/av1_segment_map.amber").as_slice()),
+            "av1_segment_symbols" => Ok(include_bytes!("../../stdlib/av1_segment_symbols.amber").as_slice()),
             "av1_segments" => Ok(include_bytes!("../../stdlib/av1_segments.amber").as_slice()),
             "av1_sgr" => Ok(include_bytes!("../../stdlib/av1_sgr.amber").as_slice()),
             "av1_skip_mode" => Ok(include_bytes!("../../stdlib/av1_skip_mode.amber").as_slice()),

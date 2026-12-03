@@ -1444,6 +1444,26 @@ def delta_lf_key_tests(command):
                       "0182dc57dc3cfb6ab2e2e4332f1a95ab16aaa43c31168027d873f12ae9a1d9a2")
 
 
+def segmented_image_tests(command):
+    # Keyframes encoded with libaom AQ mode 1. The loop-filter cases retain the
+    # tile data and add signed per-plane filter offsets to the segment features.
+    # Hashes cover complete dav1d YUV output in unsigned 16-bit little-endian.
+    cases = (
+        ("color420-segment-q.avif", 128, 96, 8, False, True, True,
+         "267408902443d5527070309bb593a86ec3c47c7e2f67824c9b1c629dca545ec0"),
+        ("color420-segment-lf.avif", 128, 96, 8, False, True, True,
+         "cddcfbdc8a8cb4d30f3e21b09c25b94c18fe478f06762335c757c2e9e9648df1"),
+        ("color420-10-segment-q-multitile.avif", 192, 96, 10, False, True, True,
+         "44ee3f693a51dd098f790d871f7590edbc8983ade4b9e0f9e6ff6f4ff572c975"),
+        ("color420-10-segment-lf-multitile.avif", 192, 96, 10, False, True, True,
+         "23adfc53d017756a26a65d4a4750aa35d711e9acadb6e2f7bb7f983f130d1b3e"),
+        ("color420-12-segment-q-multitile.avif", 192, 96, 12, False, True, True,
+         "fa590f5c6887b2855dc6d45625f31446fa9a2abc115a474be5993ade9bb00af1"),
+    )
+    for entry in cases:
+        assert_lossy_image(command, *entry)
+
+
 def superres_image_tests(command):
     # SVT-AV1 fixtures cover padded coded edges and restoration on the upscaled grid.
     cases = (
@@ -4728,6 +4748,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         lossy_image_tests(command)
         delta_q_key_tests(command)
         delta_lf_key_tests(command)
+        segmented_image_tests(command)
         filtered_image_tests(command)
         superres_image_tests(command)
         restored_image_tests(command)

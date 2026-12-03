@@ -1,0 +1,120 @@
+module av1_segment_symbols layer stdlib;
+
+enum Adjacent { Ids(Int, Int, Int) }
+enum Prediction { Spatial, Inherited(Int), Temporal(Int, Bool, Bool) }
+enum Decoded { Segment(Int, Bool, av1_entropy.Decoder, String), Invalid }
+enum Symbol { Read(Int, av1_entropy.Decoder, String), Invalid }
+
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x15\xf6\x1e\xd5\x3e\xdd\x47\x39\x6c\xa1\x6e\xd5\x7f\x15\x80\x00\x00\x00"
+  + "\x37\xc2\x47\x36\x58\x1d\x61\x67\x75\x1c\x78\x83\x7e\x58\x80\x00\x00\x00"
+  + "\x6b\x87\x6f\x47\x70\x33\x70\xda\x7e\x8d\x7f\x87\x7f\xa7\x80\x00\x00\x00"
+  + "\x40\x00\x80\x00\x00\x00"
+  + "\x40\x00\x80\x00\x00\x00"
+  + "\x40\x00\x80\x00\x00\x00";
+}
+
+private fn local(above_left: Int, above: Int, left: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (above < 0) { if (left < 0) { 0 } else { left } }
+  else { if (left < 0 || above_left == above) { above } else { left } };
+}
+
+private fn context(above_left: Int, above: Int, left: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (above_left < 0) { 0 }
+  else { if (above_left == above && above_left == left) { 2 }
+    else { if (above_left == above || above_left == left || above == left) { 1 } else { 0 } } };
+}
+
+private fn offset(reference: Int, diff: Int) -> Int effects {}
+  decreases 0;
+{
+  return if (diff % 2 == 1) { reference + (diff + 1) / 2 } else { reference - diff / 2 };
+}
+
+fn unpack_id(diff: Int, reference: Int, active: Int) -> Int effects {}
+  decreases 1;
+{
+  return if (active < 1 || active > 8 || diff < 0 || diff >= active || reference < 0 || reference > 7) { -1 }
+  else { if (reference == 0) { diff }
+    else { if (reference >= active - 1) { active - 1 - diff }
+      else { if (2 * reference < active) {
+          if (diff > 2 * reference) { diff } else { offset(reference, diff) }
+        } else { if (diff > 2 * (active - 1 - reference)) { active - 1 - diff } else { offset(reference, diff) } } } } };
+}
+
+private fn replace(value: Int, next: av1_entropy.Decoder, models: String, row: String, start: Int, end: Int, update: Bool) -> Symbol effects {}
+  decreases 0;
+  requires 0 <= start && start <= end && end <= text.length(models);
+{
+  return Symbol.Read(value, next, if (update) { text.slice(models, 0, start) + row + text.slice(models, end, text.length(models)) }
+    else { models });
+}
+
+private fn entropy(decoder: av1_entropy.Decoder, models: String, start: Int, size: Int, update: Bool) -> Symbol effects {}
+  decreases 39;
+{
+  let end = start + size;
+  return if (start < 0 || size < 1 || end > text.length(models)) { Symbol.Invalid }
+  else { match (av1_entropy.symbol(decoder, text.slice(models, start, end), update)) {
+      Invalid => Symbol.Invalid,
+      Read(value, next, row) => replace(value, next, models, row, start, end, update),
+  } };
+}
+
+private fn recovered(id: Int, predicted: Bool, decoder: av1_entropy.Decoder, models: String) -> Decoded effects {}
+  decreases 0;
+{
+  return if (id < 0 || id > 7) { Decoded.Invalid } else { Decoded.Segment(id, predicted, decoder, models) };
+}
+
+private fn spatial(decoder: av1_entropy.Decoder, models: String, adjacent: Adjacent, active: Int, skipped: Bool, update: Bool) -> Decoded effects {}
+  decreases 41;
+{
+  return match (adjacent) {
+    Ids(above_left, above, left) => if (above_left < -1 || above_left > 7 || above < -1 || above > 7 || left < -1 || left > 7) { Decoded.Invalid }
+    else { spatial_context(decoder, models, above_left, above, left, active, skipped, update) },
+  };
+}
+
+private fn spatial_context(decoder: av1_entropy.Decoder, models: String, diagonal: Int, above: Int, left: Int, active: Int, skipped: Bool,
+  update: Bool) -> Decoded effects {}
+  decreases 40;
+{
+  let guess = local(diagonal, above, left);
+  return if (skipped) { recovered(guess, false, decoder, models) }
+  else { match (entropy(decoder, models, 18 * context(diagonal, above, left), 18, update)) {
+      Invalid => Decoded.Invalid,
+      Read(value, next, changed) => recovered(unpack_id(value, guess, active), false, next, changed),
+  } };
+}
+
+private fn temporal(decoder: av1_entropy.Decoder, models: String, adjacent: Adjacent, active: Int, from_reference: Int, predict_row: Int,
+  update: Bool) -> Decoded effects {}
+  decreases 42;
+{
+  return match (entropy(decoder, models, predict_row, 6, update)) {
+    Invalid => Decoded.Invalid,
+    Read(value, next, changed) => if (value == 1) { recovered(from_reference, true, next, changed) }
+    else { spatial(next, changed, adjacent, active, false, update) },
+  };
+}
+
+// In the after-skip position, a skipped inter block uses the spatial guess and leaves both CDFs untouched.
+fn read(decoder: av1_entropy.Decoder, models: String, adjacent: Adjacent, active: Int, positions: Prediction, skipped: Bool, update: Bool)
+-> Decoded effects {}
+  decreases 43;
+{
+  return if (text.length(models) != 72 || active < 1 || active > 8) { Decoded.Invalid }
+  else { match (positions) {
+      Spatial => spatial(decoder, models, adjacent, active, skipped, update),
+      Inherited(id) => recovered(id, false, decoder, models),
+      Temporal(id, above, left) => if (skipped) { spatial(decoder, models, adjacent, active, true, update) }
+      else { temporal(decoder, models, adjacent, active, id, 54 + (if (above) { 6 } else { 0 }) + (if (left) { 6 } else { 0 }), update) },
+  } };
+}
