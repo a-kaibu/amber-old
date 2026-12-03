@@ -23,6 +23,7 @@ pub enum Branch {
     Zero,
     Nonzero,
     Above,
+    Below,
     Always,
 }
 
@@ -32,6 +33,7 @@ impl Branch {
             Self::Zero => &[0x0f, 0x84],
             Self::Nonzero => &[0x0f, 0x85],
             Self::Above => &[0x0f, 0x87],
+            Self::Below => &[0x0f, 0x82],
             Self::Always => &[0xe9],
         }
     }
@@ -41,6 +43,7 @@ const STREAM_BRANCHES: &[(&str, Branch)] = &[
     ("jz near ", Branch::Zero),
     ("jnz near ", Branch::Nonzero),
     ("ja near ", Branch::Above),
+    ("jb near ", Branch::Below),
     ("jmp near ", Branch::Always),
 ];
 
@@ -416,7 +419,7 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)
         let body = Body::parse(
             &package.entries[&(Target::Native, role)],
             role,
-            package.stage == Stage::P2Parts,
+            package.stage.has_sse2(),
         )?;
         symbols.insert(role, (end, end + body.size));
         end += body.size;
@@ -495,13 +498,10 @@ pub fn inspect(
             start == cursor && end > start && end <= bytes.len() && end - start <= 4096,
             "ELF entry ranges must cover the loaded code consecutively",
         )?;
-        out.insert(
-            role,
-            decode(bytes, start, end, role, stage == Stage::P2Parts)?,
-        );
+        out.insert(role, decode(bytes, start, end, role, stage.has_sse2())?);
         cursor = end;
     }
-    if stage == Stage::P2Parts {
+    if stage.has_sse2() {
         require(
             out[&Role::UpSpan]
                 .values()

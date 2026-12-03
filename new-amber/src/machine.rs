@@ -464,7 +464,7 @@ pub enum Claim {
     },
     Transition {
         lemma: crate::stream_proof::Lemma,
-        case: u8,
+        case: u16,
     },
 }
 
@@ -1050,12 +1050,12 @@ impl Program {
         }
         for fact in crate::stream_proof::derive(self, fuel)? {
             let id = format!("{}.{:?}.{}", fact.role.name(), fact.lemma, fact.case);
-            if let Some(offset) = fact.callee {
+            if let Some((offset, length)) = fact.callee {
                 result.push(Obligation {
                     id: format!("{id}.callee"),
                     entry: fact.role,
                     offset,
-                    length: Some(1),
+                    length: Some(length),
                     claim: Claim::Callee {
                         role: Role::UpCommit,
                     },

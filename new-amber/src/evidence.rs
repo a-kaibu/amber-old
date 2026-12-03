@@ -21,7 +21,7 @@ pub enum Rule {
     },
     CheckedTransition {
         lemma: crate::stream_proof::Lemma,
-        case: u8,
+        case: u16,
     },
 }
 

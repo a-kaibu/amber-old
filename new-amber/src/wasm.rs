@@ -19,7 +19,7 @@ fn profile(stage: Stage) -> [&'static [u8]; 4] {
             MEMORY,
             b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x07up_span\x00\x02\x09up_commit\x00\x03",
         ],
-        Stage::P1Stream => [
+        Stage::P1Stream | Stage::P2Stream => [
             b"\x07\
               \x60\x02\x7e\x7e\x01\x7e\
               \x60\x03\x7f\x7f\x7f\x00\

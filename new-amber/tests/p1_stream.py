@@ -116,14 +116,14 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def receipt(file, target, kind, runner, env, binding, input_path, trace):
+def receipt(file, target, kind, runner, env, binding, input_path, trace, lock):
     trace_file = sidecar(file, f".{kind}.trace.json")
     frozen(trace_file, trace)
     frozen(sidecar(file, f".{kind}.json"), {
         "schema": "amber-machine-test-v1",
         "artifact": digest(file),
         "layout": digest(sidecar(file, ".layout.json")),
-        "expected_contract_set": digest(STREAM_LOCK),
+        "expected_contract_set": digest(lock),
         "target": target,
         "runner": runner,
         "environment": env,
@@ -143,10 +143,12 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("tool", "prover", "node", "out"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--simd", action="store_true")
     args = parser.parse_args()
     tool, prover, node, work = (p.resolve() for p in (args.tool, args.prover, args.node, args.out))
     work.mkdir(parents=True, exist_ok=True)
-    source = ROOT / "examples/up-stream.amber"
+    source = ROOT / "examples" / ("up-stream-sse2.amber" if args.simd else "up-stream.amber")
+    lock = ROOT / "examples/p2-stream-contract-set.json" if args.simd else STREAM_LOCK
     cli(tool, "check", source)
 
     rows = list(operations(json.loads(CORPUS.read_bytes())))
@@ -164,16 +166,17 @@ def main():
         assert result["proof"] == "unknown" and result["test"] == "not_run"
         layout = sidecar(artifact, ".layout.json")
         proof = sidecar(artifact, ".proof.json")
-        verified = cli(tool, "verify", artifact, layout, STREAM_LOCK, prover, proof)
+        verified = cli(tool, "verify", artifact, layout, lock, prover, proof)
         assert verified["proof"] == "verified" and verified["test"] == "not_run"
-        checked = cli(tool, "audit", artifact, layout, STREAM_LOCK, proof)
-        assert checked["proof"] == "verified" and checked["detail"]["obligations"] >= 8538
-        model = cli(tool, "model-up", artifact, layout, STREAM_LOCK, input_path)["detail"]
+        checked = cli(tool, "audit", artifact, layout, lock, proof)
+        minimum = 9684 if args.simd and target == "x86-64-linux" else 8538
+        assert checked["proof"] == "verified" and checked["detail"]["obligations"] >= minimum
+        model = cli(tool, "model-up", artifact, layout, lock, input_path)["detail"]
         for row in model["observations"]:
             row["workspace"] = row.pop("state") or [0xa5] * model["workspace_size"]
         compare(reference, model, rows)
         compare_partitions(model, pairs)
-        receipt(artifact, target, "model", "amber-model", platform.platform(), checked["detail"]["binding"], input_path, model)
+        receipt(artifact, target, "model", "amber-model", platform.platform(), checked["detail"]["binding"], input_path, model, lock)
         stats[target] = {
             "build": result["detail"], "proof": verified["detail"], "audit": checked["detail"],
             "model_operations": len(rows), "engine": "not_run",
@@ -196,18 +199,19 @@ def main():
             continue
         compare(reference, engine, rows)
         compare_partitions(engine, pairs)
-        receipt(artifact, target, "engine", runner, env, checked["detail"]["binding"], input_path, engine)
+        receipt(artifact, target, "engine", runner, env, checked["detail"]["binding"], input_path, engine, lock)
         stats[target]["engine"] = "passed"
         print(f"{target} Up stream: {len(rows)} operations agree in the binary model and {runner}")
 
     frozen(work / "measurements-and-status.json", stats)
-    result = cli(tool, "gate", work, STREAM_LOCK, CORPUS, code=0 if linux else 1)
-    assert result["test"] == ("passed" if linux else "not_run")
-    print(f"P1 release gate: {result['test']}")
-    negatives(tool, prover, work, source, linux)
+    p1_release = linux and not args.simd
+    result = cli(tool, "gate", work, lock, CORPUS, code=0 if p1_release else 1)
+    assert result["test"] == ("passed" if p1_release else "not_run")
+    print(f"{'P2' if args.simd else 'P1'} release gate: {result['test']}")
+    negatives(tool, prover, work, source, linux and not args.simd, lock, args.simd)
 
 
-def negatives(tool, prover, work, source, linux):
+def negatives(tool, prover, work, source, p1_release, policy_path, simd):
     text = source.read_text(encoding="utf-8")
     results = {}
 
@@ -221,7 +225,7 @@ def negatives(tool, prover, work, source, linux):
         layout = sidecar(artifact, ".layout.json")
         cli(tool, "build", mutant_source, target, artifact)
         proof = work / f"{name}.proof.json"
-        result = cli(tool, "verify", artifact, layout, STREAM_LOCK, prover, proof, *flags, code=1)
+        result = cli(tool, "verify", artifact, layout, policy_path, prover, proof, *flags, code=1)
         assert result["proof"] in ("unsupported", "unknown"), result
         assert result["diagnostic"]["obligation"] == expected, result
         assert not proof.exists()
@@ -233,7 +237,7 @@ def negatives(tool, prover, work, source, linux):
                  work / "unavailable-proof", code=1)
     assert "stage" in result["diagnostic"]["message"]
     mutant = mutation("N05-layout-offset", wasm, "  i64.store 0\n", "  i64.store 1\n")
-    stale = cli(tool, "audit", mutant, sidecar(mutant, ".layout.json"), STREAM_LOCK,
+    stale = cli(tool, "audit", mutant, sidecar(mutant, ".layout.json"), policy_path,
                 work / "up-stream.wasm.proof.json", code=1)
     assert "binding" in stale["diagnostic"]["message"]
     results["N03-stale-proof"] = stale["diagnostic"]
@@ -248,8 +252,18 @@ def negatives(tool, prover, work, source, linux):
     mutation("N09-live-loop-proof", wasm, "    call up_commit\n", "    nop\n" * 1900 + "    call up_commit\n",
              flags=("--fuel", "1850"), expected="up-stream-termination")
 
+    if simd:
+        for name, check in [
+            ("input", "  cmp eax, 16\\n  jb near scalar\\n  mov eax, dword [rsp]"),
+            ("output", "  cmp eax, 16\\n  jb near scalar\\n  movzx eax, byte [r12 + 16]"),
+            ("row", "  cmp eax, 16\\n  jb near scalar\\n  mov rax, qword [r12]"),
+            ("budget", "  cmp rax, 16\\n  jb near scalar\\n  lea rdi, [r14 + rbx]"),
+        ]:
+            check = check.replace("\\n", "\n")
+            mutation(f"N02-wide-without-{name}-bound", native, check, check.replace("  jb near scalar\n", ""))
+
     bad_lock = work / "N08-contract.lock.json"
-    lock = json.loads(STREAM_LOCK.read_bytes())
+    lock = json.loads(policy_path.read_bytes())
     lock["stream"]["step"] = "true"
     frozen(bad_lock, lock)
     file = work / "up-stream.wasm"
@@ -263,16 +277,16 @@ def negatives(tool, prover, work, source, linux):
     step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_transition")
     step["rule"]["case"] = 100
     frozen(bad_proof, document)
-    result = cli(tool, "audit", file, layout, STREAM_LOCK, bad_proof, code=1)
+    result = cli(tool, "audit", file, layout, policy_path, bad_proof, code=1)
     assert "invalid proof step" in result["diagnostic"]["message"]
     results["N06-transition-substituted"] = result["diagnostic"]
 
-    if linux:
+    if p1_release:
         trace_path = sidecar(file, ".engine.trace.json")
         original = trace_path.read_bytes()
         try:
             frozen(trace_path, {"observations": []})
-            result = cli(tool, "gate", work, STREAM_LOCK, CORPUS, code=1)
+            result = cli(tool, "gate", work, policy_path, CORPUS, code=1)
             assert result["test"] == "not_run"
             results["N14-altered-receipt-trace"] = result["diagnostic"]
         finally:

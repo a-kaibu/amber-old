@@ -64,6 +64,12 @@ jobs:
             --tool new-amber/target/release/amber-machine \
             --prover new-amber/target/release/amber-prover \
             --node "$(command -v node)" --out new-amber/target/p1-stream
+      - name: Prove and execute the SSE2 Up stream
+        run: |
+          python3 new-amber/tests/p1_stream.py --simd \
+            --tool new-amber/target/release/amber-machine \
+            --prover new-amber/target/release/amber-prover \
+            --node "$(command -v node)" --out new-amber/target/p2-stream
       - uses: actions/upload-artifact@v4
         with:
           name: amber-machine-p1-parts-linux
@@ -88,3 +94,9 @@ jobs:
             new-amber/target/p2-parts-linux/measurements-and-status.json
             new-amber/target/p2-parts-linux/*.replay.json
             new-amber/examples/p2-parts-contract-set.json
+            new-amber/target/p2-stream/up-stream.elf*
+            new-amber/target/p2-stream/up-stream.wasm*
+            new-amber/target/p2-stream/oracle-operations.json
+            new-amber/target/p2-stream/measurements-and-status.json
+            new-amber/target/p2-stream/negative-results.json
+            new-amber/examples/p2-stream-contract-set.json

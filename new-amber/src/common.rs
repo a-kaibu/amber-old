@@ -26,6 +26,8 @@ pub enum Stage {
     P1Stream,
     #[serde(rename = "p2_parts")]
     P2Parts,
+    #[serde(rename = "p2_stream")]
+    P2Stream,
 }
 
 impl Stage {
@@ -38,19 +40,26 @@ impl Stage {
             Self::P1 => "amber-p1",
             Self::P1Stream => "amber-p1-stream",
             Self::P2Parts => "amber-p2-parts",
+            Self::P2Stream => "amber-p2-stream",
         }
     }
     pub fn copy_contract(self) -> &'static str {
         match self {
             Self::P0 => COPY,
-            Self::P1 | Self::P1Stream | Self::P2Parts => COPY64,
+            Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream => COPY64,
         }
     }
     pub fn capacity(self) -> usize {
         match self {
             Self::P0 => 8,
-            Self::P1 | Self::P1Stream | Self::P2Parts => CAP,
+            Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream => CAP,
         }
+    }
+    pub fn has_sse2(self) -> bool {
+        matches!(self, Self::P2Parts | Self::P2Stream)
+    }
+    pub fn has_stream(self) -> bool {
+        matches!(self, Self::P1Stream | Self::P2Stream)
     }
     pub fn roles(self, target: Target) -> Vec<Role> {
         let mut roles = Vec::new();
@@ -61,7 +70,7 @@ impl Stage {
         if !self.is_p0() {
             roles.extend([Role::UpSpan, Role::UpCommit]);
         }
-        if self == Self::P1Stream {
+        if self.has_stream() {
             roles.extend([
                 Role::UpRequirements,
                 Role::UpInit,

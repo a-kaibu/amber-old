@@ -77,7 +77,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
     let lock: Expect = parse_json(bytes)?;
     let has_up = lock.stage != Stage::P0;
     let stream_valid = match (&lock.stream, lock.stage) {
-        (Some(stream), Stage::P1Stream) => {
+        (Some(stream), Stage::P1Stream | Stage::P2Stream) => {
             stream.requirements == UP_REQUIREMENTS
                 && stream.init == UP_INIT
                 && stream.step == UP_STEP
@@ -147,6 +147,20 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 "wasm-module-p1-parts-v1",
             ),
         ],
+        Stage::P2Stream => [
+            (
+                Target::Native,
+                "amd64-sse2-p2-stream-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p1-stream-v1",
+                "wasm32-p1-stream-signatures-v1",
+                "wasm-module-p1-stream-v1",
+            ),
+        ],
         Stage::P1Stream => [
             (
                 Target::Native,
@@ -164,7 +178,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
     };
     for (target, model, abi, loader) in profiles {
         let profile = lock.targets.get(&target).ok_or("missing required target")?;
-        let features: &[&str] = if lock.stage == Stage::P2Parts && target == Target::Native {
+        let features: &[&str] = if lock.stage.has_sse2() && target == Target::Native {
             &["sse2"]
         } else {
             &[]
@@ -796,7 +810,7 @@ fn run(args: &[String]) -> Answer<Report> {
         }
         [mode, file, layout, lock, input] if mode == "model-up" => {
             let c = candidate(&path(file), &path(layout), &path(lock))?;
-            require(c.layout.stage == Stage::P1Stream, "model-up requires a stream artifact")?;
+            require(c.layout.stage.has_stream(), "model-up requires a stream artifact")?;
             let operations = parse_json(&read(&path(input))?)?;
             Ok(Report::success(Status::Unknown, "not_run", c.program.model_stream(operations)?))
         }

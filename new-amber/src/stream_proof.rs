@@ -53,6 +53,7 @@ enum Term {
     RowLimit,
     Counts,
     Reply(u8),
+    Remaining(Var),
 }
 use Address::{Input, Output, Workspace};
 use Term::{N, Plus, Ptr, V};
@@ -64,6 +65,7 @@ const OUT: Term = Ptr(Output, 0, None);
 const ARGUMENTS: [Term; 6] = [WS, IN, V(InputLen), OUT, V(OutputLen), V(Final)];
 const COUNT_FACTOR: u64 = 0x10100;
 const MAX: u64 = CAP as u64;
+const LANES: u64 = native::VECTOR_BYTES;
 
 fn add(left: Term, right: Term, bits: u32) -> Answer<Term> {
     match (left, right) {
@@ -73,8 +75,10 @@ fn add(left: Term, right: Term, bits: u32) -> Answer<Term> {
             a.wrapping_add(b)
         })),
         (value, N(0)) | (N(0), value) => Ok(value),
-        (V(v), N(1)) if matches!(v, Col | Processed) || (v == Total && bits == 64) => {
-            Ok(Plus(v, 1))
+        (V(v), N(n @ (1 | LANES)))
+            if matches!(v, Col | Processed) || (v == Total && bits == 64) =>
+        {
+            Ok(Plus(v, n as i8))
         }
         (Ptr(region, off, index), N(n)) => {
             let n = i64::try_from(n).map_err(|_| "pointer displacement")?;
@@ -89,14 +93,46 @@ fn add(left: Term, right: Term, bits: u32) -> Answer<Term> {
 
 #[derive(Debug, Copy, Clone)]
 struct Case {
-    mask: u8,
+    mask: u16,
     role: Role,
     loop_body: bool,
+    vector: bool,
 }
 
 impl Case {
     fn bit(self, index: usize) -> bool {
         self.mask & (1 << index) != 0
+    }
+
+    fn span(self) -> i8 {
+        if self.vector && (6..10).all(|bit| self.bit(bit)) {
+            LANES as i8
+        } else {
+            1
+        }
+    }
+
+    fn next_column(self) -> Term {
+        if self.bit(5) {
+            N(0)
+        } else {
+            Plus(Col, self.span())
+        }
+    }
+
+    fn below(self, left: Term, right: Term) -> Answer<bool> {
+        let bit = match (left, right) {
+            (Term::Remaining(InputLen), N(LANES)) => 6,
+            (Term::Remaining(OutputLen), N(LANES)) => 7,
+            (Term::Remaining(Width), N(LANES)) => 8,
+            (Term::Remaining(Budget), N(LANES)) => 9,
+            _ => return Err("unexpected SSE2 remaining-length comparison".into()),
+        };
+        require(
+            self.vector && self.loop_body,
+            "SSE2 span test outside the vector loop",
+        )?;
+        Ok(!self.bit(bit))
     }
 
     fn equal(self, left: Term, right: Term) -> Answer<bool> {
@@ -118,7 +154,7 @@ impl Case {
                 (V(Processed), V(OutputLen)) if self.loop_body => self.bit(4),
                 (V(Final), N(0)) if self.loop_body => !self.bit(1),
                 (V(Col), N(0)) if self.loop_body => self.bit(2),
-                (Plus(Col, 1), V(Width)) if self.loop_body => self.bit(5),
+                (Plus(Col, n), V(Width)) if self.loop_body && n == self.span() => self.bit(5),
                 _ => continue,
             };
             return Ok(known);
@@ -153,7 +189,7 @@ impl Case {
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct Effect {
     writes: BTreeMap<(usize, usize), Term>,
-    call: Option<usize>,
+    call: Option<(usize, usize)>,
 }
 impl Effect {
     fn empty() -> Self {
@@ -207,14 +243,14 @@ impl Effect {
                         Ptr(Output, 0, Some(Processed)),
                         Ptr(Input, 0, Some(Processed)),
                         Ptr(Workspace, up::PREVIOUS as i64, Some(Col)),
-                        N(1),
+                        N(case.span() as u64),
                     ],
-            "up_commit call lacks a proven one-byte input, output or previous-row span",
+            "up_commit call lacks a proven input, output, budget or previous-row span",
         )?;
         // The independently proved callee writes exactly output[k] and previous[col],
         // initializing output[k] with their shared restored byte. No stream field
         // overlaps the row array. The checker compares the event at each loop edge.
-        self.call = Some(pc);
+        self.call = Some((pc, case.span() as usize));
         Ok(())
     }
 }
@@ -359,11 +395,11 @@ fn run_wasm(
             if Some(pc) == header && (!case.loop_body || tick > 0) {
                 let wanted = if case.loop_body {
                     [
-                        Plus(Processed, 1),
+                        Plus(Processed, case.span()),
                         V(Width),
-                        if case.bit(5) { N(0) } else { Plus(Col, 1) },
+                        case.next_column(),
                         V(Budget),
-                        Plus(Total, 1),
+                        Plus(Total, case.span()),
                     ]
                 } else {
                     [N(0), V(Width), V(Col), V(Budget), V(Total)]
@@ -522,6 +558,7 @@ fn low32(value: Term) -> Term {
         | Term::BudgetProduct
         | Term::ProductHigh
         | Term::RowLimit
+        | Term::Remaining(Budget)
         | Ptr(..)
         | Term::Saved(_) => Term::Unset,
         other => other,
@@ -679,7 +716,7 @@ fn run_native(
                 require(
                     regs[RBX]
                         == if case.loop_body {
-                            Plus(Processed, 1)
+                            Plus(Processed, case.span())
                         } else {
                             N(0)
                         }
@@ -708,6 +745,10 @@ fn run_native(
                         Branch::Nonzero => !flag_eq(case, flags)?,
                         Branch::Above => match flags {
                             Some(Flags::Compare(l, r)) => case.above(l, r)?,
+                            _ => return Err("unsigned jump has no comparison".into()),
+                        },
+                        Branch::Below => match flags {
+                            Some(Flags::Compare(l, r)) => case.below(l, r)?,
                             _ => return Err("unsigned jump has no comparison".into()),
                         },
                         Branch::Always => true,
@@ -816,6 +857,41 @@ fn execute_native(
         "mov rax, qword [r12 + 8]" => r[RAX] = memory.read(case, r[R12], up::TOTAL, 8)?,
         "cmp rax, qword [r12]" => *flags = cmp(r[RAX], memory.read(case, r[R12], up::BUDGET, 8)?),
         "cmp ebx, dword [rsp]" => *flags = cmp(low32(r[RBX]), frame.get(0, 4)?),
+        "mov eax, r15d" => r[RAX] = low32(r[R15]),
+        "mov eax, dword [rsp]" => r[RAX] = frame.get(0, 4)?,
+        "sub eax, ebx" if matches!(r[RAX], V(InputLen | OutputLen)) && r[RBX] == V(Processed) => {
+            let V(var) = r[RAX] else { unreachable!() };
+            r[RAX] = Term::Remaining(var);
+            *flags = None;
+        }
+        "movzx eax, byte [r12 + 16]" => r[RAX] = memory.read(case, r[R12], up::WIDTH, 1)?,
+        "sub eax, edx" if r[RAX] == V(Width) && r[RDX] == V(Col) => {
+            r[RAX] = Term::Remaining(Width);
+            *flags = None;
+        }
+        "mov rax, qword [r12]" => r[RAX] = memory.read(case, r[R12], up::BUDGET, 8)?,
+        "sub rax, qword [r12 + 8]"
+            if r[RAX] == V(Budget) && memory.read(case, r[R12], up::TOTAL, 8)? == V(Total) =>
+        {
+            r[RAX] = Term::Remaining(Budget);
+            *flags = None;
+        }
+        "cmp eax, 16" => *flags = cmp(low32(r[RAX]), N(LANES)),
+        "cmp rax, 16" => *flags = cmp(r[RAX], N(LANES)),
+        "mov ecx, 16" => r[RCX] = N(LANES),
+        "add qword [r12 + 8], 16" => {
+            let term = add(memory.read(case, r[R12], up::TOTAL, 8)?, N(LANES), 64)?;
+            memory.write(r[R12], up::TOTAL, 8, term)?;
+            *flags = None;
+        }
+        "add eax, 16" => {
+            r[RAX] = add(low32(r[RAX]), N(LANES), 32)?;
+            *flags = None;
+        }
+        "add ebx, 16" => {
+            r[RBX] = add(low32(r[RBX]), N(LANES), 32)?;
+            *flags = None;
+        }
         "lea rdi, [r14 + rbx]" => r[RDI] = add(r[R14], r[RBX], 64)?,
         "lea rsi, [r13 + rbx]" => r[RSI] = add(r[R13], r[RBX], 64)?,
         "movzx edx, byte [r12 + 17]" => r[RDX] = memory.read(case, r[R12], up::COLUMN, 1)?,
@@ -833,10 +909,10 @@ fn execute_native(
             r[RAX] = add(low32(r[RAX]), N(1), 32)?;
             *flags = None;
         }
-        "cmp al, byte [r12 + 16]" if r[RAX] == Plus(Col, 1) => {
+        "cmp al, byte [r12 + 16]" if r[RAX] == Plus(Col, case.span()) => {
             *flags = cmp(r[RAX], memory.read(case, r[R12], up::WIDTH, 1)?)
         }
-        "mov byte [r12 + 17], al" if matches!(r[RAX], N(0) | Plus(Col, 1)) => {
+        "mov byte [r12 + 17], al" if r[RAX] == N(0) || r[RAX] == Plus(Col, case.span()) => {
             memory.write(r[R12], up::COLUMN, 1, r[RAX])?
         }
         "inc ebx" => {
@@ -884,9 +960,9 @@ fn execute_native(
 pub struct Fact {
     pub role: Role,
     pub lemma: Lemma,
-    pub case: u8,
+    pub case: u16,
     pub offset: usize,
-    pub callee: Option<usize>,
+    pub callee: Option<(usize, usize)>,
 }
 
 fn check_path(case: Case, path: &Path) -> Answer<Lemma> {
@@ -909,17 +985,17 @@ fn check_path(case: Case, path: &Path) -> Answer<Lemma> {
             _ => unreachable!("stream role"),
         })
     } else if case.loop_body {
-        let column = if case.bit(5) { N(0) } else { Plus(Col, 1) };
+        let column = case.next_column();
         require(
             path.stop == Stop::Header
                 && path.effect.call.is_some()
                 && path.effect.writes
                     == BTreeMap::from([
-                        ((up::TOTAL, 8), Plus(Total, 1)),
+                        ((up::TOTAL, 8), Plus(Total, case.span())),
                         ((up::COLUMN, 1), column),
                     ]),
             format!(
-                "one-byte backedge does not preserve the stream recurrence in case {}",
+                "span backedge does not preserve the stream recurrence in case {}",
                 case.mask
             ),
         )?;
@@ -1042,6 +1118,11 @@ fn run_case(
     .map_err(|fault| diagnostic(role, fault))
 }
 
+fn vector_stream(program: &Program) -> bool {
+    matches!(program, Program::Native(entries) if entries.get(&Role::UpSpan)
+        .is_some_and(|code| code.values().any(|(op, _)| *op == native::Op::VectorStore)))
+}
+
 pub fn derive(program: &Program, fuel: usize) -> Result<Vec<Fact>, Diagnostic> {
     let has_stream = match program {
         Program::Native(entries) => entries.contains_key(&Role::UpRequirements),
@@ -1050,6 +1131,7 @@ pub fn derive(program: &Program, fuel: usize) -> Result<Vec<Fact>, Diagnostic> {
     if !has_stream {
         return Ok(vec![]);
     }
+    let vector = vector_stream(program);
     let mut facts = Vec::new();
     for role in [
         Role::UpRequirements,
@@ -1068,12 +1150,21 @@ pub fn derive(program: &Program, fuel: usize) -> Result<Vec<Fact>, Diagnostic> {
                 mask,
                 role,
                 loop_body: false,
+                vector,
             })
-            .chain((0..if header.is_some() { 64 } else { 0 }).map(|mask| Case {
-                mask,
-                role,
-                loop_body: true,
-            }));
+            .chain(
+                (0..if header.is_some() {
+                    if vector { 1024 } else { 64 }
+                } else {
+                    0
+                })
+                    .map(|mask| Case {
+                        mask,
+                        role,
+                        loop_body: true,
+                        vector,
+                    }),
+            );
         for case in cases {
             let path = run_case(program, header, case, fuel)?;
             let lemma = check_path(case, &path).map_err(|reason| {
@@ -1131,10 +1222,10 @@ impl View<'_> {
             V(Width) => self.width,
             V(Rows) => self.rows,
             Term::BudgetProduct => self.width.checked_mul(self.rows).ok_or("budget overflow")?,
-            Plus(Total, 1) => workspace_word(self.workspace, up::TOTAL)
-                .checked_add(1)
+            Plus(Total, n @ (1 | 16)) => workspace_word(self.workspace, up::TOTAL)
+                .checked_add(n as u64)
                 .ok_or("total overflow")?,
-            Plus(Col, 1) => u64::from(self.workspace[up::COLUMN]) + 1,
+            Plus(Col, n @ (1 | 16)) => u64::from(self.workspace[up::COLUMN]) + n as u64,
             Term::Reply(code) => self.processed as u64 * COUNT_FACTOR + u64::from(code),
             _ => return Err(format!("unresolved model value {term:?}")),
         })
@@ -1161,8 +1252,8 @@ fn model_path(program: &Program, header: Option<usize>, case: Case) -> Answer<Pa
     Ok(path)
 }
 
-fn mark(bit: usize, value: bool) -> u8 {
-    u8::from(value) << bit
+fn mark(bit: usize, value: bool) -> u16 {
+    u16::from(value) << bit
 }
 
 pub fn model(program: &Program, operations: Vec<up::Operation>) -> Answer<serde_json::Value> {
@@ -1175,6 +1266,7 @@ pub fn model(program: &Program, operations: Vec<up::Operation>) -> Answer<serde_
             role: Role::UpRequirements,
             mask: 0,
             loop_body: false,
+            vector: false,
         },
     )?;
     let Stop::Returned(N(layout)) = requirements.stop else {
@@ -1194,6 +1286,7 @@ pub fn model(program: &Program, operations: Vec<up::Operation>) -> Answer<serde_
                 let case = Case {
                     role: Role::UpInit,
                     loop_body: false,
+                    vector: false,
                     mask: mark(0, !(1..=MAX).contains(&width))
                         | mark(1, width.checked_mul(max_rows).is_none()),
                 };
@@ -1224,6 +1317,7 @@ pub fn model(program: &Program, operations: Vec<up::Operation>) -> Answer<serde_
                         role: Role::UpReset,
                         mask: 0,
                         loop_body: false,
+                        vector: false,
                     },
                 )?;
                 let Stop::Returned(result) = path.stop else {
@@ -1295,9 +1389,11 @@ fn model_step(
 ) -> Answer<u64> {
     let role = Role::UpStep;
     let width = u64::from(workspace[up::WIDTH]);
+    let vector = vector_stream(program);
     let entry = Case {
         role,
         loop_body: false,
+        vector,
         mask: mark(0, workspace[up::PHASE] != 0)
             | mark(1, input.len() > CAP)
             | mark(2, output.len() > CAP),
@@ -1314,26 +1410,29 @@ fn model_step(
         *workspace = view.evaluate(&path.effect)?;
         return Ok(result);
     }
-    for processed in 0..=CAP {
+    let mut processed = 0;
+    for _ in 0..=CAP {
         let col = usize::from(workspace[up::COLUMN]);
-        let mask = mark(0, processed == input.len())
-            | mark(1, final_input)
-            | mark(2, col == 0)
-            | mark(
-                3,
-                workspace_word(workspace, up::TOTAL) == workspace_word(workspace, up::BUDGET),
-            )
-            | mark(4, processed == output.len())
-            | mark(5, col as u64 + 1 == width);
-        let path = model_path(
-            program,
-            header,
-            Case {
-                role,
-                loop_body: true,
-                mask,
-            },
-        )?;
+        let budget = workspace_word(workspace, up::BUDGET);
+        let total = workspace_word(workspace, up::TOTAL);
+        let lane = LANES as usize;
+        let mut case = Case {
+            role,
+            loop_body: true,
+            vector,
+            mask: mark(0, processed == input.len())
+                | mark(1, final_input)
+                | mark(2, col == 0)
+                | mark(3, total == budget)
+                | mark(4, processed == output.len())
+                | mark(6, input.len() - processed >= lane)
+                | mark(7, output.len() - processed >= lane)
+                | mark(8, width as usize - col >= lane)
+                | mark(9, budget - total >= LANES),
+        };
+        let len = case.span() as usize;
+        case.mask |= mark(5, col + len == width as usize);
+        let path = model_path(program, header, case)?;
         let view = View {
             width,
             rows: 0,
@@ -1350,14 +1449,17 @@ fn model_step(
         let mut filtered = [0; CAP];
         let mut previous = [0; CAP];
         let mut prior_output = [0; CAP];
-        filtered[0] = input[processed];
-        previous[0] = workspace[up::PREVIOUS + col];
-        prior_output[0] = output[processed];
+        let prefix = processed..processed + len;
+        let row_span = up::PREVIOUS + col..up::PREVIOUS + col + len;
+        filtered[..len].copy_from_slice(&input[prefix.clone()]);
+        previous[..len].copy_from_slice(&workspace[row_span.clone()]);
+        prior_output[..len].copy_from_slice(&output[prefix.clone()]);
         let (restored, row) = program
-            .model_up(Role::UpCommit, 1, &filtered, &previous, &prior_output)
+            .model_up(Role::UpCommit, len, &filtered, &previous, &prior_output)
             .map_err(|fault| fault.message)?;
-        output[processed] = restored[0];
-        next[up::PREVIOUS + col] = row[0];
+        output[prefix].copy_from_slice(&restored[..len]);
+        next[row_span].copy_from_slice(&row[..len]);
+        processed += len;
         *workspace = next;
     }
     Err("proved stream model exceeded its decreasing rank".into())
