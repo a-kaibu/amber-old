@@ -18,7 +18,7 @@ python3 new-amber/tests/p0.py \
   --node "$(command -v node)" --out new-amber/target/p0
 ```
 
-テストは候補、レイアウト、証拠、実行記録、反例を指定先に保存する。Windows で開発する場合は `--tool`、`--prover`、`--node` に各実行ファイルの絶対パスを渡す。Linux 実行は `not_run` となり、ゲートは失敗する。Wasm は同じ最終モジュールを Node の WebAssembly エンジンで実行する。Linux では最終 ELF を通常のローダーで起動し、同じファイルを RX マップして関数入口に境界入力を渡す。
+テストは候補、レイアウト、証拠、実行記録、反例を指定先に保存する。Windows で開発する場合は `--tool`、`--prover`、`--node` に各実行ファイルの絶対パスを渡す。Windows だけで実行した試験は Linux 実行を `not_run` と記録する。Linux CI の成果物と実行記録を揃えれば Windows 上でゲートを再監査できる。Wasm は同じ最終モジュールを Node の WebAssembly エンジンで実行する。Linux では最終 ELF を通常のローダーで起動し、同じファイルを RX マップして関数入口に境界入力を渡す。
 
 ```text
 amber-machine check SOURCE
@@ -42,11 +42,11 @@ amber-machine gate ARTIFACT_DIR LOCK CORPUS
 
 コピーは、長さ以上の有効で非重複な領域、入力の初期化、呼出し中の寿命と排他、領域内と許可した一つ先のポインター計算がラップしないことを前提にする。長さゼロのポインターは参照しない。モデルは全バイト値を記号で保ち、各長さで書込み量、書き込んだ値、未使用部分の保存を確認する。制御フローは有限の各長さを実際の命令でたどり、残った実行経路を `unknown` にする。
 
-証拠形式は有限の P0 義務向けに選んだ。加算は mod 2⁶⁴ のアフィン式、コピーは記号バイトを用いる。別プロセスが差分ゼロの係数または一致するバイトを証拠として返し、独立検査は最終バイト列から再生成した義務に対して各規則を照合する。加算を減算に置き換えた場合は新しい成果物の digest に結び付く反例を保存し、モデルと各実行環境で再生できる。一般のビットベクトル、帰納的な状態証明、SMT/LRAT は未実装。
+証拠形式は有限の P0 義務向けに選んだ。加算は mod 2⁶⁴ のアフィン式、コピーは記号バイトを用いる。別プロセスが差分ゼロの係数または一致するバイトを証拠として返し、独立検査は最終バイト列から再生成した義務に対して各規則を照合する。加算を減算に置き換えた場合は新しい成果物の digest に結び付く反例を保存し、モデルと各実行環境で再生できる。一般のビットベクトルや SMT/LRAT は対象外。Up の有限長の証拠と帰納ステップは後述。
 
 信頼基盤にはデコーダー、Wasm 部分集合の型検査、ELF ローダーの解釈、命令モデル、義務生成、証拠規則の検査が含まれる。実行テストの記録は、信頼したドライバーが作った内容としてゲートが扱う。コーパスは承認済み契約セットが digest で固定する。記録の署名や外部発行者の検証は未実装。
 
-## 命令とロードの部分集合
+## P0 の命令とロードの部分集合
 
 - x86-64 は `mov rax,rdi`、`mov rdi,rax`、`mov edi/esi/eax,imm32`、`add/sub rax,rsi`、`test rdx,rdx`、`jz/jnz rel8`、`call rel32`、`ret`、`movzx eax,byte [rsi]`、`mov byte [rdi],al`、`inc rsi/rdi`、`dec rdx`、`nop`、Linux `exit` の明示的な `syscall` を扱う。許可する正確な符号化は `src/native.rs` にある。モデルが読み取るフラグは ZF。ELF は固定ベースの単一 RX `PT_LOAD` で、配置と rel8/rel32 の計算は内部リンカーが行う。
 - Wasm は `local.get/set/tee`、小さい `i32.const`、32/64 ビットの `add/sub`、`i32.eqz`、`i32.load8_u/store8`、結果なしの `if/loop`、ループ向けの `br_if`、`return/end`、`nop` を扱う。P0 のシグネチャは加算とコピーの2つ。import、追加 locals、メモリ拡張を使わない。
@@ -57,9 +57,7 @@ amber-machine gate ARTIFACT_DIR LOCK CORPUS
 [x86-64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex)
 [WebAssembly の命令符号化](https://webassembly.github.io/spec/core/binary/instructions.html)
 
-## 進捗
-
-P0 の2対象向けに証拠を生成し、外部ソルバーのない監査、Wasm 実行、拒否試験 N01/N02/N03/N06/N07/N09/N12/N13/N14 の経路を実装した。Linux の実行結果とゲートは CI の記録で確認する。出力には、パース、符号化とリンクの合計、義務生成、証拠生成、監査にかかった時間とサイズを保存する。各段階のピークメモリ、符号化とリンクの個別時間、cold/warm 比較は未計測。
+全プロファイルの対応符号化は [命令の一覧](ISA.md)、実行・監査・計測の結果は [受け入れ報告](ACCEPTANCE.md) を参照。
 
 ## P1 の行処理部品
 
@@ -76,7 +74,7 @@ python3 new-amber/tests/p1_parts.py \
   --node "$(command -v node)" --out new-amber/target/p1-parts
 ```
 
-P1 の配布ゲートには、状態付きストリームの `requirements`、`init`、`step`、`reset` とその証明・実行記録が必要。P2 の SSE2、FFI、可視性とパッケージ解決、試験宣言の発見、完全な計測は今後の実装範囲。
+P1 の配布ゲートには、状態付きストリームの `requirements`、`init`、`step`、`reset` とその証明・実行記録が必要。P2、ワークスペース、計測の実行方法は後述。
 
 
 ### ストリームの参照仕様
@@ -133,6 +131,8 @@ workspace の表現は 88 バイト、8 バイトアラインメントとした�
 
 ## ローカルワークスペース
 
+対応する外側構文は [Amber PoC の EBNF](amber-poc.ebnf) を参照。
+
 `examples/workspace/p1.json` と `p2.json` は、同じ契約・テスト・標準コピー部品から、スカラー版と SSE2 版を選ぶ。manifest はパッケージごとのソース、通常依存とテスト専用依存、対象ごとの実装と名義契約を指定する。実装名と契約名は `package::module::name` で区別される。別ファイルを同じモジュールに置ける。
 
 - 省略時は同一モジュール、`pub(package)` は同一パッケージ、`pub` は明示した依存パッケージへの参照を許す。target recipe と実装が呼ぶ実際の ABI 入口の両方にこの制限を適用する。
@@ -155,7 +155,7 @@ amber-machine test examples/workspace/p2.json DIR examples/workspace/p2.contract
 
 通常のビルドは `phases` に構文・名前解決、符号化、リンクを分けて記録する。Wasm の関数番号の決定は符号化側、セクションの組立てはリンク側に含める。`check` は最終形式の検査を別に記録し、`verify` は復号、義務生成、証拠生成器との通信、生成器内部、独立検査を分ける。`audit` も復号と監査を分ける。
 
-`cargo build --release --features metrics --manifest-path new-amber/Cargo.toml --target-dir DIR` で各段階の生存ヒープのピークも計測する。この値は Rust アロケーターに要求された容量。Linux の `tests/measure.py` は別途、実行プロセスのピーク RSS を `wait4` で取得し、CPU、OS、各ツールの版、サイズ、初回起動と同じ入力での再実行を `report.json` に保存する。計測の初回は OS キャッシュを消去した状態ではない。1・15・16・17・64バイト幅でスカラー、SSE2、逐次参照実装の1行処理を比較し、共有ライブラリの小さい `requirements` 呼び出しと各 FFI クライアントの一連の処理を別に記録する。
+`cargo build --release --features metrics --manifest-path new-amber/Cargo.toml --target-dir DIR` で各段階の生存ヒープのピークも計測する。この値は Rust アロケーターに要求された容量。Linux の `tests/measure.py` は別途、実行プロセスのピーク RSS を GNU `time` で取得し、CPU、OS、各ツールの版、サイズ、初回起動と同じ入力での再実行を `report.json` に保存する。計測の初回は OS キャッシュを消去した状態ではない。1・15・16・17・64バイト幅でスカラー、SSE2、逐次参照実装の1行処理を比較し、共有ライブラリの小さい `requirements` 呼び出しと各 FFI クライアントの一連の処理を別に記録する。
 
 `verify ... --reuse true` は、既存の証拠を現在の最終成果物から再監査できた場合に限り外部生成を省く。アーティファクト、レイアウト、承認された契約セット、実行モデルが証明への結び付けに含まれる。CI の計測は、同一成果物、依存ソースの変更、モデル識別子の変更、レイアウトの変更、外部リンクで配置された成果物について再利用の有無も記録する。
 

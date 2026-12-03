@@ -1,0 +1,36 @@
+(* Implemented outer grammar. Comments start with # and end at the line break.
+   A recipe's local names are resolved in its declared package and module.
+   The workspace manifest lists source paths, dependencies and target recipes. *)
+ModuleFile      = "module", Identifier, Newline, { Declaration, Newline } ;
+Declaration     = [Visibility], (Contract | Representation | Implementation)
+                | Test | Export ;
+Visibility      = "pub" | "pub(package)" ;
+Contract        = "contract", Identifier, ":", ContractId, "=", ModelName ;
+Representation  = "representation", Identifier, "up-le88-v1", Decimal, Decimal, "{",
+                  Newline, { Field, Newline }, "}" ;
+Field           = "field", Identifier, ("u8" | "u64le" | "bytes64"), Decimal ;
+Implementation  = "implementation", Target, Identifier, ["implements", Qualified],
+                  "{", Newline, MachineBody, "}" ;
+Test            = "test", Identifier, "contract", Qualified, "corpus", WorkspacePath ;
+Export          = "export", Identifier, "as", Identifier ;
+Qualified       = Identifier, ["::", Identifier, ["::", Identifier]] ;
+
+FlatFile        = "package", Profile, Newline, { FlatDeclaration, Newline } ;
+FlatDeclaration = "contract", ContractId, "=", ModelName
+                | "require_target", Target
+                | "implementation", Target, Identifier, ["implements", ContractId],
+                  "{", Newline, MachineBody, "}" ;
+MachineBody     = { TargetLine, ["@", HexBytes], Newline } ;
+TargetLine      = ? instruction, operand or label accepted by the selected assembler ? ;
+Identifier      = (Letter | "_"), { Letter | Digit | "_" | "-" } ;
+Decimal         = Digit, { Digit } ;
+HexBytes        = Hex, Hex, { Hex, Hex } ;
+Target          = ? target name whose machine provider is available to the command ? ;
+Profile         = ? admitted profile ID ? ;
+ContractId      = ? admitted semantic contract ID ? ;
+ModelName       = ? admitted model name for the contract ID ? ;
+WorkspacePath   = ? workspace-relative path with forward slashes and no whitespace ? ;
+Letter          = "A" … "Z" | "a" … "z" ;
+Digit           = "0" … "9" ;
+Hex             = Digit | "A" … "F" | "a" … "f" ;
+Newline         = ? line break ? ;

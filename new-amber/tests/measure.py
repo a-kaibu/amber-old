@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,30 +17,24 @@ from workspace_runner import FIXTURE
 
 
 def observe(argv, *, request=None, expected=0, limit=90, path=False):
-    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        if request is not None:
-            stdin.write(request)
-            stdin.seek(0)
+    # Measure in a small child launcher. Forking directly from this process
+    # can carry the report builder's earlier resident-memory high-water mark.
+    with tempfile.TemporaryDirectory() as scratch:
+        resource = Path(scratch) / "rss-kib"
         started = time.perf_counter()
-        process = subprocess.Popen(
-            [str(arg) for arg in argv], stdin=stdin, stdout=out, stderr=err,
+        process = subprocess.run(
+            ["/usr/bin/time", "-q", "-f", "%M", "-o", str(resource),
+             *(str(arg) for arg in argv)],
+            input=request if request is not None else b"",
+            capture_output=True,
+            timeout=limit,
             env=os.environ if path else {**os.environ, "PATH": ""},
         )
-        watchdog = threading.Timer(limit, process.kill)
-        watchdog.start()
-        try:
-            _, status, limits = os.wait4(process.pid, 0)
-            process.returncode = os.waitstatus_to_exitcode(status)
-        finally:
-            watchdog.cancel()
-            watchdog.join()
         elapsed = (time.perf_counter() - started) * 1000
-        out.seek(0)
-        data = out.read()
         if process.returncode != expected:
-            err.seek(0)
-            raise AssertionError((argv, process.returncode, data[:1000], err.read()))
-        return data, {"wall_ms": elapsed, "peak_rss_kib": limits.ru_maxrss}
+            raise AssertionError((argv, process.returncode, process.stdout[:1000], process.stderr))
+        peak = int(resource.read_text().strip())
+        return process.stdout, {"wall_ms": elapsed, "peak_rss_kib": peak}
 
 
 def cli(tool, *args):
@@ -259,7 +252,7 @@ def main():
         "versions": versions,
         "sample_order": ["first process", "repeat on same inputs"],
         "cold_cache_control": "no OS cache flush; process startup included",
-        "memory": "phase peak is live Rust allocations; process peak is wait4 ru_maxrss in KiB",
+        "memory": "phase peak is live Rust allocations; process peak is GNU time maximum RSS in KiB, with its small launcher",
         "pipelines": pipeline,
         "cache": cache(tool, prover, work, evidence),
         "ffi_clients": ffi(evidence),
