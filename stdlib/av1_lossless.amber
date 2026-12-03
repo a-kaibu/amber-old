@@ -13,7 +13,8 @@ enum Transforms { Fixed, Adaptive(String, String, String, av1_filter_grid.Tile) 
 enum Modes { Strips(String, String, String, String, String, Transforms, av1_block_delta.Quantizer) }
 enum Planes { Samples(String, String, String) }
 enum Bands { Rows(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band, av1_filter_grid.Bands) }
-enum KeyModels { Saved(String, String, String, av1_coeff_stream.Models, av1_restoration_unit.Models), Defaults }
+enum KeyModels { Saved(String, String, String, av1_coeff_stream.Models, av1_restoration_unit.Models),
+  SavedWithDelta(String, String, String, av1_coeff_stream.Models, av1_restoration_unit.Models, String), Defaults }
 enum Decoded { Picture(Frame, KeyModels), Invalid, Unsupported, OutputLimit }
 enum Tile { Decoded(Frame, av1_filter_grid.Cells, String, KeyModels), Invalid, Unsupported }
 enum Packed { Raster(Planes, av1_filter_grid.Cells, String, Int, KeyModels) }
@@ -392,6 +393,16 @@ private fn filter_cells(modes: Modes) -> av1_filter_grid.Cells effects {}
   };
 }
 
+private fn key_models(partition: String, modes: String, transform: String, coefficients: av1_coeff_stream.Models,
+  restoration: av1_restoration_unit.Models, quantizer: av1_block_delta.Quantizer) -> KeyModels effects {}
+  decreases 0;
+{
+  return match (quantizer) {
+    Constant => KeyModels.Saved(partition, modes, transform, coefficients, restoration),
+    Running(index, step, sb, delta_cdf) => KeyModels.SavedWithDelta(partition, modes, transform, coefficients, restoration, delta_cdf),
+  };
+}
+
 private fn capture(partition: av1_partition_context.Context, modes: Modes, coefficients: av1_coeff_stream.Models,
   restoration: av1_restoration_grid.Context) -> KeyModels effects {}
   decreases 1;
@@ -399,11 +410,11 @@ private fn capture(partition: av1_partition_context.Context, modes: Modes, coeff
   return match (partition) {
     Invalid => KeyModels.Defaults,
     Edges(partition_above, partition_left, partition_tables) => match (modes) {
-      Strips(mode_tables, above, left, uv_above, uv_left, transforms, current_q) => KeyModels.Saved(partition_tables, mode_tables,
+      Strips(mode_tables, above, left, uv_above, uv_left, transforms, current_q) => key_models(partition_tables, mode_tables,
         match (transforms) {
           Fixed => av1_transform.defaults(),
           Adaptive(table, tx_above, tx_left, layout) => table,
-        }, coefficients, av1_restoration_grid.models(restoration, av1_restoration_unit.defaults())),
+        }, coefficients, av1_restoration_grid.models(restoration, av1_restoration_unit.defaults()), current_q),
     },
   };
 }

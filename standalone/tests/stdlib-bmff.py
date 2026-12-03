@@ -3275,7 +3275,26 @@ def video_stream_headers(command, stem, expected_motion, expected_geometry=None)
         assert geometry == expected_geometry, (stem, geometry)
 
 
+def video_delta_q_tests(command):
+    # libaom deltaq-mode=4 with adaptive CDFs, inherited primary references,
+    # and reordered inter frames. The reference is all dav1d display pixels.
+    video_stream_fixture(command, "av1-video-delta-q", 128, 96, frame_count=24,
+                         hidden_orders=(16, 8, 4, 2, 6, 12, 10, 14, 23, 19, 21),
+                         repeated_orders=(2, 4, 6, 8, 10, 12, 14, 16, 19, 21),
+                         check_inter_limit=True)
+
+    baseline = binary(request(command, "default_video_cdf", b""))
+    assert hashlib.sha256(baseline).hexdigest() == "5f1b015ae5b8999da7a3608fbfdaed72edb8f04ccbb85f81b9d8ef0f35fa6a25"
+    row = bytes.fromhex("6e007d787fa580000004")
+    for contents, expected in ((baseline, baseline), (baseline + row, baseline + row[:-2] + bytes(2))):
+        restored = request(command, "inherited_video_cdf", contents)
+        assert restored["tag"] == "Some" and binary(restored["values"][0]) == expected
+    assert request(command, "inherited_video_cdf", baseline + row[:-1]) == "None"
+    assert request(command, "inherited_video_cdf", baseline + row + bytes(1)) == "None"
+
+
 def video_stream_tests(command):
+    video_delta_q_tests(command)
     # Both encodes enable CDF adaptation and use primary references after the key.
     video_stream_fixture(command, "av1-video-inherited-cdf", 128, 96, replay=2)
     # The initial CDF comes from tile 3 of the key. Subsequent selected tiles switch between 2 and 3.
@@ -4450,6 +4469,17 @@ fn video_begin(data: String) -> av1_video_pixels.State effects {} {
 
 fn video_next(data: String, position: Int, prior_state: av1_video_pixels.State, limit: Int) -> av1_video_pixels.Step effects {} {
   return av1_video_pixels.read(data, position, prior_state, limit);
+}
+
+fn default_video_cdf(data: String) -> String effects {} {
+  return av1_video_cdf.pack(av1_inter_tile.defaults(100));
+}
+
+fn inherited_video_cdf(data: String) -> Option<String> effects {} {
+  return match (av1_video_cdf.inherited(data, av1_inter_tile.defaults(100))) {
+    None => Option::<String>.None,
+    Some(models) => Option::<String>.Some(av1_video_cdf.pack(models)),
+  };
 }
 
 fn inter_tile(data: String, sequence: av1_sequence.Header, picture: av1_video_picture.Picture, ordinal: Int, hints: String,

@@ -55,7 +55,10 @@ private fn pack_restoration(models: av1_restoration_unit.Models) -> String effec
 private fn pack_intra(models: av1_inter_tile.IntraBanks) -> String effects {}
   decreases 0;
 {
-  return match (models) { Tables(mode, transform) => mode + transform };
+  return match (models) {
+    Tables(mode, transform) => mode + transform,
+    WithDeltaQ(mode, transform, delta) => mode + transform + delta,
+  };
 }
 
 fn pack(models: av1_inter_tile.Models) -> String effects {}
@@ -119,10 +122,14 @@ private fn read_restoration(data: String, offset: Int, defaults: av1_restoration
 private fn read_intra(data: String, offset: Int, defaults: av1_inter_tile.IntraBanks) -> av1_inter_tile.IntraBanks effects {}
   decreases 32771;
 {
-  return match (defaults) {
-    Tables(mode, transform) => av1_inter_tile.IntraBanks.Tables(read_bank(data, offset, mode),
-      read_bank(data, offset + text.length(mode), transform)),
-  };
+  let mode = av1_inter_tile.intra_modes(defaults);
+  let transform = av1_inter_tile.intra_transform(defaults);
+  let tx_offset = offset + text.length(mode);
+  let delta_offset = tx_offset + text.length(transform);
+  let modes = read_bank(data, offset, mode);
+  let tx = read_bank(data, tx_offset, transform);
+  return if (text.length(data) == delta_offset) { av1_inter_tile.IntraBanks.Tables(modes, tx) }
+  else { av1_inter_tile.IntraBanks.WithDeltaQ(modes, tx, read_bank(data, delta_offset, av1_block_delta.defaults())) };
 }
 
 private fn decode_banks(data: String, partition: String, header: String, motion: av1_inter_motion.Models, prediction: av1_inter_tail.Models,
@@ -142,14 +149,23 @@ private fn decode_banks(data: String, partition: String, header: String, motion:
 }
 
 // Each frame starts with the saved probabilities and zero observations.
+// The optional Delta-Q row follows the original bank layout.
 fn inherited(data: String, defaults: av1_inter_tile.Models) -> Option<av1_inter_tile.Models> effects {}
   decreases 32774;
 {
-  return if (text.length(data) != text.length(pack(defaults))) { Option::<av1_inter_tile.Models>.None }
-  else { match (defaults) {
-      Banks(partition, header, motion, prediction, tx, coeff, restoration, intra) =>
-      Option::<av1_inter_tile.Models>.Some(decode_banks(data, partition, header, motion, prediction, tx, coeff, restoration, intra)),
-  } };
+  return match (defaults) {
+    Banks(partition, header, motion, prediction, tx, coeff, restoration, intra) =>
+    if (!compatible(data, defaults, intra)) { Option::<av1_inter_tile.Models>.None }
+    else { Option::<av1_inter_tile.Models>.Some(decode_banks(data, partition, header, motion, prediction, tx, coeff, restoration, intra)) },
+  };
+}
+
+private fn compatible(data: String, defaults: av1_inter_tile.Models, intra: av1_inter_tile.IntraBanks) -> Bool effects {}
+  decreases 2;
+{
+  let suffix = match (intra) { Tables(mode, tx) => 0, WithDeltaQ(mode, tx, delta) => text.length(delta) };
+  let size = text.length(pack(defaults)) - suffix;
+  return text.length(data) == size || text.length(data) == size + text.length(av1_block_delta.defaults());
 }
 
 private fn with_coefficients(key: av1_coeff_stream.Models, defaults: av1_coeff_stream.Models) -> Option<av1_coeff_stream.Models> effects {}
@@ -164,22 +180,30 @@ private fn with_coefficients(key: av1_coeff_stream.Models, defaults: av1_coeff_s
   };
 }
 
+private fn key_intra(modes: String, transform: String, delta: String) -> av1_inter_tile.IntraBanks effects {}
+  decreases 0;
+{
+  return if (text.length(delta) == 0) { av1_inter_tile.IntraBanks.Tables(modes, transform) }
+  else { av1_inter_tile.IntraBanks.WithDeltaQ(modes, transform, delta) };
+}
+
 private fn key_banks(partition: String, modes: String, transform: String, coefficients: av1_coeff_stream.Models,
-  restoration: av1_restoration_unit.Models, defaults: av1_inter_tile.Models) -> Option<av1_inter_tile.Models> effects {}
+  restoration: av1_restoration_unit.Models, defaults: av1_inter_tile.Models, delta: String) -> Option<av1_inter_tile.Models> effects {}
   decreases 1;
 {
+  let video_modes = match (defaults) {
+    Banks(partition_table, flags, motion, tail, inter_tx, coeff, lr, intra) => av1_inter_tile.intra_modes(intra),
+  };
   return match (defaults) {
-    Banks(p, flags, motion, tail, inter_tx, coeff, lr, intra) => match (intra) {
-      Tables(video_modes, tx) => if (text.length(flags) < 36 || text.length(modes) < 18 || text.length(modes) > text.length(video_modes)) {
-        Option::<av1_inter_tile.Models>.None
-      } else { match (with_coefficients(coefficients, coeff)) {
-          None => Option::<av1_inter_tile.Models>.None,
-          Some(shared) => Option::<av1_inter_tile.Models>.Some(av1_inter_tile.Models.Banks(partition,
-              text.slice(flags, 0, 18) + text.slice(modes, 0, 18) + text.slice(flags, 36, text.length(flags)),
-              motion, tail, inter_tx, shared, restoration,
-              av1_inter_tile.IntraBanks.Tables(modes + text.slice(video_modes, text.length(modes), text.length(video_modes)), transform))),
-      } },
-    },
+    Banks(p, flags, motion, tail, inter_tx, coeff, lr, intra) => if (text.length(flags) < 36 || text.length(modes) < 18
+      || text.length(modes) > text.length(video_modes)) { Option::<av1_inter_tile.Models>.None }
+    else { match (with_coefficients(coefficients, coeff)) {
+        None => Option::<av1_inter_tile.Models>.None,
+        Some(shared) => Option::<av1_inter_tile.Models>.Some(av1_inter_tile.Models.Banks(partition,
+            text.slice(flags, 0, 18) + text.slice(modes, 0, 18) + text.slice(flags, 36, text.length(flags)),
+            motion, tail, inter_tx, shared, restoration,
+            key_intra(modes + text.slice(video_modes, text.length(modes), text.length(video_modes)), transform, delta))),
+    } },
   };
 }
 
@@ -190,6 +214,8 @@ fn from_key(active: av1_lossless.KeyModels, defaults: av1_inter_tile.Models) -> 
 {
   return match (active) {
     Defaults => Option::<av1_inter_tile.Models>.Some(defaults),
-    Saved(partition, modes, transform, coefficients, restoration) => key_banks(partition, modes, transform, coefficients, restoration, defaults),
+    Saved(partition, modes, transform, coefficients, restoration) => key_banks(partition, modes, transform, coefficients, restoration, defaults, ""),
+    SavedWithDelta(partition, modes, transform, coefficients, restoration, delta) =>
+    key_banks(partition, modes, transform, coefficients, restoration, defaults, delta),
   };
 }

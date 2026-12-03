@@ -449,6 +449,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_inter_frame_pixels");
     }
     if names.contains("av1_video_cdf") {
+        names.insert("av1_block_delta");
         names.insert("av1_lossless");
         names.insert("av1_inter_tile");
     }
@@ -462,6 +463,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_frame_restoration");
     }
     if names.contains("av1_inter_tile") {
+        names.insert("av1_block_delta");
         names.insert("av1_inter_block_header");
         names.insert("av1_inter_chroma_group");
         names.insert("av1_inter_frame");
