@@ -280,7 +280,14 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("vp8_video");
         names.insert("webm");
     }
-    if names.contains("vp9_header") {
+    if names.contains("vp9_frame") {
+        names.insert("vp9_header");
+        names.insert("byteorder");
+    }
+    if names.contains("vp9_entropy") {
+        names.insert("vp8_bool");
+    }
+    if names.contains("vp9_header") || names.contains("vp9_entropy") {
         names.insert("av1_bits");
     }
     if names.contains("avi_writer") {
@@ -1737,6 +1744,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "vp8_tree" => Ok(include_bytes!("../../stdlib/vp8_tree.amber").as_slice()),
             "vp8_containers" => Ok(include_bytes!("../../stdlib/vp8_containers.amber").as_slice()),
             "vp8_video" => Ok(include_bytes!("../../stdlib/vp8_video.amber").as_slice()),
+            "vp9_entropy" => Ok(include_bytes!("../../stdlib/vp9_entropy.amber").as_slice()),
+            "vp9_frame" => Ok(include_bytes!("../../stdlib/vp9_frame.amber").as_slice()),
             "vp9_header" => Ok(include_bytes!("../../stdlib/vp9_header.amber").as_slice()),
             "vp9_packet" => Ok(include_bytes!("../../stdlib/vp9_packet.amber").as_slice()),
             "ebml" => Ok(include_bytes!("../../stdlib/ebml.amber").as_slice()),

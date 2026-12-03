@@ -136,12 +136,69 @@ def vp9_exercise(host):
     assert binary(ok(call(host, "vp9_frame", unmatched, 0, len(unmatched)))["values"][2]) == unmatched
 
 
+def vp9_partitions(host):
+    # FFmpeg trace_headers on the libvpx keyframes. The second uses smptebars,
+    # --tile-columns=1 and variance-based adaptive quantization.
+    for name, width, height, level, base_q, partitions in [
+        ("vp9-small.ivf", 64, 48, 2, 33, [0, 0, 18, 67]),
+        ("vp9-segmented-tiles.ivf", 512, 128, 3, 29, [1, 0, 33, 85]),
+    ]:
+        ivf = (fixtures / name).read_bytes()
+        size, _ = struct.unpack_from("<IQ", ivf, 32)
+        payload = ivf[44:44 + size]
+        layout = ok(call(host, "vp9_layout", payload))
+        assert layout["tag"] == "Key"
+        picture, filter_settings, quantizer, segments, _, _, _, coded = layout["values"]
+        assert picture["values"][:4] == [width, height, width, height]
+        assert filter_settings["values"][:3] == [level, 0, True]
+        assert struct.unpack("<6H", binary(filter_settings["values"][3])) == (32769, 32768, 32767, 32767, 32768, 32768)
+        assert quantizer["values"][0] == base_q
+        assert coded == {"tag": "Coded", "values": partitions}
+        if width == 64:
+            assert segments == "Disabled"
+        else:
+            probabilities, prediction, absolute, features = segments["values"]
+            assert struct.unpack("<7H", binary(probabilities)) == tuple(32768 + p for p in (139, 214, 255, 208, 134, 255, 128))
+            assert binary(prediction) == b"\xff\x80" * 3
+            expected = [65535] * 32
+            for segment, value in [(0, -21), (1, -18), (2, -12), (4, 13)]:
+                expected[4 * segment] = 32768 + value
+            assert not absolute and struct.unpack("<32H", binary(features)) == tuple(expected)
+
+        cols, rows, compressed_start, tiles_start = partitions
+        assert call(host, "vp9_layout", payload[:tiles_start]) == error("Malformed")
+        mode = call(host, "vp9_mode", payload, compressed_start, tiles_start, quantizer["values"][-1])
+        assert mode["tag"] == "Value" and 0 <= mode["values"][0] <= 4
+        count = 1 << (cols + rows)
+        position = tiles_start
+        for ordinal in range(count):
+            if ordinal + 1 < count:
+                length = struct.unpack_from(">I", payload, position)[0]
+                position += 4
+            else:
+                length = len(payload) - position
+            tile = ok(call(host, "vp9_tile", payload, coded, ordinal, length))
+            assert tile["tag"] == "Bytes" and tile["values"][:2] == [position, position + length]
+            assert binary(tile["values"][2]) == payload[position:position + length]
+            assert call(host, "vp9_tile", payload, coded, ordinal, length - 1) == error("OutputLimit")
+            position += length
+        assert position == len(payload)
+        assert call(host, "vp9_tile", payload, coded, count, len(payload)) == error("OutOfRange")
+        if count > 1:
+            broken = payload[:tiles_start] + b"\xff" * 4 + payload[tiles_start + 4:]
+            assert call(host, "vp9_tile", broken, coded, 0, len(payload)) == error("Malformed")
+    assert call(host, "vp9_mode", b"\x80\0", 0, 2, False) == "Invalid"
+    assert call(host, "vp9_padding", b"\0\0", 2)
+    assert not call(host, "vp9_padding", b"\0\x01", 2)
+
+
 with tempfile.TemporaryDirectory(prefix="video-nal-", dir="build") as scratch:
     work = Path(scratch).resolve().relative_to(Path.cwd())
     project = work / "project"
     project.mkdir()
     (project / "policy.json").write_text(
-        '{"stdlib":["mp4","video_nal","vp9_packet","vp9_header"],"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}',
+        '{"stdlib":["mp4","video_nal","vp9_packet","vp9_frame","vp9_entropy"],'
+        '"layers":{"app":{"depends_on":["stdlib"],"effects":[]}}}',
         encoding="utf-8",
     )
     (project / "media.amber").write_text("""module media layer app;
@@ -184,6 +241,22 @@ fn vp9_frame(data: String, index: Int, limit: Int) -> Result<vp9_packet.Frame, v
     Err(error) => Result::<vp9_packet.Frame, vp9_packet.Error>.Err(error),
   };
 }
+
+fn vp9_layout(data: String) -> Result<vp9_frame.Layout, vp9_frame.Error> effects {} {
+  return vp9_frame.open_key(data);
+}
+
+fn vp9_tile(data: String, partitions: vp9_frame.Partitions, index: Int, limit: Int) -> Result<vp9_frame.Tile, vp9_frame.Error> effects {} {
+  return vp9_frame.tile(data, partitions, index, limit);
+}
+
+fn vp9_mode(data: String, start: Int, end: Int, lossless: Bool) -> vp8_bool.Read effects {} {
+  return vp9_entropy.transform_mode(data, end, vp9_entropy.begin(data, start, end), lossless);
+}
+
+fn vp9_padding(data: String, end: Int) -> Bool effects {} {
+  return vp9_entropy.finish(data, end, vp9_entropy.begin(data, 0, end));
+}
 """, encoding="utf-8")
     native = work / ("media.exe" if windows else "media")
     guest = work / "media.wasm"
@@ -194,5 +267,6 @@ fn vp9_frame(data: String, index: Int, limit: Int) -> Result<vp9_packet.Frame, v
     for host in ([str(native)], [wasmtime, "run", guest.as_posix()]):
         exercise(host)
         vp9_exercise(host)
+        vp9_partitions(host)
 
 print("AVC and HEVC Annex B output and VP9 packet parsing agree with external fixtures on native and WASI Preview 3")

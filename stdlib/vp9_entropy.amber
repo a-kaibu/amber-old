@@ -1,0 +1,63 @@
+module vp9_entropy layer stdlib;
+
+fn begin(data: String, first: Int, end: Int) -> vp8_bool.Reader effects {}
+  decreases 12;
+{
+  return match (vp8_bool.read(data, end, vp8_bool.begin(data, first, end), 128)) {
+    Value(marker, reader) => if (marker == 0) { reader } else { vp8_bool.Reader.Invalid },
+    Invalid => vp8_bool.Reader.Invalid,
+  };
+}
+
+private fn padding_bytes(data: String, start: Int, end: Int) -> Bool effects {}
+  decreases end - start + 1;
+  requires 0 <= start && start <= end && end <= text.length(data);
+{
+  let half = start + (end - start) / 2;
+  return if (start == end) { true }
+  else { if (start + 1 == end) { text.byte(data, start) == 0 }
+    else { padding_bytes(data, start, half) && padding_bytes(data, half, end) } };
+}
+
+private fn padding(data: String, end: Int, position: Int) -> Bool effects {}
+  decreases text.length(data) + 36;
+{
+  let aligned = av1_bits.aligned_byte(data, position);
+  return 0 <= position && position <= 8 * end && 0 <= aligned && aligned <= end
+  && end <= text.length(data) && padding_bytes(data, aligned, end);
+}
+
+fn finish(data: String, end: Int, reader: vp8_bool.Reader) -> Bool effects {}
+  decreases text.length(data) + 37;
+{
+  return match (reader) {
+    Cursor(position, width, value) => width >= 128 && width <= 255 && value >= 0
+    && value < width && padding(data, end, position),
+    Invalid => false,
+  };
+}
+
+private fn extended_mode(data: String, end: Int, base: vp8_bool.Read) -> vp8_bool.Read effects {}
+  decreases 12;
+{
+  return match (base) {
+    Value(mode, reader) => if (mode != 3) { base }
+    else { match (vp8_bool.read(data, end, reader, 128)) {
+        Value(extra, next) => vp8_bool.Read.Value(3 + extra, next),
+        Invalid => vp8_bool.Read.Invalid,
+    } },
+    Invalid => vp8_bool.Read.Invalid,
+  };
+}
+
+fn transform_mode(data: String, end: Int, reader: vp8_bool.Reader, lossless: Bool) -> vp8_bool.Read effects {}
+  decreases 31;
+{
+  return if (lossless) { match (reader) {
+      Cursor(position, width, value) => if (position >= 0 && position <= 8 * end && end <= text.length(data)
+        && width >= 128 && width <= 255 && value >= 0 && value < width) { vp8_bool.Read.Value(0, reader) }
+      else { vp8_bool.Read.Invalid },
+      Invalid => vp8_bool.Read.Invalid,
+  } }
+  else { extended_mode(data, end, vp8_bool.literal(data, end, reader, 2)) };
+}

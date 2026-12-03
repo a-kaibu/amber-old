@@ -1,0 +1,271 @@
+module vp9_frame layer stdlib;
+
+enum Error { Malformed, Unsupported, OutOfRange, OutputLimit }
+enum Layout { Key(vp9_header.Key, Filter, Quantizer, Segmentation, Bool, Bool, Int, Partitions) }
+enum Filter { Settings(Int, Int, Bool, String) }
+enum Quantizer { Indices(Int, Int, Int, Int, Bool) }
+enum Segmentation { Disabled, Settings(String, String, Bool, String) }
+enum Partitions { Coded(Int, Int, Int, Int) }
+enum Tile { Bytes(Int, Int, String) }
+enum Field { At(Int, Int), Invalid }
+enum Fields { At(String, Int), Invalid }
+
+private fn optional_field(data: String, position: Int, width: Int, signed: Bool, fallback: Int) -> Field effects {}
+  decreases 35;
+{
+  let flag = av1_bits.bit(data, position);
+  let magnitude = if (flag == 1) { av1_bits.value(data, position + 1, width) } else { 0 };
+  let sign = if (flag == 1 && signed) { av1_bits.bit(data, position + 1 + width) } else { 0 };
+  return if (flag < 0 || magnitude < 0 || sign < 0) { Field.Invalid }
+  else { if (flag == 0) { Field.At(fallback, position + 1) }
+    else { Field.At(if (sign == 1) { -magnitude } else { magnitude }, position + 1 + width + if (signed) { 1 } else { 0 }) } };
+}
+
+// Each returned LE16 value stores the signed value plus 32768.
+private fn fields(data: String, position: Int, schema: String, defaults: String, index: Int, output: String) -> Fields effects {}
+  decreases text.length(schema) - index + 37;
+  requires 0 <= index && index <= text.length(schema) && text.length(defaults) == 2 * text.length(schema);
+{
+  return if (index == text.length(schema)) { Fields.At(output, position) }
+  else { match (optional_field(data, position, text.byte(schema, index) % 16, text.byte(schema, index) >= 16,
+        byteorder.decode_u16_le_at(defaults, 2 * index) - 32768)) {
+      Invalid => Fields.Invalid,
+      At(value, next) => if (value < -32768 || value > 32767) { Fields.Invalid }
+      else { fields(data, next, schema, defaults, index + 1, output + byteorder.encode_u16_le(value + 32768)) },
+  } };
+}
+
+private fn filter_update(data: String, position: Int, enabled: Int) -> Fields effects {}
+  decreases 44;
+{
+  let defaults = "\x01\x80\x00\x80\xff\x7f\xff\x7f\x00\x80\x00\x80";
+  let update = if (enabled == 1) { av1_bits.bit(data, position) } else { 0 };
+  return if (enabled < 0 || update < 0) { Fields.Invalid }
+  else { if (update == 0) { Fields.At(defaults, position + if (enabled == 1) { 1 } else { 0 }) }
+    else { fields(data, position + 1, "\x16\x16\x16\x16\x16\x16", defaults, 0, "") } };
+}
+
+private fn segment_features(data: String, position: Int, remaining: Int, defaults: String, output: String) -> Fields effects {}
+  decreases 44 * remaining + 4;
+  requires 0 <= remaining && text.length(defaults) == 8;
+{
+  return if (remaining == 0) { Fields.At(output, position) }
+  else { match (fields(data, position, "\x18\x16\x02\x00", defaults, 0, "")) {
+      Invalid => Fields.Invalid,
+      At(features, next) => segment_features(data, next, remaining - 1, defaults, output + features),
+  } };
+}
+
+enum SegmentationRead { At(Segmentation, Int), Invalid }
+
+private fn segment_values(data: String, position: Int, probabilities: String, prediction: String) -> SegmentationRead effects {}
+  decreases 360;
+{
+  let update = av1_bits.bit(data, position);
+  let absolute = if (update == 1) { av1_bits.bit(data, position + 1) } else { 0 };
+  let defaults = "\xff\xff\xff\xff\xff\xff\xff\xff";
+  let empty = defaults + defaults + defaults + defaults;
+  return if (update < 0 || absolute < 0) { SegmentationRead.Invalid }
+  else { if (update == 0) { SegmentationRead.At(Segmentation.Settings(probabilities, prediction, false, empty + empty), position + 1) }
+    else { match (segment_features(data, position + 2, 8, defaults, "")) {
+        Invalid => SegmentationRead.Invalid,
+        At(features, next) => SegmentationRead.At(Segmentation.Settings(probabilities, prediction, absolute == 1, features), next),
+  } } };
+}
+
+private fn segment_prediction(data: String, probabilities: String, position: Int) -> SegmentationRead effects {}
+  decreases 361;
+{
+  let temporal = av1_bits.bit(data, position);
+  let defaults = "\xff\x80\xff\x80\xff\x80";
+  return if (temporal < 0) { SegmentationRead.Invalid }
+  else { if (temporal == 0) { segment_values(data, position + 1, probabilities, defaults) }
+    else { match (fields(data, position + 1, "\x08\x08\x08", defaults, 0, "")) {
+        Invalid => SegmentationRead.Invalid,
+        At(prediction, next) => segment_values(data, next, probabilities, prediction),
+  } } };
+}
+
+private fn segmentation(data: String, position: Int) -> SegmentationRead effects {}
+  decreases 362;
+{
+  let enabled = av1_bits.bit(data, position);
+  let map = if (enabled == 1) { av1_bits.bit(data, position + 1) } else { 0 };
+  let defaults = "\xff\x80\xff\x80\xff\x80\xff\x80\xff\x80\xff\x80\xff\x80";
+  return if (enabled < 0 || map < 0) { SegmentationRead.Invalid }
+  else { if (enabled == 0) { SegmentationRead.At(Segmentation.Disabled, position + 1) }
+    else { if (map == 0) { segment_values(data, position + 2, defaults, "\xff\x80\xff\x80\xff\x80") }
+      else { match (fields(data, position + 2, "\x08\x08\x08\x08\x08\x08\x08", defaults, 0, "")) {
+          Invalid => SegmentationRead.Invalid,
+          At(probabilities, next) => segment_prediction(data, probabilities, next),
+  } } } };
+}
+
+private fn min_cols(blocks: Int) -> Int effects {}
+  decreases blocks + 1;
+  requires blocks >= 0;
+  ensures 0 <= result && result <= blocks;
+{
+  return if (blocks <= 64) { 0 } else { 1 + min_cols((blocks + 1) / 2) };
+}
+
+private fn max_cols(blocks: Int) -> Int effects {}
+  decreases blocks + 1;
+  requires blocks >= 0;
+  ensures 0 <= result && result <= blocks;
+{
+  return if (blocks < 8) { 0 } else { 1 + max_cols(blocks / 2) };
+}
+
+private fn columns(data: String, position: Int, count: Int, maximum: Int) -> Field effects {}
+  decreases if (maximum >= count) { maximum - count + 1 } else { 0 };
+{
+  let step = if (count < maximum) { av1_bits.bit(data, position) } else { 0 };
+  return if (count >= maximum) { Field.At(count, position) }
+  else { if (step < 0) { Field.Invalid }
+    else { if (step == 0) { Field.At(count, position + 1) }
+      else { columns(data, position + 1, count + 1, maximum) } } };
+}
+
+private fn partitions(data: String, cols: Int, position: Int) -> Result<Partitions, Error> effects {}
+  decreases 36;
+{
+  let row_flag = av1_bits.bit(data, position);
+  let row_extra = if (row_flag == 1) { av1_bits.bit(data, position + 1) } else { 0 };
+  let size_position = position + 1 + if (row_flag == 1) { 1 } else { 0 };
+  let size = av1_bits.value(data, size_position, 16);
+  let first = av1_bits.aligned_byte(data, size_position + 16);
+  return if (row_flag < 0 || row_extra < 0 || size <= 0 || first < 0 || first + size >= text.length(data)) {
+    Result::<Partitions, Error>.Err(Error.Malformed)
+  } else { Result::<Partitions, Error>.Ok(Partitions.Coded(cols, row_flag + row_extra, first, first + size)) };
+}
+
+private fn rows(data: String, width: Int, position: Int) -> Result<Partitions, Error> effects {}
+  decreases 1058;
+  requires 1 <= width && width <= 65536;
+{
+  let blocks = (width + 63) / 64;
+  return match (columns(data, position, min_cols(blocks), max_cols(blocks))) {
+    Invalid => Result::<Partitions, Error>.Err(Error.Malformed),
+    At(log2_cols, next) => partitions(data, log2_cols, next),
+  };
+}
+
+private fn quantizer(values: String, base: Int) -> Quantizer effects {}
+  decreases 1;
+  requires text.length(values) == 6;
+{
+  let y = byteorder.decode_u16_le_at(values, 0) - 32768;
+  let uv_dc = byteorder.decode_u16_le_at(values, 2) - 32768;
+  let uv_ac = byteorder.decode_u16_le_at(values, 4) - 32768;
+  return Quantizer.Indices(base, y, uv_dc, uv_ac, base == 0 && y == 0 && uv_dc == 0 && uv_ac == 0);
+}
+
+private fn layout(data: String, picture: vp9_header.Key, filter: Filter, quant: Quantizer, refresh: Bool,
+  frame_parallel: Bool, context: Int, width: Int, sections: SegmentationRead) -> Result<Layout, Error> effects {}
+  decreases 1059;
+  requires 1 <= width && width <= 65536;
+{
+  return match (sections) {
+    Invalid => Result::<Layout, Error>.Err(Error.Malformed),
+    At(segments, next) => match (rows(data, width, next)) {
+      Err(error) => Result::<Layout, Error>.Err(error),
+      Ok(coded) => Result::<Layout, Error>.Ok(Layout.Key(picture, filter, quant, segments, refresh, frame_parallel, context, coded)),
+    },
+  };
+}
+
+private fn quantized(data: String, picture: vp9_header.Key, filter: Filter, refresh: Bool, frame_parallel: Bool,
+  context: Int, width: Int, position: Int) -> Result<Layout, Error> effects {}
+  decreases 1060;
+  requires 1 <= width && width <= 65536;
+{
+  let base = av1_bits.value(data, position, 8);
+  return if (base < 0) { Result::<Layout, Error>.Err(Error.Malformed) }
+  else { match (fields(data, position + 8, "\x14\x14\x14", "\x00\x80\x00\x80\x00\x80", 0, "")) {
+      Invalid => Result::<Layout, Error>.Err(Error.Malformed),
+      At(values, next) => if (text.length(values) != 6) { Result::<Layout, Error>.Err(Error.Malformed) }
+      else { layout(data, picture, filter, quantizer(values, base), refresh, frame_parallel, context, width, segmentation(data, next)) },
+  } };
+}
+
+private fn controls(data: String, picture: vp9_header.Key, width: Int, position: Int, resilient: Bool) -> Result<Layout, Error> effects {}
+  decreases 1061;
+  requires 1 <= width && width <= 65536;
+{
+  let refresh = if (resilient) { 0 } else { av1_bits.bit(data, position) };
+  let frame_parallel = if (resilient) { 1 } else { av1_bits.bit(data, position + 1) };
+  let filter_start = position + if (resilient) { 2 } else { 4 };
+  let context = av1_bits.value(data, filter_start - 2, 2);
+  let level = av1_bits.value(data, filter_start, 6);
+  let sharpness = av1_bits.value(data, filter_start + 6, 3);
+  let enabled = av1_bits.bit(data, filter_start + 9);
+  return if (refresh < 0 || frame_parallel < 0 || context < 0 || level < 0 || sharpness < 0) { Result::<Layout, Error>.Err(Error.Malformed) }
+  else { match (filter_update(data, filter_start + 10, enabled)) {
+      Invalid => Result::<Layout, Error>.Err(Error.Malformed),
+      At(deltas, next) => quantized(data, picture, Filter.Settings(level, sharpness, enabled == 1, deltas),
+        refresh == 1, frame_parallel == 1, context, width, next),
+  } };
+}
+
+fn open_key(data: String) -> Result<Layout, Error> effects {}
+  decreases 1062;
+{
+  return match (vp9_header.prefix(data)) {
+    Err(error) => Result::<Layout, Error>.Err(if (error == vp9_header.Error.Malformed) { Error.Malformed } else { Error.Unsupported }),
+    Ok(header) => match (header) {
+      Existing(profile, slot) => Result::<Layout, Error>.Err(Error.Unsupported),
+      Coded(profile, key, show, resilient, intra, position) => if (!key) { Result::<Layout, Error>.Err(Error.Unsupported) }
+      else { match (vp9_header.key(data)) {
+          Err(error) => Result::<Layout, Error>.Err(Error.Malformed),
+          Ok(picture) => match (picture) {
+            Picture(width, height, display_width, display_height, color, next) => if (width < 1 || width > 65536) {
+              Result::<Layout, Error>.Err(Error.Malformed)
+            } else { controls(data, picture, width, next, resilient) },
+          },
+      } },
+    },
+  };
+}
+
+private fn power2(exponent: Int) -> Int effects {}
+  decreases exponent + 1;
+  requires 0 <= exponent;
+{
+  return if (exponent == 0) { 1 } else { 2 * power2(exponent - 1) };
+}
+
+private fn tile_at(data: String, position: Int, remaining: Int, index: Int, limit: Int) -> Result<Tile, Error> effects {}
+  decreases index + 2;
+  requires 0 <= position && position <= text.length(data) && 0 <= index && index < remaining;
+{
+  let sized = remaining > 1;
+  let first = position + if (sized) { 4 } else { 0 };
+  let size = if (!sized) { text.length(data) - first }
+  else { if (first <= text.length(data)) { byteorder.decode_u32_be_at(data, position) } else { 0 } };
+  let end = first + size;
+  return if (size <= 0 || end > text.length(data) || (sized && end >= text.length(data))) {
+    Result::<Tile, Error>.Err(Error.Malformed)
+  } else { if (index > 0) { tile_at(data, end, remaining - 1, index - 1, limit) }
+    else { if (size > limit) { Result::<Tile, Error>.Err(Error.OutputLimit) }
+      else { Result::<Tile, Error>.Ok(Tile.Bytes(first, end, text.slice(data, first, end))) } } };
+}
+
+private fn tile_index(data: String, first: Int, count: Int, ordinal: Int, limit: Int) -> Result<Tile, Error> effects {}
+  decreases if (ordinal >= 0) { ordinal + 3 } else { 3 };
+  requires 0 <= first && first < text.length(data);
+{
+  return if (ordinal < 0 || ordinal >= count) { Result::<Tile, Error>.Err(Error.OutOfRange) }
+  else { tile_at(data, first, count, ordinal, limit) };
+}
+
+fn tile(data: String, coded: Partitions, ordinal: Int, byte_limit: Int) -> Result<Tile, Error> effects {}
+  decreases if (ordinal >= 0) { ordinal + 13 } else { 13 };
+{
+  return match (coded) {
+    Coded(log2_cols, log2_rows, compressed, first_tile) => if (log2_cols < 0 || log2_cols > 8 || log2_rows < 0 || log2_rows > 2
+      || compressed < 0 || first_tile <= compressed || first_tile >= text.length(data) || byte_limit < 0) {
+      Result::<Tile, Error>.Err(Error.Malformed)
+    } else { tile_index(data, first_tile, power2(log2_cols + log2_rows), ordinal, byte_limit) },
+  };
+}

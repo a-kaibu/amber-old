@@ -610,6 +610,10 @@ VarDCT は既定の XYB 変換を使う 1〜16 ビットの整数画像を、D65
 
 `vp9_header.prefix(payload)` はプロファイル、キーフレーム・表示・誤り耐性・イントラ専用のフラグと次のビット位置を返します。参照済みフレームを再表示する場合は `Existing(profile, slot)` を返します。`key(payload)` は4つのプロファイルのキーフレームについて、符号化サイズ・表示サイズ・色空間・サブサンプリング・8／10／12ビットの画素深度を読みます。 [VP9 ビットストリーム仕様 §6.2・附属書 B](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf)
 
+`vp9_frame.open_key(payload)` はキーフレームのループフィルター、量子化、セグメンテーション、フレームコンテキストのフラグとパーティションを返します。`Partitions.Coded(log2_cols, log2_rows, compressed_start, tiles_start)` の各位置は元のペイロードに対するバイトオフセットです。`vp9_frame.tile(payload, partitions, ordinal, byte_limit)` で行順に並んだタイルを取得できます。フィルター差分、セグメント確率、機能値の表は 1 要素ごとに値へ 32768 を加えた LE16 で、無効なセグメント機能は 65535 です。
+
+`vp9_entropy.begin(payload, first, end)` は圧縮ヘッダーまたはタイルを開き、先頭のマーカービットを検査します。圧縮ヘッダーでは `transform_mode(payload, end, reader, lossless)` が変換サイズモードと次の復号器を返します。`finish(payload, end, reader)` は構文を読み終えた位置からパーティション末尾までのゼロパディングを確認します。 [VP9 ビットストリーム仕様 §6.2–6.4・§9.2](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf)
+
 `stdlib` に `vp8_containers` を指定すると、`open_ivf(data)`、`open_webm(data, ordinal)`、`open_mp4(data, ordinal)` で VP8 の映像を開けます。`Open.Ready(track, cursor)` が返すカーソルを `read(data, cursor, byte_limit, pixel_limit)` に渡すと、復号済みの Y・U・V、表示フラグ、時刻と次のカーソルが `Step.Frame(show, image, timing, next_cursor)` に入ります。IVF の `Ticks(timestamp)` はヘッダーの時刻単位を使用し、WebM の `Nanoseconds(timestamp, duration)` はナノ秒です。表示フラグが無効なフレームも参照状態を更新します。IVF と MP4 は毎回元データを渡し、WebM はカーソルがデータを保持するため空文字列を渡せます。
 
 MP4 は通常のサンプル表とフラグメントから `vp08` トラックを読み取ります。`MediaTicks(dts, pts, duration, timescale, sync)` の時刻と期間は、1 秒を `timescale` 単位とするメディア時刻です。`sync` はコンテナの同期サンプルフラグです。 [VP Codec ISO Media File Format Binding](https://www.webmproject.org/vp9/mp4/)
