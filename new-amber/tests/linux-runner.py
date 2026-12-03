@@ -83,11 +83,85 @@ def run_buffer(case):
             assert libc.munmap(mapping, 3 * page) == 0
 
 
-outputs = []
-for case in json.loads(input_file.read_bytes())["cases"]:
-    if case["input"] == "add":
-        outputs.append({"value": str(add(int(case["a"]), int(case["b"])))})
-    else:
-        outputs.append(run_buffer(case))
+
+
+def run_stream(operations):
+    functions = {
+        "requirements": C.CFUNCTYPE(C.c_uint32),
+        "init": C.CFUNCTYPE(C.c_uint32, C.c_void_p, C.c_uint32, C.c_uint64),
+        "reset": C.CFUNCTYPE(C.c_uint32, C.c_void_p),
+        "step": C.CFUNCTYPE(C.c_uint32, C.c_void_p, C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32, C.c_uint32),
+    }
+    up = {name: prototype(address + layout[f"up_{name}"][0]) for name, prototype in functions.items()}
+    packed = up["requirements"]()
+    size, alignment = packed & 65535, packed >> 16
+    assert (size, alignment) == (88, 8)
+    wm, workspace, _ = guarded(size, [0xa5] * size, True)
+    assert workspace % alignment == 0
+    border = bytes([0x53]) * 16
+    C.memmove(workspace - len(border), border, len(border))
+    observations = []
+    try:
+        for op in operations:
+            output = None
+            if op["op"] == "init":
+                bits = up["init"](workspace, op["width"], int(op["max_rows"]))
+            elif op["op"] == "reset":
+                bits = up["reset"](workspace)
+            else:
+                bits, output = stream_step(up["step"], workspace, op, border)
+            assert C.string_at(workspace - len(border), len(border)) == border
+            status = ["ok", "need_input", "need_output", "done", "error"][bits & 15]
+            error = [None, "invalid_state", "invalid_argument", "truncated_row", "limit_reached"][(bits >> 4) & 15]
+            consumed, written = (bits >> 8) & 255, (bits >> 16) & 255
+            assert bits >> 24 == 0 and consumed == written <= len(output or [])
+            row = {"status": status, "error": error, "consumed": consumed,
+                   "written": written, "workspace": list(C.string_at(workspace, size))}
+            if output is not None:
+                row["output"] = output
+            observations.append(row)
+    finally:
+        assert libc.munmap(wm, 3 * page) == 0
+    return {"workspace_size": size, "workspace_alignment": alignment, "observations": observations}
+
+
+def stream_step(step, workspace, op, border):
+    source, output = op["input"], op["output"]
+    regions = []
+
+    def mapped(content):
+        if not content:
+            return None, None
+        mapping, base, _ = guarded(len(content), content, True)
+        regions.append(mapping)
+        return mapping, base
+
+    try:
+        source_map, src = mapped(source)
+        _, dst = mapped(output)
+        if src is not None:
+            assert libc.mprotect(source_map + page, page, mmap.PROT_READ) == 0
+        if dst is not None:
+            C.memmove(dst - len(border), border, len(border))
+        bits = step(workspace, src, len(source), dst, len(output), op["final_input"])
+        if dst is None:
+            return bits, []
+        assert C.string_at(dst - len(border), len(border)) == border
+        return bits, list(C.string_at(dst, len(output)))
+    finally:
+        for mapping in regions:
+            assert libc.munmap(mapping, 3 * page) == 0
+
+
+inputs = json.loads(input_file.read_bytes())
+if "operations" in inputs:
+    outputs = run_stream(inputs["operations"])
+else:
+    outputs = []
+    for case in inputs["cases"]:
+        if case["input"] == "add":
+            outputs.append({"value": str(add(int(case["a"]), int(case["b"])))})
+        else:
+            outputs.append(run_buffer(case))
 assert libc.munmap(address, size) == 0
 print(json.dumps(outputs))

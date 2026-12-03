@@ -7,6 +7,7 @@ contract up.requirements.v1 = up-workspace-requirements
 contract up.init.v1 = up-initialize
 contract up.step.v1 = up-step
 contract up.reset.v1 = up-reset
+require_target x86-64-linux
 require_target wasm32-core
 
 implementation wasm32-core add implements add.u64.v1 {
@@ -342,4 +343,198 @@ implementation wasm32-core up_step implements up.step.v1 {
   end
   i32.const 4
   end
+}
+
+implementation x86-64-linux start {
+  mov edi, 255
+  mov esi, 2
+  call add
+  mov rdi, rax
+  mov eax, 60
+  syscall
+}
+
+implementation x86-64-linux add implements add.u64.v1 {
+  mov rax, rdi @ 4889f8
+  add rax, rsi @ 4801f0
+  ret @ c3
+}
+
+implementation x86-64-linux copy implements copy.bytes64.v1 {
+  test rdx, rdx
+  jz done
+again:
+  movzx eax, byte [rsi]
+  mov byte [rdi], al
+  inc rsi
+  inc rdi
+  dec rdx
+  jnz again
+done:
+  ret
+}
+
+implementation x86-64-linux up_span implements up.span.v1 {
+  test rcx, rcx
+  jz done
+again:
+  movzx eax, byte [rsi]
+  add al, byte [rdx]
+  mov byte [rdi], al
+  inc rsi
+  inc rdx
+  inc rdi
+  dec rcx
+  jnz again
+done:
+  ret
+}
+
+implementation x86-64-linux up_commit implements up.commit.v1 {
+  push rdi
+  push rdx
+  push rcx
+  call up_span
+  pop rdx
+  pop rdi
+  pop rsi
+  push rsi
+  call copy
+  pop rsi
+  ret
+}
+
+implementation x86-64-linux up_requirements implements up.requirements.v1 {
+  mov eax, 524376
+  ret
+}
+
+implementation x86-64-linux up_init implements up.init.v1 {
+  # Workspace in rdi, u32 width in esi, u64 max_rows in rdx.
+  mov eax, esi
+  dec eax
+  cmp eax, 63
+  ja near invalid
+  mov esi, esi
+  mov rax, rdx
+  mul rsi
+  test rdx, rdx
+  jnz near invalid
+  mov qword [rdi], rax
+  mov qword [rdi + 16], rsi
+  xor eax, eax
+  mov qword [rdi + 8], rax
+  mov qword [rdi + 24], rax
+  mov qword [rdi + 32], rax
+  mov qword [rdi + 40], rax
+  mov qword [rdi + 48], rax
+  mov qword [rdi + 56], rax
+  mov qword [rdi + 64], rax
+  mov qword [rdi + 72], rax
+  mov qword [rdi + 80], rax
+  ret
+invalid:
+  mov eax, 36
+  ret
+}
+
+implementation x86-64-linux up_reset implements up.reset.v1 {
+  movzx eax, byte [rdi + 16]
+  mov qword [rdi + 16], rax
+  xor eax, eax
+  mov qword [rdi + 8], rax
+  mov qword [rdi + 24], rax
+  mov qword [rdi + 32], rax
+  mov qword [rdi + 40], rax
+  mov qword [rdi + 48], rax
+  mov qword [rdi + 56], rax
+  mov qword [rdi + 64], rax
+  mov qword [rdi + 72], rax
+  mov qword [rdi + 80], rax
+  ret
+}
+
+implementation x86-64-linux up_step implements up.step.v1 {
+  # workspace, input, input.len, output, output.len, final
+  cmp byte [rdi + 18], 0
+  jnz near invalid_state
+  cmp edx, 64
+  ja near invalid_argument
+  cmp r8d, 64
+  ja near invalid_argument
+  push rbx
+  push r12
+  push r13
+  push r14
+  push r15
+  sub rsp, 16
+  mov r12, rdi
+  mov r13, rsi
+  mov r14, rcx
+  mov r15d, edx
+  mov dword [rsp], r8d
+  mov dword [rsp + 4], r9d
+  xor ebx, ebx
+again:
+  cmp ebx, r15d
+  jz near exhausted
+  mov rax, qword [r12 + 8]
+  cmp rax, qword [r12]
+  jz near limit
+  cmp ebx, dword [rsp]
+  jz near need_output
+  lea rdi, [r14 + rbx]
+  lea rsi, [r13 + rbx]
+  movzx edx, byte [r12 + 17]
+  lea rdx, [r12 + rdx + 24]
+  mov ecx, 1
+  call up_commit
+  inc qword [r12 + 8]
+  movzx eax, byte [r12 + 17]
+  inc eax
+  cmp al, byte [r12 + 16]
+  jnz near keep_column
+  xor eax, eax
+keep_column:
+  mov byte [r12 + 17], al
+  inc ebx
+  jmp near again
+exhausted:
+  cmp dword [rsp + 4], 0
+  jz near need_input
+  cmp byte [r12 + 17], 0
+  jnz near truncated
+  mov byte [r12 + 18], 1
+  mov eax, 3
+  jmp near finish
+truncated:
+  mov byte [r12 + 18], 2
+  mov eax, 52
+  jmp near finish
+limit:
+  mov byte [r12 + 18], 2
+  mov eax, 68
+  jmp near finish
+need_input:
+  mov eax, 1
+  jmp near finish
+need_output:
+  mov eax, 2
+finish:
+  imul ebx, ebx, 65792
+  add eax, ebx
+  add rsp, 16
+  pop r15
+  pop r14
+  pop r13
+  pop r12
+  pop rbx
+  ret
+invalid_argument:
+  mov byte [rdi + 18], 2
+  mov eax, 36
+  ret
+invalid_state:
+  mov eax, 20
+  ret
 }

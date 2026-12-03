@@ -1,6 +1,7 @@
 import argparse
 import json
 from pathlib import Path
+import platform
 import random
 import sys
 
@@ -81,8 +82,9 @@ def main():
     cli(tool, "check", source)
     result = cli(tool, "build", source, "wasm32-core", work / "up-stream.wasm")
     assert result["proof"] == "unknown" and result["test"] == "not_run"
-    unsupported = cli(tool, "build", source, "x86-64-linux", work / "up-stream.elf", code=1)
-    assert "profile" in unsupported["diagnostic"]["message"]
+    native = work / "up-stream.elf"
+    result = cli(tool, "build", source, "x86-64-linux", native)
+    assert result["proof"] == "unknown" and result["test"] == "not_run"
 
     rows = list(operations())
     model_input = work / "oracle-operations.json"
@@ -97,18 +99,35 @@ def main():
     ])
     artifact = work / "up-stream.wasm"
     engine = json.loads(execute([node, ROOT / "tests/up-stream-wasm.mjs", artifact, runtime_input]))
+    compare(reference, engine, rows)
+    write(work / "observations-wasm.json", engine)
+    print(f"core Wasm Up stream: {len(rows)} operations matched the reference contract and physical state")
+    if sys.platform.startswith("linux") and platform.machine() in ("x86_64", "AMD64"):
+        native_input = work / "native-operations.json"
+        write(native_input, {"operations": rows})
+        engine = json.loads(execute([sys.executable, ROOT / "tests/linux-runner.py", native,
+                                     sidecar(native, ".layout.json"), native_input]))
+        compare(reference, engine, rows)
+        write(work / "observations-linux.json", engine)
+        execute([native], expected=1)
+        print(f"x86-64 Linux Up stream: {len(rows)} operations matched the reference contract and physical state")
+    else:
+        print("x86-64 Linux Up stream execution not_run")
+
+    # A component-only lock cannot approve an artifact with extra stream functions.
+    for candidate in (artifact, native):
+        failure = cli(tool, "audit", candidate, sidecar(candidate, ".layout.json"), LOCK,
+                      work / "unavailable-proof", code=1)
+        assert "stage" in failure["diagnostic"]["message"]
+
+
+def compare(reference, engine, rows):
     assert engine["workspace_size"] == reference["workspace_size"]
     assert engine["workspace_alignment"] == reference["workspace_alignment"]
     for index, (expected, actual) in enumerate(zip(reference["observations"], engine["observations"], strict=True)):
+        expected = expected.copy()
         expected["workspace"] = workspace_bytes(expected.pop("state"), engine["workspace_size"])
         assert actual == expected, (index, rows[index], expected, actual)
-
-    # A component-only lock cannot approve an artifact with extra stream functions.
-    failure = cli(tool, "audit", artifact, sidecar(artifact, ".layout.json"), LOCK,
-                  work / "unavailable-proof", code=1)
-    assert "stage" in failure["diagnostic"]["message"]
-    write(work / "observations.json", engine)
-    print(f"core Wasm Up stream: {len(rows)} operations matched the reference contract and physical state")
 
 
 if __name__ == "__main__":

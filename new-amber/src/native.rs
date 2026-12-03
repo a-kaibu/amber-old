@@ -1,5 +1,6 @@
 use crate::{
     common::*,
+    native_stream::INSTRUCTIONS as STREAM_INSTRUCTIONS,
     source::{self, Line, Package},
 };
 use std::collections::BTreeMap;
@@ -16,6 +17,32 @@ pub enum Reg {
     C,
 }
 
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Branch {
+    Zero,
+    Nonzero,
+    Above,
+    Always,
+}
+
+impl Branch {
+    fn encoding(self) -> &'static [u8] {
+        match self {
+            Self::Zero => &[0x0f, 0x84],
+            Self::Nonzero => &[0x0f, 0x85],
+            Self::Above => &[0x0f, 0x87],
+            Self::Always => &[0xe9],
+        }
+    }
+}
+
+const STREAM_BRANCHES: &[(&str, Branch)] = &[
+    ("jz near ", Branch::Zero),
+    ("jnz near ", Branch::Nonzero),
+    ("ja near ", Branch::Above),
+    ("jmp near ", Branch::Always),
+];
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Op {
     Mov(Reg, Reg),
@@ -31,6 +58,8 @@ pub enum Op {
     Push(Reg),
     Pop(Reg),
     Jump(bool, usize),
+    NearJump(Branch, usize),
+    Stream(&'static str),
     Call(usize),
     Ret,
     Syscall,
@@ -43,7 +72,7 @@ fn target(next: usize, displacement: i64) -> Answer<usize> {
     usize::try_from(next as i64 + displacement).map_err(|_| "negative branch target".into())
 }
 
-pub fn decode(bytes: &[u8], start: usize, end: usize) -> Answer<Code> {
+fn decode(bytes: &[u8], start: usize, end: usize, role: Role) -> Answer<Code> {
     let mut code = Code::new();
     let mut at = start;
     while at < end {
@@ -98,6 +127,7 @@ pub fn decode(bytes: &[u8], start: usize, end: usize) -> Answer<Code> {
             [0xc3, ..] => (Op::Ret, 1),
             [0x0f, 0x05, ..] => (Op::Syscall, 2),
             [0x90, ..] => (Op::Nop, 1),
+            _ if role.is_stream() => decode_stream(b, at)?,
             _ => {
                 return Err(format!(
                     "unsupported x86-64 encoding at file byte {at}: {}",
@@ -109,7 +139,7 @@ pub fn decode(bytes: &[u8], start: usize, end: usize) -> Answer<Code> {
         at += size;
     }
     for (at, (op, _)) in &code {
-        if let Op::Jump(_, to) = op {
+        if let Op::Jump(_, to) | Op::NearJump(_, to) = op {
             require(
                 code.contains_key(to),
                 format!("branch at file byte {at} leaves the entry or targets an operand"),
@@ -119,9 +149,33 @@ pub fn decode(bytes: &[u8], start: usize, end: usize) -> Answer<Code> {
     Ok(code)
 }
 
+fn decode_stream(bytes: &[u8], at: usize) -> Answer<(Op, usize)> {
+    for &(_, branch) in STREAM_BRANCHES {
+        let prefix = branch.encoding();
+        if let Some(operand) = bytes.strip_prefix(prefix) {
+            let data = operand.get(..4).ok_or("truncated x86-64 branch")?;
+            let size = prefix.len() + 4;
+            let displacement = i32::from_le_bytes(data.try_into().unwrap());
+            return Ok((
+                Op::NearJump(branch, target(at + size, i64::from(displacement))?),
+                size,
+            ));
+        }
+    }
+    STREAM_INSTRUCTIONS
+        .iter()
+        .find_map(|&(name, encoding)| {
+            bytes
+                .starts_with(encoding)
+                .then_some((Op::Stream(name), encoding.len()))
+        })
+        .ok_or_else(|| format!("unsupported stream instruction at file byte {at}"))
+}
+
 enum Encoded<'a> {
     Bytes(Vec<u8>),
     Jump(u8, &'a str),
+    NearJump(Branch, &'a str),
     Call(Role),
 }
 
@@ -130,12 +184,23 @@ impl Encoded<'_> {
         match self {
             Self::Bytes(b) => b.len(),
             Self::Jump(..) => 2,
+            Self::NearJump(branch, _) => branch.encoding().len() + 4,
             Self::Call(_) => 5,
         }
     }
 }
 
-fn instruction(text: &str) -> Answer<Encoded<'_>> {
+fn instruction(text: &str, role: Role) -> Answer<Encoded<'_>> {
+    if role.is_stream() {
+        for &(mnemonic, branch) in STREAM_BRANCHES {
+            if let Some(label) = text.strip_prefix(mnemonic) {
+                return Ok(Encoded::NearJump(branch, label));
+            }
+        }
+        if let Some(&(_, bytes)) = STREAM_INSTRUCTIONS.iter().find(|&&(name, _)| name == text) {
+            return Ok(Encoded::Bytes(bytes.to_vec()));
+        }
+    }
     let bytes: &[u8] = match text {
         "mov rax, rdi" => &[0x48, 0x89, 0xf8],
         "mov rdi, rax" => &[0x48, 0x89, 0xc7],
@@ -195,7 +260,7 @@ struct Body<'a> {
 }
 
 impl<'a> Body<'a> {
-    fn parse(lines: &'a [Line]) -> Answer<Self> {
+    fn parse(lines: &'a [Line], role: Role) -> Answer<Self> {
         let mut body = Self {
             instructions: Vec::new(),
             labels: BTreeMap::new(),
@@ -213,8 +278,8 @@ impl<'a> Body<'a> {
                     "invalid or duplicate label",
                 )?;
             } else {
-                let op =
-                    instruction(&line.text).map_err(|e| format!("line {}: {e}", line.number))?;
+                let op = instruction(&line.text, role)
+                    .map_err(|e| format!("line {}: {e}", line.number))?;
                 body.size += op.len();
                 require(body.size <= 4096, "native entry exceeds 4096 bytes")?;
                 body.instructions.push((line, op));
@@ -239,6 +304,15 @@ impl<'a> Body<'a> {
                         .map_err(|_| "short branch outside rel8 range")?;
                     vec![*op, disp as u8]
                 }
+                Encoded::NearJump(branch, label) => {
+                    let dest = self
+                        .labels
+                        .get(label)
+                        .ok_or_else(|| format!("unresolved label {label}"))?;
+                    let disp = i32::try_from(*dest as i64 - (pos + encoded.len()) as i64)
+                        .map_err(|_| "branch outside rel32 range")?;
+                    [branch.encoding(), &disp.to_le_bytes()].concat()
+                }
                 Encoded::Call(role) => {
                     let (dest, _) = symbols.get(role).ok_or("unresolved call")?;
                     let disp = i32::try_from(*dest as i64 - (at + pos + 5) as i64)
@@ -258,7 +332,7 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)
     let mut symbols = BTreeMap::new();
     let mut end = TEXT;
     for role in package.stage.roles(Target::Native) {
-        let body = Body::parse(&package.entries[&(Target::Native, role)])?;
+        let body = Body::parse(&package.entries[&(Target::Native, role)], role)?;
         symbols.insert(role, (end, end + body.size));
         end += body.size;
         bodies.insert(role, body);
@@ -336,7 +410,7 @@ pub fn inspect(
             start == cursor && end > start && end <= bytes.len() && end - start <= 4096,
             "ELF entry ranges must cover the loaded code consecutively",
         )?;
-        out.insert(role, decode(bytes, start, end)?);
+        out.insert(role, decode(bytes, start, end, role)?);
         cursor = end;
     }
     require(cursor == bytes.len(), "unidentified executable bytes")?;
@@ -348,6 +422,7 @@ pub fn inspect(
                     Role::UpCommit => [Role::UpSpan, Role::Copy]
                         .into_iter()
                         .any(|callee| *to == spans[&callee].0),
+                    Role::UpStep => *to == spans[&Role::UpCommit].0,
                     _ => false,
                 };
                 require(allowed, format!("unapproved call target at file byte {at}"))?;

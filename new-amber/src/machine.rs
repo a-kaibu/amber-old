@@ -703,6 +703,9 @@ fn native_run(
                 });
             }
             Nop => {}
+            NearJump(..) | Stream(_) => {
+                return Err(unsupported("no proof semantics for stream instruction"));
+            }
         }
         pc = next;
     }

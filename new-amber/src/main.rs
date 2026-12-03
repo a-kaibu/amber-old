@@ -239,10 +239,6 @@ impl Report {
 }
 
 fn build(package: &source::Package, target: Target) -> Answer<(Vec<u8>, Layout)> {
-    require(
-        package.stage.targets().contains(&target),
-        "target is outside the package profile",
-    )?;
     let (bytes, entries) = match target {
         Target::Native => native::link(package)?,
         Target::Wasm => (wasm::link(package)?, BTreeMap::new()),
@@ -604,7 +600,7 @@ fn run(args: &[String]) -> Answer<Report> {
         [mode, file] if mode == "check" => {
             let contents = read(Path::new(file))?;
             let package = source::parse(std::str::from_utf8(&contents).map_err(|e| e.to_string())?)?;
-            for &target in package.stage.targets() {
+            for target in Target::ALL {
                 let (bytes, layout) = build(&package, target)?;
                 match target {
                     Target::Native => { native::inspect(&bytes, &layout.entries, layout.stage)?; }

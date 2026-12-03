@@ -49,12 +49,6 @@ impl Stage {
             Self::P1 | Self::P1Stream => CAP,
         }
     }
-    pub fn targets(self) -> &'static [Target] {
-        match self {
-            Self::P0 | Self::P1 => &Target::ALL,
-            Self::P1Stream => &[Target::Wasm],
-        }
-    }
     pub fn roles(self, target: Target) -> Vec<Role> {
         let mut roles = Vec::new();
         if target == Target::Native {
@@ -64,7 +58,7 @@ impl Stage {
         if !self.is_p0() {
             roles.extend([Role::UpSpan, Role::UpCommit]);
         }
-        if self == Self::P1Stream && target == Target::Wasm {
+        if self == Self::P1Stream {
             roles.extend([
                 Role::UpRequirements,
                 Role::UpInit,

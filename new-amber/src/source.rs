@@ -120,13 +120,11 @@ pub fn parse(source: &str) -> Answer<Package> {
     require(open.is_none(), "unterminated implementation")?;
     let stage = package.ok_or("missing package declaration")?;
     require(
-        targets == stage.targets().iter().copied().collect(),
+        targets == Target::ALL.into_iter().collect(),
         "required targets differ from the package profile",
     )?;
-    let required: BTreeSet<_> = stage
-        .targets()
-        .iter()
-        .copied()
+    let required: BTreeSet<_> = Target::ALL
+        .into_iter()
         .flat_map(|target| {
             stage
                 .roles(target)

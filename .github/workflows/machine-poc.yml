@@ -52,11 +52,11 @@ jobs:
             --tool new-amber/target/release/amber-machine \
             --prover new-amber/target/release/amber-prover \
             --node "$(command -v node)" --out new-amber/target/p1-parts-linux
-      - name: Compare the Wasm stream with the reference contract
+      - name: Compare the Linux and Wasm streams with the reference contract
         run: |
           python3 new-amber/tests/p1_stream.py \
             --tool new-amber/target/release/amber-machine \
-            --node "$(command -v node)" --out new-amber/target/p1-stream-wasm
+            --node "$(command -v node)" --out new-amber/target/p1-stream
       - uses: actions/upload-artifact@v4
         with:
           name: amber-machine-p1-parts-linux
@@ -66,6 +66,7 @@ jobs:
             new-amber/target/p1-parts-linux/*.replay.json
             new-amber/examples/p1-parts-contract-set.json
             new-amber/examples/p1-parts-corpus.json
-            new-amber/target/p1-stream-wasm/up-stream.wasm*
-            new-amber/target/p1-stream-wasm/oracle-operations.json
-            new-amber/target/p1-stream-wasm/observations.json
+            new-amber/target/p1-stream/up-stream.wasm*
+            new-amber/target/p1-stream/up-stream.elf*
+            new-amber/target/p1-stream/oracle-operations.json
+            new-amber/target/p1-stream/observations-*.json
