@@ -9,6 +9,9 @@ enum Shape { Flags(Bool, Bool, Bool, Bool, Int, Int, Int) }
 enum Read { Value(Int, av1_entropy.Decoder, String), Invalid }
 enum Prefix { Fields(Bool, Int) }
 enum Luma { Fields(Int, Int) }
+enum Parameters { Ready(Shape, Int, Int, Int, Bool), Invalid }
+enum BlockPrefix { Read(Prefix, av1_entropy.Decoder, String), Invalid }
+enum Sequenced { Mode(ResultMode, av1_block_delta.Quantizer), Invalid }
 
 fn defaults() -> String effects {}
   decreases 1;
@@ -169,24 +172,22 @@ private fn luma(decoder: av1_entropy.Decoder, model: String, prefix: Prefix, sha
   };
 }
 
-private fn cdef(decoder: av1_entropy.Decoder, model: String, skip: Int, bits: Int, shape: Shape, context: Int,
-  allow_cfl: Bool, update: Bool) -> ResultMode effects {}
+private fn cdef(decoder: av1_entropy.Decoder, model: String, skip: Int, bits: Int) -> BlockPrefix effects {}
   decreases 73;
 {
-  return if (skip == 1 || bits < 0) { luma(decoder, model, Prefix.Fields(skip == 1, -1), shape, 18 + 28 * context, allow_cfl, update) }
+  return if (skip == 1 || bits < 0) { BlockPrefix.Read(Prefix.Fields(skip == 1, -1), decoder, model) }
   else { match (av1_entropy.literal(decoder, bits)) {
-      Invalid => ResultMode.Invalid,
-      Read(index, next) => luma(next, model, Prefix.Fields(false, index), shape, 18 + 28 * context, allow_cfl, update),
+      Invalid => BlockPrefix.Invalid,
+      Read(index, next) => BlockPrefix.Read(Prefix.Fields(false, index), next, model),
   } };
 }
 
-private fn decode(decoder: av1_entropy.Decoder, model: String, shape: Shape, skip_context: Int, y_context: Int, bits: Int,
-  allow_cfl: Bool, update: Bool) -> ResultMode effects {}
+private fn prefix(decoder: av1_entropy.Decoder, model: String, skip_context: Int, bits: Int, update: Bool) -> BlockPrefix effects {}
   decreases 74;
 {
   return match (symbol(decoder, model, 6 * skip_context, 6, update)) {
-    Invalid => ResultMode.Invalid,
-    Value(skip, next, tables) => cdef(next, tables, skip, bits, shape, y_context, allow_cfl, update),
+    Invalid => BlockPrefix.Invalid,
+    Value(skip, next, tables) => cdef(next, tables, skip, bits),
   };
 }
 
@@ -207,32 +208,70 @@ private fn log_size(n: Int) -> Int effects {}
       else { if (n == 8) { 3 } else { if (n == 16) { 4 } else { 5 } } } } };
 }
 
-fn read(decoder: av1_entropy.Decoder, model: String, block: Block, neighbors: Neighbors, tools: Tools, update: Bool) -> ResultMode effects {}
-  decreases 76;
+private fn dimensions(w: Int, h: Int, chroma: Bool, allow_cfl: Bool, palette_context: Int,
+  screen: Bool, filter: Bool, bits: Int, row: Int, skip: Int, index: Int) -> Parameters effects {}
+  decreases 1;
+{
+  let large = index >= 3;
+  return if (index < 0) { Parameters.Invalid }
+  else { Parameters.Ready(Shape.Flags(large, large && w <= 16 && h <= 16 && screen, filter && w <= 8 && h <= 8,
+        chroma, index, palette_context, log_size(w) + log_size(h) - 2), row, skip, bits, allow_cfl) };
+}
+
+private fn parameters(model: String, block: Block, neighbors: Neighbors, tools: Tools) -> Parameters effects {}
+  decreases 24;
 {
   let y_contexts = "\x00\x01\x02\x03\x04\x04\x04\x04\x03\x00\x01\x02\x00";
   return match (block) {
     Shape(w, h, chroma, allow_cfl) => match (neighbors) {
       Context(skip, above, left, palette_context) => match (tools) {
         Settings(screen, filter, bits) => if (skip < 0 || skip > 2 || above < 0 || above > 12 || left < 0 || left > 12
-          || palette_context < 0 || palette_context > 2 || bits < -1 || bits > 3 || text.length(model) != 2104) { ResultMode.Invalid }
-        else { start(decoder, model, w, h, chroma, allow_cfl, skip, 5 * text.byte(y_contexts, above) + text.byte(y_contexts, left),
-            palette_context, tools, update, geometry(w, h, 0)) },
+          || palette_context < 0 || palette_context > 2 || bits < -1 || bits > 3 || text.length(model) != 2104) { Parameters.Invalid }
+        else { dimensions(w, h, chroma, allow_cfl, palette_context, screen, filter, bits,
+            18 + 28 * (5 * text.byte(y_contexts, above) + text.byte(y_contexts, left)), skip, geometry(w, h, 0)) },
       },
     },
   };
 }
 
-private fn start(decoder: av1_entropy.Decoder, model: String, w: Int, h: Int, chroma: Bool, allow_cfl: Bool,
-  skip: Int, y_context: Int, palette_context: Int, tools: Tools, update: Bool, index: Int) -> ResultMode effects {}
-  decreases 75;
+fn read(decoder: av1_entropy.Decoder, model: String, block: Block, neighbors: Neighbors, tools: Tools, update: Bool) -> ResultMode effects {}
+  decreases 76;
 {
-  let large = index >= 3;
-  return if (index < 0) { ResultMode.Invalid }
-  else { match (tools) {
-      Settings(screen, filter, bits) => decode(decoder, model, Shape.Flags(large, large && w <= 16 && h <= 16 && screen,
-          filter && w <= 8 && h <= 8, chroma, index, palette_context, log_size(w) + log_size(h) - 2), skip, y_context, bits, allow_cfl, update),
-  } };
+  return match (parameters(model, block, neighbors, tools)) {
+    Invalid => ResultMode.Invalid,
+    Ready(shape, row, skip, bits, allow_cfl) => match (prefix(decoder, model, skip, bits, update)) {
+      Invalid => ResultMode.Invalid,
+      Read(fields, next, tables) => luma(next, tables, fields, shape, row, allow_cfl, update),
+    },
+  };
+}
+
+private fn after_prefix(decoded: BlockPrefix, shape: Shape, row: Int, allow_cfl: Bool, block: Block, update: Bool,
+  quantizer: av1_block_delta.Quantizer, first: Bool) -> Sequenced effects {}
+  decreases 78;
+{
+  return match (decoded) {
+    Invalid => Sequenced.Invalid,
+    Read(fields, decoder, tables) => match (fields) {
+      Fields(skip, cdef) => match (block) {
+        Shape(w, h, chroma, cfl) => match (av1_block_delta.advance(decoder, quantizer, first, skip, w, h, update)) {
+          Invalid => Sequenced.Invalid,
+          Read(next, changed) => Sequenced.Mode(luma(next, tables, fields, shape, row, allow_cfl, update), changed),
+        },
+      },
+    },
+  };
+}
+
+fn read_delta(decoder: av1_entropy.Decoder, model: String, block: Block, neighbors: Neighbors, tools: Tools, update: Bool,
+  quantizer: av1_block_delta.Quantizer, first: Bool) -> Sequenced effects {}
+  decreases 82;
+{
+  return match (parameters(model, block, neighbors, tools)) {
+    Invalid => Sequenced.Invalid,
+    Ready(shape, row, skip, bits, allow_cfl) => after_prefix(prefix(decoder, model, skip, bits, update),
+      shape, row, allow_cfl, block, update, quantizer, first),
+  };
 }
 
 fn inter_defaults() -> String effects {}

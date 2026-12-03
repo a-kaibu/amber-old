@@ -1365,6 +1365,16 @@ def lossy_image_tests(command):
     assert request(command, "decode_image", lossless, 285) == request(command, "lossless_color", lossless, 285)
 
 
+def delta_q_key_tests(command):
+    # libaom deltaq-mode=4, with four 64x64 superblocks in each tile.
+    # The two-tile image also uses deblocking and CDEF. Hashes cover the
+    # complete dav1d YUV output packed as unsigned 16-bit little-endian.
+    assert_lossy_image(command, "color420-delta-q.avif", 128, 96, 8, False, True, True,
+                      "d8634efadb4872920e1bab6c51e7c10a2a632a01f5528e8235171f317e093fdb")
+    assert_lossy_image(command, "color420-delta-q-multitile.avif", 256, 128, 8, False, True, True,
+                      "41936c35b5930636ce606cf219bd2c86a7dafc182ddf4e493bd4852a9ba0b4d0")
+
+
 def superres_image_tests(command):
     # SVT-AV1 fixtures cover padded coded edges and restoration on the upscaled grid.
     cases = (
@@ -4576,6 +4586,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         lossless_image_tests(command)
         lossless_color_tests(command)
         lossy_image_tests(command)
+        delta_q_key_tests(command)
         filtered_image_tests(command)
         superres_image_tests(command)
         restored_image_tests(command)

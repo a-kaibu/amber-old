@@ -8,9 +8,9 @@ enum Walk {
 }
 enum Tools { Settings(Int, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Profile) }
 enum Mode { Lossless(Bool), Picture, Video }
-enum Profile { Reversible, Quantized(av1_quant.Parameters, Int, Int, Bool, av1_frame_filters.Plan, av1_filters.Restoration) }
+enum Profile { Reversible, Quantized(av1_quant.Parameters, Int, Int, Bool, av1_frame_filters.Plan, av1_filters.Restoration, Int) }
 enum Transforms { Fixed, Adaptive(String, String, String, av1_filter_grid.Tile) }
-enum Modes { Strips(String, String, String, String, String, Transforms) }
+enum Modes { Strips(String, String, String, String, String, Transforms, av1_block_delta.Quantizer) }
 enum Planes { Samples(String, String, String) }
 enum Bands { Rows(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band, av1_filter_grid.Bands) }
 enum KeyModels { Saved(String, String, String, av1_coeff_stream.Models, av1_restoration_unit.Models), Defaults }
@@ -79,7 +79,7 @@ private fn decode_block(tail: av1_blocks.Cursor, decoded: av1_color_block.Cursor
   requires remaining >= 1 && origin_x >= 0 && origin_y >= 0;
 {
   return match (modes) {
-    Strips(model, above, left, uv_above, uv_left, transforms) => if (x < 0 || y < 0 || x >= text.length(above) || y >= text.length(left)) { Walk.Invalid }
+    Strips(model, above, left, uv_above, uv_left, transforms, current_q) => if (x < 0 || y < 0 || x >= text.length(above) || y >= text.length(left)) { Walk.Invalid }
     else { match (tools) {
         Settings(depth, mono, subx, suby, edges, filter, screen, update, profile) => entropy_block(tail, decoded, modes, tools,
           x, y, w, h, origin_x, origin_y, remaining, text.byte(above, x), text.byte(left, y),
@@ -94,7 +94,7 @@ private fn block_shape(w: Int, h: Int, uv: av1_chroma_layout.Block, profile: Pro
   return match (uv) {
     Region(x, y, cw, ch) => match (profile) {
       Reversible => av1_intra.Block.Shape(w, h, true, cw == 1 && ch == 1),
-      Quantized(params, base, mode, reduced, operation, restoration) => av1_intra.Block.Shape(w, h, true, w <= 8 && h <= 8),
+      Quantized(params, base, mode, reduced, operation, restoration, q_step) => av1_intra.Block.Shape(w, h, true, w <= 8 && h <= 8),
     },
     None => av1_intra.Block.Shape(w, h, false, false),
     Invalid => av1_intra.Block.Shape(0, 0, false, false),
@@ -112,7 +112,7 @@ private fn uv_smooth(modes: Modes, uv: av1_chroma_layout.Block) -> Bool effects 
 {
   return match (uv) {
     Region(x, y, cw, ch) => match (modes) {
-      Strips(model, above, left, uv_above, uv_left, transforms) => smooth_at(uv_above, x) || smooth_at(uv_left, y),
+      Strips(model, above, left, uv_above, uv_left, transforms, current_q) => smooth_at(uv_above, x) || smooth_at(uv_left, y),
     },
     None => false,
     Invalid => false,
@@ -125,7 +125,7 @@ private fn filter_plan(tools: Tools) -> av1_frame_filters.Plan effects {}
   return match (tools) {
     Settings(depth, mono, sx, sy, edges, filter, screen, update, profile) => match (profile) {
       Reversible => av1_frame_filters.Plan.Off,
-      Quantized(params, base, mode, reduced, operation, restoration) => operation,
+      Quantized(params, base, mode, reduced, operation, restoration, q_step) => operation,
     },
   };
 }
@@ -158,18 +158,21 @@ private fn entropy_block(tail: av1_blocks.Cursor, decoded: av1_color_block.Curso
   return match (decoded) {
     Invalid => Walk.Invalid,
     Ready(decoder, coeff_models, surfaces) => match (modes) {
-      Strips(model, above, left, uv_above, uv_left, transforms) => match (tools) {
+      Strips(model, above, left, uv_above, uv_left, transforms, current_q) => match (tools) {
         Settings(depth, mono, subx, suby, edges, filter, screen, update, profile) => match (
-          av1_intra.read(decoder, model, block_shape(w, h, uv, profile),
+          av1_intra.read_delta(decoder, model, block_shape(w, h, uv, profile),
             av1_intra.Neighbors.Context(top / 16 + side / 16, top % 16, side % 16, 0),
-            av1_intra.Tools.Settings(screen, filter, cdef_bits(transforms, tools, x, y)), update)) {
+            av1_intra.Tools.Settings(screen, filter, cdef_bits(transforms, tools, x, y)), update, current_q, x == origin_x && y == origin_y)) {
           Invalid => Walk.Invalid,
-          Unsupported => Walk.Unsupported,
-          Mode(skip, cdef, prediction, next, tables) => match (prediction) {
-            Planes(my, dy, mu, du, alpha_u, alpha_v, pick) => run_block(tail, av1_color_block.Cursor.Ready(next, coeff_models, surfaces),
-              Modes.Strips(tables, above, left, uv_above, uv_left, cdef_index(transforms, x, y, w, h, cdef)), tools, x, y, w, h, origin_x, origin_y, remaining, uv,
-              av1_color_block.Coding.Mode(my, dy, mu, du, alpha_u, alpha_v, pick, skip,
-                smooth(top % 16) || smooth(side % 16), uv_smooth(modes, uv))),
+          Mode(parsed, next_q) => match (parsed) {
+            Invalid => Walk.Invalid,
+            Unsupported => Walk.Unsupported,
+            Mode(skip, cdef, prediction, next, tables) => match (prediction) {
+              Planes(my, dy, mu, du, alpha_u, alpha_v, pick) => run_block(tail, av1_color_block.Cursor.Ready(next, coeff_models, surfaces),
+                Modes.Strips(tables, above, left, uv_above, uv_left, cdef_index(transforms, x, y, w, h, cdef), next_q), tools, x, y, w, h, origin_x, origin_y, remaining, uv,
+                av1_color_block.Coding.Mode(my, dy, mu, du, alpha_u, alpha_v, pick, skip,
+                  smooth(top % 16) || smooth(side % 16), uv_smooth(modes, uv))),
+            },
           },
         },
       },
@@ -181,15 +184,15 @@ private fn paint_modes(modes: Modes, x: Int, y: Int, w: Int, h: Int, coding: av1
   decreases 35;
 {
   return match (modes) {
-    Strips(model, above, left, uv_above, uv_left, transforms) => match (coding) {
+    Strips(model, above, left, uv_above, uv_left, transforms, current_q) => match (coding) {
       Mode(my, dy, mu, du, alpha_u, alpha_v, pick, skip, ys, us) => match (uv) {
         Region(cx, cy, cw, ch) => Modes.Strips(model,
           paint(above, x, w, bytes.from_byte((my + (if (skip) { 16 } else { 0 })) % 256)),
           paint(left, y, h, bytes.from_byte((my + (if (skip) { 16 } else { 0 })) % 256)),
-          paint(uv_above, cx, cw, bytes.from_byte(mu % 256)), paint(uv_left, cy, ch, bytes.from_byte(mu % 256)), transforms),
+          paint(uv_above, cx, cw, bytes.from_byte(mu % 256)), paint(uv_left, cy, ch, bytes.from_byte(mu % 256)), transforms, current_q),
         None => Modes.Strips(model,
           paint(above, x, w, bytes.from_byte((my + (if (skip) { 16 } else { 0 })) % 256)),
-          paint(left, y, h, bytes.from_byte((my + (if (skip) { 16 } else { 0 })) % 256)), uv_above, uv_left, transforms),
+          paint(left, y, h, bytes.from_byte((my + (if (skip) { 16 } else { 0 })) % 256)), uv_above, uv_left, transforms, current_q),
         Invalid => modes,
       },
     },
@@ -206,7 +209,7 @@ private fn run_block(tail: av1_blocks.Cursor, decoded: av1_color_block.Cursor, m
       Reversible =>
       run(tail, av1_color_block.read(decoded, x, y, w, h, coding, av1_color_block.Tools.Settings(depth, mono, subx, suby, edges, update)),
         paint_modes(modes, x, y, w, h, coding, uv), tools, origin_x, origin_y, remaining - 1),
-      Quantized(params, base, mode, reduced, operation, restoration) =>
+      Quantized(params, base, mode, reduced, operation, restoration, q_step) =>
       select_transform(tail, decoded, modes, tools, x, y, w, h, origin_x, origin_y, remaining, uv, coding, mode, update),
     },
   };
@@ -220,7 +223,7 @@ private fn select_transform(tail: av1_blocks.Cursor, decoded: av1_color_block.Cu
   return match (decoded) {
     Invalid => Walk.Invalid,
     Ready(decoder, models, surfaces) => match (modes) {
-      Strips(model, above, left, uv_above, uv_left, transforms) => match (transforms) {
+      Strips(model, above, left, uv_above, uv_left, transforms, current_q) => match (transforms) {
         Fixed => Walk.Invalid,
         Adaptive(tables, tx_above, tx_left, layout) => if (x < 0 || y < 0 || x >= text.length(tx_above) || y >= text.length(tx_left)) { Walk.Invalid }
         else { run_quantized(tail, decoded, modes, tools, x, y, w, h, ox, oy, remaining, uv, coding,
@@ -235,13 +238,13 @@ private fn paint_transform(modes: Modes, x: Int, y: Int, w: Int, h: Int, tw: Int
   decreases 37;
 {
   return match (modes) {
-    Strips(model, above, left, uv_above, uv_left, transforms) => match (transforms) {
+    Strips(model, above, left, uv_above, uv_left, transforms, current_q) => match (transforms) {
       Fixed => modes,
       Adaptive(tables, tx_above, tx_left, layout) => match (coding) {
         Mode(my, dy, mu, du, alpha_u, alpha_v, pick, skip, smooth_y, smooth_uv) =>
         Modes.Strips(model, above, left, uv_above, uv_left, Transforms.Adaptive(cdf,
             paint(tx_above, x, w, bytes.from_byte(tw % 256)), paint(tx_left, y, h, bytes.from_byte(th % 256)),
-            av1_filter_grid.transforms(layout, x, y, w, h, tw, th, skip, uv, sx, sy))),
+            av1_filter_grid.transforms(layout, x, y, w, h, tw, th, skip, uv, sx, sy)), current_q),
       },
     },
   };
@@ -261,9 +264,9 @@ private fn run_quantized(tail: av1_blocks.Cursor, decoded: av1_color_block.Curso
         Dimensions(id, tw, th) => match (tools) {
           Settings(depth, mono, subx, suby, edges, filter, screen, update, profile) => match (profile) {
             Reversible => Walk.Invalid,
-            Quantized(params, base, mode, reduced, operation, restoration) =>
+            Quantized(params, base, mode, reduced, operation, restoration, q_step) =>
             run(tail, av1_color_block.read_quantized(av1_color_block.Cursor.Ready(next, models, surfaces), x, y, w, h, coding,
-                av1_color_block.Tools.Settings(depth, mono, subx, suby, edges, update), id, base, params, reduced),
+                av1_color_block.Tools.Settings(depth, mono, subx, suby, edges, update), id, quantizer(modes, base), params, reduced),
               paint_transform(paint_modes(modes, x, y, w, h, coding, uv), x, y, w, h, tw, th, cdf, coding, uv, subx, suby), tools, ox, oy, remaining - 1),
           },
         },
@@ -382,7 +385,7 @@ private fn filter_cells(modes: Modes) -> av1_filter_grid.Cells effects {}
   decreases 1;
 {
   return match (modes) {
-    Strips(model, above, left, uv_above, uv_left, transforms) => match (transforms) {
+    Strips(model, above, left, uv_above, uv_left, transforms, current_q) => match (transforms) {
       Fixed => av1_filter_grid.Cells.Empty,
       Adaptive(tables, tx_above, tx_left, layout) => av1_filter_grid.cells(layout),
     },
@@ -396,7 +399,7 @@ private fn capture(partition: av1_partition_context.Context, modes: Modes, coeff
   return match (partition) {
     Invalid => KeyModels.Defaults,
     Edges(partition_above, partition_left, partition_tables) => match (modes) {
-      Strips(mode_tables, above, left, uv_above, uv_left, transforms) => KeyModels.Saved(partition_tables, mode_tables,
+      Strips(mode_tables, above, left, uv_above, uv_left, transforms, current_q) => KeyModels.Saved(partition_tables, mode_tables,
         match (transforms) {
           Fixed => av1_transform.defaults(),
           Adaptive(table, tx_above, tx_left, layout) => table,
@@ -466,7 +469,7 @@ private fn base_quantizer(profile: Profile) -> Int effects {}
 {
   return match (profile) {
     Reversible => 0,
-    Quantized(params, base, mode, reduced, operation, restoration) => base,
+    Quantized(params, base, mode, reduced, operation, restoration, q_step) => base,
   };
 }
 
@@ -475,7 +478,7 @@ private fn initial_transforms(profile: Profile, above: String, left: String, cw:
 {
   return match (profile) {
     Reversible => Transforms.Fixed,
-    Quantized(params, base, mode, reduced, operation, restoration) => Transforms.Adaptive(av1_transform.defaults(), above, left,
+    Quantized(params, base, mode, reduced, operation, restoration, q_step) => Transforms.Adaptive(av1_transform.defaults(), above, left,
       if (av1_frame_filters.active(operation)) { av1_filter_grid.open(text.length(above), text.length(left), cw, ch) } else { av1_filter_grid.Tile.Off }),
   };
 }
@@ -495,7 +498,7 @@ private fn start_planes(data: String, tools: Tools, size: Int, cols: Int, rows: 
         av1_color_block.Surfaces.Planes(surface(cols, rows, area), uv, uv)),
       Modes.Strips(av1_intra.defaults(), above, left,
         repeat(if (cw >= 0 && cw <= 16384) { cw } else { 0 }, "\x00"), repeat(if (ch >= 0 && ch <= 16384) { ch } else { 0 }, "\x00"),
-        initial_transforms(profile, above, left, cw, ch)), tools, restoration, 0, count),
+        initial_transforms(profile, above, left, cw, ch), initial_quantizer(profile, size)), tools, restoration, 0, count),
   };
 }
 
@@ -742,7 +745,7 @@ private fn restoration_plan(tools: Tools) -> av1_filters.Restoration effects {}
   return match (tools) {
     Settings(depth, mono, sx, sy, edges, filter, screen, update, profile) => match (profile) {
       Reversible => av1_filters.Restoration.None,
-      Quantized(params, base, mode, reduced, operation, restoration) => restoration,
+      Quantized(params, base, mode, reduced, operation, restoration, q_step) => restoration,
     },
   };
 }
@@ -782,10 +785,10 @@ private fn lossy(data: String, picture: av1_picture.Picture, sequence: av1_seque
   decreases 8 * text.length(data) + 302;
 {
   return match (steps) {
-    Steps(delta_q, delta_lf, multi) => if (!allowed || delta_q != 0 || delta_lf != 0) { Setup.Unsupported }
+    Steps(delta_q, delta_lf, multi) => if (!allowed || delta_lf != 0) { Setup.Unsupported }
     else { match (q) {
         Values(base, deltas, matrix) => match (transform) {
-          Mode(tx_mode, reduced) => settings(data, picture, sequence, header, limit, false, Profile.Quantized(q, base, tx_mode, reduced, operation, restoration)),
+          Mode(tx_mode, reduced) => settings(data, picture, sequence, header, limit, false, Profile.Quantized(q, base, tx_mode, reduced, operation, restoration, delta_q)),
         },
     } },
   };
@@ -906,4 +909,21 @@ fn decode_mono(data: String, pixel_limit: Int) -> Frame effects {}
 fn decode_picture(data: String, pixel_limit: Int) -> Frame effects {}
 {
   return decode_frame(data, pixel_limit, Mode.Picture);
+}
+
+private fn initial_quantizer(profile: Profile, superblock: Int) -> av1_block_delta.Quantizer effects {}
+  decreases 2;
+{
+  return match (profile) {
+    Reversible => av1_block_delta.Quantizer.Constant,
+    Quantized(params, base, mode, reduced, operation, restoration, q_step) => av1_block_delta.start_quantizer(base, q_step, superblock),
+  };
+}
+
+private fn quantizer(modes: Modes, fallback: Int) -> Int effects {}
+  decreases 1;
+{
+  return match (modes) {
+    Strips(model, above, left, uv_above, uv_left, transforms, current_q) => av1_block_delta.value(current_q, fallback),
+  };
 }

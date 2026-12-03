@@ -1,0 +1,91 @@
+module av1_block_delta layer stdlib;
+
+enum Delta { Read(Int, av1_entropy.Decoder, String), Invalid }
+enum Quantizer { Constant, Running(Int, Int, Int, String) }
+enum Quantized { Read(av1_entropy.Decoder, Quantizer), Invalid }
+
+fn defaults() -> String effects {}
+  decreases 0;
+{
+  return "\x6e\x00\x7d\x78\x7f\xa5\x80\x00\x00\x00";
+}
+
+private fn signed(decoder: av1_entropy.Decoder, magnitude: Int, cdf: String) -> Delta effects {}
+  decreases 73;
+{
+  return if (magnitude == 0) { Delta.Read(0, decoder, cdf) }
+  else { match (av1_entropy.literal(decoder, 1)) {
+      Invalid => Delta.Invalid,
+      Read(sign, next) => Delta.Read(if (sign == 0) { magnitude } else { -magnitude }, next, cdf),
+  } };
+}
+
+private fn extension(decoder: av1_entropy.Decoder, width: Int, cdf: String) -> Delta effects {}
+  decreases 74;
+{
+  return if (width < 1 || width > 8) { Delta.Invalid }
+  else { match (av1_entropy.literal(decoder, width)) {
+      Invalid => Delta.Invalid,
+      Read(remainder, next) => signed(next, remainder + 1 + (if (width == 8) { 256 }
+          else { text.byte("\x00\x02\x04\x08\x10\x20\x40\x80", width) }), cdf),
+  } };
+}
+
+private fn escaped(decoder: av1_entropy.Decoder, cdf: String) -> Delta effects {}
+  decreases 75;
+{
+  return match (av1_entropy.literal(decoder, 3)) {
+    Invalid => Delta.Invalid,
+    Read(width, next) => extension(next, width + 1, cdf),
+  };
+}
+
+fn read(decoder: av1_entropy.Decoder, cdf: String, update: Bool) -> Delta effects {}
+  decreases 76;
+{
+  return if (text.length(cdf) != 10) { Delta.Invalid }
+  else { match (av1_entropy.symbol(decoder, cdf, update)) {
+      Invalid => Delta.Invalid,
+      Read(magnitude, next, changed) => if (magnitude == 3) { escaped(next, changed) }
+      else { signed(next, magnitude, changed) },
+  } };
+}
+
+fn start_quantizer(base: Int, multiplier: Int, superblock: Int) -> Quantizer effects {}
+  decreases 1;
+{
+  return if (multiplier == 0) { Quantizer.Constant }
+  else { Quantizer.Running(base, multiplier, superblock, defaults()) };
+}
+
+fn value(quantizer: Quantizer, fallback: Int) -> Int effects {}
+  decreases 0;
+{
+  return match (quantizer) {
+    Constant => fallback,
+    Running(qindex, multiplier, superblock, cdf) => qindex,
+  };
+}
+
+private fn changed(value: Int, delta: Int, scale: Int) -> Int effects {}
+  decreases 0;
+{
+  let qindex = value + delta * scale;
+  return if (qindex < 1) { 1 } else { if (qindex > 255) { 255 } else { qindex } };
+}
+
+fn advance(decoder: av1_entropy.Decoder, quantizer: Quantizer, first: Bool, skip: Bool, w: Int, h: Int, update: Bool)
+-> Quantized effects {}
+  decreases 77;
+{
+  return match (quantizer) {
+    Constant => Quantized.Read(decoder, quantizer),
+    Running(qindex, multiplier, superblock, cdf) => if (!first || (skip && w == superblock && h == superblock)) {
+      Quantized.Read(decoder, quantizer)
+    } else { match (read(decoder, cdf, update)) {
+        Invalid => Quantized.Invalid,
+        Read(delta, next, adapted) => Quantized.Read(next,
+          Quantizer.Running(changed(qindex, delta, multiplier), multiplier, superblock, adapted)),
+    } },
+  };
+}

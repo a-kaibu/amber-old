@@ -505,6 +505,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_lossless");
     }
     if names.contains("av1_lossless") {
+        names.insert("av1_block_delta");
         names.insert("av1_tile");
         names.insert("av1_color_block");
         names.insert("av1_frame_filters");
@@ -813,8 +814,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_partition");
     }
     if names.contains("av1_intra") {
-        names.insert("av1_entropy");
+        names.insert("av1_block_delta");
         names.insert("av1_intra_tables");
+    }
+    if names.contains("av1_block_delta") {
+        names.insert("av1_entropy");
     }
     if names.contains("av1_inter_prediction") {
         names.insert("av1_subpel_filters");
@@ -1344,6 +1348,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_cdef_filter" => Ok(include_bytes!("../../stdlib/av1_cdef_filter.amber").as_slice()),
             "av1_cdef_plane" => Ok(include_bytes!("../../stdlib/av1_cdef_plane.amber").as_slice()),
             "av1_cfl" => Ok(include_bytes!("../../stdlib/av1_cfl.amber").as_slice()),
+            "av1_block_delta" => Ok(include_bytes!("../../stdlib/av1_block_delta.amber").as_slice()),
             "av1_blocks" => Ok(include_bytes!("../../stdlib/av1_blocks.amber").as_slice()),
             "av1_chroma_layout" => Ok(include_bytes!("../../stdlib/av1_chroma_layout.amber").as_slice()),
             "av1_coeff" => Ok(include_bytes!("../../stdlib/av1_coeff.amber").as_slice()),
