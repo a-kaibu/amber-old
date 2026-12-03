@@ -159,7 +159,7 @@ private fn red(frame: Frame, left: Int, top: Int, sampling: Sampling,
 
 private fn luminance(frame: Frame, left: Int, top: Int, index: Int, count: Int,
   writer: jpeg_entropy.Writer, previous: Int, cb: Int, cr: Int) -> Scan effects {}
-  decreases 255 + count - index;
+  decreases 249 + count - index;
   requires 0 <= index && index <= count && count <= 4;
 {
   return if (index == count) { Scan.Encoded(writer, Predictors.Prior(previous, cb, cr)) }
@@ -183,7 +183,7 @@ private fn chrominance(frame: Frame, left: Int, top: Int, sampling: Sampling, be
 
 private fn unit(frame: Frame, left: Int, top: Int, sampling: Sampling,
   writer: jpeg_entropy.Writer, predictors: Predictors) -> Scan effects {}
-  decreases 260;
+  decreases 254;
 {
   let blocks = match (sampling) { Y444 => 1, Y422 => 2, Y420 => 4, };
   return match (predictors) {
@@ -193,7 +193,7 @@ private fn unit(frame: Frame, left: Int, top: Int, sampling: Sampling,
 
 private fn range(frame: Frame, columns: Int, first: Int, count: Int, sampling: Sampling,
   writer: jpeg_entropy.Writer, predictors: Predictors) -> Scan effects {}
-  decreases 2 * count + 262;
+  decreases 2 * count + 253;
   requires columns > 0 && count >= 0;
 {
   let half = count / 2;
@@ -207,7 +207,7 @@ private fn range(frame: Frame, columns: Int, first: Int, count: Int, sampling: S
 }
 
 private fn append_range(frame: Frame, columns: Int, first: Int, count: Int, sampling: Sampling, before: Scan) -> Scan effects {}
-  decreases 2 * count + 263;
+  decreases 2 * count + 254;
   requires columns > 0 && count >= 0;
 {
   return match (before) {
@@ -268,7 +268,7 @@ private fn finish_file(width: Index<65536>, height: Index<65536>, components: In
 
 private fn encode_scan(width: Index<65536>, height: Index<65536>, components: Int, pixels: String,
   sampling: Sampling, luma: String, chroma: String, columns: Int, total: Int) -> Result<String, Error> effects {}
-  decreases 2 * 8192 * 8192 + 263;
+  decreases 2 * 8192 * 8192 + 254;
   requires columns > 0 && total > 0 && total <= 8192 * 8192;
 {
   return finish_file(width, height, components, sampling, luma, chroma,
@@ -277,7 +277,7 @@ private fn encode_scan(width: Index<65536>, height: Index<65536>, components: In
 }
 
 private fn file(width: Index<65536>, height: Index<65536>, components: Int, pixels: String, scale: Int, sampling: Sampling) -> Result<String, Error> effects {}
-  decreases 2 * 8192 * 8192 + 264;
+  decreases 2 * 8192 * 8192 + 255;
   requires width > 0 && height > 0;
 {
   let luma = quant_table(quant_base(false), 0, scale);
@@ -292,7 +292,7 @@ private fn file(width: Index<65536>, height: Index<65536>, components: Int, pixe
 }
 
 private fn encode_image(width: Int, height: Int, components: Int, pixels: String, quality: Int, sampling: Sampling) -> Result<String, Error> effects {}
-  decreases 2 * 8192 * 8192 + 265;
+  decreases 2 * 8192 * 8192 + 256;
 {
   let expected = jpeg_dct.mul(jpeg_dct.mul(width, height), components);
   return if (width <= 0 || width > 65535 || height <= 0 || height > 65535 || (components != 1 && components != 3)
@@ -301,11 +301,15 @@ private fn encode_image(width: Int, height: Int, components: Int, pixels: String
     else { file(width, height, components, pixels, quality_scale(quality), sampling) } };
 }
 
-fn encode_quality(width: Int, height: Int, components: Int, pixels: String, quality: Int) -> Result<String, Error> effects {} {
+fn encode_quality(width: Int, height: Int, components: Int, pixels: String, quality: Int) -> Result<String, Error> effects {}
+  decreases 2 * 8192 * 8192 + 257;
+{
   return encode_image(width, height, components, pixels, quality, Sampling.Y444);
 }
 
-fn encode_rgb(width: Int, height: Int, pixels: String, quality: Int, sampling: Sampling) -> Result<String, Error> effects {} {
+fn encode_rgb(width: Int, height: Int, pixels: String, quality: Int, sampling: Sampling) -> Result<String, Error> effects {}
+  decreases 2 * 8192 * 8192 + 257;
+{
   return encode_image(width, height, 3, pixels, quality, sampling);
 }
 
