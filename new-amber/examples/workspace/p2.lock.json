@@ -1,7 +1,7 @@
 {
   "schema": "amber-workspace-lock-v1",
   "profile": "p2_stream",
-  "manifest": "be3d48b84f409691804443c1646adbe7c53c7dc2e7535410ef86724e60a5ffb5",
+  "manifest": "b1f4b85bb6ee6070e111ae5d3c3513c0952fffc2e90650f774f4dc980395a12a",
   "targets": {
     "x86-64-linux": {
       "model": "amd64-sse2-p2-stream-v1",
@@ -18,11 +18,12 @@
       "features": []
     }
   },
+  "representation": "amber-up::core::up_workspace",
   "sources": {
     "stdlib/cases.note": "e5b97f69cf84f78cedc4a76af8feb00971c431a484f5db2a93e16230f9982819",
     "stdlib/contracts.amber": "8ee755a50bd53b97650667e1cef6b1431e977ae467a9ce4ba54166ffbfc96a11",
     "stdlib/copy.amber": "042dbf7e111eca0abe617bcf1cce28873b12b5934c768713e6e830e6be0f65d6",
-    "stream/contracts.amber": "40e3cc6e541e3356e7a90ee1e2f409d58230d5902b007a2c385dcc98b2cba7ad",
+    "stream/contracts.amber": "6bc955347a52f1bed3e18508531b5235414969a35a1119c52ce43c739e98c8fc",
     "stream/core-wasm.amber": "9f5cdc0e5ef3b788b110e984ffc8d4ebf90b6b74d4a9ba6f3e3f97ab4009754e",
     "stream/native.amber": "56b8bb63b590fc9773bab445dfee87bbb1cb603a54bc441ac059b715a3facf60",
     "stream/recipe.amber": "4ec6d023cda999d755d0d90cd35aba0b99706dd119a6c9406a3c04dcd8f9b04c",

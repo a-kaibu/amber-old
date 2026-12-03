@@ -7,3 +7,12 @@ pub contract requirements : up.requirements.v1 = up-workspace-requirements
 pub contract init_up : up.init.v1 = up-initialize
 pub contract step_up : up.step.v1 = up-step
 pub contract reset_up : up.reset.v1 = up-reset
+
+pub(package) representation up_workspace up-le88-v1 88 8 {
+  field budget u64le 0
+  field total u64le 8
+  field width u8 16
+  field column u8 17
+  field phase u8 18
+  field previous bytes64 24
+}

@@ -98,6 +98,9 @@ def positive(tool, prover, node, work):
         layout = sidecar(artifact, ".layout.json")
         proof = sidecar(artifact, ".proof.json")
         verify = cli(tool, "verify", artifact, layout, LOCK, prover, proof)
+        scope = verify["detail"]["binding"]["guarantees"]
+        assert scope["scope"] == ("whole_program" if target == "x86-64-linux" else "component")
+        assert ("linux.exit" in scope["external"]) == (target == "x86-64-linux")
         assert verify["proof"] == "verified" and verify["test"] == "not_run"
         audit = cli(auditor, "audit", artifact, layout, LOCK, proof)
         assert audit["proof"] == "verified" and audit["detail"]["obligations"] == (74 if target == "x86-64-linux" else 73)

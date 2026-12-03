@@ -153,6 +153,28 @@ def workspace_regressions(tool, prover, root):
     frozen(m, package)
     fail(scope, "selected nominal contract")
 
+    scope = copy_fixture(root, "bad-representation")
+    append_change(scope / "stream/contracts.amber", "field total u64le 8", "field total u8 8")
+    fail(scope, "representation differs")
+
+    scope = copy_fixture(root, "unsupported-target-model")
+    manifest = scope / "p2.json"
+    package = json.loads(manifest.read_bytes())
+    package["targets"][0]["model"] = "unknown-model"
+    frozen(manifest, package)
+    fail(scope, "unsupported model, ABI")
+
+    scope = copy_fixture(root, "wasm-only-target")
+    manifest = scope / "p2.json"
+    package = json.loads(manifest.read_bytes())
+    package["targets"] = [recipe for recipe in package["targets"] if recipe["target"] == "wasm32-core"]
+    frozen(manifest, package)
+    cli(tool, "lock", manifest)
+    cli(tool, "check", manifest)
+    cli(tool, "build", manifest, "wasm32-core", scope / "only.wasm")
+    result = cli(tool, "build", manifest, "x86-64-linux", scope / "undeclared.elf", code=1)
+    assert "not declared" in result["diagnostic"]["message"]
+
     scope = copy_fixture(root, "unknown-declaration")
     append_change(scope / "stream/recipe.amber", "module recipe", "module recipe\n\npri record Hidden {}")
     fail(scope, "unsupported workspace declaration")

@@ -29,6 +29,10 @@ pub enum Rule {
 #[serde(deny_unknown_fields)]
 pub struct Step {
     pub obligation: String,
+    pub entry: Role,
+    pub offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<usize>,
     pub rule: Rule,
 }
 
@@ -142,6 +146,9 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
         };
         steps.push(Step {
             obligation: obligation.id.clone(),
+            entry: obligation.entry,
+            offset: obligation.offset,
+            length: obligation.length,
             rule,
         });
     }
@@ -181,7 +188,11 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
             _ => false,
         };
         require(
-            step.obligation == obligation.id && matches,
+            step.obligation == obligation.id
+                && step.entry == obligation.entry
+                && step.offset == obligation.offset
+                && step.length == obligation.length
+                && matches,
             format!("invalid proof step for {}", obligation.id),
         )?;
     }

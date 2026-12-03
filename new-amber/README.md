@@ -155,3 +155,9 @@ amber-machine test examples/workspace/p2.json DIR examples/workspace/p2.contract
 `cargo build --release --features metrics --manifest-path new-amber/Cargo.toml --target-dir DIR` で各段階の生存ヒープのピークも計測する。この値は Rust アロケーターに要求された容量。Linux の `tests/measure.py` は別途、実行プロセスのピーク RSS を `wait4` で取得し、CPU、OS、各ツールの版、サイズ、初回起動と同じ入力での再実行を `report.json` に保存する。計測の初回は OS キャッシュを消去した状態ではない。1・15・16・17・64バイト幅でスカラー、SSE2、逐次参照実装の1行処理を比較し、共有ライブラリの小さい `requirements` 呼び出しと各 FFI クライアントの一連の処理を別に記録する。
 
 `verify ... --reuse true` は、既存の証拠を現在の最終成果物から再監査できた場合に限り外部生成を省く。アーティファクト、レイアウト、承認された契約セット、実行モデルが証明への結び付けに含まれる。CI の計測は、同一成果物、依存ソースの変更、モデル識別子の変更、レイアウトの変更、外部リンクで配置された成果物について再利用の有無も記録する。
+
+### 明示した表現と証明の範囲
+
+ワークスペースの `representation up_workspace up-le88-v1 88 8 { … }` は、フィールドの幅とオフセットをソースに記述する。選択された表現とターゲット recipe のモデル・ABI・ローダー・CPU 機能が検査器の対応範囲と一致するか確認する。ワークスペースを単一ターゲットに絞った場合、ビルドとテストも宣言されたターゲットだけを扱う。
+
+証拠の `binding.guarantees` は保証範囲、実際の入口のコード範囲、直接呼出しの位置と解決先、契約 ID、workspace 表現、上限、外部操作、前提を記録する。P0 の Linux 起動経路の範囲は `whole_program`。公開関数の試験・証明を主目的とする Wasm、Up ライブラリ、外部リンク後の Amber 成分は `component`。証拠の各項目は検査対象の入口と最終バイト列内の位置に結び付く。

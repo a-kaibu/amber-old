@@ -2,7 +2,7 @@ use amber_machine_poc::{
     common::*,
     elf_component::{self, Format},
     evidence::{self, Decision, Input, Step},
-    machine::{Diagnostic, Obligation, Program, Status},
+    machine::{self, CodeRange, Diagnostic, DirectCall, Obligation, Program, Status},
     metrics::{BuildTiming, Sample, Span},
     native, up, wasm, workspace, workspace_test,
 };
@@ -20,7 +20,7 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v1";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v2";
 const REPLAY_SCHEMA: &str = "amber-machine-replay-v1";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -129,7 +129,11 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.startup_status == 1
             && lock.test_corpus.len() == 64
             && lock.test_corpus.bytes().all(|b| b.is_ascii_hexdigit())
-            && lock.targets.len() == Target::ALL.len(),
+            && if lock.workspace.is_some() {
+                !lock.targets.is_empty()
+            } else {
+                lock.targets.len() == Target::ALL.len()
+            },
         "expected contract IDs, bounds, package or target set differ from the supported policy",
     )?;
     let expected_loaders = if lock.stage == Stage::P2Stream {
@@ -146,7 +150,9 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
     )?;
     let profiles = machine_profiles(lock.stage);
     for (target, model, abi, loader) in profiles {
-        let profile = lock.targets.get(&target).ok_or("missing required target")?;
+        let Some(profile) = lock.targets.get(&target) else {
+            continue;
+        };
         let features: &[&str] = if lock.stage.has_sse2() && target == Target::Native {
             &["sse2"]
         } else {
@@ -161,6 +167,26 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
         )?;
     }
     Ok(lock)
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Scope {
+    WholeProgram,
+    Component,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Guarantees {
+    scope: Scope,
+    entries: BTreeMap<Role, CodeRange>,
+    calls: Vec<DirectCall>,
+    contracts: BTreeMap<Role, String>,
+    representation: Option<String>,
+    max_buffer: usize,
+    external: Vec<String>,
+    premises: Vec<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -178,6 +204,7 @@ struct Binding {
     profile: Profile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
+    guarantees: Guarantees,
 }
 
 struct Candidate {
@@ -237,6 +264,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         &[
             include_bytes!("common.rs").as_slice(),
             include_bytes!("workspace.rs").as_slice(),
+            include_bytes!("source.rs").as_slice(),
             include_bytes!("workspace_test.rs").as_slice(),
             include_bytes!("machine.rs").as_slice(),
             include_bytes!("native.rs").as_slice(),
@@ -250,6 +278,57 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         ]
         .concat(),
     );
+    let (entries, calls) = machine::region_map(&program);
+    let whole =
+        lock.stage == Stage::P0 && layout.target == Target::Native && layout.format.is_none();
+    let mut premises = if lock.stage.has_stream() {
+        vec![
+            "valid-exclusive-disjoint-workspace-and-buffers".into(),
+            "initialized-input".into(),
+            "initialized-opaque-workspace-after-init".into(),
+        ]
+    } else {
+        vec!["valid-disjoint-buffers".into(), "initialized-input".into()]
+    };
+    if layout.target == Target::Native {
+        if entries.contains_key(&Role::Start) {
+            premises.push("linux-entry-stack-and-exit-syscall".into());
+        }
+        if lock.stage.has_stream() {
+            premises.push("sysv-amd64-aligned-entry-and-136-writable-stack-bytes".into());
+        } else if entries.contains_key(&Role::UpCommit) {
+            premises.push("sysv-amd64-aligned-entry-and-72-writable-stack-bytes".into());
+        }
+    } else {
+        premises.push("linear-memory-offsets-and-disjoint-regions".into());
+    }
+    if layout.format == Some(Format::LinkedStatic) {
+        premises.push("host-honors-calling-contract-and-component-mappings".into());
+    }
+    let guarantees = Guarantees {
+        scope: if whole {
+            Scope::WholeProgram
+        } else {
+            Scope::Component
+        },
+        contracts: entries
+            .keys()
+            .filter_map(|&role| role.contract(lock.stage).map(|id| (role, id.to_string())))
+            .collect(),
+        external: if entries.contains_key(&Role::Start) {
+            vec!["linux.exit".into()]
+        } else {
+            vec![]
+        },
+        representation: lock
+            .stream
+            .as_ref()
+            .map(|stream| stream.representation.clone()),
+        max_buffer: lock.copy_max,
+        premises,
+        entries,
+        calls,
+    };
     let binding = Binding {
         artifact: digest(&contents),
         layout: digest(&layout_bytes),
@@ -260,6 +339,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         format: layout.format,
         profile,
         workspace: layout.workspace.clone(),
+        guarantees,
     };
     Ok(Candidate {
         layout,
@@ -318,6 +398,10 @@ impl Report {
 
 fn build(input: &workspace::Loaded, target: Target) -> Answer<(Vec<u8>, Layout, BuildTiming)> {
     let package = &input.package;
+    require(
+        package.targets().any(|declared| declared == target),
+        "build target was not declared by this workspace",
+    )?;
     let (bytes, entries, timing) = match target {
         Target::Native => native::link(package)?,
         Target::Wasm => {
@@ -656,7 +740,7 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
         None
     };
     let mut targets = BTreeMap::new();
-    for target in Target::ALL {
+    for target in policy.targets.keys().copied() {
         let file = directory.join(artifact_filename(policy.stage, target));
         let c = candidate(&file, &suffix(&file, ".layout.json"), expected)?;
         require(
@@ -709,7 +793,14 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
         targets.insert(target, json!({"binding":c.binding,"obligations":count}));
     }
     if let (Some(seal), Some(plan)) = (&policy.workspace, &policy.workspace_tests) {
-        gate_workspace_tests(directory, expected, policy.stage, seal, plan)?;
+        gate_workspace_tests(
+            directory,
+            expected,
+            policy.stage,
+            &policy.targets,
+            seal,
+            plan,
+        )?;
     }
     if policy.stage == Stage::P2Stream {
         let (cases, operations) = operations.ok_or("P2 release requires approved operations")?;
@@ -732,6 +823,7 @@ fn gate_workspace_tests(
     directory: &Path,
     lock: &Path,
     stage: Stage,
+    targets: &BTreeMap<Target, Profile>,
     workspace: &str,
     plan: &str,
 ) -> Answer<()> {
@@ -745,10 +837,10 @@ fn gate_workspace_tests(
                 && result.workspace == workspace
                 && result.plan == plan
                 && result.expected_contract_set == expected
-                && result.targets.len() == Target::ALL.len(),
+                && result.targets.len() == targets.len(),
             format!("missing or stale workspace {kind} receipts"),
         )?;
-        for target in Target::ALL {
+        for target in targets.keys().copied() {
             let row = result
                 .targets
                 .get(&target)
@@ -950,7 +1042,7 @@ fn model_workspace_tests(manifest: &Path, directory: &Path, lock: &Path) -> Answ
     )?;
     let expected_lock = digest(&read(lock)?);
     let mut targets = BTreeMap::new();
-    for target in Target::ALL {
+    for target in loaded.package.targets() {
         let artifact = directory.join(artifact_filename(loaded.package.stage, target));
         let proof = suffix(&artifact, ".proof.json");
         let c = candidate(&artifact, &suffix(&artifact, ".layout.json"), lock)?;
@@ -1022,7 +1114,7 @@ fn run(args: &[String]) -> Answer<Report> {
             let package = workspace::load(Path::new(file))?;
             let parse = parsing.finish();
             let mut targets = BTreeMap::new();
-            for target in Target::ALL {
+            for target in package.package.targets() {
                 let (bytes, layout, build) = build(&package, target)?;
                 let checking = Span::start();
                 match target {
@@ -1058,6 +1150,7 @@ fn run(args: &[String]) -> Answer<Report> {
             let format = Format::parse(kind)?;
             let input = workspace::load(&path(source_path))?;
             input.require_c_exports()?;
+            require(input.package.targets().any(|target| target == Target::Native), "C library requires a declared native target")?;
             let package = input.package;
             let parse = parsing.finish();
             let (bytes, entries, timing) = elf_component::link(&package, format)?;

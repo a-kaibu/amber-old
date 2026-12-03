@@ -95,7 +95,13 @@
           "provider": "amber-up::machine::x86_up_step_sse2",
           "contract": "amber-up::core::step_up"
         }
-      ]
+      ],
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1",
+      "cpu_features": [
+        "sse2"
+      ],
+      "model": "amd64-sse2-p2-stream-v1"
     },
     {
       "target": "wasm32-core",
@@ -140,7 +146,11 @@
           "provider": "amber-up::machine::wasm32_up_step",
           "contract": "amber-up::core::step_up"
         }
-      ]
+      ],
+      "abi": "wasm32-p1-stream-signatures-v1",
+      "loader": "wasm-module-p1-stream-v1",
+      "model": "wasm-core-p1-stream-v1"
     }
-  ]
+  ],
+  "representation": "amber-up::core::up_workspace"
 }

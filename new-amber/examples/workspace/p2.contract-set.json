@@ -38,6 +38,6 @@
     "static": "elf64-ar-pic-v1",
     "linked_static": "elf64-linked-static-rx-v1"
   },
-  "workspace": "3861d1260bf268f82a47cd2bb2947547c8f53e321da25863a39d82dbb07f3428",
+  "workspace": "1ee37d6e5644e099c603f5d3e20305e30e648fcffef9bf18277cc39e0242aa50",
   "workspace_tests": "5947575908f6e9561afc852c1c71c48cc5fd553612dec3adf3f3bb8edfd65f51"
 }

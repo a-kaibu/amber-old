@@ -19,6 +19,7 @@ struct Manifest {
     schema: String,
     profile: String,
     entry: String,
+    representation: Option<String>,
     packages: Vec<PackageSpec>,
     targets: Vec<Recipe>,
 }
@@ -38,6 +39,11 @@ struct PackageSpec {
 #[serde(deny_unknown_fields)]
 struct Recipe {
     target: Target,
+    model: String,
+    abi: String,
+    loader: String,
+    #[serde(default)]
+    cpu_features: Vec<String>,
     entries: Vec<Selection>,
 }
 
@@ -134,6 +140,40 @@ struct Provider {
     body: Vec<Line>,
 }
 
+struct Representation {
+    visibility: Visibility,
+    model: String,
+    size: usize,
+    alignment: usize,
+    fields: BTreeMap<String, (String, usize)>,
+}
+
+fn check_representation(repr: &Representation) -> Answer<()> {
+    let expected: BTreeMap<_, _> = [
+        ("budget", "u64le", crate::up::BUDGET),
+        ("total", "u64le", crate::up::TOTAL),
+        ("width", "u8", crate::up::WIDTH),
+        ("column", "u8", crate::up::COLUMN),
+        ("phase", "u8", crate::up::PHASE),
+        ("previous", "bytes64", crate::up::PREVIOUS),
+    ]
+    .into_iter()
+    .map(|(name, ty, offset)| (name.to_string(), (ty.to_string(), offset)))
+    .collect();
+    require(
+        repr.model == "up-le88-v1"
+            && repr.size == crate::up::WORKSPACE_SIZE
+            && repr.alignment == crate::up::WORKSPACE_ALIGNMENT
+            && repr.fields == expected,
+        "workspace representation differs from the verified Up ABI",
+    )
+}
+
+enum Body {
+    Implementation(Name, Provider),
+    Representation(Name, Representation),
+}
+
 struct TestDeclaration {
     name: Name,
     contract: Name,
@@ -164,6 +204,7 @@ struct WorkspaceLock {
     profile: Stage,
     manifest: String,
     targets: BTreeMap<Target, LockedTarget>,
+    representation: Option<String>,
     sources: BTreeMap<String, String>,
     providers: BTreeMap<Target, BTreeMap<Role, Selected>>,
     exports: BTreeMap<Role, String>,
@@ -218,6 +259,7 @@ impl Loaded {
 struct Definitions {
     modules: BTreeSet<Module>,
     contracts: BTreeMap<Name, Contract>,
+    representations: BTreeMap<Name, Representation>,
     providers: BTreeMap<Name, Provider>,
     tests: BTreeMap<Name, TestDeclaration>,
     exports: BTreeMap<(Module, Role), String>,
@@ -226,7 +268,7 @@ struct Definitions {
 impl Definitions {
     fn parse(&mut self, owner: &str, path: &str, body: &str) -> Answer<()> {
         let mut module = None;
-        let mut open = None::<(Name, Provider)>;
+        let mut open = None::<Body>;
         for (index, raw) in body.lines().enumerate() {
             let number = index + 1;
             let text = raw.split('#').next().unwrap_or("").trim();
@@ -234,18 +276,46 @@ impl Definitions {
                 continue;
             }
             let step = (|| -> Answer<()> {
-                if let Some((_, provider)) = open.as_mut() {
-                    if text == "}" {
-                        let (name, finished) = open.take().unwrap();
-                        require(!finished.body.is_empty(), "empty implementation")?;
-                        require(
-                            self.providers.insert(name.clone(), finished).is_none(),
-                            format!("duplicate implementation {}", name.qualified()),
-                        )?;
-                    } else {
-                        provider.body.push(source::instruction(text, number)?);
+                if open.is_some() && text == "}" {
+                    match open.take().unwrap() {
+                        Body::Implementation(name, provider) => {
+                            require(!provider.body.is_empty(), "empty implementation")?;
+                            require(
+                                self.providers.insert(name.clone(), provider).is_none(),
+                                format!("duplicate implementation {}", name.qualified()),
+                            )?;
+                        }
+                        Body::Representation(name, repr) => {
+                            check_representation(&repr)?;
+                            require(
+                                self.representations.insert(name, repr).is_none(),
+                                "duplicate representation",
+                            )?;
+                        }
                     }
                     return Ok(());
+                }
+                match open.as_mut() {
+                    Some(Body::Implementation(_, provider)) => {
+                        provider.body.push(source::instruction(text, number)?);
+                        return Ok(());
+                    }
+                    Some(Body::Representation(_, repr)) => {
+                        let fields: Vec<_> = text.split_whitespace().collect();
+                        let ["field", field, ty, at] = fields.as_slice() else {
+                            return Err("expected representation field NAME TYPE OFFSET".into());
+                        };
+                        identifier(field)?;
+                        let at = at.parse::<usize>().map_err(|_| "invalid field offset")?;
+                        require(
+                            repr.fields
+                                .insert((*field).into(), ((*ty).into(), at))
+                                .is_none(),
+                            "duplicate representation field",
+                        )?;
+                        return Ok(());
+                    }
+                    None => {}
                 }
 
                 let mut tokens: Vec<_> = text.split_whitespace().collect();
@@ -294,7 +364,7 @@ impl Definitions {
                         )?;
                     }
                     ["implementation", target, local, "implements", contract, "{"] => {
-                        open = Some((
+                        open = Some(Body::Implementation(
                             Name::in_module(current, local)?,
                             Provider {
                                 visibility,
@@ -305,13 +375,27 @@ impl Definitions {
                         ));
                     }
                     ["implementation", target, local, "{"] => {
-                        open = Some((
+                        open = Some(Body::Implementation(
                             Name::in_module(current, local)?,
                             Provider {
                                 visibility,
                                 target: Target::parse(target)?,
                                 contract: None,
                                 body: Vec::new(),
+                            },
+                        ));
+                    }
+                    ["representation", name, model, size, alignment, "{"] => {
+                        open = Some(Body::Representation(
+                            Name::in_module(current, name)?,
+                            Representation {
+                                visibility,
+                                model: (*model).into(),
+                                size: size.parse().map_err(|_| "invalid workspace size")?,
+                                alignment: alignment
+                                    .parse()
+                                    .map_err(|_| "invalid workspace alignment")?,
+                                fields: BTreeMap::new(),
                             },
                         ));
                     }
@@ -472,6 +556,22 @@ fn select(
             !selected.contains_key(&recipe.target),
             "duplicate target recipe",
         )?;
+        let (_, model, abi, loader) = machine_profiles(stage)
+            .into_iter()
+            .find(|row| row.0 == recipe.target)
+            .ok_or("no machine support for declared target")?;
+        let features: &[&str] = if stage.has_sse2() && recipe.target == Target::Native {
+            &["sse2"]
+        } else {
+            &[]
+        };
+        require(
+            recipe.model == model
+                && recipe.abi == abi
+                && recipe.loader == loader
+                && recipe.cpu_features == features,
+            "target recipe specifies an unsupported model, ABI, loader or feature",
+        )?;
         let mut entries = BTreeMap::new();
         for selection in &recipe.entries {
             let name = Name::resolve(entry, &selection.provider)?;
@@ -532,8 +632,8 @@ fn select(
         selected.insert(recipe.target, entries);
     }
     require(
-        selected.len() == Target::ALL.len(),
-        "workspace requires both execution targets",
+        !selected.is_empty(),
+        "workspace must declare at least one execution target",
     )?;
     Ok(selected)
 }
@@ -610,6 +710,26 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
             visible_contract(&defs, &name.module, contract, &specs, false)?;
         }
     }
+    let representation = if stage.has_stream() {
+        let key = manifest
+            .representation
+            .as_deref()
+            .ok_or("stream workspace requires a named representation")?;
+        let name = Name::resolve(&entry, key)?;
+        let repr = defs
+            .representations
+            .get(&name)
+            .ok_or("unknown workspace representation")?;
+        require_visible(&entry, &name, repr.visibility, &specs, false)?;
+        check_representation(repr)?;
+        Some(name.qualified())
+    } else {
+        require(
+            manifest.representation.is_none(),
+            "workspace representation requires a stream profile",
+        )?;
+        None
+    };
     let selected = select(&manifest, &entry, &defs, &specs, stage)?;
     let tests = tests(&defs, &specs, &root)?;
     let selected_contracts: BTreeSet<_> = selected
@@ -673,7 +793,7 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
     for ((scope, role), name) in &defs.exports {
         if scope == &entry {
             require(
-                selected[&Target::Native].contains_key(role),
+                selected.values().any(|entries| entries.contains_key(role)),
                 "C export has no native provider",
             )?;
             exports.insert(*role, name.clone());
@@ -683,8 +803,10 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
         schema: LOCK_SCHEMA,
         profile: stage,
         manifest: digest(contents),
+        representation,
         targets: machine_profiles(stage)
             .into_iter()
+            .filter(|(target, _, _, _)| selected.contains_key(target))
             .map(|(target, model, abi, loader)| {
                 (
                     target,

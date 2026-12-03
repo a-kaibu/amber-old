@@ -14,6 +14,14 @@ pub struct Package {
     pub entries: BTreeMap<(Target, Role), Vec<Line>>,
 }
 
+impl Package {
+    pub fn targets(&self) -> impl Iterator<Item = Target> + '_ {
+        Target::ALL
+            .into_iter()
+            .filter(|target| self.entries.keys().any(|(chosen, _)| chosen == target))
+    }
+}
+
 pub fn parse(source: &str) -> Answer<Package> {
     let mut entries = BTreeMap::new();
     let mut targets = BTreeSet::new();

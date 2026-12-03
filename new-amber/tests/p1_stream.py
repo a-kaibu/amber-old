@@ -233,7 +233,11 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
         cli(tool, "build", mutant_source, target, artifact)
         proof = work / f"{name}.proof.json"
         result = cli(tool, "verify", artifact, layout, policy_path, prover, proof, *flags, code=1)
-        assert result["proof"] in ("unsupported", "unknown"), result
+        if expected == "call-sequence":
+            assert result["proof"] == "refuted", result
+            cli(tool, "replay", artifact, layout, policy_path, result["detail"]["replay"])
+        else:
+            assert result["proof"] in ("unsupported", "unknown"), result
         assert result["diagnostic"]["obligation"] == expected, result
         assert not proof.exists()
         results[name] = result["diagnostic"]
@@ -253,6 +257,8 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
     mutation("N10-missing-row-init", wasm, "  local.get 0\n  i64.const 0\n  i64.store 80\n", "")
     mutation("N05-narrow-budget", native, "  mov qword [rdi], rax\n",
              "  push rbx\n  xor ebx, ebx\n  add eax, ebx\n  pop rbx\n  mov qword [rdi], rax\n")
+    mutation("N10-missing-previous-update", native, "  call copy\n",
+             "  nop\n", last=True, expected="call-sequence")
     mutation("N11-saved-register", native, "  pop r15\n  pop r14\n", "  pop r14\n  pop r15\n")
     mutation("N11-output-suffix", wasm, "    call up_commit\n",
              "    call up_commit\n    local.get 3\n    i32.const 7\n    i32.store8 1\n")

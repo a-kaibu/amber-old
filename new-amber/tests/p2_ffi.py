@@ -131,7 +131,10 @@ def main():
     cli(tool, "attach-static", static_client, archive, sidecar(archive, ".layout.json"), lock, host_layout)
     assert cli(tool, "verify", static_client, host_layout, lock, prover, host_proof)["proof"] == "verified"
     checked = cli(tool, "audit", static_client, host_layout, lock, host_proof)
-    assert checked["proof"] == "verified" and checked["detail"]["binding"]["format"] == "linked_static"
+    bound = checked["detail"]["binding"]
+    assert checked["proof"] == "verified" and bound["format"] == "linked_static"
+    assert bound["guarantees"]["scope"] == "component"
+    assert not bound["guarantees"]["external"]
     validate_linked_mutations(tool, prover, static_client, host_layout, work, lock)
 
     for command, artifact, runner in [

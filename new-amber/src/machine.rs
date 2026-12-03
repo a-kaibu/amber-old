@@ -904,6 +904,75 @@ fn wasm_run(code: &wasm::Code, root: Role, memory: Memory, fuel: usize) -> Run<R
     ))
 }
 
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeRange {
+    pub offset: usize,
+    pub end: usize,
+}
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectCall {
+    pub entry: Role,
+    pub offset: usize,
+    pub callee: Role,
+}
+
+pub fn region_map(program: &Program) -> (BTreeMap<Role, CodeRange>, Vec<DirectCall>) {
+    let mut calls = Vec::new();
+    let entries = match program {
+        Program::Native(roles) => {
+            let starts: BTreeMap<_, _> = roles
+                .iter()
+                .map(|(&role, body)| (*body.first_key_value().unwrap().0, role))
+                .collect();
+            roles
+                .iter()
+                .map(|(&entry, body)| {
+                    for (&offset, (op, _)) in body {
+                        if let native::Op::Call(target) = op {
+                            calls.push(DirectCall {
+                                offset,
+                                entry,
+                                callee: starts[target],
+                            });
+                        }
+                    }
+                    (
+                        entry,
+                        CodeRange {
+                            offset: *body.first_key_value().unwrap().0,
+                            end: body.last_key_value().unwrap().1.1,
+                        },
+                    )
+                })
+                .collect()
+        }
+        Program::Wasm(roles) => roles
+            .iter()
+            .map(|(&entry, body)| {
+                calls.extend(body.iter().filter_map(|instruction| match instruction.op {
+                    wasm::Op::Call(callee) => Some(DirectCall {
+                        entry,
+                        offset: instruction.offset,
+                        callee,
+                    }),
+                    _ => None,
+                }));
+                // The expression's final end opcode occupies one byte.
+                (
+                    entry,
+                    CodeRange {
+                        offset: body[0].offset,
+                        end: body.last().unwrap().offset + 1,
+                    },
+                )
+            })
+            .collect(),
+    };
+    (entries, calls)
+}
+
 impl Program {
     fn run(&self, role: Role, len: usize, fuel: usize) -> Run<ResultValue> {
         let memory = Memory::new(len);
