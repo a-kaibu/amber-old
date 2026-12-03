@@ -1375,6 +1375,12 @@ def delta_q_key_tests(command):
                       "41936c35b5930636ce606cf219bd2c86a7dafc182ddf4e493bd4852a9ba0b4d0")
 
 
+def delta_lf_key_tests(command):
+    # libaom delta-lf-mode=1 with two tiles and CDEF, measured from dav1d YUV.
+    assert_lossy_image(command, "color420-delta-lf.avif", 256, 128, 8, False, True, True,
+                      "0182dc57dc3cfb6ab2e2e4332f1a95ab16aaa43c31168027d873f12ae9a1d9a2")
+
+
 def superres_image_tests(command):
     # SVT-AV1 fixtures cover padded coded edges and restoration on the upscaled grid.
     cases = (
@@ -3293,8 +3299,27 @@ def video_delta_q_tests(command):
     assert request(command, "inherited_video_cdf", baseline + row + bytes(1)) == "None"
 
 
+def video_delta_lf_tests(command):
+    # libaom deltaq-mode=3:delta-lf-mode=1, with masked compound disabled.
+    # Adapted contexts survive reordering. Frame 17 exercises Delta-LF with
+    # a zero V strength, which must leave the V plane out of deblocking.
+    video_stream_fixture(command, "av1-video-delta-lf", 128, 96, frame_count=24,
+                         hidden_orders=(16, 8, 4, 2, 6, 12, 10, 14, 22, 19),
+                         repeated_orders=(2, 4, 6, 8, 10, 12, 14, 16, 19),
+                         check_inter_limit=True)
+    baseline = binary(request(command, "default_video_cdf", b""))
+    rows = [struct.pack(">5H", 28160 - i, 32120, 32677, 32768, i + 1) for i in range(6)]
+    saved = baseline + b"".join(rows)
+    restored = request(command, "inherited_video_cdf", saved)
+    assert restored["tag"] == "Some"
+    assert binary(restored["values"][0]) == baseline + b"".join(row[:-2] + bytes(2) for row in rows)
+    assert request(command, "inherited_video_cdf", saved[:-1]) == "None"
+    assert request(command, "inherited_video_cdf", saved + bytes(1)) == "None"
+
+
 def video_stream_tests(command):
     video_delta_q_tests(command)
+    video_delta_lf_tests(command)
     # Both encodes enable CDF adaptation and use primary references after the key.
     video_stream_fixture(command, "av1-video-inherited-cdf", 128, 96, replay=2)
     # The initial CDF comes from tile 3 of the key. Subsequent selected tiles switch between 2 and 3.
@@ -4617,6 +4642,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
         lossless_color_tests(command)
         lossy_image_tests(command)
         delta_q_key_tests(command)
+        delta_lf_key_tests(command)
         filtered_image_tests(command)
         superres_image_tests(command)
         restored_image_tests(command)

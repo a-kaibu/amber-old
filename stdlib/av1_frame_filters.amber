@@ -1,6 +1,7 @@
 module av1_frame_filters layer stdlib;
 
 enum Plan { Active(av1_filters.Deblock, av1_filters.Cdef), Off }
+enum Adjusted { Ready(av1_cdef_plane.Planes, Plan) }
 enum Stages { Prepared(av1_cdef_plane.Planes, av1_cdef_plane.Planes), Invalid }
 
 private fn mult(a: Int, b: Int) -> Int effects {}
@@ -297,4 +298,58 @@ fn prepare_inter_coded(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.For
   decreases 268435506;
 {
   return prepare_adaptive(planes, format, w, h, grid, modes, operation, retain, false);
+}
+
+// A zero frame-level chroma strength disables deblocking for that whole plane.
+private fn deblock_adjusted(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, ymap: String, uvmap: String,
+  luma: av1_deblock_plane.Coding, color: av1_deblock_plane.Coding, loop: av1_filters.Deblock, offsets: av1_lf_grid.Grid)
+-> av1_cdef_plane.Planes effects {}
+  decreases 268435501;
+{
+  return match (loop) {
+    Levels(yv, yh, ul, vl, sharp, enabled, deltas) => if (yv == 0 && yh == 0) { planes }
+    else { match (planes) {
+        Invalid => planes,
+        Pixels(y, u, v) => match (format) {
+          Raster(pw, ph, depth, mono, sx, sy) => collect(
+            av1_deblock_plane.filter_adjusted(y, ymap, luma, pw, ph, w, h, 0, yv, yh, sharp, depth, enabled, deltas, offsets, sx, sy),
+            if (mono || ul == 0) { av1_deblock_plane.Plane.Pixels(u) } else { av1_deblock_plane.filter_adjusted(u, uvmap, color,
+                chroma(pw, sx), chroma(ph, sy), chroma(w, sx), chroma(h, sy), 1, ul, ul, sharp, depth, enabled, deltas, offsets, sx, sy) },
+            if (mono || vl == 0) { av1_deblock_plane.Plane.Pixels(v) } else { av1_deblock_plane.filter_adjusted(v, uvmap, color,
+                chroma(pw, sx), chroma(ph, sy), chroma(w, sx), chroma(h, sy), 2, vl, vl, sharp, depth, enabled, deltas, offsets, sx, sy) }),
+        },
+    } },
+  };
+}
+
+private fn deblock_modes(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, ymap: String, uvmap: String,
+  modes: av1_filter_grid.ModeCells, loop: av1_filters.Deblock, offsets: av1_lf_grid.Grid) -> av1_cdef_plane.Planes effects {}
+  decreases 268435502;
+{
+  return match (modes) {
+    Invalid => av1_cdef_plane.Planes.Invalid,
+    Empty => deblock_adjusted(planes, format, w, h, ymap, uvmap, av1_deblock_plane.Coding.Intra, av1_deblock_plane.Coding.Intra, loop, offsets),
+    Data(ymodes, uvmodes) => deblock_adjusted(planes, format, w, h, ymap, uvmap,
+      av1_deblock_plane.Coding.Inter(ymodes), av1_deblock_plane.Coding.Inter(uvmodes), loop, offsets),
+  };
+}
+
+// Apply adaptive strengths to the coded surface before CDEF, super-resolution and restoration.
+fn adjust(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, w: Int, h: Int, grid: av1_filter_grid.Cells,
+  modes: av1_filter_grid.ModeCells, operation: Plan, offsets: av1_lf_grid.Grid) -> Adjusted effects {}
+  decreases 268435503;
+{
+  return match (offsets) {
+    Empty => Adjusted.Ready(planes, operation),
+    Invalid => Adjusted.Ready(av1_cdef_plane.Planes.Invalid, operation),
+    Packed(sb, cols, rows, data) => match (operation) {
+      Off => Adjusted.Ready(planes, operation),
+      Active(loop, directional) => match (grid) {
+        Data(ymap, uvmap, indices) => Adjusted.Ready(deblock_modes(planes, format, w, h, ymap, uvmap, modes, loop, offsets),
+          Plan.Active(av1_filters.Deblock.Levels(0, 0, 0, 0, 0, false, ""), directional)),
+        Empty => Adjusted.Ready(av1_cdef_plane.Planes.Invalid, operation),
+        Invalid => Adjusted.Ready(av1_cdef_plane.Planes.Invalid, operation),
+      },
+    },
+  };
 }

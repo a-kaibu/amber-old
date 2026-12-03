@@ -450,6 +450,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_video_cdf") {
         names.insert("av1_block_delta");
+        names.insert("av1_lf_delta");
         names.insert("av1_lossless");
         names.insert("av1_inter_tile");
     }
@@ -464,6 +465,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_inter_tile") {
         names.insert("av1_block_delta");
+        names.insert("av1_lf_grid");
         names.insert("av1_inter_block_header");
         names.insert("av1_inter_chroma_group");
         names.insert("av1_inter_frame");
@@ -479,6 +481,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_inter_tile_filter") {
         names.insert("av1_filter_grid");
         names.insert("av1_frame_filters");
+        names.insert("av1_lf_grid");
     }
     if names.contains("av1_inter_chroma_group") {
         names.insert("av1_inter_pixels");
@@ -508,6 +511,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_lossless") {
         names.insert("av1_block_delta");
+        names.insert("av1_lf_grid");
         names.insert("av1_tile");
         names.insert("av1_color_block");
         names.insert("av1_frame_filters");
@@ -559,6 +563,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("av1_tile_raster");
     }
     if names.contains("av1_deblock_plane") {
+        names.insert("av1_lf_grid");
         names.insert("av1_transform");
         names.insert("av1_deblock_edge");
     }
@@ -818,6 +823,15 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     if names.contains("av1_intra") {
         names.insert("av1_block_delta");
         names.insert("av1_intra_tables");
+        names.insert("av1_lf_delta");
+    }
+    if names.contains("av1_lf_grid") {
+        names.insert("av1_lf_delta");
+        names.insert("av1_tile_raster");
+        names.insert("bytes");
+    }
+    if names.contains("av1_lf_delta") {
+        names.insert("av1_block_delta");
     }
     if names.contains("av1_block_delta") {
         names.insert("av1_entropy");
@@ -1414,6 +1428,8 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "av1_local_fit" => Ok(include_bytes!("../../stdlib/av1_local_fit.amber").as_slice()),
             "av1_local_motion" => Ok(include_bytes!("../../stdlib/av1_local_motion.amber").as_slice()),
             "av1_levels_tables" => Ok(include_bytes!("../../stdlib/av1_levels_tables.amber").as_slice()),
+            "av1_lf_delta" => Ok(include_bytes!("../../stdlib/av1_lf_delta.amber").as_slice()),
+            "av1_lf_grid" => Ok(include_bytes!("../../stdlib/av1_lf_grid.amber").as_slice()),
             "av1_lossless" => Ok(include_bytes!("../../stdlib/av1_lossless.amber").as_slice()),
             "av1_lossless_mono" => Ok(include_bytes!("../../stdlib/av1_lossless_mono.amber").as_slice()),
             "av1_obu" => Ok(include_bytes!("../../stdlib/av1_obu.amber").as_slice()),

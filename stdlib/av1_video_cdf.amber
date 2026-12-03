@@ -53,16 +53,17 @@ private fn pack_restoration(models: av1_restoration_unit.Models) -> String effec
 }
 
 private fn pack_intra(models: av1_inter_tile.IntraBanks) -> String effects {}
-  decreases 0;
+  decreases 1;
 {
   return match (models) {
     Tables(mode, transform) => mode + transform,
     WithDeltaQ(mode, transform, delta) => mode + transform + delta,
+    WithBlockDeltas(mode, transform, quant, filter) => mode + transform + quant + av1_lf_delta.pack(filter),
   };
 }
 
 fn pack(models: av1_inter_tile.Models) -> String effects {}
-  decreases 1;
+  decreases 2;
 {
   return match (models) {
     Banks(partition, header, motion, prediction, tx, coeff, restoration, intra) =>
@@ -128,8 +129,13 @@ private fn read_intra(data: String, offset: Int, defaults: av1_inter_tile.IntraB
   let delta_offset = tx_offset + text.length(transform);
   let modes = read_bank(data, offset, mode);
   let tx = read_bank(data, tx_offset, transform);
+  let quant_default = av1_block_delta.defaults();
+  let filter_offset = delta_offset + text.length(quant_default);
+  let quant = read_bank(data, delta_offset, quant_default);
   return if (text.length(data) == delta_offset) { av1_inter_tile.IntraBanks.Tables(modes, tx) }
-  else { av1_inter_tile.IntraBanks.WithDeltaQ(modes, tx, read_bank(data, delta_offset, av1_block_delta.defaults())) };
+  else { if (text.length(data) == filter_offset) { av1_inter_tile.IntraBanks.WithDeltaQ(modes, tx, quant) }
+    else { av1_inter_tile.IntraBanks.WithBlockDeltas(modes, tx, quant,
+        av1_lf_delta.unpack(read_bank(data, filter_offset, av1_lf_delta.pack(av1_lf_delta.defaults())))) } };
 }
 
 private fn decode_banks(data: String, partition: String, header: String, motion: av1_inter_motion.Models, prediction: av1_inter_tail.Models,
@@ -149,7 +155,7 @@ private fn decode_banks(data: String, partition: String, header: String, motion:
 }
 
 // Each frame starts with the saved probabilities and zero observations.
-// The optional Delta-Q row follows the original bank layout.
+// The original bank layout may be followed by a Delta-Q row and the loop-filter rows.
 fn inherited(data: String, defaults: av1_inter_tile.Models) -> Option<av1_inter_tile.Models> effects {}
   decreases 32774;
 {
@@ -161,11 +167,17 @@ fn inherited(data: String, defaults: av1_inter_tile.Models) -> Option<av1_inter_
 }
 
 private fn compatible(data: String, defaults: av1_inter_tile.Models, intra: av1_inter_tile.IntraBanks) -> Bool effects {}
-  decreases 2;
+  decreases 3;
 {
-  let suffix = match (intra) { Tables(mode, tx) => 0, WithDeltaQ(mode, tx, delta) => text.length(delta) };
+  let suffix = match (intra) {
+    Tables(mode, tx) => 0,
+    WithDeltaQ(mode, tx, quant) => text.length(quant),
+    WithBlockDeltas(mode, tx, quant, filter) => text.length(quant) + text.length(av1_lf_delta.pack(filter)),
+  };
   let size = text.length(pack(defaults)) - suffix;
-  return text.length(data) == size || text.length(data) == size + text.length(av1_block_delta.defaults());
+  let quant_size = text.length(av1_block_delta.defaults());
+  let filter_size = text.length(av1_lf_delta.pack(av1_lf_delta.defaults()));
+  return text.length(data) == size || text.length(data) == size + quant_size || text.length(data) == size + quant_size + filter_size;
 }
 
 private fn with_coefficients(key: av1_coeff_stream.Models, defaults: av1_coeff_stream.Models) -> Option<av1_coeff_stream.Models> effects {}
@@ -180,15 +192,18 @@ private fn with_coefficients(key: av1_coeff_stream.Models, defaults: av1_coeff_s
   };
 }
 
-private fn key_intra(modes: String, transform: String, delta: String) -> av1_inter_tile.IntraBanks effects {}
+private fn key_intra(modes: String, transform: String, delta: String, filter: Option<av1_lf_delta.Models>) -> av1_inter_tile.IntraBanks effects {}
   decreases 0;
 {
-  return if (text.length(delta) == 0) { av1_inter_tile.IntraBanks.Tables(modes, transform) }
-  else { av1_inter_tile.IntraBanks.WithDeltaQ(modes, transform, delta) };
+  return match (filter) {
+    None => if (text.length(delta) == 0) { av1_inter_tile.IntraBanks.Tables(modes, transform) }
+    else { av1_inter_tile.IntraBanks.WithDeltaQ(modes, transform, delta) },
+    Some(models) => av1_inter_tile.IntraBanks.WithBlockDeltas(modes, transform, delta, models),
+  };
 }
 
 private fn key_banks(partition: String, modes: String, transform: String, coefficients: av1_coeff_stream.Models,
-  restoration: av1_restoration_unit.Models, defaults: av1_inter_tile.Models, delta: String) -> Option<av1_inter_tile.Models> effects {}
+  restoration: av1_restoration_unit.Models, defaults: av1_inter_tile.Models, delta: String, filter: Option<av1_lf_delta.Models>) -> Option<av1_inter_tile.Models> effects {}
   decreases 1;
 {
   let video_modes = match (defaults) {
@@ -202,7 +217,7 @@ private fn key_banks(partition: String, modes: String, transform: String, coeffi
         Some(shared) => Option::<av1_inter_tile.Models>.Some(av1_inter_tile.Models.Banks(partition,
             text.slice(flags, 0, 18) + text.slice(modes, 0, 18) + text.slice(flags, 36, text.length(flags)),
             motion, tail, inter_tx, shared, restoration,
-            key_intra(modes + text.slice(video_modes, text.length(modes), text.length(video_modes)), transform, delta))),
+            key_intra(modes + text.slice(video_modes, text.length(modes), text.length(video_modes)), transform, delta, filter))),
     } },
   };
 }
@@ -214,8 +229,10 @@ fn from_key(active: av1_lossless.KeyModels, defaults: av1_inter_tile.Models) -> 
 {
   return match (active) {
     Defaults => Option::<av1_inter_tile.Models>.Some(defaults),
-    Saved(partition, modes, transform, coefficients, restoration) => key_banks(partition, modes, transform, coefficients, restoration, defaults, ""),
+    Saved(partition, modes, transform, coefficients, restoration) => key_banks(partition, modes, transform, coefficients, restoration, defaults, "", Option::<av1_lf_delta.Models>.None),
     SavedWithDelta(partition, modes, transform, coefficients, restoration, delta) =>
-    key_banks(partition, modes, transform, coefficients, restoration, defaults, delta),
+    key_banks(partition, modes, transform, coefficients, restoration, defaults, delta, Option::<av1_lf_delta.Models>.None),
+    SavedWithBlockDeltas(partition, modes, transform, coefficients, restoration, delta, filter) =>
+    key_banks(partition, modes, transform, coefficients, restoration, defaults, delta, Option::<av1_lf_delta.Models>.Some(filter)),
   };
 }

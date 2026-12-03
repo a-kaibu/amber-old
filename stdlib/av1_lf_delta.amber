@@ -1,0 +1,114 @@
+module av1_lf_delta layer stdlib;
+
+enum Offsets { Levels(Int, Int, Int, Int) }
+enum Models { Banks(String, String, String, String, String) }
+enum Reader { Disabled, Enabled(State) }
+enum State { Filter(Int, Bool, Bool, Int, Offsets, Models) }
+enum Outcome { Read(av1_entropy.Decoder, State), Invalid }
+enum Row { Read(Int, av1_entropy.Decoder, String), Invalid }
+
+fn defaults() -> Models effects {}
+  decreases 1;
+{
+  let row = av1_block_delta.defaults();
+  return Models.Banks(row, row, row, row, row);
+}
+
+fn start(step: Int, multi: Bool, mono: Bool, sb: Int, models: Models) -> State effects {}
+  decreases 0;
+{
+  return State.Filter(step, multi, mono, sb, Offsets.Levels(0, 0, 0, 0), models);
+}
+
+private fn filter_level(value: Int, delta: Int, step: Int) -> Int effects {}
+  decreases 0;
+{
+  let total = value + delta * step;
+  return if (total < -63) { -63 } else { if (total > 63) { 63 } else { total } };
+}
+
+private fn entry(decoder: av1_entropy.Decoder, value: Int, model: String, step: Int, update: Bool) -> Row effects {}
+  decreases 77;
+{
+  return match (av1_block_delta.read(decoder, model, update)) {
+    Invalid => Row.Invalid,
+    Read(delta, next, table) => Row.Read(filter_level(value, delta, step), next, table),
+  };
+}
+
+private fn single(decoder: av1_entropy.Decoder, offsets: Offsets, models: Models, step: Int, mono: Bool, sb: Int, update: Bool)
+-> Outcome effects {}
+  decreases 78;
+{
+  return match (offsets) {
+    Levels(yv, yh, u, v) => match (models) {
+      Banks(model, mv, mh, mu, mw) => match (entry(decoder, yv, model, step, update)) {
+        Invalid => Outcome.Invalid,
+        Read(value, next, table) => Outcome.Read(next, State.Filter(step, false, mono, sb,
+            Offsets.Levels(value, value, value, value), Models.Banks(table, mv, mh, mu, mw))),
+      },
+    },
+  };
+}
+
+private fn separate_chroma(decoder: av1_entropy.Decoder, offsets: Offsets, models: Models, step: Int, sb: Int, update: Bool)
+-> Outcome effects {}
+  decreases 78;
+{
+  return match (offsets) {
+    Levels(yv, yh, u, v) => match (models) {
+      Banks(single, mv, mh, mu, mw) => match (entry(decoder, u, mu, step, update)) {
+        Invalid => Outcome.Invalid,
+        Read(first, next, tu) => match (entry(next, v, mw, step, update)) {
+          Invalid => Outcome.Invalid,
+          Read(second, last, tv) => Outcome.Read(last, State.Filter(step, true, false, sb,
+              Offsets.Levels(yv, yh, first, second), Models.Banks(single, mv, mh, tu, tv))),
+        },
+      },
+    },
+  };
+}
+
+private fn separate(decoder: av1_entropy.Decoder, offsets: Offsets, models: Models, step: Int, mono: Bool, sb: Int, update: Bool)
+-> Outcome effects {}
+  decreases 79;
+{
+  return match (offsets) {
+    Levels(yv, yh, u, v) => match (models) {
+      Banks(single, mv, mh, mu, mw) => match (entry(decoder, yv, mv, step, update)) {
+        Invalid => Outcome.Invalid,
+        Read(vert, next, tv) => match (entry(next, yh, mh, step, update)) {
+          Invalid => Outcome.Invalid,
+          Read(horiz, last, th) => if (mono) { Outcome.Read(last, State.Filter(step, true, true, sb,
+                Offsets.Levels(vert, horiz, u, v), Models.Banks(single, tv, th, mu, mw))) }
+          else { separate_chroma(last, Offsets.Levels(vert, horiz, u, v), Models.Banks(single, tv, th, mu, mw), step, sb, update) },
+        },
+      },
+    },
+  };
+}
+
+fn advance(decoder: av1_entropy.Decoder, prior: State, first: Bool, skip: Bool, w: Int, h: Int, update: Bool) -> Outcome effects {}
+  decreases 80;
+{
+  return match (prior) {
+    Filter(step, multi, mono, sb, offsets, models) => if (step == 0 || !first || (skip && w == sb && h == sb)) {
+      Outcome.Read(decoder, prior)
+    } else { if (multi) { separate(decoder, offsets, models, step, mono, sb, update) }
+      else { single(decoder, offsets, models, step, mono, sb, update) } },
+  };
+}
+
+fn pack(models: Models) -> String effects {}
+  decreases 0;
+{
+  return match (models) { Banks(single, yv, yh, u, v) => single + yv + yh + u + v };
+}
+
+fn unpack(data: String) -> Models effects {}
+  decreases 2;
+{
+  return if (text.length(data) == 50) {
+    Models.Banks(text.slice(data, 0, 10), text.slice(data, 10, 20), text.slice(data, 20, 30), text.slice(data, 30, 40), text.slice(data, 40, 50))
+  } else { defaults() };
+}

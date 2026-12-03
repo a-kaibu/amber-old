@@ -5,8 +5,8 @@ enum Decoded { Picture(Frame, av1_mv_field.Field) }
 enum Tile { Decoded(av1_inter_tile.PaddedTile, av1_mv_field.Field), Failed(av1_inter_tile.Error) }
 enum Shape { Raster(Int, Int, Int, Int, Int, Bool, Bool, Bool, av1_frame_filters.Plan, av1_filters.Restoration, Int) }
 enum Source { Picture(av1_sequence.Header, av1_video_picture.Picture, String, av1_mv_spatial.Temporal, av1_inter_tile.References, av1_inter_tile.Models, Bool) }
-enum Band { Row(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band, av1_filter_grid.Bands, av1_filter_grid.ModeBands, String, av1_tile_raster.Band) }
-enum Image { Collected(av1_cdef_plane.Planes, av1_filter_grid.Cells, av1_filter_grid.ModeCells, String, String) }
+enum Band { Row(av1_tile_raster.Band, av1_tile_raster.Band, av1_tile_raster.Band, av1_filter_grid.Bands, av1_filter_grid.ModeBands, String, av1_tile_raster.Band, av1_lf_grid.Row) }
+enum Image { Collected(av1_cdef_plane.Planes, av1_filter_grid.Cells, av1_filter_grid.ModeCells, String, String, av1_lf_grid.Grid) }
 
 private fn product(a: Int, b: Int) -> Int effects {}
   decreases 0;
@@ -24,21 +24,30 @@ private fn empty() -> Band effects {}
   decreases 1;
 {
   return Band.Row(av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty, av1_tile_raster.Band.Empty,
-    av1_filter_grid.empty(), av1_filter_grid.empty_modes(), "", av1_tile_raster.Band.Empty);
+    av1_filter_grid.empty(), av1_filter_grid.empty_modes(), "", av1_tile_raster.Band.Empty, av1_lf_grid.Row.Empty);
+}
+
+private fn append_maps(band: Band, tile: av1_inter_reconstruct.Samples, cells: av1_filter_grid.Cells, modes: av1_filter_grid.ModeCells,
+  records: String, offsets: av1_lf_grid.Grid, w: Int, h: Int, cw: Int, ch: Int, mono: Bool, field: av1_mv_field.Field) -> Band effects {}
+  decreases 65540;
+{
+  return match (band) {
+    Row(a, b, c, geometry, prediction, prior, movement, filters) => match (tile) {
+      Planes(y, u, v) => Band.Row(av1_tile_raster.append(a, y, w, h),
+        if (mono) { b } else { av1_tile_raster.append(b, u, cw, ch) }, if (mono) { c } else { av1_tile_raster.append(c, v, cw, ch) },
+        av1_filter_grid.append(geometry, cells, w, h, cw, ch, mono), av1_filter_grid.append_modes(prediction, modes, w, h, cw, ch, mono),
+        prior + records, add_motion(movement, field), av1_lf_grid.append(filters, offsets)),
+    },
+  };
 }
 
 private fn append(band: Band, tile: av1_inter_reconstruct.Samples, metadata: av1_inter_tile_filter.Metadata, w: Int, h: Int,
   cw: Int, ch: Int, mono: Bool, field: av1_mv_field.Field) -> Band effects {}
-  decreases 65540;
+  decreases 65541;
 {
-  return match (band) {
-    Row(a, b, c, geometry, prediction, prior, movement) => match (tile) {
-      Planes(y, u, v) => match (metadata) {
-        Maps(cells, modes, records) => Band.Row(av1_tile_raster.append(a, y, w, h),
-          if (mono) { b } else { av1_tile_raster.append(b, u, cw, ch) }, if (mono) { c } else { av1_tile_raster.append(c, v, cw, ch) },
-          av1_filter_grid.append(geometry, cells, w, h, cw, ch, mono), av1_filter_grid.append_modes(prediction, modes, w, h, cw, ch, mono), prior + records, add_motion(movement, field)),
-      },
-    },
+  return match (metadata) {
+    Maps(cells, modes, records) => append_maps(band, tile, cells, modes, records, av1_lf_grid.Grid.Empty, w, h, cw, ch, mono, field),
+    WithOffsets(cells, modes, records, offsets) => append_maps(band, tile, cells, modes, records, offsets, w, h, cw, ch, mono, field),
   };
 }
 
@@ -74,10 +83,11 @@ private fn close(image: Image, band: Band, width: Int, cw: Int, mono: Bool, acti
   decreases 2;
 {
   return match (band) {
-    Row(y, u, v, cells, modes, records, vector_band) => match (image) {
-      Collected(planes, prior, old, units, vectors) => Image.Collected(below(planes, plane(y, width), plane(u, cw), plane(v, cw)),
+    Row(y, u, v, cells, modes, records, vector_band, filters) => match (image) {
+      Collected(planes, prior, old, units, vectors, offsets) => Image.Collected(below(planes, plane(y, width), plane(u, cw), plane(v, cw)),
         av1_filter_grid.join(prior, av1_filter_grid.close(cells, width, cw, mono, active)),
-        av1_filter_grid.join_modes(old, av1_filter_grid.close_modes(modes, width, cw, mono, active)), units + records, vectors + band_data(vector_band, width / 8)),
+        av1_filter_grid.join_modes(old, av1_filter_grid.close_modes(modes, width, cw, mono, active)), units + records, vectors + band_data(vector_band, width / 8),
+        av1_lf_grid.join(offsets, filters)),
     },
   };
 }
@@ -94,6 +104,16 @@ private fn output(planes: av1_cdef_plane.Planes, w: Int, h: Int, depth: Int, mon
 
 private fn filtered(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, visible: av1_cdef_plane.Format, w: Int, h: Int,
   cells: av1_filter_grid.Cells, modes: av1_filter_grid.ModeCells, operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration,
+  records: String, upscaled: Int, offsets: av1_lf_grid.Grid) -> av1_cdef_plane.Planes effects {}
+  decreases 268435508;
+{
+  return match (av1_frame_filters.adjust(planes, format, w, h, cells, modes, operation, offsets)) {
+    Ready(pixels, plan) => filtered_ready(pixels, format, visible, w, h, cells, modes, plan, restoration, records, upscaled),
+  };
+}
+
+private fn filtered_ready(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format, visible: av1_cdef_plane.Format, w: Int, h: Int,
+  cells: av1_filter_grid.Cells, modes: av1_filter_grid.ModeCells, operation: av1_frame_filters.Plan, restoration: av1_filters.Restoration,
   records: String, upscaled: Int) -> av1_cdef_plane.Planes effects {}
   decreases 268435507;
 {
@@ -108,13 +128,13 @@ private fn filtered(planes: av1_cdef_plane.Planes, format: av1_cdef_plane.Format
 }
 
 private fn finish(image: Image, shape: Shape, models: av1_inter_tile.Models, blocks: Int) -> Decoded effects {}
-  decreases 268435508;
+  decreases 268435509;
 {
   return match (shape) {
     Raster(w, h, pw, ph, depth, mono, sx, sy, operation, restoration, upscaled) => match (image) {
-      Collected(planes, cells, modes, records, vectors) => Decoded.Picture(output(filtered(planes,
+      Collected(planes, cells, modes, records, vectors, offsets) => Decoded.Picture(output(filtered(planes,
             av1_cdef_plane.Format.Raster(pw, ph, depth, mono, sx, sy), av1_cdef_plane.Format.Raster(w, h, depth, mono, sx, sy),
-            w, h, cells, modes, operation, restoration, records, upscaled),
+            w, h, cells, modes, operation, restoration, records, upscaled, offsets),
           upscaled, h, depth, mono, sx, sy, models, blocks), frame_field(vectors, pw / 8, ph / 8)),
     },
   };
@@ -190,7 +210,7 @@ private fn assemble(data: String, source: Source, shape: Shape, columns: Int, ro
   return if (columns < 1 || rows < 1 || count < 1 || count > 4096 || product(columns, rows) != count) {
     failed(av1_inter_tile.Error.Invalid)
   } else { scan(data, source, shape, Image.Collected(av1_cdef_plane.Planes.Pixels("", "", ""), av1_filter_grid.Cells.Empty,
-        av1_filter_grid.ModeCells.Empty, "", ""), empty(), columns, 0, count, context, models, 0, limit) };
+        av1_filter_grid.ModeCells.Empty, "", "", av1_lf_grid.Grid.Empty), empty(), columns, 0, count, context, models, 0, limit) };
 }
 
 private fn sized(data: String, source: Source, sequence: av1_sequence.Header, size: av1_frame_size.Size, layout: av1_tiles.Layout,

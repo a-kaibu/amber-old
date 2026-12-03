@@ -5,7 +5,10 @@ enum Step { Read(av1_entropy.Decoder, State), Invalid }
 enum Region { Block(Int, Int, Int, Int) }
 enum Block { Intra(Int, Int), Inter(String, Int, Int) }
 enum Subsampling { Planes(Bool, Bool) }
-enum Metadata { Maps(av1_filter_grid.Cells, av1_filter_grid.ModeCells, String) }
+enum Metadata {
+  Maps(av1_filter_grid.Cells, av1_filter_grid.ModeCells, String),
+  WithOffsets(av1_filter_grid.Cells, av1_filter_grid.ModeCells, String, av1_lf_grid.Grid)
+}
 
 fn open(bits: Int, cols: Int, rows: Int, cw: Int, ch: Int, budget: Int) -> State effects {}
   decreases budget + 3;
@@ -65,4 +68,14 @@ fn maps(working: State, restoration: String) -> Metadata effects {}
     Off => Metadata.Maps(av1_filter_grid.Cells.Empty, av1_filter_grid.ModeCells.Empty, restoration),
     Collect(bits, grid, modes) => Metadata.Maps(av1_filter_grid.cells(grid), av1_filter_grid.mode_cells(modes), restoration),
   };
+}
+
+fn maps_with_offsets(working: State, restoration: String, offsets: av1_lf_grid.Grid) -> Metadata effects {}
+  decreases 2;
+{
+  return if (offsets == av1_lf_grid.Grid.Empty) { maps(working, restoration) }
+  else { match (working) {
+      Off => Metadata.WithOffsets(av1_filter_grid.Cells.Empty, av1_filter_grid.ModeCells.Empty, restoration, offsets),
+      Collect(bits, grid, modes) => Metadata.WithOffsets(av1_filter_grid.cells(grid), av1_filter_grid.mode_cells(modes), restoration, offsets),
+  } };
 }

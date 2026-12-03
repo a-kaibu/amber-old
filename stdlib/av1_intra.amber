@@ -12,6 +12,7 @@ enum Luma { Fields(Int, Int) }
 enum Parameters { Ready(Shape, Int, Int, Int, Bool), Invalid }
 enum BlockPrefix { Read(Prefix, av1_entropy.Decoder, String), Invalid }
 enum Sequenced { Mode(ResultMode, av1_block_delta.Quantizer), Invalid }
+enum BlockMode { Mode(ResultMode, av1_block_delta.Quantizer, av1_lf_delta.Reader), Invalid }
 
 fn defaults() -> String effects {}
   decreases 1;
@@ -246,31 +247,54 @@ fn read(decoder: av1_entropy.Decoder, model: String, block: Block, neighbors: Ne
   };
 }
 
+private fn after_quantizer(decoder: av1_entropy.Decoder, model: String, fields: Prefix, shape: Shape, row: Int,
+  allow_cfl: Bool, update: Bool, quantizer: av1_block_delta.Quantizer, loop: av1_lf_delta.Reader, first: Bool, skip: Bool, w: Int, h: Int) -> BlockMode effects {}
+  decreases 81;
+{
+  return match (loop) {
+    Disabled => BlockMode.Mode(luma(decoder, model, fields, shape, row, allow_cfl, update), quantizer, loop),
+    Enabled(prior) => match (av1_lf_delta.advance(decoder, prior, first, skip, w, h, update)) {
+      Invalid => BlockMode.Invalid,
+      Read(next, following) => BlockMode.Mode(luma(next, model, fields, shape, row, allow_cfl, update), quantizer, av1_lf_delta.Reader.Enabled(following)),
+    },
+  };
+}
+
 private fn after_prefix(decoded: BlockPrefix, shape: Shape, row: Int, allow_cfl: Bool, block: Block, update: Bool,
-  quantizer: av1_block_delta.Quantizer, first: Bool) -> Sequenced effects {}
-  decreases 78;
+  quantizer: av1_block_delta.Quantizer, loop: av1_lf_delta.Reader, first: Bool) -> BlockMode effects {}
+  decreases 82;
 {
   return match (decoded) {
-    Invalid => Sequenced.Invalid,
+    Invalid => BlockMode.Invalid,
     Read(fields, decoder, tables) => match (fields) {
       Fields(skip, cdef) => match (block) {
         Shape(w, h, chroma, cfl) => match (av1_block_delta.advance(decoder, quantizer, first, skip, w, h, update)) {
-          Invalid => Sequenced.Invalid,
-          Read(next, changed) => Sequenced.Mode(luma(next, tables, fields, shape, row, allow_cfl, update), changed),
+          Invalid => BlockMode.Invalid,
+          Read(next, changed) => after_quantizer(next, tables, fields, shape, row, allow_cfl, update, changed, loop, first, skip, w, h),
         },
       },
     },
   };
 }
 
-fn read_delta(decoder: av1_entropy.Decoder, model: String, block: Block, neighbors: Neighbors, tools: Tools, update: Bool,
-  quantizer: av1_block_delta.Quantizer, first: Bool) -> Sequenced effects {}
-  decreases 82;
+fn read_block(decoder: av1_entropy.Decoder, model: String, block: Block, neighbors: Neighbors, tools: Tools, update: Bool,
+  quantizer: av1_block_delta.Quantizer, loop: av1_lf_delta.Reader, first: Bool) -> BlockMode effects {}
+  decreases 83;
 {
   return match (parameters(model, block, neighbors, tools)) {
-    Invalid => Sequenced.Invalid,
+    Invalid => BlockMode.Invalid,
     Ready(shape, row, skip, bits, allow_cfl) => after_prefix(prefix(decoder, model, skip, bits, update),
-      shape, row, allow_cfl, block, update, quantizer, first),
+      shape, row, allow_cfl, block, update, quantizer, loop, first),
+  };
+}
+
+fn read_delta(decoder: av1_entropy.Decoder, model: String, block: Block, neighbors: Neighbors, tools: Tools, update: Bool,
+  quantizer: av1_block_delta.Quantizer, first: Bool) -> Sequenced effects {}
+  decreases 84;
+{
+  return match (read_block(decoder, model, block, neighbors, tools, update, quantizer, av1_lf_delta.Reader.Disabled, first)) {
+    Invalid => Sequenced.Invalid,
+    Mode(parsed, next, filter) => Sequenced.Mode(parsed, next),
   };
 }
 

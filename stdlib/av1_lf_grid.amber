@@ -1,0 +1,199 @@
+module av1_lf_grid layer stdlib;
+
+enum Grid { Packed(Int, Int, Int, String), Empty, Invalid }
+enum Position { Cell(Int, Int, Bool, Bool) }
+enum Row { Tiles(Int, av1_tile_raster.Band), Empty, Invalid }
+enum Progress { Tracking(av1_lf_delta.Reader, Grid) }
+enum Step { Read(av1_entropy.Decoder, Progress), Invalid }
+
+private fn product(left: Int, right: Int) -> Int effects {}
+  decreases 0;
+{
+  return left * right;
+}
+
+private fn blank(count: Int, depth: Int) -> String effects {}
+  decreases depth;
+  requires depth >= 0;
+{
+  return if (count == 0) { "" }
+  else { if (count == 1) { "\x40\x40\x40\x40" }
+    else { if (depth == 0) { "" }
+      else { blank(count / 2, depth - 1) + blank(count - count / 2, depth - 1) } } };
+}
+
+private fn sized(sb: Int, cols: Int, rows: Int) -> Grid effects {}
+  decreases 21;
+{
+  let count = product(cols, rows);
+  return if (count < 1 || count > 1048576) { Grid.Invalid }
+  else { Grid.Packed(sb, cols, rows, blank(count, 20)) };
+}
+
+fn open(mi_cols: Int, mi_rows: Int, sb: Int) -> Grid effects {}
+  decreases 22;
+{
+  return if ((sb != 16 && sb != 32) || mi_cols < 1 || mi_rows < 1 || mi_cols > 16384 || mi_rows > 16384) { Grid.Invalid }
+  else { sized(sb, (mi_cols + sb - 1) / sb, (mi_rows + sb - 1) / sb) };
+}
+
+private fn byte_offset(sb: Int, stride: Int, x: Int, y: Int) -> Int effects {}
+  decreases 1;
+{
+  return if ((sb != 16 && sb != 32) || x < 0 || y < 0 || stride < 1 || x / sb >= stride) { -1 }
+  else { 4 * (product(y / sb, stride) + x / sb) };
+}
+
+private fn signed_byte(value: Int) -> String effects {}
+  decreases 1;
+{
+  return bytes.from_byte(if (value < -63) { 1 } else { if (value > 63) { 127 } else { value + 64 } });
+}
+
+private fn write(data: String, first: Int, offsets: av1_lf_delta.Offsets) -> String effects {}
+  decreases 2;
+  requires 0 <= first && first + 4 <= text.length(data);
+{
+  return match (offsets) {
+    Levels(yv, yh, u, v) => text.slice(data, 0, first) + signed_byte(yv) + signed_byte(yh) + signed_byte(u) + signed_byte(v)
+    + text.slice(data, first + 4, text.length(data)),
+  };
+}
+
+private fn stored(sb: Int, cols: Int, rows: Int, data: String, offset: Int, values: av1_lf_delta.Offsets) -> Grid effects {}
+  decreases 3;
+{
+  return if (offset < 0 || offset + 4 > text.length(data)) { Grid.Invalid }
+  else { Grid.Packed(sb, cols, rows, write(data, offset, values)) };
+}
+
+fn store(grid: Grid, x: Int, y: Int, values: av1_lf_delta.Offsets) -> Grid effects {}
+  decreases 4;
+{
+  return match (grid) {
+    Invalid => Grid.Invalid,
+    Empty => Grid.Empty,
+    Packed(sb, cols, rows, data) => stored(sb, cols, rows, data, byte_offset(sb, cols, x, y), values),
+  };
+}
+
+fn append(band: Row, tile: Grid) -> Row effects {}
+  decreases 65538;
+{
+  return match (tile) {
+    Empty => band,
+    Invalid => Row.Invalid,
+    Packed(sb, cols, rows, data) => match (band) {
+      Invalid => Row.Invalid,
+      Empty => Row.Tiles(sb, av1_tile_raster.append_records(av1_tile_raster.Band.Empty, data, cols, rows, 4)),
+      Tiles(size, prior) => if (size != sb) { Row.Invalid }
+      else { Row.Tiles(sb, av1_tile_raster.append_records(prior, data, cols, rows, 4)) },
+    },
+  };
+}
+
+private fn concatenate(top: Grid, band: av1_tile_raster.Band, sb: Int) -> Grid effects {}
+  decreases 0;
+{
+  return match (band) {
+    Empty => top,
+    Invalid => Grid.Invalid,
+    Pixels(w, h, data) => match (top) {
+      Empty => Grid.Packed(sb, w, h, data),
+      Invalid => Grid.Invalid,
+      Packed(size, cols, rows, prior) => if (size != sb || cols != w) { Grid.Invalid }
+      else { Grid.Packed(size, cols, rows + h, prior + data) },
+    },
+  };
+}
+
+fn join(top: Grid, band: Row) -> Grid effects {}
+  decreases 1;
+{
+  return match (band) {
+    Empty => top,
+    Invalid => Grid.Invalid,
+    Tiles(sb, records) => concatenate(top, records, sb),
+  };
+}
+
+private fn unpack(data: String, first: Int, plane: Int, horiz: Bool) -> Int effects {}
+  decreases 0;
+{
+  return if (first < 0 || first + 4 > text.length(data) || plane < 0 || plane > 2) { 0 }
+  else { text.byte(data, first + (if (plane == 0) { if (horiz) { 1 } else { 0 } } else { plane + 1 })) - 64 };
+}
+
+fn lookup(grid: Grid, coordinate: Position, plane: Int, horiz: Bool) -> Int effects {}
+  decreases 2;
+{
+  return match (grid) {
+    Invalid => 0,
+    Empty => 0,
+    Packed(sb, cols, rows, data) => match (coordinate) {
+      Cell(x, y, subx, suby) => unpack(data, byte_offset(sb, cols,
+          if (plane != 0 && subx) { 2 * x } else { x }, if (plane != 0 && suby) { 2 * y } else { y }), plane, horiz),
+    },
+  };
+}
+
+fn start(step: Int, multi: Bool, mono: Bool, sb: Int, cols: Int, rows: Int, models: av1_lf_delta.Models) -> Progress effects {}
+  decreases 23;
+{
+  return if (step == 0) { Progress.Tracking(av1_lf_delta.Reader.Disabled, Grid.Empty) }
+  else { Progress.Tracking(av1_lf_delta.Reader.Enabled(av1_lf_delta.start(step, multi, mono, sb, models)), open(cols, rows, sb)) };
+}
+
+fn syntax(progress: Progress) -> av1_lf_delta.Reader effects {}
+  decreases 0;
+{
+  return match (progress) { Tracking(reader, grid) => reader };
+}
+
+fn offsets(progress: Progress) -> Grid effects {}
+  decreases 0;
+{
+  return match (progress) { Tracking(reader, grid) => grid };
+}
+
+fn record(progress: Progress, reader: av1_lf_delta.Reader, x: Int, y: Int, first: Bool) -> Progress effects {}
+  decreases 5;
+{
+  return match (progress) {
+    Tracking(prior, grid) => match (reader) {
+      Disabled => progress,
+      Enabled(following) => match (following) {
+        Filter(step, multi, mono, sb, levels, models) => Progress.Tracking(reader,
+          if (first) { store(grid, x, y, levels) } else { grid }),
+      },
+    },
+  };
+}
+
+fn advance(decoder: av1_entropy.Decoder, progress: Progress, x: Int, y: Int, first: Bool, skip: Bool, w: Int, h: Int, update: Bool)
+-> Step effects {}
+  decreases 81;
+{
+  return match (progress) {
+    Tracking(reader, grid) => match (reader) {
+      Disabled => Step.Read(decoder, progress),
+      Enabled(prior) => match (av1_lf_delta.advance(decoder, prior, first, skip, w, h, update)) {
+        Invalid => Step.Invalid,
+        Read(next, following) => Step.Read(next, record(progress, av1_lf_delta.Reader.Enabled(following), x, y, first)),
+      },
+    },
+  };
+}
+
+fn saved(progress: Progress) -> Option<av1_lf_delta.Models> effects {}
+  decreases 0;
+{
+  return match (progress) {
+    Tracking(reader, grid) => match (reader) {
+      Disabled => Option::<av1_lf_delta.Models>.None,
+      Enabled(filter) => match (filter) {
+        Filter(step, multi, mono, sb, levels, models) => Option::<av1_lf_delta.Models>.Some(models),
+      },
+    },
+  };
+}
