@@ -123,6 +123,69 @@ def avif_tests(command):
         assert request(command, "image_sequence", content, length_limit) == refused("Malformed")
 
 
+def avif_alpha_tests(command):
+    # ImageMagick produced the 8-bit image. The 10- and 12-bit masks were
+    # generated as integer sample arrays and encoded losslessly with libaom.
+    # The last fixture uses 32-bit IDs, idat extents, and a prem reference.
+    cases = (
+        ("avif-alpha8.avif", 8, False, "383ee79d9014d2f6ac7058566e6fc1f4f710d457e3a237c60c46645f14eab6c6"),
+        ("avif-alpha10.avif", 10, False, "b04e6111293e9b9edac7bc988e7024762636fc09302474ba11974c953abaef6d"),
+        ("avif-alpha12.avif", 12, False, "3658962a5ac64a762dfbd5cca7997b68914d0094fc662271d0ebe7303d4c558e"),
+        ("avif-alpha-idat32.avif", 8, True, "383ee79d9014d2f6ac7058566e6fc1f4f710d457e3a237c60c46645f14eab6c6"),
+    )
+    limit = 48 * 32
+    for name, depth, premultiplied, digest in cases:
+        data = (fixtures / name).read_bytes()
+        primary, auxiliary, prem = ok(request(command, "image_photo", data, len(data)), "Items")
+        assert prem == premultiplied
+        assert primary["tag"] == "Coded" and auxiliary["tag"] == "Some"
+        alpha, = auxiliary["values"]
+        assert alpha["tag"] == "Coded"
+        assert primary["values"][1:3] == alpha["values"][1:3] == [48, 32]
+        assert primary["values"][0] != alpha["values"][0]
+        encoded_size = sum(len(binary(image["values"][4])) for image in (primary, alpha))
+        assert request(command, "image_photo", data, encoded_size) == variant("Ok", variant("Items", primary, auxiliary, prem))
+        assert request(command, "image_photo", data, encoded_size - 1) == refused("OutputLimit")
+
+        decoded = request(command, "decode_image_alpha", data, limit)
+        assert decoded["tag"] == "Raster", (name, decoded)
+        color, mask, prem = decoded["values"]
+        assert color == request(command, "decode_image", data, limit)
+        assert color["tag"] == "Pixels" and color["values"][:3] == [48, 32, depth]
+        assert prem == premultiplied and mask["tag"] == "Some"
+        samples = binary(mask["values"][0])
+        assert len(samples) == 2 * limit and hashlib.sha256(samples).hexdigest() == digest, name
+        assert request(command, "decode_image_alpha", data, limit - 1) == "OutputLimit"
+
+    data = (fixtures / "avif-alpha-idat32.avif").read_bytes()
+    aux = data.index(b"auxl")
+    prem = data.index(b"prem")
+    spatial = data.rindex(b"ispe")
+    reference = data[aux - 4:prem - 4]
+    duplicate = bytearray(data[:prem - 4] + reference + data[prem - 4:])
+    for tag in (b"meta", b"iref"):
+        size_at = data.index(tag) - 4
+        size = int.from_bytes(data[size_at:size_at + 4], "big")
+        duplicate[size_at:size_at + 4] = uint(size + len(reference))
+    for broken in (
+        bytes(duplicate),
+        data[:aux] + b"free" + data[aux + 4:],
+        data[:aux + 8] + uint(2, size=2) + data[aux + 10:],
+        data[:prem + 10] + uint(65544) + data[prem + 14:],
+        data[:spatial + 8] + uint(47) + data[spatial + 12:],
+    ):
+        assert request(command, "image_photo", broken, len(broken)) == refused("Malformed")
+        assert request(command, "decode_image_alpha", broken, limit) == "Invalid"
+
+    opaque = (fixtures / "testsrc.avif").read_bytes()
+    primary = ok(request(command, "image", opaque, len(opaque)), "Coded")
+    assert ok(request(command, "image_photo", opaque, len(opaque)), "Items") == [variant("Coded", *primary), "None", False]
+    assert request(command, "decode_image_alpha", opaque, 32 * 24) == variant(
+        "Raster", request(command, "decode_image", opaque, 32 * 24), "None", False)
+    assert request(command, "decode_image_alpha", opaque, -1) == "Invalid"
+    assert request(command, "image_photo", opaque, -1) == refused("Malformed")
+
+
 def variant(tag, *values):
     return {"tag": tag, "values": list(values)}
 
@@ -4253,6 +4316,14 @@ fn decode_image(data: String, limit: Int) -> av1_lossless.Frame effects {} {
   return avif_pixels.decode(data, limit);
 }
 
+fn image_photo(data: String, limit: Int) -> Result<avif.Photo, avif.Error> effects {} {
+  return avif.photo(data, limit);
+}
+
+fn decode_image_alpha(data: String, limit: Int) -> avif_pixels.AlphaFrame effects {} {
+  return avif_pixels.decode_with_alpha(data, limit);
+}
+
 fn intra_pixels(data: String, mode: Int, delta: Int, w: Int, h: Int, depth: Int, above: String, left: String, corner: Int, filters: Bool, smooth: Bool) -> av1_intra_predict.Block effects {} {
   return av1_intra_predict.predict(mode, delta, w, h, depth, above, left, corner, filters, smooth);
 }
@@ -4620,6 +4691,7 @@ fn sample(input: String, ordinal: Int, number: Int, limit: Int) -> Result<mp4.Sa
            "--aot", "--target", "wasm32-wasip3", "-o", guest.as_posix(), timeout=1200)
     for command in ([str(native)], [wasmtime, "run", "--dir", ".", str(guest)]):
         avif_tests(command)
+        avif_alpha_tests(command)
         av1_tests(command)
         frame_tests(command)
         quantization_tests(command)

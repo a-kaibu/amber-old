@@ -1,0 +1,111 @@
+module avif_references layer stdlib;
+
+enum ImageRefs { Found(Int, Bool), Malformed, Unsupported }
+enum Links { Items(Int, Int), Malformed, Unsupported }
+enum Span { Metadata(Int, Int, Int) }
+
+private fn contains(data: String, at_item: Int, end: Int, stride: Int, subject: Int) -> Bool effects {}
+  decreases end - at_item + 1;
+  requires 0 <= at_item && at_item <= end && end <= text.length(data);
+  requires stride == 2 || stride == 4;
+{
+  return if (at_item + stride > end) { false }
+  else { bmff.uint(data, at_item, stride) == subject || contains(data, at_item + stride, end, stride, subject) };
+}
+
+private fn select_alpha(classified: avif_properties.Details, source_id: Int, alpha: Int, prem: Int) -> Links effects {}
+  decreases 0;
+{
+  return match (classified) {
+    Malformed => Links.Malformed,
+    Unsupported => Links.Unsupported,
+    Coded(w, h, config, auxiliary) => if (auxiliary != avif_properties.Auxiliary.Alpha) { Links.Items(alpha, prem) }
+    else { if (alpha == 0) { Links.Items(source_id, prem) } else { Links.Malformed } },
+  };
+}
+
+private fn premultiplied(alpha: Int, partner: Int) -> Links effects {}
+  decreases 0;
+{
+  return if (partner == 0) { Links.Malformed } else { Links.Items(alpha, partner) };
+}
+
+private fn target(data: String, metadata_start: Int, metadata_end: Int, kind: String, from: Int, stride: Int, start: Int, end: Int,
+  master: Int, alpha: Int, prem: Int) -> Links effects {}
+  decreases text.length(data) + 8589934886;
+  requires 0 <= metadata_start && metadata_start <= metadata_end && metadata_end <= text.length(data);
+  requires 0 <= start && start <= end && end <= text.length(data);
+  requires stride == 2 || stride == 4;
+{
+  return if (kind == "auxl") {
+    if (!contains(data, start, end, stride, master)) { Links.Items(alpha, prem) }
+    else { if (from == 0 || from == master) { Links.Malformed }
+      else { select_alpha(avif_properties.auxiliary(data, metadata_start, metadata_end, from), from, alpha, prem) } }
+  } else { if (from != master) { Links.Items(alpha, prem) }
+    else { if (prem != 0 || end != start + stride) { Links.Malformed }
+      else { premultiplied(alpha, bmff.uint(data, start, stride)) } } };
+}
+
+private fn relation(data: String, span: Span, kind: String, first: Int, last: Int, master: Int, alpha: Int, prem: Int) -> Links effects {}
+  decreases text.length(data) + 8589934888;
+  requires 0 <= first && first <= last && last <= text.length(data);
+{
+  return match (span) {
+    Metadata(low, high, stride) =>
+    if (low < 0 || low > high || high > text.length(data) || (stride != 2 && stride != 4) || first + stride + 2 > last) {
+      Links.Malformed
+    } else { row(data, low, high, kind, first, last, stride, master, alpha, prem) },
+  };
+}
+
+private fn row(data: String, low: Int, high: Int, kind: String, first: Int, last: Int, stride: Int, master: Int, alpha: Int, prem: Int)
+-> Links effects {}
+  decreases text.length(data) + 8589934886 + 1;
+  requires 0 <= low && low <= high && high <= text.length(data);
+  requires 0 <= first && first + stride + 2 <= last && last <= text.length(data);
+  requires stride == 2 || stride == 4;
+{
+  let count = byteorder.decode_u16_be_at(data, first + stride);
+  let start = first + stride + 2;
+  let width = if (stride == 2) { 2 * count } else { 4 * count };
+  return if (count < 1 || start + width != last) { Links.Malformed }
+  else { target(data, low, high, kind, bmff.uint(data, first, stride), stride, start, last, master, alpha, prem) };
+}
+
+private fn scan(data: String, span: Span, first: Int, end: Int, master: Int, ids: Links) -> ImageRefs effects {}
+  decreases text.length(data) + 2 * (end - first) + 8589934889;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (ids) {
+    Malformed => ImageRefs.Malformed,
+    Unsupported => ImageRefs.Unsupported,
+    Items(alpha, prem) => match (bmff.read(data, first, end)) {
+      End => if (prem != 0 && prem != alpha) { ImageRefs.Malformed } else { ImageRefs.Found(alpha, prem != 0) },
+      Invalid => ImageRefs.Malformed,
+      Contents(kind, start, last) => if (last <= first) { ImageRefs.Malformed }
+      else { scan(data, span, last, end, master, if (kind == "auxl" || kind == "prem") {
+            relation(data, span, kind, start, last, master, alpha, prem)
+          } else { ids }) },
+    },
+  };
+}
+
+fn find(data: String, first: Int, end: Int, master: Int) -> ImageRefs effects {}
+  decreases 3 * text.length(data) + 8589934891;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (bmff.find(data, first, end, "iref")) {
+    End => ImageRefs.Found(0, false),
+    Invalid => ImageRefs.Malformed,
+    Contents(kind, start, last) => if (start + 4 > last) { ImageRefs.Malformed }
+    else { version(data, first, end, start + 4, last, master, byteorder.decode_u32_be_at(data, start)) },
+  };
+}
+
+private fn version(data: String, first: Int, end: Int, start: Int, last: Int, master: Int, flags: Int) -> ImageRefs effects {}
+  decreases 3 * text.length(data) + 8589934890;
+  requires 0 <= start && start <= last && last <= text.length(data);
+{
+  return if (flags != 0 && flags != 16777216) { ImageRefs.Unsupported }
+  else { scan(data, Span.Metadata(first, end, if (flags == 0) { 2 } else { 4 }), start, last, master, Links.Items(0, 0)) };
+}

@@ -270,3 +270,84 @@ fn sequence(data: String, byte_limit: Int) -> Result<Sequence, Error> effects {}
     },
   };
 }
+
+enum Photo { Items(Image, Option<Image>, Bool) }
+
+private fn image_format(item: Int, width: Int, height: Int, config: String, coded: String) -> Result<av1_color.Format, Error> effects {}
+  decreases 8 * text.length(coded) + text.length(config) + 110;
+{
+  return match (coded_sequence(item, width, height, config, coded)) {
+    Err(error) => Result::<av1_color.Format, Error>.Err(error),
+    Ok(sequence) => match (sequence) {
+      Coded(id, w, h, header) => match (header) {
+        Sequence(profile, still, reduced, maximum, points, timing, features, color) => Result::<av1_color.Format, Error>.Ok(color),
+      },
+    },
+  };
+}
+
+private fn paired(color: Image, mask: Image, premultiplied: Bool, limit: Int, container_size: Int) -> Result<Photo, Error> effects {}
+  decreases 8 * limit + container_size + 111;
+  requires limit >= 0 && container_size >= 0;
+{
+  return match (color) {
+    Coded(item, w, h, config, coded) => match (mask) {
+      Coded(alpha, width, height, alc, payload) => if (w != width || h != height || text.length(config) > container_size || text.length(alc) > container_size) { Result::<Photo, Error>.Err(Error.Malformed) }
+      else { if (text.length(coded) + text.length(payload) > limit) { Result::<Photo, Error>.Err(Error.OutputLimit) }
+        else { match (image_format(item, w, h, config, coded)) {
+            Err(error) => Result::<Photo, Error>.Err(error),
+            Ok(format) => match (image_format(alpha, width, height, alc, payload)) {
+              Err(error) => Result::<Photo, Error>.Err(error),
+              Ok(mask_format) => match (format) {
+                Channels(depth, mono, range, sx, sy, pos, primaries, transfer, matrix, separate) => match (mask_format) {
+                  Channels(bits, gray, full, subx, suby, px, pr, tr, mx, uv) => if (!gray || !full || bits != depth) {
+                    Result::<Photo, Error>.Err(Error.Malformed)
+                  } else { Result::<Photo, Error>.Ok(Photo.Items(color, Option::<Image>.Some(mask), premultiplied)) },
+                },
+              },
+            },
+      } } },
+    },
+  };
+}
+
+private fn alpha_item(data: String, first: Int, end: Int, image: Image, item: Int, remaining: Int, limit: Int) -> Result<Photo, Error> effects {}
+  decreases 3 * text.length(data) + 8 * limit + 8590000211;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= remaining && remaining <= limit;
+{
+  return match (avif_references.find(data, first, end, item)) {
+    Malformed => Result::<Photo, Error>.Err(Error.Malformed),
+    Unsupported => Result::<Photo, Error>.Err(Error.Unsupported),
+    Found(alpha, premultiplied) => if (alpha == 0) { Result::<Photo, Error>.Ok(Photo.Items(image, Option::<Image>.None, false)) }
+    else { match (primary_item(data, first, end, alpha, remaining)) {
+        Err(error) => Result::<Photo, Error>.Err(error),
+        Ok(value) => paired(image, value, premultiplied, limit, text.length(data)),
+    } },
+  };
+}
+
+private fn augment(data: String, color: Image, limit: Int) -> Result<Photo, Error> effects {}
+  decreases 3 * text.length(data) + 8 * limit + 8590000212;
+  requires limit >= 0;
+{
+  return match (color) {
+    Coded(item, w, h, meta, coded) => if (text.length(coded) > limit) { Result::<Photo, Error>.Err(Error.OutputLimit) }
+    else { match (bmff.find(data, 0, text.length(data), "meta")) {
+        Contents(kind, first, last) => if (first + 4 > last) { Result::<Photo, Error>.Err(Error.Malformed) }
+        else { alpha_item(data, first + 4, last, color, item, limit - text.length(coded), limit) },
+        End => Result::<Photo, Error>.Err(Error.Malformed),
+        Invalid => Result::<Photo, Error>.Err(Error.Malformed),
+    } },
+  };
+}
+
+fn photo(data: String, byte_limit: Int) -> Result<Photo, Error> effects {}
+  decreases 3 * text.length(data) + 8 * (if (byte_limit < 0) { 0 } else { byte_limit }) + 8590000213;
+{
+  return if (byte_limit < 0) { Result::<Photo, Error>.Err(Error.Malformed) }
+  else { match (primary(data, byte_limit)) {
+      Err(error) => Result::<Photo, Error>.Err(error),
+      Ok(image) => augment(data, image, byte_limit),
+  } };
+}

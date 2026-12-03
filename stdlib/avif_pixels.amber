@@ -1,8 +1,10 @@
 module avif_pixels layer stdlib;
 
 enum Mode { Picture, Lossless, LosslessMono }
+enum AlphaFrame { Raster(av1_lossless.Frame, Option<String>, Bool), Invalid, Unsupported, OutputLimit }
 
 private fn decode_coded(data: String, pixel_limit: Int, mode: Mode) -> av1_lossless.Frame effects {}
+  decreases 8 * text.length(data) + 4572224579;
 {
   return match (mode) {
     Picture => av1_lossless.decode_picture(data, pixel_limit),
@@ -11,18 +13,28 @@ private fn decode_coded(data: String, pixel_limit: Int, mode: Mode) -> av1_lossl
   };
 }
 
+private fn item_pixels(image: avif.Image, pixel_limit: Int, mode: Mode) -> av1_lossless.Frame effects {}
+{
+  return match (image) {
+    Coded(item, width, height, config, raw) => dimensions(decode_coded(raw, pixel_limit, mode), width, height),
+  };
+}
+
+private fn container_error(error: avif.Error) -> av1_lossless.Frame effects {}
+{
+  return match (error) {
+    Malformed => av1_lossless.Frame.Invalid,
+    Unsupported => av1_lossless.Frame.Unsupported,
+    OutputLimit => av1_lossless.Frame.OutputLimit,
+  };
+}
+
 private fn decode_image(data: String, pixel_limit: Int, mode: Mode) -> av1_lossless.Frame effects {}
 {
   return if (pixel_limit < 0) { av1_lossless.Frame.Invalid }
   else { match (avif.primary(data, text.length(data))) {
-      Err(error) => match (error) {
-        Malformed => av1_lossless.Frame.Invalid,
-        Unsupported => av1_lossless.Frame.Unsupported,
-        OutputLimit => av1_lossless.Frame.OutputLimit,
-      },
-      Ok(image) => match (image) {
-        Coded(item, width, height, config, raw) => dimensions(decode_coded(raw, pixel_limit, mode), width, height),
-      },
+      Err(error) => container_error(error),
+      Ok(image) => item_pixels(image, pixel_limit, mode),
   } };
 }
 
@@ -50,4 +62,47 @@ fn decode_lossless(data: String, pixel_limit: Int) -> av1_lossless.Frame effects
 fn decode_lossless_mono(data: String, pixel_limit: Int) -> av1_lossless_mono.Frame effects {}
 {
   return av1_lossless_mono.from_frame(decode_image(data, pixel_limit, Mode.LosslessMono));
+}
+
+private fn mask_pixels(color: av1_lossless.Frame, width: Int, height: Int, depth: Int,
+  mask: av1_lossless.Frame, premultiplied: Bool) -> AlphaFrame effects {}
+  decreases 0;
+{
+  return match (mask) {
+    Invalid => AlphaFrame.Invalid,
+    Unsupported => AlphaFrame.Unsupported,
+    OutputLimit => AlphaFrame.OutputLimit,
+    Pixels(w, h, bits, mono, sx, sy, planes) => if (w != width || h != height || bits != depth || !mono) { AlphaFrame.Invalid }
+    else { match (planes) {
+        Samples(samples, u, v) => AlphaFrame.Raster(color, Option::<String>.Some(samples), premultiplied),
+    } },
+  };
+}
+
+private fn color_pixels(color: av1_lossless.Frame, mask: Option<avif.Image>, premultiplied: Bool, limit: Int) -> AlphaFrame effects {}
+{
+  return match (color) {
+    Invalid => AlphaFrame.Invalid,
+    Unsupported => AlphaFrame.Unsupported,
+    OutputLimit => AlphaFrame.OutputLimit,
+    Pixels(width, height, depth, mono, sx, sy, planes) => match (mask) {
+      None => AlphaFrame.Raster(color, Option::<String>.None, false),
+      Some(alpha) => mask_pixels(color, width, height, depth, item_pixels(alpha, limit, Mode.Picture), premultiplied),
+    },
+  };
+}
+
+fn decode_with_alpha(data: String, pixel_limit: Int) -> AlphaFrame effects {}
+{
+  return if (pixel_limit < 0) { AlphaFrame.Invalid }
+  else { match (avif.photo(data, text.length(data))) {
+      Err(error) => match (error) {
+        Malformed => AlphaFrame.Invalid,
+        Unsupported => AlphaFrame.Unsupported,
+        OutputLimit => AlphaFrame.OutputLimit,
+      },
+      Ok(photo) => match (photo) {
+        Items(image, alpha, premultiplied) => color_pixels(item_pixels(image, pixel_limit, Mode.Picture), alpha, premultiplied, pixel_limit),
+      },
+  } };
 }

@@ -616,8 +616,11 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("avif") {
         names.insert("avif_location");
-        names.insert("avif_properties");
+        names.insert("avif_references");
         names.insert("av1_sequence");
+    }
+    if names.contains("avif") || names.contains("avif_references") {
+        names.insert("avif_properties");
     }
     if names.contains("av1_tile") {
         names.insert("av1_blocks");
@@ -1500,6 +1503,7 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
             "avif_location" => Ok(include_bytes!("../../stdlib/avif_location.amber").as_slice()),
             "avif_pixels" => Ok(include_bytes!("../../stdlib/avif_pixels.amber").as_slice()),
             "avif_properties" => Ok(include_bytes!("../../stdlib/avif_properties.amber").as_slice()),
+            "avif_references" => Ok(include_bytes!("../../stdlib/avif_references.amber").as_slice()),
             "base64" => Ok(include_bytes!("../../stdlib/base64.amber").as_slice()),
             "big" => Ok(include_bytes!("../../stdlib/big.amber").as_slice()),
             "bmff" => Ok(include_bytes!("../../stdlib/bmff.amber").as_slice()),

@@ -1,78 +1,111 @@
 module avif_properties layer stdlib;
 
 enum Properties { Coded(Int, Int, String), Malformed, Unsupported }
+enum Details { Coded(Int, Int, String, Auxiliary), Malformed, Unsupported }
+enum Auxiliary { Missing, Alpha, Other }
 
-private fn spatial(data: String, first: Int, last: Int, width: Int) -> Properties effects {}
+private fn spatial(data: String, first: Int, last: Int, width: Int) -> Details effects {}
   decreases 1;
   requires 0 <= first && first <= last && last <= text.length(data);
 {
-  return if (width != 0 || last != first + 12) { Properties.Malformed }
-  else { if (byteorder.decode_u32_be_at(data, first) != 0) { Properties.Unsupported }
-    else { Properties.Coded(byteorder.decode_u32_be_at(data, first + 4), byteorder.decode_u32_be_at(data, first + 8), "") } };
+  return if (width != 0 || last != first + 12) { Details.Malformed }
+  else { if (byteorder.decode_u32_be_at(data, first) != 0) { Details.Unsupported }
+    else { Details.Coded(byteorder.decode_u32_be_at(data, first + 4), byteorder.decode_u32_be_at(data, first + 8), "", Auxiliary.Missing) } };
 }
 
-private fn configuration(data: String, first: Int, last: Int, config: String) -> Properties effects {}
+private fn configuration(data: String, first: Int, last: Int, config: String) -> Details effects {}
   decreases 0;
   requires 0 <= first && first <= last && last <= text.length(data);
 {
-  return if (text.length(config) != 0 || first + 4 > last) { Properties.Malformed }
-  else { if (text.byte(data, first) != 129) { Properties.Unsupported }
-    else { Properties.Coded(0, 0, text.slice(data, first, last)) } };
+  return if (text.length(config) != 0 || first + 4 > last) { Details.Malformed }
+  else { if (text.byte(data, first) != 129) { Details.Unsupported }
+    else { Details.Coded(0, 0, text.slice(data, first, last), Auxiliary.Missing) } };
 }
 
-private fn item_property(data: String, first: Int, end: Int, ordinal: Int, width: Int, height: Int, config: String) -> Properties effects {}
+private fn terminated(data: String, first: Int, end: Int) -> Bool effects {}
+  decreases end - first;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return if (first == end) { false }
+  else { text.byte(data, first) == 0 || terminated(data, first + 1, end) };
+}
+
+private fn matches_label(data: String, first: Int, end: Int, label: String, index: Int) -> Bool effects {}
+  decreases end - first;
+  requires 0 <= first && first <= end && end <= text.length(data);
+  requires 0 <= index && index <= text.length(label);
+{
+  return if (index == text.length(label)) { true }
+  else { first < end && text.byte(data, first) == text.byte(label, index) && matches_label(data, first + 1, end, label, index + 1) };
+}
+
+private fn auxiliary_type(data: String, first: Int, end: Int, width: Int, height: Int, config: String, prior: Auxiliary) -> Details effects {}
+  decreases text.length(data) + 1;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  let label = "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\x00";
+  let start = first + 4;
+  return if (prior != Auxiliary.Missing || start + 1 >= end || text.byte(data, start) == 0) { Details.Malformed }
+  else { if (byteorder.decode_u32_be_at(data, first) != 0) { Details.Unsupported }
+    else { if (matches_label(data, start, end, label, 0)) { Details.Coded(width, height, config, Auxiliary.Alpha) }
+      else { if (terminated(data, start, end)) { Details.Coded(width, height, config, Auxiliary.Other) }
+        else { Details.Malformed } } } };
+}
+
+private fn item_property(data: String, first: Int, end: Int, ordinal: Int, width: Int, height: Int, config: String, aux: Auxiliary, inspect: Bool) -> Details effects {}
   decreases text.length(data) + 15;
   requires 0 <= first && first <= end && end <= text.length(data);
 {
-  return if (ordinal == 0) { Properties.Coded(width, height, config) }
+  return if (ordinal == 0) { Details.Coded(width, height, config, aux) }
   else { match (bmff.index(data, first, end, ordinal)) {
       Contents(tag, start, last) => if (tag == "ispe") {
         match (spatial(data, start, last, width)) {
-          Coded(wide, high, _no_config) => if (wide > 0 && high > 0) { Properties.Coded(wide, high, config) } else { Properties.Malformed },
-          Malformed => Properties.Malformed,
-          Unsupported => Properties.Unsupported,
+          Coded(wide, high, _no_config, _not_aux) => if (wide > 0 && high > 0) { Details.Coded(wide, high, config, aux) } else { Details.Malformed },
+          Malformed => Details.Malformed,
+          Unsupported => Details.Unsupported,
         }
       } else { if (tag == "av1C") {
           match (configuration(data, start, last, config)) {
-            Coded(_wide, _high, coded) => Properties.Coded(width, height, coded),
-            Malformed => Properties.Malformed,
-            Unsupported => Properties.Unsupported,
+            Coded(_wide, _high, coded, _not_aux) => Details.Coded(width, height, coded, aux),
+            Malformed => Details.Malformed,
+            Unsupported => Details.Unsupported,
           }
-        } else { Properties.Coded(width, height, config) } },
-      End => Properties.Malformed,
-      Invalid => Properties.Malformed,
+        } else { if (inspect && tag == "auxC") { auxiliary_type(data, start, last, width, height, config, aux) }
+          else { Details.Coded(width, height, config, aux) } } },
+      End => Details.Malformed,
+      Invalid => Details.Malformed,
   } };
 }
 
-private fn associated(data: String, cursor: Int, end: Int, count: Int, size: Int, first: Int, last: Int, width: Int, height: Int, config: String) -> Properties effects {}
+private fn associated(data: String, cursor: Int, end: Int, count: Int, size: Int, first: Int, last: Int, width: Int, height: Int, config: String, aux: Auxiliary, inspect: Bool) -> Details effects {}
   decreases text.length(data) + 18 + count;
   requires 0 <= cursor && cursor <= end && end <= text.length(data);
   requires 0 <= first && first <= last && last <= text.length(data);
   requires count >= 0 && (size == 1 || size == 2);
 {
   return if (count == 0) {
-    if (width <= 0 || height <= 0 || text.length(config) < 4) { Properties.Malformed }
-    else { Properties.Coded(width, height, config) }
-  } else { if (cursor + size > end) { Properties.Malformed }
-    else { match (item_property(data, first, last, bmff.uint(data, cursor, size) % (if (size == 1) { 128 } else { 32768 }), width, height, config)) {
-        Coded(wide, high, coded) => associated(data, cursor + size, end, count - 1, size, first, last, wide, high, coded),
-        Malformed => Properties.Malformed,
-        Unsupported => Properties.Unsupported,
+    if ((!inspect || aux == Auxiliary.Alpha) && (width <= 0 || height <= 0 || text.length(config) < 4)) { Details.Malformed }
+    else { Details.Coded(width, height, config, aux) }
+  } else { if (cursor + size > end) { Details.Malformed }
+    else { match (item_property(data, first, last, bmff.uint(data, cursor, size) % (if (size == 1) { 128 } else { 32768 }), width, height, config, aux, inspect)) {
+        Coded(wide, high, coded, next_aux) => associated(data, cursor + size, end, count - 1, size, first, last, wide, high, coded, next_aux, inspect),
+        Malformed => Details.Malformed,
+        Unsupported => Details.Unsupported,
   } } };
 }
 
-private fn associations(data: String, cursor: Int, end: Int, entries: Int, id_size: Int, size: Int, item: Int, first: Int, last: Int) -> Properties effects {}
+private fn associations(data: String, cursor: Int, end: Int, entries: Int, id_size: Int, size: Int, item: Int, first: Int, last: Int, inspect: Bool) -> Details effects {}
   decreases text.length(data) + 280 + 2 * entries;
   requires 0 <= cursor && cursor <= end && end <= text.length(data);
   requires 0 <= first && first <= last && last <= text.length(data);
   requires entries >= 0 && (id_size == 2 || id_size == 4) && (size == 1 || size == 2);
 {
   let count_start = cursor + id_size;
-  return if (entries == 0 || count_start + 1 > end) { Properties.Malformed }
-  else { association(data, cursor, end, entries, id_size, size, item, first, last, count_start) };
+  return if (entries == 0 || count_start + 1 > end) { Details.Malformed }
+  else { association(data, cursor, end, entries, id_size, size, item, first, last, count_start, inspect) };
 }
 
-private fn association(data: String, cursor: Int, end: Int, entries: Int, id_size: Int, size: Int, item: Int, first: Int, last: Int, count_start: Int) -> Properties effects {}
+private fn association(data: String, cursor: Int, end: Int, entries: Int, id_size: Int, size: Int, item: Int, first: Int, last: Int, count_start: Int, inspect: Bool) -> Details effects {}
   decreases text.length(data) + 279 + 2 * entries;
   requires 0 <= cursor && count_start == cursor + id_size && count_start + 1 <= end && end <= text.length(data);
   requires 0 <= first && first <= last && last <= text.length(data);
@@ -81,12 +114,12 @@ private fn association(data: String, cursor: Int, end: Int, entries: Int, id_siz
   let count = text.byte(data, count_start);
   let after_count = count_start + 1;
   let next = after_count + (if (size == 1) { count } else { count + count });
-  return if (next > end) { Properties.Malformed }
-  else { if (bmff.uint(data, cursor, id_size) == item) { associated(data, after_count, end, count, size, first, last, 0, 0, "") }
-    else { associations(data, next, end, entries - 1, id_size, size, item, first, last) } };
+  return if (next > end) { Details.Malformed }
+  else { if (bmff.uint(data, cursor, id_size) == item) { associated(data, after_count, end, count, size, first, last, 0, 0, "", Auxiliary.Missing, inspect) }
+    else { associations(data, next, end, entries - 1, id_size, size, item, first, last, inspect) } };
 }
 
-private fn association_box(data: String, cursor: Int, end: Int, item: Int, first: Int, last: Int) -> Properties effects {}
+private fn association_box(data: String, cursor: Int, end: Int, item: Int, first: Int, last: Int, inspect: Bool) -> Details effects {}
   decreases text.length(data) + 8589934880;
   requires 0 <= cursor && cursor + 8 <= end && end <= text.length(data);
   requires 0 <= first && first <= last && last <= text.length(data);
@@ -94,47 +127,65 @@ private fn association_box(data: String, cursor: Int, end: Int, item: Int, first
   let flags = byteorder.decode_u32_be_at(data, cursor);
   let entries = byteorder.decode_u32_be_at(data, cursor + 4);
   return if (flags == 0) {
-    associations(data, cursor + 8, end, entries, 2, 1, item, first, last)
+    associations(data, cursor + 8, end, entries, 2, 1, item, first, last, inspect)
   } else { if (flags == 1) {
-      associations(data, cursor + 8, end, entries, 2, 2, item, first, last)
+      associations(data, cursor + 8, end, entries, 2, 2, item, first, last, inspect)
     } else { if (flags == 16777216) {
-        associations(data, cursor + 8, end, entries, 4, 1, item, first, last)
+        associations(data, cursor + 8, end, entries, 4, 1, item, first, last, inspect)
       } else { if (flags == 16777217) {
-          associations(data, cursor + 8, end, entries, 4, 2, item, first, last)
-        } else { Properties.Unsupported } } } };
+          associations(data, cursor + 8, end, entries, 4, 2, item, first, last, inspect)
+        } else { Details.Unsupported } } } };
 }
 
-private fn container(data: String, first: Int, last: Int, item: Int, assoc_first: Int, assoc_end: Int) -> Properties effects {}
+private fn container(data: String, first: Int, last: Int, item: Int, assoc_first: Int, assoc_end: Int, inspect: Bool) -> Details effects {}
   decreases text.length(data) + 8589934882;
   requires 0 <= first && first <= last && last <= text.length(data);
   requires 0 <= assoc_first && assoc_first + 8 <= assoc_end && assoc_end <= text.length(data);
 {
   return match (bmff.find(data, first, last, "ipco")) {
-    Contents(kind, start, end) => association_box(data, assoc_first, assoc_end, item, start, end),
-    End => Properties.Malformed,
-    Invalid => Properties.Malformed,
+    Contents(kind, start, end) => association_box(data, assoc_first, assoc_end, item, start, end, inspect),
+    End => Details.Malformed,
+    Invalid => Details.Malformed,
   };
 }
 
-private fn boxes(data: String, first: Int, end: Int, item: Int) -> Properties effects {}
+private fn boxes(data: String, first: Int, end: Int, item: Int, inspect: Bool) -> Details effects {}
   decreases text.length(data) + 8589934883;
   requires 0 <= first && first <= end && end <= text.length(data);
 {
   return match (bmff.find(data, first, end, "ipma")) {
-    Contents(kind, start, last) => if (start + 8 > last) { Properties.Malformed }
-    else { container(data, first, end, item, start, last) },
-    End => Properties.Malformed,
-    Invalid => Properties.Malformed,
+    Contents(kind, start, last) => if (start + 8 > last) { Details.Malformed }
+    else { container(data, first, end, item, start, last, inspect) },
+    End => Details.Malformed,
+    Invalid => Details.Malformed,
   };
 }
 
-fn read(data: String, first: Int, end: Int, item: Int) -> Properties effects {}
+private fn details(data: String, first: Int, end: Int, item: Int, inspect: Bool) -> Details effects {}
   decreases text.length(data) + 8589934884;
   requires 0 <= first && first <= end && end <= text.length(data);
 {
   return match (bmff.find(data, first, end, "iprp")) {
-    Contents(kind, start, last) => boxes(data, start, last, item),
-    End => Properties.Malformed,
-    Invalid => Properties.Malformed,
+    Contents(kind, start, last) => boxes(data, start, last, item, inspect),
+    End => Details.Malformed,
+    Invalid => Details.Malformed,
   };
+}
+
+fn read(data: String, first: Int, end: Int, item: Int) -> Properties effects {}
+  decreases text.length(data) + 8589934885;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return match (details(data, first, end, item, false)) {
+    Coded(w, h, config, auxiliary) => Properties.Coded(w, h, config),
+    Malformed => Properties.Malformed,
+    Unsupported => Properties.Unsupported,
+  };
+}
+
+fn auxiliary(data: String, first: Int, end: Int, item: Int) -> Details effects {}
+  decreases text.length(data) + 8589934885;
+  requires 0 <= first && first <= end && end <= text.length(data);
+{
+  return details(data, first, end, item, true);
 }
