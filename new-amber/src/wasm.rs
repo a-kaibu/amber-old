@@ -1,5 +1,6 @@
 use crate::{
     common::*,
+    metrics::{BuildTiming, Span},
     source::{self, Line, Package},
 };
 use std::collections::BTreeMap;
@@ -285,25 +286,38 @@ fn sized(out: &mut Vec<u8>, data: &[u8]) {
     out.extend(data);
 }
 
-pub fn link(package: &Package) -> Answer<Vec<u8>> {
+pub fn link(package: &Package) -> Answer<(Vec<u8>, BuildTiming)> {
+    let measuring = Span::start();
+    let roles = package.stage.roles(Target::Wasm);
+    let mut functions = Vec::with_capacity(roles.len());
+    for &role in &roles {
+        let mut body = local_declarations(role).to_vec();
+        for line in &package.entries[&(Target::Wasm, role)] {
+            body.extend(encode_line(line, &roles, role)?);
+            require(body.len() <= 4096, "Wasm entry exceeds 4096 bytes")?;
+        }
+        functions.push(body);
+    }
+    let encode = measuring.finish();
+    let measuring = Span::start();
     let mut file = MAGIC.to_vec();
     for (id, contents) in [1, 3, 5, 7].into_iter().zip(profile(package.stage)) {
         file.push(id);
         sized(&mut file, contents);
     }
-    let roles = package.stage.roles(Target::Wasm);
-    let mut bodies = leb(roles.len() as u32);
-    for &role in &roles {
-        let mut code = local_declarations(role).to_vec();
-        for line in &package.entries[&(Target::Wasm, role)] {
-            code.extend(encode_line(line, &roles, role)?);
-            require(code.len() <= 4096, "Wasm entry exceeds 4096 bytes")?;
-        }
-        sized(&mut bodies, &code);
+    let mut bodies = leb(functions.len() as u32);
+    for body in functions {
+        sized(&mut bodies, &body);
     }
     file.push(10);
     sized(&mut file, &bodies);
-    Ok(file)
+    Ok((
+        file,
+        BuildTiming {
+            encode,
+            link: measuring.finish(),
+        },
+    ))
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]

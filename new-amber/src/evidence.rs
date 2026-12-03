@@ -61,6 +61,14 @@ pub enum Decision {
     Counterexample { obligation: String, input: Input },
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProverResponse {
+    #[serde(flatten)]
+    pub decision: Decision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generator: Option<crate::metrics::Sample>,
+}
+
 pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
     let mut steps = Vec::new();
     for obligation in obligations {

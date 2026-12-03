@@ -94,6 +94,16 @@ jobs:
             --tool new-amber/target/release/amber-machine \
             --prover new-amber/target/release/amber-prover \
             --cxx "$(command -v g++)" --go "$(command -v go)" --out new-amber/target/p2-workspace
+      - name: Measure separate compiler, proof, engine and FFI phases
+        run: |
+          cargo +1.100.0 build --manifest-path new-amber/Cargo.toml --release --locked \
+            --features metrics --target-dir new-amber/target/metrics
+          python3 new-amber/tests/measure.py \
+            --tool new-amber/target/metrics/release/amber-machine \
+            --prover new-amber/target/metrics/release/amber-prover \
+            --node "$(command -v node)" --cxx "$(command -v g++)" --go "$(command -v go)" \
+            --rustc "$(rustup which --toolchain 1.100.0 rustc)" --evidence new-amber/target/p2-workspace \
+            --out new-amber/target/measure
       - uses: actions/upload-artifact@v4
         with:
           name: amber-machine-p1-parts-linux
@@ -144,3 +154,7 @@ jobs:
             new-amber/target/p2-workspace/workspace-tests.*.json
             new-amber/target/p2-workspace/workspace-negative-results.json
             new-amber/examples/workspace/p2*.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-machine-performance-linux
+          path: new-amber/target/measure/report.json

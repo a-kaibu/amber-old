@@ -1,5 +1,6 @@
 use crate::{
     common::*,
+    metrics::{BuildTiming, Span},
     native_stream::INSTRUCTIONS as STREAM_INSTRUCTIONS,
     source::{self, Line, Package},
 };
@@ -415,10 +416,9 @@ pub(crate) fn link_text(
     package: &Package,
     origin: usize,
     startup: bool,
-) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>)> {
+) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>, BuildTiming)> {
+    let measuring = Span::start();
     let mut bodies = BTreeMap::new();
-    let mut symbols = BTreeMap::new();
-    let mut end = origin;
     for role in package
         .stage
         .roles(Target::Native)
@@ -430,19 +430,33 @@ pub(crate) fn link_text(
             role,
             package.stage.has_sse2(),
         )?;
+        bodies.insert(role, body);
+    }
+    let encode = measuring.finish();
+    let measuring = Span::start();
+    let mut symbols = BTreeMap::new();
+    let mut end = origin;
+    for (&role, body) in &bodies {
         symbols.insert(role, (end, end + body.size));
         end += body.size;
-        bodies.insert(role, body);
     }
     let mut text = Vec::with_capacity(end - origin);
     for (role, body) in &bodies {
         text.extend(body.link(symbols[role].0, &symbols)?);
     }
-    Ok((text, symbols))
+    Ok((
+        text,
+        symbols,
+        BuildTiming {
+            encode,
+            link: measuring.finish(),
+        },
+    ))
 }
 
-pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>)> {
-    let (text, symbols) = link_text(package, TEXT, true)?;
+pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>, BuildTiming)> {
+    let (text, symbols, mut timing) = link_text(package, TEXT, true)?;
+    let measuring = Span::start();
     let end = TEXT + text.len();
     let mut file = Vec::with_capacity(end);
     file.extend(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
@@ -462,7 +476,8 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)
         file.extend(word.to_le_bytes());
     }
     file.extend(text);
-    Ok((file, symbols))
+    timing.link = timing.link.then(measuring.finish());
+    Ok((file, symbols, timing))
 }
 
 pub fn inspect(

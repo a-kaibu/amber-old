@@ -3,6 +3,7 @@ use amber_machine_poc::{
     elf_component::{self, Format},
     evidence::{self, Decision, Input, Step},
     machine::{Diagnostic, Obligation, Program, Status},
+    metrics::{BuildTiming, Sample, Span},
     native, up, wasm, workspace, workspace_test,
 };
 use serde::{Deserialize, Serialize};
@@ -315,11 +316,14 @@ impl Report {
     }
 }
 
-fn build(input: &workspace::Loaded, target: Target) -> Answer<(Vec<u8>, Layout)> {
+fn build(input: &workspace::Loaded, target: Target) -> Answer<(Vec<u8>, Layout, BuildTiming)> {
     let package = &input.package;
-    let (bytes, entries) = match target {
+    let (bytes, entries, timing) = match target {
         Target::Native => native::link(package)?,
-        Target::Wasm => (wasm::link(package)?, BTreeMap::new()),
+        Target::Wasm => {
+            let (bytes, timing) = wasm::link(package)?;
+            (bytes, BTreeMap::new(), timing)
+        }
     };
     Ok((
         bytes,
@@ -331,6 +335,7 @@ fn build(input: &workspace::Loaded, target: Target) -> Answer<(Vec<u8>, Layout)>
             stage: package.stage,
             workspace: input.seal.clone(),
         },
+        timing,
     ))
 }
 
@@ -338,7 +343,7 @@ fn external_proof(
     generator: &Path,
     problems: &[Obligation],
     limit: Duration,
-) -> Result<Decision, Diagnostic> {
+) -> Result<evidence::ProverResponse, Diagnostic> {
     if limit.is_zero() {
         return Err(Diagnostic::error(
             Status::Unknown,
@@ -442,8 +447,9 @@ fn verify(
     output: &Path,
     fuel: usize,
     timeout: Duration,
+    decode: Sample,
 ) -> Answer<Report> {
-    let clock = Instant::now();
+    let generating = Span::start();
     let problems = match c.program.derive(fuel) {
         Ok(p) => p,
         Err(d) => {
@@ -473,18 +479,21 @@ fn verify(
             return Ok(Report::failure(d));
         }
     };
-    let vc_ms = clock.elapsed().as_secs_f64() * 1000.0;
-    let proving = Instant::now();
+    let vc = generating.finish();
     let generator =
         fs::canonicalize(generator).map_err(|e| format!("invalid proof generator: {e}"))?;
     let generator_hash = digest(&fs::read(&generator).map_err(|e| e.to_string())?);
-    let decision = match external_proof(&generator, &problems, timeout) {
+    let proving = Span::start();
+    let response = match external_proof(&generator, &problems, timeout) {
         Ok(decision) => decision,
         Err(diagnostic) => return Ok(Report::failure(diagnostic)),
     };
-    match decision {
+    let proof_exchange = proving.finish();
+    match response.decision {
         Decision::Evidence { steps } => {
+            let checking = Span::start();
             evidence::check(&problems, &steps)?;
+            let proof_check = checking.finish();
             write_json(
                 output,
                 &Evidence {
@@ -497,8 +506,11 @@ fn verify(
             Ok(Report::success(
                 Status::Verified,
                 "not_run",
-                json!({"obligations":problems.len(),"binding":c.binding,"vc_ms":vc_ms,
-                    "proof_ms":proving.elapsed().as_secs_f64()*1000.0}),
+                json!({"obligations":problems.len(),"binding":c.binding,"vc_ms":vc.milliseconds,
+                "proof_ms":proof_exchange.milliseconds, "cache_hit":false, "phases":{
+                    "decode":decode, "vc":vc, "proof_exchange":proof_exchange,
+                    "proof_generator":response.generator, "proof_check":proof_check
+                }}),
             ))
         }
         Decision::Counterexample { obligation, input } => {
@@ -1006,24 +1018,28 @@ fn run(args: &[String]) -> Answer<Report> {
         [mode, ..] if mode == "get" => Ok(Report::failure(Diagnostic::error(Status::Unsupported,
             "network-package", "network package retrieval is outside the local workspace profile"))),
         [mode, file] if mode == "check" => {
+            let parsing = Span::start();
             let package = workspace::load(Path::new(file))?;
+            let parse = parsing.finish();
+            let mut targets = BTreeMap::new();
             for target in Target::ALL {
-                let (bytes, layout) = build(&package, target)?;
+                let (bytes, layout, build) = build(&package, target)?;
+                let checking = Span::start();
                 match target {
                     Target::Native => { native::inspect(&bytes, &layout.entries, layout.stage)?; }
                     Target::Wasm => { wasm::inspect(&bytes, layout.stage)?; }
                 }
+                targets.insert(target, json!({"build":build,"check":checking.finish()}));
             }
-            Ok(Report::success(Status::Unknown, "not_run", json!({"checked":true, "workspace":package.seal, "tests": package.tests})))
+            Ok(Report::success(Status::Unknown, "not_run", json!({"checked":true, "workspace":package.seal, "tests":package.tests,
+                "phases":{"parse":parse,"targets":targets}})))
         }
         [mode, file, target, output] if mode == "build" => {
-            let start = Instant::now();
+            let parsing = Span::start();
             let package = workspace::load(Path::new(file))?;
             let target = Target::parse(target)?;
-            let parse_ms = start.elapsed().as_secs_f64()*1000.0;
-            let clock = Instant::now();
-            let (bytes, layout) = build(&package, target)?;
-            let encode_link_ms = clock.elapsed().as_secs_f64()*1000.0;
+            let parse = parsing.finish();
+            let (bytes, layout, timing) = build(&package, target)?;
             let output = path(output);
             fs::write(&output, &bytes).map_err(|e| e.to_string())?;
             #[cfg(unix)]
@@ -1032,15 +1048,19 @@ fn run(args: &[String]) -> Answer<Report> {
                 fs::set_permissions(&output, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
             }
             write_json(&suffix(&output, ".layout.json"), &layout)?;
-            Ok(Report::success(Status::Unknown, "not_run",
-                json!({"size":bytes.len(),"artifact":digest(&bytes), "parse_ms":parse_ms, "encode_link_ms":encode_link_ms})))
+            Ok(Report::success(Status::Unknown, "not_run", json!({
+                "size":bytes.len(),"artifact":digest(&bytes), "parse_ms":parse.milliseconds,
+                "encode_link_ms":timing.encode.milliseconds+timing.link.milliseconds,
+                "phases":{"parse":parse,"encode":timing.encode,"link":timing.link}})))
         }
         [mode, source_path, kind, output] if mode == "build-lib" => {
+            let parsing = Span::start();
             let format = Format::parse(kind)?;
             let input = workspace::load(&path(source_path))?;
             input.require_c_exports()?;
             let package = input.package;
-            let (bytes, entries) = elf_component::link(&package, format)?;
+            let parse = parsing.finish();
+            let (bytes, entries, timing) = elf_component::link(&package, format)?;
             let output = path(output);
             let layout = Layout {
                 schema: LAYOUT_SCHEMA.into(), target: Target::Native, stage: package.stage,
@@ -1049,7 +1069,8 @@ fn run(args: &[String]) -> Answer<Report> {
             fs::write(&output, &bytes).map_err(|e| e.to_string())?;
             write_json(&suffix(&output, ".layout.json"), &layout)?;
             Ok(Report::success(Status::Unknown, "not_run", json!({
-                "artifact": digest(&bytes), "size": bytes.len(), "format": format
+                "artifact": digest(&bytes), "size": bytes.len(), "format": format,
+                "phases":{"parse":parse,"encode":timing.encode,"link":timing.link}
             })))
         }
         [mode, host, archive, archive_layout, lock, output] if mode == "attach-static" => {
@@ -1066,26 +1087,44 @@ fn run(args: &[String]) -> Answer<Report> {
         [mode, file, layout, lock, generator, proof, options @ ..] if mode == "verify" => {
             let mut fuel = FUEL;
             let mut millis = 10_000;
+            let mut reuse = false;
             for option in options.chunks(2) {
                 match option {
                     [flag, value] if flag == "--fuel" => fuel = value.parse::<usize>().map_err(|_| "invalid fuel")?,
                     [flag, value] if flag == "--timeout-ms" => millis = value.parse::<u64>().map_err(|_| "invalid timeout")?,
+                    [flag, value] if flag == "--reuse" => reuse = value.parse::<bool>().map_err(|_| "invalid reuse option")?,
                     _ => return Err("unknown verify option".into()),
                 }
             }
             require(fuel <= FUEL && millis <= 60_000, "verification resource limit exceeds the supported maximum")?;
+            let decoding = Span::start();
             let c = match candidate(&path(file), &path(layout), &path(lock)) {
                 Ok(c) => c,
                 Err(error) => return Ok(Report::failure(Diagnostic::error(Status::Unsupported, "artifact-profile", error))),
             };
-            verify(&c, &path(generator), &path(proof), fuel, Duration::from_millis(millis))
+            let decode = decoding.finish();
+            if reuse {
+                require(fuel == FUEL, "proof reuse requires the full verification profile")?;
+                let checking = Span::start();
+                if let Ok(obligations) = audit(&c, &path(proof)) {
+                    return Ok(Report::success(Status::Verified, "not_run", json!({
+                        "obligations": obligations, "binding": c.binding, "cache_hit": true,
+                        "phases": {"decode":decode, "audit":checking.finish()}
+                    })));
+                }
+            }
+            verify(&c, &path(generator), &path(proof), fuel, Duration::from_millis(millis), decode)
         }
         [mode, file, layout, lock, proof] if mode == "audit" => {
-            let start = Instant::now();
+            let decoding = Span::start();
             let c = candidate(&path(file), &path(layout), &path(lock))?;
+            let decode = decoding.finish();
+            let checking = Span::start();
             let obligations = audit(&c, &path(proof))?;
+            let audit = checking.finish();
             Ok(Report::success(Status::Verified, "not_run", json!({"obligations":obligations,
-                "binding":c.binding,"audit_ms":start.elapsed().as_secs_f64()*1000.0})))
+                "binding":c.binding,"audit_ms":decode.milliseconds+audit.milliseconds,
+                "phases":{"decode":decode,"audit":audit}})))
         }
         [mode, file, layout, lock, input] if mode == "model-up" => {
             let c = candidate(&path(file), &path(layout), &path(lock))?;
@@ -1100,7 +1139,7 @@ fn run(args: &[String]) -> Answer<Report> {
             replay(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
         }
         [mode, directory, lock, corpus] if mode == "gate" => gate(&path(directory), &path(lock), &path(corpus)),
-        _ => Err("usage: lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
+        _ => Err("usage: lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
     }
 }
 

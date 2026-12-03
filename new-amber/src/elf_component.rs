@@ -1,5 +1,6 @@
 use crate::{
     common::{Answer, Role, Stage, require},
+    metrics::{BuildTiming, Span},
     native, source,
 };
 use serde::{Deserialize, Serialize};
@@ -355,13 +356,16 @@ fn wrap(format: Format, text: &[u8], spans: &Spans) -> Vec<u8> {
     }
 }
 
-pub fn link(package: &source::Package, format: Format) -> Answer<(Vec<u8>, Spans)> {
+pub fn link(package: &source::Package, format: Format) -> Answer<(Vec<u8>, Spans, BuildTiming)> {
     require(
         package.stage == Stage::P2Stream && format != Format::LinkedStatic,
         "component output requires the P2 stream profile",
     )?;
-    let (text, spans) = native::link_text(package, format.origin(), false)?;
-    Ok((wrap(format, &text, &spans), spans))
+    let (text, spans, mut timing) = native::link_text(package, format.origin(), false)?;
+    let measuring = Span::start();
+    let bytes = wrap(format, &text, &spans);
+    timing.link = timing.link.then(measuring.finish());
+    Ok((bytes, spans, timing))
 }
 
 pub fn inspect(
