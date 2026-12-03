@@ -1,9 +1,13 @@
 module av1_containers layer stdlib;
 
-enum Track { IsoMedia(mp4.Track), Matroska(webm_track.Track) }
-enum Cursor { IsoMedia(Int, Int, Int, Int, av1_video_pixels.State), Matroska(webm.Cursor, av1_video_pixels.State) }
-enum Timing { Ticks(Int, Int, Int, Int), Nanoseconds(Int, Int) }
-enum Error { IsoMedia(mp4.Error), Matroska(webm_track.Error), Decode(av1_video_packets.Error), Unsupported, Invalid }
+enum Track { IsoMedia(mp4.Track), Matroska(webm_track.Track), Ivf(ivf.Info) }
+enum Cursor {
+  IsoMedia(Int, Int, Int, Int, av1_video_pixels.State),
+  Matroska(webm.Cursor, av1_video_pixels.State),
+  Ivf(Int, av1_video_pixels.State),
+}
+enum Timing { Ticks(Int, Int, Int, Int), Nanoseconds(Int, Int), IvfTicks(Int) }
+enum Error { IsoMedia(mp4.Error), Matroska(webm_track.Error), Ivf(ivf.Error), Decode(av1_video_packets.Error), Unsupported, Invalid }
 enum Open { Ready(Track, Cursor), Failed(Error) }
 enum Step { Packet(Option<av1_video_packets.Picture>, Timing, Bool, Cursor), End, Failed(Error) }
 
@@ -47,6 +51,17 @@ fn open_webm(data: String, ordinal: Int, pixel_limit: Int) -> Open effects {}
   };
 }
 
+fn open_ivf(data: String) -> Open effects {} {
+  return match (ivf.open(data)) {
+    Err(error) => Open.Failed(Error.Ivf(error)),
+    Ok(info) => match (info) {
+      Video(codec, width, height, numerator, denominator, declared_frames) => if (codec != ivf.Codec.Av1) {
+        Open.Failed(Error.Unsupported)
+      } else { Open.Ready(Track.Ivf(info), Cursor.Ivf(32, av1_video_pixels.start())) },
+    },
+  };
+}
+
 private fn read_mp4(data: String, ordinal: Int, index: Int, count: Int, clock: Int, decoder: av1_video_pixels.State,
   byte_limit: Int, pixel_limit: Int) -> Step effects {}
   requires byte_limit >= 0;
@@ -82,11 +97,25 @@ private fn read_webm(cursor: webm.Cursor, decoder: av1_video_pixels.State, byte_
   };
 }
 
+private fn read_ivf(data: String, position: Int, decoder: av1_video_pixels.State, byte_limit: Int, pixel_limit: Int) -> Step effects {} {
+  return match (ivf.read(data, position, byte_limit)) {
+    Err(error) => Step.Failed(Error.Ivf(error)),
+    Ok(packet) => match (packet) {
+      End => Step.End,
+      Frame(timestamp, payload, following) => match (av1_video_packets.read(payload, decoder, pixel_limit)) {
+        Failed(error) => Step.Failed(Error.Decode(error)),
+        Read(picture, next) => Step.Packet(picture, Timing.IvfTicks(timestamp), false, Cursor.Ivf(following, next)),
+      },
+    },
+  };
+}
+
 fn read(data: String, cursor: Cursor, byte_limit: Int, pixel_limit: Int) -> Step effects {}
 {
   return if (byte_limit < 0 || pixel_limit < 0) { Step.Failed(Error.Invalid) }
   else { match (cursor) {
       IsoMedia(ordinal, index, count, clock, decoder) => read_mp4(data, ordinal, index, count, clock, decoder, byte_limit, pixel_limit),
       Matroska(source, decoder) => read_webm(source, decoder, byte_limit, pixel_limit),
+      Ivf(position, decoder) => read_ivf(data, position, decoder, byte_limit, pixel_limit),
   } };
 }

@@ -280,9 +280,6 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
         names.insert("vp8_video");
         names.insert("webm");
     }
-    if names.contains("ivf") || names.contains("video_nal") || names.contains("vp9_packet") {
-        names.insert("byteorder");
-    }
     if names.contains("vp9_header") {
         names.insert("av1_bits");
     }
@@ -305,8 +302,12 @@ fn standard_modules(policy: &mut Policy) -> Answer<Vec<&'static [u8]>> {
     }
     if names.contains("av1_containers") {
         names.insert("av1_video_packets");
+        names.insert("ivf");
         names.insert("mp4");
         names.insert("webm");
+    }
+    if names.contains("ivf") || names.contains("video_nal") || names.contains("vp9_packet") {
+        names.insert("byteorder");
     }
     if names.contains("webm") {
         names.insert("webm_track");
