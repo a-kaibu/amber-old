@@ -31,5 +31,9 @@
     "reset": "up.reset.v1",
     "representation": "up-le88-v1",
     "operations": "1651e2c37c6234eafee3efaf13920e51e1e329ddeaaf5320733d739899ce1f30"
+  },
+  "component_loaders": {
+    "shared": "elf64-dyn-pic-v1",
+    "static": "elf64-ar-pic-v1"
   }
 }

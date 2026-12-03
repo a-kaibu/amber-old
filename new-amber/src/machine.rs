@@ -1029,7 +1029,7 @@ impl Program {
             })
         };
         result.push(check_word(Role::Add, "add.all-u64", Word::SUM)?);
-        if matches!(self, Self::Native(_)) {
+        if matches!(self, Self::Native(entries) if entries.contains_key(&Role::Start)) {
             result.push(check_word(
                 Role::Start,
                 "entry.linux-exit-status",

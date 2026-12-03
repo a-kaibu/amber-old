@@ -24,6 +24,10 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '26.14.0'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: false
       - name: Build the tool and external prover
         run: |
           rustup toolchain install 1.100.0 --profile minimal
@@ -70,6 +74,12 @@ jobs:
             --tool new-amber/target/release/amber-machine \
             --prover new-amber/target/release/amber-prover \
             --node "$(command -v node)" --out new-amber/target/p2-stream
+      - name: Audit the component libraries and run three FFI clients
+        run: |
+          python3 new-amber/tests/p2_ffi.py \
+            --tool new-amber/target/release/amber-machine \
+            --prover new-amber/target/release/amber-prover \
+            --cxx "$(command -v g++)" --go "$(command -v go)" --out new-amber/target/p2-ffi
       - uses: actions/upload-artifact@v4
         with:
           name: amber-machine-p1-parts-linux
@@ -100,3 +110,11 @@ jobs:
             new-amber/target/p2-stream/measurements-and-status.json
             new-amber/target/p2-stream/negative-results.json
             new-amber/examples/p2-stream-contract-set.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-machine-up-ffi-linux
+          path: |
+            new-amber/target/p2-ffi/libamber_up.*
+            new-amber/target/p2-ffi/static-client
+            new-amber/target/p2-ffi/oracle-operations.json
+            new-amber/target/p2-ffi/expected.trace

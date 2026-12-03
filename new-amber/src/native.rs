@@ -411,11 +411,20 @@ impl<'a> Body<'a> {
     }
 }
 
-pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>)> {
+pub(crate) fn link_text(
+    package: &Package,
+    origin: usize,
+    startup: bool,
+) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>)> {
     let mut bodies = BTreeMap::new();
     let mut symbols = BTreeMap::new();
-    let mut end = TEXT;
-    for role in package.stage.roles(Target::Native) {
+    let mut end = origin;
+    for role in package
+        .stage
+        .roles(Target::Native)
+        .into_iter()
+        .filter(|role| startup || *role != Role::Start)
+    {
         let body = Body::parse(
             &package.entries[&(Target::Native, role)],
             role,
@@ -425,6 +434,16 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)
         end += body.size;
         bodies.insert(role, body);
     }
+    let mut text = Vec::with_capacity(end - origin);
+    for (role, body) in &bodies {
+        text.extend(body.link(symbols[role].0, &symbols)?);
+    }
+    Ok((text, symbols))
+}
+
+pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>)> {
+    let (text, symbols) = link_text(package, TEXT, true)?;
+    let end = TEXT + text.len();
     let mut file = Vec::with_capacity(end);
     file.extend(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
     file.extend(2u16.to_le_bytes());
@@ -442,9 +461,7 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)
     for word in [0, BASE, BASE, end as u64, end as u64, 4096] {
         file.extend(word.to_le_bytes());
     }
-    for (role, body) in &bodies {
-        file.extend(body.link(symbols[role].0, &symbols)?);
-    }
+    file.extend(text);
     Ok((file, symbols))
 }
 
@@ -487,15 +504,34 @@ pub fn inspect(
         "unsupported ELF load conditions",
     )?;
     require(
-        spans.len() == roles.len() && u64_at(24) == BASE + TEXT as u64,
-        "incorrect ELF entry or layout",
+        u64_at(24) == BASE + TEXT as u64,
+        "incorrect ELF startup address",
+    )?;
+    inspect_text(bytes, spans, stage, TEXT..bytes.len(), true)
+}
+
+pub(crate) fn inspect_text(
+    bytes: &[u8],
+    spans: &BTreeMap<Role, (usize, usize)>,
+    stage: Stage,
+    text: std::ops::Range<usize>,
+    startup: bool,
+) -> Answer<BTreeMap<Role, Code>> {
+    let roles: Vec<_> = stage
+        .roles(Target::Native)
+        .into_iter()
+        .filter(|role| startup || *role != Role::Start)
+        .collect();
+    require(
+        text.start <= text.end && text.end <= bytes.len() && spans.len() == roles.len(),
+        "incorrect component text range or entry set",
     )?;
     let mut out = BTreeMap::new();
-    let mut cursor = TEXT;
+    let mut cursor = text.start;
     for role in roles {
         let &(start, end) = spans.get(&role).ok_or("missing ELF entry")?;
         require(
-            start == cursor && end > start && end <= bytes.len() && end - start <= 4096,
+            start == cursor && end > start && end <= text.end && end - start <= 4096,
             "ELF entry ranges must cover the loaded code consecutively",
         )?;
         out.insert(role, decode(bytes, start, end, role, stage.has_sse2())?);
@@ -509,7 +545,7 @@ pub fn inspect(
             "SSE2 profile requires an executable vector store in up_span",
         )?;
     }
-    require(cursor == bytes.len(), "unidentified executable bytes")?;
+    require(cursor == text.end, "unidentified executable bytes")?;
     for (role, code) in &out {
         for (at, (op, _)) in code {
             if let Op::Call(to) = op {

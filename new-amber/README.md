@@ -113,3 +113,11 @@ workspace の表現は 88 バイト、8 バイトアラインメントとした�
 状態付き P1 ストリームは1バイトずつ部品を呼ぶ。`examples/up-stream-sse2.amber` の x86-64 版は、残り入力・残り出力・残り行幅・残り処理予算がすべて16以上なら `up_commit` に16バイトを渡し、そのほかでは1バイトを渡す。Wasm 版は1バイトのまま、同じ公開契約に従う。検査器は各分岐の実際の被比較値と、選択された呼出し先・長さ、帰納ステップ、行末での列リセットを照合する。4つの条件を個別に外した成果物の証明も拒否する。
 
 `tests/p1_stream.py --simd --tool TOOL --prover PROVER --node NODE --out DIR` が P2 の状態付き ELF/Wasm を比較する。P2 の配布ゲートには FFI と外部静的リンク後の監査が残っている。
+
+### C ABI とライブラリ出力
+
+`amber-machine build-lib examples/up-stream-sse2.amber shared libamber_up.so` と、形式を `static` にした `libamber_up.a` を生成できる。どちらも位置独立の同じ Amber 命令列を持ち、通常の `verify` と `audit` に渡せる。共有 ELF は RX コードと RW 動的テーブルを分け、外部依存や再配置を持たない制限付きプロファイル。静的アーカイブは索引付き ELF オブジェクトを1個含む。公開シンボルは `amber_up_requirements`、`amber_up_init`、`amber_up_step`、`amber_up_reset` の4つ。検査器はコードの証明に加え、ファイル内の配置、公開シンボル表とロード条件を照合する。[ELF gABI](https://gabi.xinuos.com/elf/08-dynamic.html)
+
+`ffi/amber_up.h` が C ABI を定義する。C++、Go、Python のクライアントは同一の共有ファイルを開き、同じ操作列の結果を返す。Go クライアントは workspace を C 側で確保し、Go のバイトスライスは同期呼び出しの間だけ渡す。[cgo のポインター規則](https://pkg.go.dev/cmd/cgo#hdr-Passing_pointers)
+
+`tests/p2_ffi.py --tool TOOL --prover PROVER --cxx CXX --go GO --out DIR` はライブラリのビルド・監査、Linux での3言語の実行、C++ ホストへの静的リンクを確認する。ビルド済みライブラリと監査器を通常使う際に C++ コンパイラや Go は不要。外部リンク済みホストの独立監査は続く工程。

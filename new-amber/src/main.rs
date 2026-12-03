@@ -1,5 +1,6 @@
 use amber_machine_poc::{
     common::*,
+    elf_component::{self, Format},
     evidence::{self, Decision, Input, Step},
     machine::{Diagnostic, Obligation, Program, Status},
     native, source, up, wasm,
@@ -27,6 +28,8 @@ struct Layout {
     schema: String,
     target: Target,
     entries: BTreeMap<Role, (usize, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<Format>,
     #[serde(default, skip_serializing_if = "Stage::is_p0")]
     stage: Stage,
 }
@@ -60,6 +63,8 @@ struct Expect {
     startup_status: u64,
     test_corpus: String,
     targets: BTreeMap<Target, Profile>,
+    #[serde(default)]
+    component_loaders: BTreeMap<Format, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,6 +108,18 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.test_corpus.bytes().all(|b| b.is_ascii_hexdigit())
             && lock.targets.len() == Target::ALL.len(),
         "expected contract IDs, bounds, package or target set differ from the supported policy",
+    )?;
+    let expected_loaders = if lock.stage == Stage::P2Stream {
+        Format::ALL
+            .into_iter()
+            .map(|format| (format, format.loader().to_string()))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    require(
+        lock.component_loaders == expected_loaders,
+        "component loader policy mismatch",
     )?;
     let profiles = match lock.stage {
         Stage::P0 => [
@@ -204,6 +221,8 @@ struct Binding {
     #[serde(default, skip_serializing_if = "Stage::is_p0")]
     stage: Stage,
     target: Target,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<Format>,
     profile: Profile,
 }
 
@@ -223,14 +242,32 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         layout.schema == LAYOUT_SCHEMA && layout.stage == lock.stage,
         "layout schema or stage differs from expected contract set",
     )?;
-    let profile = lock
+    let mut profile = lock
         .targets
         .get(&layout.target)
         .ok_or("target missing from expected lock")?
         .clone();
-    let program = match layout.target {
-        Target::Native => Program::Native(native::inspect(&contents, &layout.entries, lock.stage)?),
-        Target::Wasm => {
+    let program = match (layout.target, layout.format) {
+        (Target::Native, Some(format)) => {
+            profile.loader = lock
+                .component_loaders
+                .get(&format)
+                .ok_or("component format missing in trusted policy")?
+                .clone();
+            Program::Native(elf_component::inspect(
+                &contents,
+                &layout.entries,
+                lock.stage,
+                format,
+            )?)
+        }
+        (Target::Native, None) => {
+            Program::Native(native::inspect(&contents, &layout.entries, lock.stage)?)
+        }
+        (Target::Wasm, Some(_)) => {
+            return Err("ELF component layout cannot be used for Wasm".into());
+        }
+        (Target::Wasm, None) => {
             require(
                 layout.entries.is_empty(),
                 "Wasm entry selection comes from its actual exports",
@@ -243,6 +280,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
             include_bytes!("common.rs").as_slice(),
             include_bytes!("machine.rs").as_slice(),
             include_bytes!("native.rs").as_slice(),
+            include_bytes!("elf_component.rs").as_slice(),
             include_bytes!("native_stream.rs").as_slice(),
             include_bytes!("stream_proof.rs").as_slice(),
             include_bytes!("up.rs").as_slice(),
@@ -259,6 +297,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         model_release,
         stage: layout.stage,
         target: layout.target,
+        format: layout.format,
         profile,
     };
     Ok(Candidate {
@@ -327,6 +366,7 @@ fn build(package: &source::Package, target: Target) -> Answer<(Vec<u8>, Layout)>
             schema: LAYOUT_SCHEMA.into(),
             target,
             entries,
+            format: None,
             stage: package.stage,
         },
     ))
@@ -784,6 +824,22 @@ fn run(args: &[String]) -> Answer<Report> {
             Ok(Report::success(Status::Unknown, "not_run",
                 json!({"size":bytes.len(),"artifact":digest(&bytes), "parse_ms":parse_ms, "encode_link_ms":encode_link_ms})))
         }
+        [mode, source_path, kind, output] if mode == "build-lib" => {
+            let format = Format::parse(kind)?;
+            let source = fs::read_to_string(path(source_path)).map_err(|e| e.to_string())?;
+            let package = source::parse(&source)?;
+            let (bytes, entries) = elf_component::link(&package, format)?;
+            let output = path(output);
+            let layout = Layout {
+                schema: LAYOUT_SCHEMA.into(), target: Target::Native, stage: package.stage,
+                entries, format: Some(format),
+            };
+            fs::write(&output, &bytes).map_err(|e| e.to_string())?;
+            write_json(&suffix(&output, ".layout.json"), &layout)?;
+            Ok(Report::success(Status::Unknown, "not_run", json!({
+                "artifact": digest(&bytes), "size": bytes.len(), "format": format
+            })))
+        }
         [mode, file, layout, lock, generator, proof, options @ ..] if mode == "verify" => {
             let mut fuel = FUEL;
             let mut millis = 10_000;
@@ -821,7 +877,7 @@ fn run(args: &[String]) -> Answer<Report> {
             replay(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
         }
         [mode, directory, lock, corpus] if mode == "gate" => gate(&path(directory), &path(lock), &path(corpus)),
-        _ => Err("usage: oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
+        _ => Err("usage: oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
     }
 }
 
