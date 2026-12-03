@@ -5,6 +5,7 @@ use crate::ir::{Answer, Program};
 use crate::proof::Executable;
 use crate::{application, compile, mark_executable, project, read, seed};
 use sha2::{Digest, Sha256};
+use std::cell::OnceCell;
 use std::env::consts::{ARCH, OS};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -144,6 +145,9 @@ pub fn run(options: &[PathBuf]) -> Answer<()> {
     } else {
         compile(&compiler, &source)?
     };
+    let artifact_cache = artifact_cache
+        .map(|directory| seed::compiler_identity().map(|identity| (directory, identity)))
+        .transpose()?;
     let codegen = Codegen {
         verified,
         program: &program,
@@ -177,7 +181,7 @@ struct Codegen<'a> {
     host: &'a str,
     template: Option<&'a Path>,
     runtime_dir: Option<&'a Path>,
-    artifact_cache: Option<&'a Path>,
+    artifact_cache: Option<(&'a Path, [u8; 32])>,
     aot_only: bool,
     entry: Option<&'a str>,
 }
@@ -201,9 +205,9 @@ impl Codegen<'_> {
                 return self.parallel(jobs, workers);
             }
         }
-        let image = self.image()?;
+        let image = OnceCell::new();
         jobs.iter()
-            .map(|job| self.generate(job.target, compiler, &image))
+            .map(|job| self.generate(job.target, Some(compiler), &image))
             .collect()
     }
 
@@ -214,8 +218,7 @@ impl Codegen<'_> {
             std::thread::scope(|scope| {
                 let mut tasks = Vec::with_capacity(batch.len());
                 for job in batch {
-                    let build =
-                        move || self.generate(job.target, &seed::compiler()?, &self.image()?);
+                    let build = move || self.generate(job.target, None, &OnceCell::new());
                     let task = std::thread::Builder::new()
                         .spawn_scoped(scope, build)
                         .map_err(|error| {
@@ -235,57 +238,103 @@ impl Codegen<'_> {
         Ok(output)
     }
 
-    fn generate(&self, target: &str, compiler: &Program, image: &Image) -> Answer<Vec<u8>> {
-        let artifacts = self
-            .artifact_cache
-            .map(|directory| Cache::new(directory, target, self.program, self.aot_only, self.entry))
-            .transpose()?;
-        let direct = || match image {
-            Image::Basic(executable) => executable.emit_aot(target, compiler, artifacts.as_ref()),
-            Image::Verified(executable) => {
-                if self.entry.is_none()
-                    && let Some(artifact) =
-                        executable.verified_status(target, compiler, artifacts.as_ref())?
-                {
-                    return Ok(artifact);
+    fn generate(
+        &self,
+        target: &str,
+        compiler: Option<&Program>,
+        image: &OnceCell<Answer<Image>>,
+    ) -> Answer<Vec<u8>> {
+        let artifacts = self.artifact_cache.map(|(directory, identity)| {
+            Cache::new(
+                directory,
+                target,
+                self.program,
+                self.aot_only,
+                self.entry,
+                identity,
+            )
+        });
+        let load_image = || {
+            image
+                .get_or_init(|| self.image())
+                .as_ref()
+                .map_err(Clone::clone)
+        };
+        let prefer_image_error = |error| load_image().err().unwrap_or(error);
+        let direct = || {
+            let loaded;
+            let compiler = match compiler {
+                Some(compiler) => compiler,
+                None => {
+                    loaded = seed::compiler()?;
+                    &loaded
                 }
-                let artifact = if self.aot_only {
-                    executable.verified_command(target, self.entry, compiler, artifacts.as_ref())
-                } else {
-                    executable.verified_application(target, false, compiler, artifacts.as_ref())
-                }?;
-                artifact.ok_or_else(|| "E_AOT_ENTRY: no runnable public functions".into())
+            };
+            match load_image()? {
+                Image::Basic(executable) => {
+                    executable.emit_aot(target, compiler, artifacts.as_ref())
+                }
+                Image::Verified(executable) => {
+                    if self.entry.is_none()
+                        && let Some(artifact) =
+                            executable.verified_status(target, compiler, artifacts.as_ref())?
+                    {
+                        return Ok(artifact);
+                    }
+                    let artifact = if self.aot_only {
+                        executable.verified_command(
+                            target,
+                            self.entry,
+                            compiler,
+                            artifacts.as_ref(),
+                        )
+                    } else {
+                        executable.verified_application(target, false, compiler, artifacts.as_ref())
+                    }?;
+                    artifact.ok_or_else(|| "E_AOT_ENTRY: no runnable public functions".into())
+                }
             }
         };
         let artifact = match (&artifacts, self.template) {
             (_, Some(_)) => {
                 Build::Unsupported("an application runtime template was requested".into())
             }
-            (Some(cache), None) => cache.build(None, direct)?,
+            (Some(cache), None) => cache.build(None, direct).map_err(&prefer_image_error)?,
             (None, None) => Build::from(direct()),
         };
+        if let Some(Err(error)) = image.get() {
+            return Err(error.clone());
+        }
         match artifact {
             Build::Ready(artifact) => Ok(artifact),
             Build::Unsupported(error) if self.aot_only => Err(error),
             Build::Unsupported(error) => {
                 let template = match (self.template, self.runtime_dir) {
-                    (Some(path), _) => read(path)?,
-                    (None, Some(directory)) => read(&directory.join(seed::template_name(target)?))?,
+                    (Some(path), _) => read(path),
+                    (None, Some(directory)) => read(&directory.join(seed::template_name(target)?)),
                     (None, None) => discover_template(target, self.host)
-                        .map_err(|diagnostic| format!("{error}\n{diagnostic}"))?,
+                        .map_err(|diagnostic| format!("{error}\n{diagnostic}")),
+                }
+                .map_err(&prefer_image_error)?;
+                let link = |template| {
+                    load_image()?;
+                    seed::link_application(
+                        template,
+                        &application::encode(self.verified, self.program),
+                        target,
+                    )
                 };
-                let image = application::encode(self.verified, self.program);
                 if let Some(cache) = &artifacts {
                     let identity = Sha256::digest(&template).into();
-                    let artifact = cache.build(Some(identity), || {
-                        seed::link_application(template, &image, target)
-                    })?;
+                    let artifact = cache
+                        .build(Some(identity), || link(template))
+                        .map_err(&prefer_image_error)?;
                     match artifact {
                         Build::Ready(bytes) => Ok(bytes),
                         Build::Unsupported(error) => Err(error),
                     }
                 } else {
-                    seed::link_application(template, &image, target)
+                    link(template)
                 }
             }
         }

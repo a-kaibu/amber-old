@@ -72,3 +72,17 @@ fn main() -> Bool effects {} {
         output.unlink()
     assert changed == build(native, source, project / "repaired", *flags_cached)
     assert checked.read_bytes() == valid
+
+    missing_entry = project / "missing-entry.amber"
+    missing_entry.write_text(
+        "module compiler layer bootstrap;\nfn helper() -> Bool effects {} { return true; }\n",
+        encoding="utf-8",
+    )
+    output = project / "invalid.wasm"
+    result = subprocess.run(
+        [*native, "build", missing_entry, "--target", "wasm32-wasip3", "--artifact-cache", cache,
+         "--runtime-template", project / "missing-template", "-o", output],
+        env=env, capture_output=True, timeout=30,
+    )
+    assert result.returncode != 0 and b"unknown function a_main" in result.stderr, result.stderr
+    assert not output.exists()

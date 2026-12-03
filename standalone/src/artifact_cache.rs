@@ -1,6 +1,5 @@
 use crate::filesystem::atomic_write;
 use crate::ir::Answer;
-use crate::seed;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::ErrorKind;
@@ -29,15 +28,16 @@ impl<'a> Cache<'a> {
         program: &'a [u8],
         explicit_aot: bool,
         entry: Option<&'a str>,
-    ) -> Answer<Self> {
-        Ok(Self {
+        compiler: [u8; 32],
+    ) -> Self {
+        Self {
             directory,
             target,
             program,
             explicit_aot,
             entry,
-            compiler: seed::compiler_identity()?,
-        })
+            compiler,
+        }
     }
 
     fn entry(&self, template: Option<[u8; 32]>) -> PathBuf {
